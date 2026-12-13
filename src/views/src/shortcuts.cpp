@@ -521,10 +521,21 @@ constexpr std::array kShortcuts{
              .keysyms = {XKB_KEY_a, XKB_KEY_A}},
     Shortcut{.group = core::translatable("Quick Look"),
              .keys = "Ctrl+C",
-             .action = core::translatable("Copy the text selected"),
+             .action = core::translatable("Copy the selected text, or the file"),
              .scope = scope::kQuickLook,
              .modifiers = kCtrl,
              .keysyms = {XKB_KEY_c, XKB_KEY_C}},
+    Shortcut{.group = core::translatable("Quick Look"),
+             .keys = "Ctrl+O  Enter",
+             .action = core::translatable("Open the file in its app"),
+             .scope = scope::kQuickLook,
+             .modifiers = kCtrl,
+             .keysyms = {XKB_KEY_o, XKB_KEY_O}},
+    Shortcut{.group = core::translatable("Quick Look"),
+             .keys = "",
+             .action = core::translatable("Open the file in its app"),
+             .scope = scope::kQuickLook,
+             .keysyms = {XKB_KEY_Return, XKB_KEY_KP_Enter}},
 };
 
 }  // namespace

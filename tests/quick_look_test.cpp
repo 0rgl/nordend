@@ -11,6 +11,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <unistd.h>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -20,8 +21,10 @@
 
 #include "nordend/core/event_loop.hpp"
 #include "nordend/core/worker_pool.hpp"
+#include "nordend/fs/archive_folder.hpp"
 #include "nordend/fs/directory_watcher.hpp"
 #include "nordend/fs/mime.hpp"
+#include "nordend/fs/trash.hpp"
 #include "nordend/theme/palette.hpp"
 #include "nordend/ui/icons.hpp"
 #include "nordend/ui/offscreen.hpp"
@@ -442,4 +445,320 @@ TEST_CASE("quick look: the next image does not flash the file's icon before it a
     std::vector<std::uint32_t> middle(static_cast<std::size_t>(across) * down);
     glReadPixels((width - across) / 2, 214, across, down, GL_RGBA, GL_UNSIGNED_BYTE, middle.data());
     CHECK(std::ranges::count(middle, middle.front()) == std::ssize(middle));
+}
+
+TEST_CASE("quick look: Ctrl+C and Ctrl+O / Enter act on the shown file only and keep it open") {
+    Fixture f;
+    std::ofstream{f.dir.path / "notes.txt"} << "hello\nworld\n";
+    REQUIRE(f.settle());
+
+    std::vector<nordend::views::SystemClipboard::Format> offered;
+    nordend::views::SystemClipboard clipboard;
+    clipboard.offer = [&](std::vector<nordend::views::SystemClipboard::Format> formats) {
+        offered = std::move(formats);
+    };
+    f.browser.set_system_clipboard(std::move(clipboard));
+
+    std::vector<std::pair<fs::path, std::vector<std::string>>> opened;
+    f.browser.set_open_handler(
+        [&](const fs::path& directory, const std::vector<nordend::fs::Entry>& files) {
+            std::vector<std::string> names;
+            names.reserve(files.size());
+            for (const nordend::fs::Entry& file : files) {
+                names.push_back(file.name);
+            }
+            opened.emplace_back(directory, std::move(names));
+            if (!opened.back().second.empty()) {
+                f.browser.show_message("Opening " + opened.back().second.front(), false);
+            }
+        });
+
+    auto& look = f.browser.quick_look();
+    // Select three files (a.png, b.jpg, notes.txt); cursor lands on notes.txt.
+    f.press(XKB_KEY_Down);                   // sub
+    f.press(XKB_KEY_Down);                   // a.png
+    f.press(XKB_KEY_Down, {.shift = true});  // a.png, b.jpg
+    f.press(XKB_KEY_Down, {.shift = true});  // a.png, b.jpg, notes.txt
+    REQUIRE(f.browser.columns().column(0).folder().selected_count() == 3);
+
+    f.press(XKB_KEY_space);
+    REQUIRE(look.is_open());
+    REQUIRE(look.shown() == "notes.txt");
+    REQUIRE(f.settle());
+    REQUIRE(look.shows_text());
+
+    // Ctrl+C without text selection copies only the shown file (not all 3 selected files).
+    f.press(XKB_KEY_c, {.ctrl = true});
+    CHECK(look.is_open());
+    REQUIRE_FALSE(offered.empty());
+    CHECK(offered.front().first == "x-special/gnome-copied-files");
+    CHECK(offered.front().second.find("notes.txt") != std::string::npos);
+    CHECK(offered.front().second.find("a.png") == std::string::npos);
+    CHECK(offered.front().second.find("b.jpg") == std::string::npos);
+    CHECK(look.notice().find("notes.txt") != std::string::npos);
+    CHECK(look.notice_pending());
+
+    // Selecting text on the text page still makes Ctrl+C copy text.
+    f.press(XKB_KEY_a, {.ctrl = true});
+    f.press(XKB_KEY_c, {.ctrl = true});
+    CHECK(look.is_open());
+    REQUIRE_FALSE(offered.empty());
+    CHECK(offered.front().first == "text/plain;charset=utf-8");
+    CHECK(offered.front().second == "hello\nworld");
+
+    // Ctrl+O, Enter and KP_Enter each open only the shown file without closing Quick Look.
+    f.press(XKB_KEY_o, {.ctrl = true});
+    CHECK(look.is_open());
+    REQUIRE(opened.size() == 1);
+    CHECK(opened.back().first == f.dir.path);
+    CHECK(opened.back().second == std::vector<std::string>{"notes.txt"});
+    CHECK(look.notice() == "Opening notes.txt");
+
+    f.press(XKB_KEY_Return);
+    CHECK(look.is_open());
+    REQUIRE(opened.size() == 2);
+    CHECK(opened.back().second == std::vector<std::string>{"notes.txt"});
+
+    f.press(XKB_KEY_KP_Enter);
+    CHECK(look.is_open());
+    REQUIRE(opened.size() == 3);
+    CHECK(opened.back().second == std::vector<std::string>{"notes.txt"});
+
+    // Notice expires cleanly with a one-shot timer; closing clears any pending timer.
+    look.show_notice("Brief notice", false, 20ms);
+    CHECK(look.notice() == "Brief notice");
+    CHECK(look.notice_pending());
+    REQUIRE(run_until(f.loop, [&] { return look.notice().empty(); }));
+    CHECK_FALSE(look.notice_pending());
+
+    // Enter / Ctrl+O on a folder do nothing and keep Quick Look open on that folder.
+    opened.clear();
+    f.press(XKB_KEY_Up);
+    f.press(XKB_KEY_Up);
+    f.press(XKB_KEY_Up);  // sub
+    REQUIRE(look.shown() == "sub");
+    f.press(XKB_KEY_Return);
+    f.press(XKB_KEY_o, {.ctrl = true});
+    CHECK(look.is_open());
+    CHECK(look.shown() == "sub");
+    CHECK(opened.empty());
+    CHECK(f.browser.columns().focused_folder()->path() == f.dir.path);
+
+    // Drawing with an active notice (normal and narrow window) works without error.
+    try {
+        nordend::ui::Offscreen gl{640, 480};
+        nordend::ui::FontSystem fonts;
+        nordend::ui::Renderer renderer{fonts};
+        nordend::ui::IconSet icons{fonts};
+        look.show_notice("Copied to clipboard", false, 5s);
+        renderer.begin_frame(640, 480, 1.0F, {});
+        f.browser.draw(renderer, {0.0F, 0.0F, 640.0F, 480.0F}, nordend::theme::Palette{}, icons,
+                       Browser::Clock::now() + 1s);
+        renderer.end_frame();
+        renderer.begin_frame(640, 480, 1.0F, {});
+        f.browser.draw(renderer, {0.0F, 0.0F, 120.0F, 480.0F}, nordend::theme::Palette{}, icons,
+                       Browser::Clock::now() + 1s);
+        renderer.end_frame();
+    } catch (const std::runtime_error& error) {
+        // Offscreen GL unavailable in this environment; notice logic was still tested above.
+        MESSAGE("no offscreen OpenGL: " << error.what());
+    }
+
+    // Closing clears notice and cancels its timer (no timers left in idle).
+    look.show_notice("Still shown", false, 5s);
+    REQUIRE(look.notice_pending());
+    f.press(XKB_KEY_Escape);
+    CHECK_FALSE(look.is_open());
+    CHECK(look.notice().empty());
+    CHECK_FALSE(look.notice_pending());
+
+    // In --pick mode, Enter and Ctrl+O in Quick Look neither accept the picker nor open programs.
+    int picked = 0;
+    f.browser.set_pick(Browser::Pick{}, [&](const Browser::Picked&) { ++picked; }, [] {});
+    f.press(XKB_KEY_Down);  // a.png
+    f.press(XKB_KEY_space);
+    REQUIRE(look.is_open());
+    REQUIRE(look.shown() == "a.png");
+    f.press(XKB_KEY_Return);
+    f.press(XKB_KEY_o, {.ctrl = true});
+    CHECK(look.is_open());
+    CHECK(picked == 0);
+    CHECK(opened.empty());
+}
+
+TEST_CASE("quick look: if the shown file disappears in the background, actions follow instead") {
+    Fixture f;
+    REQUIRE(f.settle());
+
+    std::vector<nordend::views::SystemClipboard::Format> offered;
+    nordend::views::SystemClipboard clipboard;
+    clipboard.offer = [&](std::vector<nordend::views::SystemClipboard::Format> formats) {
+        offered = std::move(formats);
+    };
+    f.browser.set_system_clipboard(std::move(clipboard));
+
+    std::vector<std::string> opened;
+    f.browser.set_open_handler(
+        [&](const fs::path& /*directory*/, const std::vector<nordend::fs::Entry>& files) {
+            for (const nordend::fs::Entry& file : files) {
+                opened.push_back(file.name);
+            }
+        });
+
+    auto& look = f.browser.quick_look();
+    const auto& folder = f.browser.columns().column(0).folder();
+    f.press(XKB_KEY_Down);  // sub
+    f.press(XKB_KEY_Down);  // a.png
+    f.press(XKB_KEY_Down);  // b.jpg
+    f.press(XKB_KEY_space);
+    REQUIRE(look.is_open());
+    REQUIRE(look.shown() == "b.jpg");
+
+    // Rename b.jpg behind Quick Look's back before the next frame calls follow().
+    fs::rename(f.dir.path / "b.jpg", f.dir.path / "renamed.jpg");
+    REQUIRE(run_until(f.loop, [&] {
+        return folder.cursor_entry() != nullptr && folder.cursor_entry()->name == "renamed.jpg";
+    }));
+    REQUIRE(look.shown() == "b.jpg");
+
+    // Ctrl+O updates Quick Look to the renamed entry without opening it.
+    f.press(XKB_KEY_o, {.ctrl = true});
+    CHECK(opened.empty());
+    CHECK(look.is_open());
+    CHECK(look.shown() == "renamed.jpg");
+
+    // Same for Ctrl+C when the shown file is renamed again before follow().
+    fs::rename(f.dir.path / "renamed.jpg", f.dir.path / "other.jpg");
+    REQUIRE(run_until(f.loop, [&] {
+        return folder.cursor_entry() != nullptr && folder.cursor_entry()->name == "other.jpg";
+    }));
+    REQUIRE(look.shown() == "renamed.jpg");
+
+    f.press(XKB_KEY_c, {.ctrl = true});
+    CHECK(offered.empty());
+    CHECK(look.is_open());
+    CHECK(look.shown() == "other.jpg");
+
+    // Remove the shown file behind Quick Look's back: the cursor loses its entry, so Ctrl+O
+    // follows (closing Quick Look) without opening anything.
+    fs::remove(f.dir.path / "other.jpg");
+    REQUIRE(run_until(
+        f.loop, [&] { return folder.entries().size() == 3 && folder.cursor_entry() == nullptr; }));
+    REQUIRE(look.is_open());
+    REQUIRE(look.shown() == "other.jpg");
+
+    f.press(XKB_KEY_o, {.ctrl = true});
+    CHECK(opened.empty());
+    CHECK_FALSE(look.is_open());
+
+    // Same for Ctrl+C when a shown file disappears before follow().
+    f.press(XKB_KEY_Down);  // sub
+    f.press(XKB_KEY_Down);  // a.png
+    f.press(XKB_KEY_space);
+    REQUIRE(look.is_open());
+    REQUIRE(look.shown() == "a.png");
+
+    fs::remove(f.dir.path / "a.png");
+    REQUIRE(run_until(
+        f.loop, [&] { return folder.entries().size() == 2 && folder.cursor_entry() == nullptr; }));
+    REQUIRE(look.is_open());
+    REQUIRE(look.shown() == "a.png");
+
+    f.press(XKB_KEY_c, {.ctrl = true});
+    CHECK(offered.empty());
+    CHECK_FALSE(look.is_open());
+}
+
+TEST_CASE("quick look: Ctrl+O and Enter in the trash and inside an archive") {
+    nordend::test::TempDir dir;
+
+    struct RestoreTrash {
+        nordend::fs::TrashSources saved;
+
+        explicit RestoreTrash(nordend::fs::TrashSources s) : saved{std::move(s)} {}
+
+        ~RestoreTrash() { nordend::fs::set_trash_sources(saved); }
+
+        RestoreTrash(const RestoreTrash&) = delete;
+        RestoreTrash& operator=(const RestoreTrash&) = delete;
+        RestoreTrash(RestoreTrash&&) = delete;
+        RestoreTrash& operator=(RestoreTrash&&) = delete;
+    } restore_trash{nordend::fs::trash_sources()};
+
+    const fs::path trash_home = dir.path / "Trash";
+    nordend::fs::set_trash_sources({.home = trash_home, .tops = {}, .uid = ::geteuid()});
+
+    const fs::path work = dir.path / "work";
+    fs::create_directories(work);
+    std::ofstream{work / "gone.txt"} << "trashed";
+    const fs::path archive_path = work / "basic.zip";
+    fs::copy_file(fs::path{NORDEND_TEST_DATA} / "archive" / "basic.zip", archive_path);
+    nordend::fs::forget_archive_trees();
+
+    EventLoop loop;
+    WorkerPool pool{loop, 2};
+    nordend::fs::DirectoryWatcher watcher{loop};
+    Browser browser{loop,    pool,
+                    watcher, nordend::fs::MimeDatabase::load(),
+                    [] {},   [](nordend::ui::CursorShape /*shape*/) {}};
+    browser.set_home_trash(trash_home);
+    std::vector<std::string> opened;
+    browser.set_open_handler(
+        [&](const fs::path& /*directory*/, const std::vector<nordend::fs::Entry>& files) {
+            for (const nordend::fs::Entry& file : files) {
+                opened.push_back(file.name);
+            }
+        });
+
+    const auto settle = [&] { return run_until(loop, [&] { return !browser.loading(); }); };
+    const auto press = [&](xkb_keysym_t key, nordend::ui::Modifiers mods = {}) {
+        nordend::ui::KeyEvent event;
+        event.keysym = key;
+        event.modifiers = mods;
+        browser.key(event, Browser::Clock::now());
+    };
+
+    // Trash a file, open Trash, open Quick Look: Enter/Ctrl+O explain why and Ctrl+C refuses.
+    browser.go_to(work, "gone.txt");
+    REQUIRE(settle());
+    press(XKB_KEY_Delete);
+    REQUIRE(run_until(loop, [&] { return !fs::exists(work / "gone.txt"); }));
+
+    browser.open(nordend::fs::trash_path());
+    REQUIRE(settle());
+    REQUIRE(run_until(loop, [&] {
+        const auto folder = browser.columns().focused_folder();
+        return folder && !folder->entries().empty();
+    }));
+    press(XKB_KEY_Down);
+    press(XKB_KEY_space);
+    REQUIRE(browser.quick_look().is_open());
+    press(XKB_KEY_Return);
+    CHECK(browser.quick_look().is_open());
+    CHECK(opened.empty());
+    CHECK(browser.quick_look().notice() == "Restore it first to open it");
+    press(XKB_KEY_o, {.ctrl = true});
+    CHECK(browser.quick_look().is_open());
+    CHECK(opened.empty());
+    CHECK(browser.quick_look().notice() == "Restore it first to open it");
+    press(XKB_KEY_c, {.ctrl = true});
+    CHECK(browser.quick_look().is_open());
+    CHECK(browser.quick_look().notice() == "The trash only gives back: right click, Restore");
+    press(XKB_KEY_Escape);
+
+    // Inside an archive: Ctrl+O / Enter extract and open only the shown file even with multiple
+    // entries selected, without closing Quick Look.
+    browser.go_to(archive_path, "a.txt");
+    REQUIRE(settle());
+    REQUIRE(browser.columns().focused_folder()->is_archive());
+    browser.columns().focused_folder()->select_all();
+    REQUIRE(browser.columns().focused_folder()->selected_count() > 1);
+    press(XKB_KEY_space);
+    REQUIRE(browser.quick_look().is_open());
+    REQUIRE(browser.quick_look().shown() == "a.txt");
+    press(XKB_KEY_o, {.ctrl = true});
+    CHECK(browser.quick_look().is_open());
+    REQUIRE(run_until(loop, [&] { return !opened.empty(); }));
+    CHECK(opened == std::vector<std::string>{"a.txt"});
+    CHECK(browser.quick_look().is_open());
 }

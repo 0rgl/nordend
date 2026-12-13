@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -10,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "nordend/core/event_loop.hpp"
 #include "nordend/core/worker_pool.hpp"
 #include "nordend/fs/mime.hpp"
 #include "nordend/picture/image.hpp"
@@ -41,9 +43,11 @@ public:
     using Clock = ui::Scroller::Clock;
 
     static constexpr float kTextLineHeight = 20.0F;  // a text page's line, logical pixels
+    static constexpr std::chrono::milliseconds kNoticeTime{2500};
 
     // thumbnails may be nullptr (no first, blurry stage).
-    QuickLook(core::WorkerPool& pool, std::shared_ptr<const fs::MimeDatabase> mime,
+    QuickLook(core::EventLoop& loop, core::WorkerPool& pool,
+              std::shared_ptr<const fs::MimeDatabase> mime,
               std::shared_ptr<const thumbs::Cache> thumbnails, std::function<void()> redraw);
     ~QuickLook();
 
@@ -55,6 +59,15 @@ public:
     // Opens on folder's cursor entry; does nothing when there is none.
     void open(std::shared_ptr<Folder> folder, Clock::time_point now);
     void close();
+
+    void show_notice(std::string text, bool error = false,
+                     std::chrono::milliseconds time = kNoticeTime);
+
+    [[nodiscard]] const std::string& notice() const noexcept { return notice_; }
+
+    [[nodiscard]] bool notice_error() const noexcept { return notice_error_; }
+
+    [[nodiscard]] bool notice_pending() const noexcept { return notice_timer_ != 0; }
 
     [[nodiscard]] bool is_open() const noexcept { return folder_ != nullptr; }
 
@@ -165,7 +178,11 @@ private:
     void draw_archive(ui::Renderer& renderer, const ui::Rect& area, const theme::Palette& palette,
                       ui::IconSet& icons, const fs::Entry& entry, const preview::Archive& archive,
                       float fade);
+    void draw_notice(ui::Renderer& renderer, const ui::Rect& bounds, const theme::Palette& palette,
+                     float fade) const;
+    void clear_notice();
 
+    core::EventLoop& loop_;
     core::WorkerPool& pool_;
     std::shared_ptr<const fs::MimeDatabase> mime_;
     std::shared_ptr<const thumbs::Cache> thumbnails_;
@@ -211,6 +228,9 @@ private:
     // The size images are made for: the last drawn image area, in physical pixels.
     std::uint32_t target_width_{2560};
     std::uint32_t target_height_{1440};
+    std::string notice_;
+    bool notice_error_{false};
+    core::EventLoop::SourceId notice_timer_{0};
     // False once destroyed: results still on their way find out here.
     std::shared_ptr<bool> alive_{std::make_shared<bool>(true)};
 };
