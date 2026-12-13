@@ -375,3 +375,142 @@ TEST_CASE("thumbs: a skipped folder's files get thumbnails, and the cache never 
     cache.set_skipped({});
     CHECK(cache.get(photo, thumbs::Size::normal).source == thumbs::Source::cache);
 }
+
+TEST_CASE("thumbs: original dimensions are stored, read, and validated") {
+    TempDir dir;
+    const fs::path root = dir.path / "thumbnails";
+    const thumbs::Cache cache{root, "nordend-test"};
+
+    // Fresh thumbnail stores Thumb::Image::Width and Height and returns them on both make and hit.
+    const fs::path photo = dir.path / "photo.jpg";
+    fs::copy_file(kData / "with-thumbnail.jpg", photo);
+    const thumbs::Thumbnail made = cache.get(photo, thumbs::Size::large);
+    REQUIRE(made.source == thumbs::Source::decoded);
+    CHECK(made.full_width == 320);
+    CHECK(made.full_height == 480);
+
+    const fs::path png_path = cache.path_for(photo, thumbs::Size::large);
+    {
+        std::ifstream in{png_path, std::ios::binary};
+        const std::vector<std::uint8_t> bytes{std::istreambuf_iterator<char>{in},
+                                              std::istreambuf_iterator<char>{}};
+        std::string stored_w;
+        std::string stored_h;
+        for (const auto& [key, value] : nordend::picture::png_text(bytes)) {
+            if (key == "Thumb::Image::Width") {
+                stored_w = value;
+            } else if (key == "Thumb::Image::Height") {
+                stored_h = value;
+            }
+        }
+        CHECK(stored_w == "320");
+        CHECK(stored_h == "480");
+    }
+
+    const thumbs::Thumbnail cached = cache.get(photo, thumbs::Size::large);
+    CHECK(cached.source == thumbs::Source::cache);
+    CHECK(cached.full_width == 320);
+    CHECK(cached.full_height == 480);
+
+    const thumbs::Thumbnail remade = cache.make(photo, thumbs::Size::large);
+    CHECK(remade.source == thumbs::Source::decoded);
+    CHECK(remade.full_width == 320);
+    CHECK(remade.full_height == 480);
+
+    // Failure markers never store Thumb::Image::Width / Height.
+    const fs::path broken = dir.path / "broken.jpg";
+    fs::copy_file(kData / "truncated.jpg", broken);
+    const thumbs::Thumbnail failed = cache.get(broken, thumbs::Size::large);
+    CHECK(failed.source == thumbs::Source::failed);
+    CHECK(failed.full_width == 0);
+    CHECK(failed.full_height == 0);
+    {
+        std::ifstream in{fail_marker(root, broken), std::ios::binary};
+        const std::vector<std::uint8_t> bytes{std::istreambuf_iterator<char>{in},
+                                              std::istreambuf_iterator<char>{}};
+        for (const auto& [key, value] : nordend::picture::png_text(bytes)) {
+            CHECK(key != "Thumb::Image::Width");
+            CHECK(key != "Thumb::Image::Height");
+        }
+    }
+
+    // Loader returning 0 dimensions does not write the keys.
+    {
+        const LoaderBack back;
+        nordend::picture::set_loader([](const nordend::picture::LoadRequest& request) {
+            nordend::picture::Loaded loaded = nordend::formats::image::load(request);
+            loaded.full_width = 0;
+            loaded.full_height = 0;
+            return loaded;
+        });
+        const fs::path unknown = dir.path / "unknown.png";
+        fs::copy_file(kData / "blocks.png", unknown);
+        const thumbs::Thumbnail t = cache.get(unknown, thumbs::Size::large);
+        CHECK(t.source == thumbs::Source::decoded);
+        CHECK(t.full_width == 0);
+        CHECK(t.full_height == 0);
+        std::ifstream in{cache.path_for(unknown, thumbs::Size::large), std::ios::binary};
+        const std::vector<std::uint8_t> bytes{std::istreambuf_iterator<char>{in},
+                                              std::istreambuf_iterator<char>{}};
+        for (const auto& [key, value] : nordend::picture::png_text(bytes)) {
+            CHECK(key != "Thumb::Image::Width");
+            CHECK(key != "Thumb::Image::Height");
+        }
+    }
+
+    // Helper to write a foreign cached PNG (no Software: Nordend) with arbitrary text chunks.
+    const auto write_foreign = [&](const fs::path& file, const nordend::picture::PngText& extra) {
+        struct stat info{};
+        REQUIRE(::stat(file.c_str(), &info) == 0);
+        nordend::picture::PngText text{{"Thumb::URI", thumbs::file_uri(file)},
+                                       {"Thumb::MTime", std::to_string(info.st_mtime)},
+                                       {"Software", "GNOME::ThumbnailFactory"}};
+        text.insert(text.end(), extra.begin(), extra.end());
+        const nordend::picture::Image img{
+            .width = 4, .height = 4, .rgba = std::vector<std::uint8_t>(64, 255)};
+        const std::vector<std::uint8_t> png = nordend::picture::encode_png(img, text);
+        const fs::path target = cache.path_for(file, thumbs::Size::large);
+        fs::create_directories(target.parent_path());
+        std::ofstream{target, std::ios::binary}.write(
+            reinterpret_cast<const char*>(png.data()),  // NOLINT: bytes to chars
+            static_cast<std::streamsize>(png.size()));
+    };
+
+    const fs::path foreign = dir.path / "foreign.png";
+    fs::copy_file(kData / "blocks.png", foreign);
+
+    // Foreign PNG with valid Width and Height: read cleanly.
+    write_foreign(foreign, {{"Thumb::Image::Width", "640"}, {"Thumb::Image::Height", "400"}});
+    const thumbs::Thumbnail ok_foreign = cache.get(foreign, thumbs::Size::large);
+    CHECK(ok_foreign.source == thumbs::Source::cache);
+    CHECK(ok_foreign.full_width == 640);
+    CHECK(ok_foreign.full_height == 400);
+
+    // Foreign PNG without Width / Height keys -> 0, 0.
+    write_foreign(foreign, {});
+    const thumbs::Thumbnail no_keys = cache.get(foreign, thumbs::Size::large);
+    CHECK(no_keys.source == thumbs::Source::cache);
+    CHECK(no_keys.full_width == 0);
+    CHECK(no_keys.full_height == 0);
+
+    // Garbage, zero, negative, huge, or half-present values -> 0, 0.
+    for (const nordend::picture::PngText& bad : {
+             nordend::picture::PngText{{"Thumb::Image::Width", "abc"},
+                                       {"Thumb::Image::Height", "400"}},
+             nordend::picture::PngText{{"Thumb::Image::Width", "0"},
+                                       {"Thumb::Image::Height", "400"}},
+             nordend::picture::PngText{{"Thumb::Image::Width", "-10"},
+                                       {"Thumb::Image::Height", "400"}},
+             nordend::picture::PngText{{"Thumb::Image::Width", "9999999"},
+                                       {"Thumb::Image::Height", "400"}},
+             nordend::picture::PngText{{"Thumb::Image::Width", "640"}},
+             nordend::picture::PngText{{"Thumb::Image::Width", "640px"},
+                                       {"Thumb::Image::Height", "400"}},
+         }) {
+        write_foreign(foreign, bad);
+        const thumbs::Thumbnail got = cache.get(foreign, thumbs::Size::large);
+        CHECK(got.source == thumbs::Source::cache);
+        CHECK(got.full_width == 0);
+        CHECK(got.full_height == 0);
+    }
+}

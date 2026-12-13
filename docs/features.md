@@ -167,7 +167,8 @@ README's [What's next](../README.md#whats-next).
   and everywhere else: not a kind Nordend shows, no readable preview in a raw file, too large,
   damaged, or unreadable.
 - **Shared freedesktop thumbnail cache:** thumbnails go where GNOME, KDE and other apps look for
-  them, byte-compatible, so they are made once for all of them. Files that fail are remembered.
+  them, byte-compatible (including `Thumb::Image::Width` and `Thumb::Image::Height`), so they are
+  made once for all of them. Files that fail are remembered.
   When a file goes to the trash, is deleted, renamed or moved, its thumbnails at its old place are
   removed from the cache, at every size and whichever app made them (KDE's too), and a folder's
   go with those of everything it held; they are made again when the file is shown.
@@ -178,7 +179,8 @@ README's [What's next](../README.md#whats-next).
   drives, SD cards, unlocked LUKS disks, VeraCrypt volumes) are kept out the same way unless
   `skip_removable = false`.
 - **Quick Look** (Space): the photo fills the window, raw files included. An ORF's sharp picture is on
-  screen about 100 ms after Space (its thumbnail at once). The arrows walk the folder without closing it, and the next
+  screen about 100 ms after Space (its thumbnail at once, sized to the sharp picture's final
+  dimensions when known so small images do not flash stretched). The arrows walk the folder without closing it, and the next
   photo is already loading. Text files open on a page you can scroll, in your monospace font
   (darktable sidecars included), read in UTF-8, UTF-16 (with its byte order mark) or Latin-1
   (Windows-1252, for files from old editors: "caffè 3€" shows as written), with **syntax

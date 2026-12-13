@@ -29,9 +29,22 @@ namespace {
 
 constexpr std::string_view kUriKey = "Thumb::URI";
 constexpr std::string_view kMtimeKey = "Thumb::MTime";
+constexpr std::string_view kWidthKey = "Thumb::Image::Width";
+constexpr std::string_view kHeightKey = "Thumb::Image::Height";
+constexpr std::uint32_t kMaxOriginalSide = std::uint32_t{65535} * 4;
 // Why a fail marker was written (the spec's X- extension keys). A marker without it, from an
 // older Nordend, may stand for a failure that passes: the file is tried once more.
 constexpr std::string_view kFailureKey = "X-Nordend::Failure";
+
+std::uint32_t parse_dimension(std::string_view value) noexcept {
+    std::uint32_t parsed = 0;
+    const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), parsed);
+    if (error != std::errc{} || end != value.data() + value.size() || parsed == 0 ||
+        parsed > kMaxOriginalSide) {
+        return 0;
+    }
+    return parsed;
+}
 
 // The failures that last as long as the file does, by the name their marker keeps. The others
 // pass (a helper that took too long, a file that could not be read): nothing is written for them,
@@ -69,13 +82,21 @@ std::vector<std::uint8_t> read_file(const std::filesystem::path& path) {
     return data;
 }
 
+struct Match {
+    bool ok{false};
+    std::uint32_t full_width{0};
+    std::uint32_t full_height{0};
+};
+
 // The PNG at path was written for this URI and modification time (spec: both must match); with
-// needed set, it also has that key.
-bool matches(std::span<const std::uint8_t> png, const std::string& uri, std::int64_t mtime,
-             std::string_view needed = {}) {
+// needed set, it also has that key. Reads Thumb::Image::Width/Height in the same pass.
+Match matches(std::span<const std::uint8_t> png, const std::string& uri, std::int64_t mtime,
+              std::string_view needed = {}) {
     bool uri_ok = false;
     bool mtime_ok = false;
     bool needed_ok = needed.empty();
+    std::uint32_t full_width = 0;
+    std::uint32_t full_height = 0;
     for (const auto& [key, value] : picture::png_text(png)) {
         if (key == needed) {
             needed_ok = true;
@@ -88,9 +109,19 @@ bool matches(std::span<const std::uint8_t> png, const std::string& uri, std::int
                 std::from_chars(value.data(), value.data() + value.size(), stored);
             mtime_ok =
                 error == std::errc{} && end == value.data() + value.size() && stored == mtime;
+        } else if (key == kWidthKey) {
+            full_width = parse_dimension(value);
+        } else if (key == kHeightKey) {
+            full_height = parse_dimension(value);
         }
     }
-    return uri_ok && mtime_ok && needed_ok;
+    if (full_width == 0 || full_height == 0) {
+        full_width = 0;
+        full_height = 0;
+    }
+    return {.ok = uri_ok && mtime_ok && needed_ok,
+            .full_width = full_width,
+            .full_height = full_height};
 }
 
 // Creates the directories down to path, the new ones private (0700, as the spec asks).
@@ -110,10 +141,15 @@ bool make_private_directories(const std::filesystem::path& path) {
 // Writes the PNG of image with the spec's text to target: to a private temporary file next to
 // it, then renamed, so that readers never see half a thumbnail and two writers do not mix.
 bool store(const std::filesystem::path& target, const picture::Image& image, const std::string& uri,
-           std::int64_t mtime, std::string_view failure = {}) {
+           std::int64_t mtime, std::uint32_t full_width = 0, std::uint32_t full_height = 0,
+           std::string_view failure = {}) {
     picture::PngText text{{std::string{kUriKey}, uri},
                           {std::string{kMtimeKey}, std::to_string(mtime)},
                           {"Software", "Nordend"}};
+    if (failure.empty() && full_width > 0 && full_height > 0) {
+        text.emplace_back(std::string{kWidthKey}, std::to_string(full_width));
+        text.emplace_back(std::string{kHeightKey}, std::to_string(full_height));
+    }
     if (!failure.empty()) {
         text.emplace_back(std::string{kFailureKey}, std::string{failure});
     }
@@ -351,15 +387,20 @@ Thumbnail Cache::get(const std::filesystem::path& file, Size size,
     }
     const std::string uri = file_uri(file);
     const std::vector<std::uint8_t> cached = read_file(path_for(file, size));
-    if (!cached.empty() && matches(cached, uri, info.st_mtime)) {
+    if (const Match match = cached.empty() ? Match{} : matches(cached, uri, info.st_mtime);
+        match.ok) {
         // Our own PNGs (or another app's, the same spec): read here, with wuffs, PNG only.
         std::string error;
         if (std::optional<picture::Image> stored = picture::decode_png(cached, error)) {
-            return {.image = std::move(*stored), .source = Source::cache, .error = {}};
+            return {.image = std::move(*stored),
+                    .full_width = match.full_width,
+                    .full_height = match.full_height,
+                    .source = Source::cache,
+                    .error = {}};
         }
     }
     const std::vector<std::uint8_t> failed = read_file(fail_path(file));
-    if (!failed.empty() && matches(failed, uri, info.st_mtime, kFailureKey)) {
+    if (!failed.empty() && matches(failed, uri, info.st_mtime, kFailureKey).ok) {
         return failure("failed before, and unchanged since");
     }
     return make(file, size, true, info.st_mtime, stopped);
@@ -444,14 +485,21 @@ Thumbnail Cache::make(const std::filesystem::path& file, Size size, bool kept, s
         // A lasting failure is remembered, so that it is not tried again until the file changes.
         if (const std::optional<std::string_view> why = lasting(loaded.failure); why && kept) {
             const picture::Image blank{.width = 1, .height = 1, .rgba = {0, 0, 0, 0}};
-            static_cast<void>(store(fail_path(file), blank, uri, mtime, *why));
+            static_cast<void>(store(fail_path(file), blank, uri, mtime, 0, 0, *why));
         }
         return failure(std::string{loaded.error()} + " (" + loaded.detail + ")");
     }
+    const std::uint32_t full_width =
+        (loaded.full_width > 0 && loaded.full_height > 0) ? loaded.full_width : 0;
+    const std::uint32_t full_height =
+        (loaded.full_width > 0 && loaded.full_height > 0) ? loaded.full_height : 0;
     if (kept) {
-        static_cast<void>(store(path_for(file, size), loaded.image, uri, mtime));
+        static_cast<void>(
+            store(path_for(file, size), loaded.image, uri, mtime, full_width, full_height));
     }
     return {.image = std::move(loaded.image),
+            .full_width = full_width,
+            .full_height = full_height,
             .source = loaded.from_preview ? Source::preview : Source::decoded,
             .error = {}};
 }

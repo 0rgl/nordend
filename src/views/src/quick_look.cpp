@@ -340,16 +340,25 @@ QuickLook::Slot& QuickLook::ensure(const fs::Entry& entry, bool current) {
     // The first stage of an image, while the sharp one is made: the thumbnail, usually cached
     // already.
     if (current && slot.kind == preview::Kind::image && thumbnails_ && !folder_->is_archive() &&
-        !slot.content && !slot.thumbnail_job && !slot.thumbnail_pixels && !slot.thumbnail_texture) {
+        !slot.content && !slot.thumbnail_job && !slot.thumbnail_done && !slot.thumbnail_pixels &&
+        !slot.thumbnail_texture) {
+        struct ReadyThumb {
+            std::shared_ptr<picture::Image> pixels;
+            std::uint32_t full_width{0};
+            std::uint32_t full_height{0};
+        };
+
         slot.thumbnail_job = pool_.submit(
             core::Priority::visible,
             [cache = thumbnails_, path = slot.path](const core::CancelToken& /*token*/) {
-                auto pixels =
-                    std::make_shared<picture::Image>(cache->get(path, thumbs::Size::large).image);
+                thumbs::Thumbnail thumb = cache->get(path, thumbs::Size::large);
+                auto pixels = std::make_shared<picture::Image>(std::move(thumb.image));
                 picture::premultiply(*pixels);
-                return pixels;
+                return ReadyThumb{.pixels = std::move(pixels),
+                                  .full_width = thumb.full_width,
+                                  .full_height = thumb.full_height};
             },
-            [this, alive = alive_, key](std::shared_ptr<picture::Image> pixels) {
+            [this, alive = alive_, key](ReadyThumb ready) {
                 if (!*alive) {
                     return;
                 }
@@ -357,9 +366,13 @@ QuickLook::Slot& QuickLook::ensure(const fs::Entry& entry, bool current) {
                 if (it == slots_.end()) {
                     return;
                 }
-                it->second.thumbnail_job.reset();
-                if (!pixels->empty()) {
-                    it->second.thumbnail_pixels = std::move(pixels);
+                Slot& arrived = it->second;
+                arrived.thumbnail_job.reset();
+                arrived.thumbnail_done = true;
+                if (!arrived.content && !ready.pixels->empty()) {
+                    arrived.thumbnail_pixels = std::move(ready.pixels);
+                    arrived.thumbnail_full_width = ready.full_width;
+                    arrived.thumbnail_full_height = ready.full_height;
                 }
                 redraw_();  // none: the icon, if the image failed meanwhile
             });
@@ -838,6 +851,57 @@ void QuickLook::draw_notice(ui::Renderer& renderer, const ui::Rect& bounds,
                        text_w, ui::Ellipsis::middle);
 }
 
+ui::Rect QuickLook::sharp_image_rect(const ui::Rect& area, std::uint32_t image_width,
+                                     std::uint32_t image_height, float scale) noexcept {
+    if (area.empty() || image_width == 0 || image_height == 0 || scale <= 0.0F) {
+        return {};
+    }
+    const auto width = static_cast<float>(image_width);
+    const auto height = static_cast<float>(image_height);
+    const float fit = std::min({area.width / width, area.height / height, 1.0F / scale});
+    const float shown_width = width * fit;
+    const float shown_height = height * fit;
+    return {area.x + ((area.width - shown_width) / 2.0F),
+            area.y + ((area.height - shown_height) / 2.0F), shown_width, shown_height};
+}
+
+ui::Rect QuickLook::thumbnail_image_rect(const ui::Rect& area, std::uint32_t thumb_width,
+                                         std::uint32_t thumb_height, std::uint32_t full_width,
+                                         std::uint32_t full_height, float scale,
+                                         std::uint32_t thumb_side) noexcept {
+    if (area.empty() || thumb_width == 0 || thumb_height == 0 || scale <= 0.0F) {
+        return {};
+    }
+    const auto tw = static_cast<float>(thumb_width);
+    const auto th = static_cast<float>(thumb_height);
+    if (full_width > 0 && full_height > 0) {
+        std::uint32_t orig_w = full_width;
+        std::uint32_t orig_h = full_height;
+        if ((thumb_height > thumb_width && orig_w > orig_h) ||
+            (thumb_width > thumb_height && orig_h > orig_w)) {
+            std::swap(orig_w, orig_h);
+        }
+        const auto ow = static_cast<float>(orig_w);
+        const auto oh = static_cast<float>(orig_h);
+        const float orig_fit = std::min({area.width / ow, area.height / oh, 1.0F / scale});
+        const float target_w = ow * orig_fit;
+        const float target_h = oh * orig_fit;
+        const float thumb_fit = std::min(target_w / tw, target_h / th);
+        const float shown_width = tw * thumb_fit;
+        const float shown_height = th * thumb_fit;
+        return {area.x + ((area.width - shown_width) / 2.0F),
+                area.y + ((area.height - shown_height) / 2.0F), shown_width, shown_height};
+    }
+    if (thumb_width < thumb_side && thumb_height < thumb_side) {
+        return sharp_image_rect(area, thumb_width, thumb_height, scale);
+    }
+    const float fit = std::min(area.width / tw, area.height / th);
+    const float shown_width = tw * fit;
+    const float shown_height = th * fit;
+    return {area.x + ((area.width - shown_width) / 2.0F),
+            area.y + ((area.height - shown_height) / 2.0F), shown_width, shown_height};
+}
+
 void QuickLook::draw_image(ui::Renderer& renderer, const ui::Rect& area,
                            const theme::Palette& palette, ui::IconSet& icons,
                            const fs::Entry& entry, Slot& slot, float fade) {
@@ -859,6 +923,8 @@ void QuickLook::draw_image(ui::Renderer& renderer, const ui::Rect& area,
             retired_.push_back(std::move(slot.thumbnail_texture));
         }
         slot.thumbnail_pixels.reset();
+        slot.thumbnail_full_width = 0;
+        slot.thumbnail_full_height = 0;
     }
     if (slot.thumbnail_pixels && !slot.image_texture) {
         slot.thumbnail_texture = std::make_unique<ui::Texture>(slot.thumbnail_pixels->width,
@@ -896,22 +962,17 @@ void QuickLook::draw_image(ui::Renderer& renderer, const ui::Rect& area,
                           palette.error.with_alpha(fade));
         }
     } else if (texture != nullptr) {
-        // The sharp image fitted to the area, never larger than its own pixels; a thumbnail
-        // fills the area, where the sharp image is likely to land.
-        const auto texture_width = static_cast<float>(texture->width());
-        const auto texture_height = static_cast<float>(texture->height());
-        float fit = std::min(area.width / texture_width, area.height / texture_height);
-        if (texture == slot.image_texture.get()) {
-            fit = std::min(fit, 1.0F / renderer.scale());
+        const ui::Rect rect =
+            texture == slot.image_texture.get()
+                ? sharp_image_rect(area, texture->width(), texture->height(), renderer.scale())
+                : thumbnail_image_rect(area, texture->width(), texture->height(),
+                                       slot.thumbnail_full_width, slot.thumbnail_full_height,
+                                       renderer.scale(), thumbs::pixels(thumbs::Size::large));
+        if (!rect.empty()) {
+            renderer.draw_shadow(shifted_down(rect), ui::Corners::all(kRadius), 18.0F,
+                                 palette.shadow.with_alpha(0.6F * fade));
+            renderer.draw_image(*texture, rect, ui::Corners::all(kRadius), fade);
         }
-        const float shown_width = texture_width * fit;
-        const float shown_height = texture_height * fit;
-        const ui::Rect rect{area.x + ((area.width - shown_width) / 2.0F),
-                            area.y + ((area.height - shown_height) / 2.0F), shown_width,
-                            shown_height};
-        renderer.draw_shadow(shifted_down(rect), ui::Corners::all(kRadius), 18.0F,
-                             palette.shadow.with_alpha(0.6F * fade));
-        renderer.draw_image(*texture, rect, ui::Corners::all(kRadius), fade);
     }
     draw_caption(renderer, area, palette, caption, fade);
 }

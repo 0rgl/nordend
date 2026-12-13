@@ -3,14 +3,17 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <utility>
 #include <variant>
@@ -21,11 +24,15 @@
 
 #include "nordend/core/event_loop.hpp"
 #include "nordend/core/worker_pool.hpp"
+#include "nordend/formats/image/load.hpp"
 #include "nordend/fs/archive_folder.hpp"
 #include "nordend/fs/directory_watcher.hpp"
 #include "nordend/fs/mime.hpp"
 #include "nordend/fs/trash.hpp"
+#include "nordend/picture/load.hpp"
+#include "nordend/picture/png.hpp"
 #include "nordend/theme/palette.hpp"
+#include "nordend/thumbs/cache.hpp"
 #include "nordend/ui/icons.hpp"
 #include "nordend/ui/offscreen.hpp"
 #include "nordend/ui/renderer.hpp"
@@ -800,4 +807,204 @@ TEST_CASE("quick look: Ctrl+O and Enter in the trash and inside an archive") {
     REQUIRE(run_until(loop, [&] { return !opened.empty(); }));
     CHECK(opened == std::vector<std::string>{"a.txt"});
     CHECK(browser.quick_look().is_open());
+}
+
+TEST_CASE(
+    "quick look: thumbnail rect matches sharp image size and fills area for legacy full-size") {
+    const nordend::ui::Rect area{32.0F, 32.0F, 1200.0F, 800.0F};
+    const auto check_same_rect = [](const nordend::ui::Rect& a, const nordend::ui::Rect& b) {
+        CHECK(static_cast<double>(a.x) == doctest::Approx(static_cast<double>(b.x)));
+        CHECK(static_cast<double>(a.y) == doctest::Approx(static_cast<double>(b.y)));
+        CHECK(static_cast<double>(a.width) == doctest::Approx(static_cast<double>(b.width)));
+        CHECK(static_cast<double>(a.height) == doctest::Approx(static_cast<double>(b.height)));
+    };
+
+    // Image smaller than area (512x256, 256x128 thumbnail): exact match at 1x and 2x scale.
+    for (const float scale : {1.0F, 2.0F}) {
+        const nordend::ui::Rect sharp = QuickLook::sharp_image_rect(area, 512, 256, scale);
+        const nordend::ui::Rect thumb =
+            QuickLook::thumbnail_image_rect(area, 256, 128, 512, 256, scale);
+        check_same_rect(thumb, sharp);
+    }
+
+    // Small screenshot with rounded thumbnail aspect (500x300, 256x154 thumbnail): fits inside
+    // the sharp rectangle without stretching to the full area or distorting thumbnail aspect.
+    {
+        const nordend::ui::Rect sharp = QuickLook::sharp_image_rect(area, 500, 300, 1.0F);
+        const nordend::ui::Rect thumb =
+            QuickLook::thumbnail_image_rect(area, 256, 154, 500, 300, 1.0F);
+        CHECK(thumb.width <= sharp.width + 0.01F);
+        CHECK(thumb.height <= sharp.height + 0.01F);
+        CHECK(static_cast<double>(thumb.width / thumb.height) == doctest::Approx(256.0 / 154.0));
+    }
+
+    // Large photo (4000x3000, 256x192 thumbnail): fills height to match sharp image.
+    {
+        const nordend::ui::Rect sharp = QuickLook::sharp_image_rect(area, 4000, 3000, 1.0F);
+        const nordend::ui::Rect thumb =
+            QuickLook::thumbnail_image_rect(area, 256, 192, 4000, 3000, 1.0F);
+        check_same_rect(thumb, sharp);
+    }
+
+    // EXIF-rotated foreign cache: upright portrait thumbnail (128x256) with landscape original
+    // tags (512x256) swaps the original dimensions to match the upright portrait sharp image.
+    {
+        const nordend::ui::Rect sharp = QuickLook::sharp_image_rect(area, 256, 512, 1.0F);
+        const nordend::ui::Rect thumb =
+            QuickLook::thumbnail_image_rect(area, 128, 256, 512, 256, 1.0F);
+        check_same_rect(thumb, sharp);
+    }
+
+    // Unknown original size, thumbnail smaller than 256 in both dimensions: original was that
+    // small, so draw at its own pixels like a sharp image.
+    for (const float scale : {1.0F, 2.0F}) {
+        const nordend::ui::Rect sharp = QuickLook::sharp_image_rect(area, 120, 80, scale);
+        const nordend::ui::Rect thumb =
+            QuickLook::thumbnail_image_rect(area, 120, 80, 0, 0, scale, 256);
+        check_same_rect(thumb, sharp);
+    }
+
+    // Unknown original size and full-sized thumbnail (>= 256 on either side): fills area (without
+    // 1/scale cap) so legacy thumbnails without dimension keys still provide instant preview.
+    for (const float scale : {1.0F, 2.0F}) {
+        const nordend::ui::Rect wide =
+            QuickLook::thumbnail_image_rect(area, 256, 171, 0, 0, scale, 256);
+        const float wide_fit = std::min(area.width / 256.0F, area.height / 171.0F);
+        CHECK(static_cast<double>(wide.width) ==
+              doctest::Approx(static_cast<double>(256.0F * wide_fit)));
+        CHECK(static_cast<double>(wide.height) ==
+              doctest::Approx(static_cast<double>(171.0F * wide_fit)));
+
+        const nordend::ui::Rect tall =
+            QuickLook::thumbnail_image_rect(area, 171, 256, 0, 0, scale, 256);
+        CHECK(static_cast<double>(tall.height) ==
+              doctest::Approx(static_cast<double>(area.height)));
+        CHECK(static_cast<double>(tall.width) ==
+              doctest::Approx(static_cast<double>(171.0F * (area.height / 256.0F))));
+
+        const nordend::ui::Rect square =
+            QuickLook::thumbnail_image_rect(area, 256, 256, 0, 0, scale, 256);
+        CHECK(static_cast<double>(square.width) ==
+              doctest::Approx(static_cast<double>(area.height)));
+        CHECK(static_cast<double>(square.height) ==
+              doctest::Approx(static_cast<double>(area.height)));
+    }
+}
+
+TEST_CASE("quick look: cached thumbnails with and without original size are shown while loading") {
+    nordend::test::TempDir dir;
+    const fs::path work = dir.path / "work";
+    fs::create_directories(work);
+    const fs::path no_dims = work / "a_nodims.png";
+    const fs::path with_dims = work / "b_dims.png";
+    fs::copy_file(kData / "blocks.png", no_dims);
+    fs::copy_file(kData / "blocks.png", with_dims);
+
+    const auto cache =
+        std::make_shared<nordend::thumbs::Cache>(dir.path / "thumbnails", "nordend-test");
+
+    const auto write_cached_large = [&](const fs::path& file,
+                                        const nordend::picture::PngText& extra) {
+        struct stat st{};
+        REQUIRE(::stat(file.c_str(), &st) == 0);
+        nordend::picture::PngText text{{"Thumb::URI", nordend::thumbs::file_uri(file)},
+                                       {"Thumb::MTime", std::to_string(st.st_mtime)}};
+        text.insert(text.end(), extra.begin(), extra.end());
+        const nordend::picture::Image big{
+            .width = 256,
+            .height = 171,
+            .rgba = std::vector<std::uint8_t>(std::size_t{256} * 171 * 4, 200)};
+        const std::vector<std::uint8_t> png = nordend::picture::encode_png(big, text);
+        const fs::path target = cache->path_for(file, nordend::thumbs::Size::large);
+        fs::create_directories(target.parent_path());
+        std::ofstream{target, std::ios::binary}.write(
+            reinterpret_cast<const char*>(png.data()),  // NOLINT: bytes to chars
+            static_cast<std::streamsize>(png.size()));
+    };
+    write_cached_large(no_dims, {});
+    write_cached_large(with_dims,
+                       {{"Thumb::Image::Width", "480"}, {"Thumb::Image::Height", "320"}});
+
+    // Pause sharp image loads so the cached thumbnail stage completes first.
+    std::mutex gate_mutex;
+    std::condition_variable gate_cv;
+    bool release = false;
+
+    const auto mime = nordend::fs::MimeDatabase::load();
+    EventLoop loop;
+    WorkerPool pool{loop, 4};
+    nordend::fs::DirectoryWatcher watcher{loop};
+    Browser browser{loop, pool, watcher, mime, [] {}, [](nordend::ui::CursorShape /*shape*/) {}};
+    browser.open(work);
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+    browser.columns().column(0).folder().sniff(0, 10);
+    REQUIRE(run_until(loop, [&] {
+        const auto& folder = browser.columns().column(0).folder();
+        return folder.entries().size() == 2 &&
+               folder.mime_of(folder.entries()[0]) != nordend::fs::kUnknownMime &&
+               folder.mime_of(folder.entries()[1]) != nordend::fs::kUnknownMime;
+    }));
+
+    QuickLook look{loop, pool, mime, cache, [] {}};
+
+    // Declared last so its destructor unblocks worker threads before pool joins them.
+    struct RestoreLoader {
+        std::mutex& mutex;
+        std::condition_variable& cv;
+        bool& release_flag;
+
+        RestoreLoader(std::mutex& m, std::condition_variable& c, bool& r)
+            : mutex{m}, cv{c}, release_flag{r} {}
+
+        RestoreLoader(const RestoreLoader&) = delete;
+        RestoreLoader& operator=(const RestoreLoader&) = delete;
+        RestoreLoader(RestoreLoader&&) = delete;
+        RestoreLoader& operator=(RestoreLoader&&) = delete;
+
+        ~RestoreLoader() {
+            {
+                const std::scoped_lock lock{mutex};
+                release_flag = true;
+            }
+            cv.notify_all();
+            nordend::picture::set_loader([](const nordend::picture::LoadRequest& request) {
+                return nordend::formats::image::load(request);
+            });
+        }
+    } restore_loader{gate_mutex, gate_cv, release};
+
+    nordend::picture::set_loader([&](const nordend::picture::LoadRequest& request) {
+        std::unique_lock lock{gate_mutex};
+        gate_cv.wait_for(lock, 2s, [&] { return release; });
+        return nordend::formats::image::load(request);
+    });
+
+    const std::shared_ptr<nordend::views::Folder> folder = browser.columns().focused_folder();
+    REQUIRE(folder != nullptr);
+
+    // Legacy full-size cached thumbnail without original size is still kept for instant display.
+    folder->set_cursor(0);  // a_nodims.png
+    look.open(folder, QuickLook::Clock::now());
+    REQUIRE(look.is_open());
+    REQUIRE(look.shown() == "a_nodims.png");
+    REQUIRE(run_until(loop, [&] { return look.usage().pixel_bytes > 0; }));
+    CHECK(look.loading());
+    CHECK(look.usage().pixel_bytes == std::size_t{256} * 171 * 4);
+
+    // Cached thumbnail with known original size is also kept while loading the sharp image.
+    folder->set_cursor(1);  // b_dims.png
+    look.follow(folder);
+    REQUIRE(look.shown() == "b_dims.png");
+    REQUIRE(run_until(loop,
+                      [&] { return look.usage().pixel_bytes >= std::size_t{256} * 171 * 4 * 2; }));
+    CHECK(look.loading());
+
+    // Unblock sharp loads and verify clean completion.
+    {
+        const std::scoped_lock lock{gate_mutex};
+        release = true;
+    }
+    gate_cv.notify_all();
+    REQUIRE(run_until(loop, [&] { return !look.loading(); }));
+    CHECK(look.image_size() == std::optional<std::pair<std::uint32_t, std::uint32_t>>{{48, 32}});
 }

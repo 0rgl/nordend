@@ -45,6 +45,9 @@ enum class Source : std::uint8_t {
 
 struct Thumbnail {
     picture::Image image;  // upright, fits in pixels(size); empty when failed
+    // Original image size when known (Thumb::Image::Width / Height); 0 = unknown.
+    std::uint32_t full_width{0};
+    std::uint32_t full_height{0};
     Source source{Source::failed};
     std::string error;  // why it failed
 };
