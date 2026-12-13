@@ -83,8 +83,10 @@ Family read_family(std::string_view source, const toml::table& table) {
         family.shows = Shows::text;
     } else if (what == "archive") {
         family.shows = Shows::archive;
+    } else if (what == "pdf") {
+        family.shows = Shows::pdf;
     } else {
-        fail(source, shows, R"('shows' must be "picture", "text" or "archive")");
+        fail(source, shows, R"('shows' must be "picture", "text", "archive" or "pdf")");
     }
     family.info = flag(source, table, "info");
     family.thumbnails = flag(source, table, "thumbnails");

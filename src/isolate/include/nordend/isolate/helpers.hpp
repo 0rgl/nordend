@@ -18,6 +18,7 @@
 #include "nordend/engines/engines.hpp"
 #include "nordend/picture/load.hpp"
 #include "nordend/picture/photo_info.hpp"
+#include "nordend/text/pdf_info.hpp"
 #include "nordend/text/text.hpp"
 
 // Nordend's preview helpers (ROADMAP 2b): the parsers of files that come from outside run in
@@ -65,6 +66,9 @@ public:
     // What path says about itself (EXIF), read by a helper;
     // empty when it cannot be read. Thread-safe.
     [[nodiscard]] picture::PhotoInfo photo_info(const std::filesystem::path& path);
+
+    // PDF document metadata, read by a helper; problem set when it cannot be read. Thread-safe.
+    [[nodiscard]] text::PdfInfo pdf_info(const std::filesystem::path& path);
 
     // The text of request.path, read by a helper. Thread-safe.
     [[nodiscard]] text::Loaded load_text(const text::LoadRequest& request);

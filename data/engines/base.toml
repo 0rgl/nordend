@@ -5,7 +5,7 @@
 [engine]
 name = "base"
 program = "nordend-preview"
-protocol = 7
+protocol = 8
 
 [[family]]
 name = "image"
@@ -63,6 +63,11 @@ mime = [
     "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     "application/epub+zip",
 ]
+
+[[family]]
+name = "pdf"
+shows = "pdf"
+mime = ["application/pdf"]
 
 [[family]]
 name = "archive"

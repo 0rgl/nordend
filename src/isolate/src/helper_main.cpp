@@ -32,6 +32,7 @@
 #include "nordend/core/i18n.hpp"
 #include "nordend/formats/archive/archive.hpp"
 #include "nordend/formats/document/document.hpp"
+#include "nordend/formats/document/pdf.hpp"
 #include "nordend/formats/formats.hpp"
 #include "nordend/formats/text/markdown.hpp"
 #include "nordend/formats/text/read.hpp"
@@ -276,6 +277,12 @@ void answer_photo_info(int socket, int file) {
     static_cast<void>(protocol::send_packet(socket, bytes));
 }
 
+void answer_pdf_info(int socket, int file) {
+    const std::vector<std::byte> bytes =
+        protocol::encode_pdf_info(nordend::formats::document::read_pdf_info(file));
+    static_cast<void>(protocol::send_packet(socket, bytes));
+}
+
 // A memfd holding bytes, for the warm-up; -1 on an error.
 int memfd_of(const isolate::WarmUpPicture& file) {
     const int fd = ::memfd_create(file.name, MFD_CLOEXEC);
@@ -429,6 +436,8 @@ int main(int argc, char** argv) {
             std::memcpy(&request, packet->bytes.data(), sizeof(request));
             if (request.kind == protocol::Kind::photo_info) {
                 answer_photo_info(socket, file);
+            } else if (request.kind == protocol::Kind::pdf_info) {
+                answer_pdf_info(socket, file);
             } else if (request.kind == protocol::Kind::picture) {
                 answer_picture(socket, file, request, traced);
             } else {

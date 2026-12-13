@@ -38,13 +38,14 @@ namespace nordend::engines {
 
 // The protocol Nordend speaks with its engines (isolate/src/protocol.hpp): an engine whose
 // manifest names another is skipped. Raised with every change to the messages.
-inline constexpr std::int64_t kProtocol = 7;
+inline constexpr std::int64_t kProtocol = 8;
 
 // What a family gives back for Nordend to draw.
 enum class Shows : std::uint8_t {
     picture,  // RGBA pixels (picture::Loaded)
     text,     // lines of text (text::Loaded)
     archive,  // an archive's entries, and their bytes (archive::Listing)
+    pdf,      // PDF metadata card (text::PdfInfo)
 };
 
 struct Family {

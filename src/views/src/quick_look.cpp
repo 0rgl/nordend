@@ -799,7 +799,13 @@ void QuickLook::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme
             preview_btn_ = {};
             source_btn_ = {};
             draw_archive(renderer, area, palette, icons, *entry, *held, fade);
-        } else if ((slot.kind != preview::Kind::text && slot.kind != preview::Kind::archive) ||
+        } else if (const auto* pdf =
+                       shown == nullptr ? nullptr : std::get_if<preview::Pdf>(shown)) {
+            preview_btn_ = {};
+            source_btn_ = {};
+            draw_pdf(renderer, area, palette, icons, *entry, *pdf, fade);
+        } else if ((slot.kind != preview::Kind::text && slot.kind != preview::Kind::archive &&
+                    slot.kind != preview::Kind::pdf) ||
                    shown != nullptr) {
             preview_btn_ = {};
             source_btn_ = {};
@@ -1346,6 +1352,72 @@ void QuickLook::draw_archive(ui::Renderer& renderer, const ui::Rect& area,
     if (left > 0) {
         draw_centered(renderer, core::trf("and {} more", left), card, y + 2.0F, 12.0F,
                       palette.on_surface_variant.with_alpha(fade));
+    }
+}
+
+void QuickLook::draw_pdf(ui::Renderer& renderer, const ui::Rect& area,
+                         const theme::Palette& palette, ui::IconSet& icons, const fs::Entry& entry,
+                         const preview::Pdf& pdf, float fade) {
+    fs::Entry typed = entry;
+    typed.mime = folder_->mime_of(entry);
+    const std::string_view type =
+        typed.mime == fs::kUnknownMime ? std::string_view{"…"} : mime_->name(typed.mime);
+
+    std::vector<std::pair<std::string_view, std::string>> rows;
+    rows.reserve(11);
+    const auto add = [&](std::string_view label, std::string value) {
+        if (!value.empty()) {
+            rows.emplace_back(label, std::move(value));
+        }
+    };
+    if (pdf.has_pages) {
+        add(core::tr("Pages"), std::format("{}", pdf.pages));
+    }
+    add(core::tr("Title"), pdf.title);
+    add(core::tr("Author"), pdf.author);
+    add(core::tr("Subject"), pdf.subject);
+    add(core::tr("Creator"), pdf.creator);
+    add(core::tr("Producer"), pdf.producer);
+    add(core::tr("Created"), pdf.created);
+    add(core::tr("Modified"), pdf.modified);
+    if (!pdf.version.empty()) {
+        add(core::tr("Version"), "PDF " + pdf.version);
+    }
+    if (pdf.problem.empty() || pdf.encrypted) {
+        add(core::tr("Encrypted"), pdf.encrypted ? core::tr("Yes") : core::tr("No"));
+    }
+    add(core::tr("Size"), format_size(entry.size));
+
+    const bool has_problem = !pdf.problem.empty();
+    const float width = std::min(kArchiveCardWidth, area.width);
+    const float chrome = 28.0F + kArchiveIcon + 16.0F + 24.0F + 20.0F + 4.0F +
+                         (has_problem ? kRowHeight : 0.0F) + 20.0F;
+    const float room = std::max(0.0F, area.height - chrome);
+    const std::size_t shown = std::min(rows.size(), static_cast<std::size_t>(room / kRowHeight));
+    const float height = std::min(area.height, chrome + (static_cast<float>(shown) * kRowHeight));
+    const ui::Rect card{area.x + ((area.width - width) / 2.0F),
+                        area.y + std::max(0.0F, (area.height - height) / 2.0F), width, height};
+    renderer.draw_shadow(shifted_down(card), ui::Corners::all(14.0F), 18.0F,
+                         palette.shadow.with_alpha(0.6F * fade));
+    renderer.draw_box(card, {.fill = palette.surface_container_high.with_alpha(fade),
+                             .radius = ui::Corners::all(14.0F)});
+
+    float y = card.y + 28.0F;
+    icons.draw(renderer, fs::icon_name(*mime_, typed), card.x + ((width - kArchiveIcon) / 2.0F), y,
+               kArchiveIcon, palette.on_surface_variant.with_alpha(fade));
+    y += kArchiveIcon + 16.0F;
+    draw_centered(renderer, entry.name, card, y, 15.0F, palette.on_surface.with_alpha(fade));
+    y += 24.0F;
+    draw_centered(renderer, type, card, y, 12.0F, palette.on_surface_variant.with_alpha(fade));
+    y += 20.0F + 4.0F;
+    for (std::size_t i = 0; i < shown; ++i) {
+        draw_row(renderer, card, y, rows[i].first, rows[i].second, ui::Typeface::proportional,
+                 palette, fade);
+        y += kRowHeight;
+    }
+    if (has_problem) {
+        draw_centered(renderer, translated(pdf.problem), card, y, 13.0F,
+                      palette.error.with_alpha(fade));
     }
 }
 

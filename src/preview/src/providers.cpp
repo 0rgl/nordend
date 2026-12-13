@@ -84,6 +84,22 @@ public:
     }
 };
 
+// A PDF document's metadata (pages, title, author, dates, version, encryption).
+class PdfProvider final : public Provider {
+public:
+    [[nodiscard]] Kind kind() const override { return Kind::pdf; }
+
+    [[nodiscard]] bool can_handle(const fs::MimeDatabase& mime, fs::MimeId type) const override {
+        const engines::Family* family = engines::installed()->find(mime, type);
+        return family != nullptr && family->shows == engines::Shows::pdf;
+    }
+
+    [[nodiscard]] Content load(const Request& request,
+                               const core::CancelToken& /*cancel*/) const override {
+        return text::load_pdf_info(request.path);
+    }
+};
+
 // Everything else: the information card.
 class InfoProvider final : public Provider {
 public:
@@ -105,6 +121,7 @@ public:
 const Provider& provider_for(const fs::MimeDatabase& mime, fs::MimeId type) {
     static const ImageProvider kImage;
     static const TextProvider kText;
+    static const PdfProvider kPdf;
     static const ArchiveProvider kArchive;
     static const InfoProvider kInfo;
     if (kImage.can_handle(mime, type)) {
@@ -112,6 +129,9 @@ const Provider& provider_for(const fs::MimeDatabase& mime, fs::MimeId type) {
     }
     if (kText.can_handle(mime, type)) {
         return kText;
+    }
+    if (kPdf.can_handle(mime, type)) {
+        return kPdf;
     }
     if (kArchive.can_handle(mime, type)) {
         return kArchive;

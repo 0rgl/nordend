@@ -4,6 +4,42 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-13 — PDF metadata in Quick Look and the info pane
+
+**Done**
+- Added a bounded PDF metadata model (`src/text/include/nordend/text/pdf_info.hpp`, `src/text/src/text.cpp`)
+  and Nordend's own restricted PDF metadata reader (`src/formats/document/include/nordend/formats/document/pdf.hpp`,
+  `src/formats/document/src/pdf.cpp`), linked only into `nordend-preview`, tests and fuzzers (zero
+  new external libraries, no `pdftoppm`/poppler/mupdf, no page rendering):
+  - Reads header (`%PDF-x.y`), classic `xref` + `trailer`, PDF 1.5+ cross-reference streams
+    (`/Type /XRef`, `/W`, `/Index`, `/Filter /FlateDecode` via existing `zlib` with PNG predictors
+    10–15), `/XRefStm` hybrid tables, incremental `/Prev` chains (with visited-offset cycle guard),
+    and compressed `/Type /ObjStm` objects (cached, max 2 streams).
+  - Extracts page count from `/Root` → `/Pages` → `/Count` (never walks page trees), `/Encrypt`
+    detection (flags encrypted files and skips decoding `/Info` strings), and `/Info` fields
+    (`Title`, `Author`, `Subject`, `Creator`, `Producer`, `CreationDate`, `ModDate`) in
+    `PDFDocEncoding` (ISO 32000-1 Annex D), `UTF-16BE` with BOM (including surrogate pairs) and
+    `UTF-8` with BOM, formatting PDF dates to `YYYY-MM-DD HH:MM` / `YYYY-MM-DD`.
+  - Hard bounds: 2 MiB total `pread` budget per file, 64 KiB tail scan, 16 `/Prev` tables, 32
+    indirect object lookups, nesting depth 16, 4 096 parsed values per object (`PdfValue`
+    move-only with iterative destructor), 4 096 entries per `ObjStm`, 1 MiB compressed / 2 MiB
+    inflated stream cap with 200:1 decompression ratio cap above 64 KiB, indirect stream `/Length`
+    restricted to direct type-1 objects (eliminating `ObjStm` recursion), strict `num == obj_num`
+    matching, rollback of partial classic `xref` sections on error, strict `/Index` validation, and
+    255-byte UTF-8-safe field cap (control bytes `< 0x20` and `0x7F` also rejected on IPC decode).
+- Raised `engines::kProtocol` to `8`, added `engines::Shows::pdf` (`data/engines/base.toml`,
+  `src/engines/`), and extended the helper IPC protocol (`Kind::pdf_info`, 24-byte `PdfInfoHeader`
+  with explicit zero-checked `reserved`/`pad`, `encode_pdf_info`/`decode_pdf_info`, `helper_main.cpp`,
+  `helpers.{hpp,cpp}`).
+- Wired `preview::Kind::pdf` and `preview::Pdf` (`preview.hpp`, `providers.cpp`, `summary.cpp`),
+  added the PDF metadata card in Quick Look (`quick_look.{hpp,cpp}`) and the `DOCUMENT` section
+  (plus extra fields under `MORE`) in the info pane (`info_pane.cpp`).
+- Added libFuzzer target `nordend-fuzz-pdf` (`tests/fuzz/fuzz_pdf.cpp`), unit and caged helper
+  tests (`tests/pdf_test.cpp`, updated `tests/engines_test.cpp`), translations (`po/nordend.pot`
+  and all 8 `.po` catalogs) and `docs/features.md`.
+
+---
+
 ## 2026-12-13 — Fix Ctrl+F (Find Files) panel flicker while typing
 
 **Done**

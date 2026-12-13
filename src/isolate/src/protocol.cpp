@@ -178,6 +178,96 @@ std::optional<picture::PhotoInfo> decode_info(std::span<const std::byte> bytes) 
     return info;
 }
 
+namespace {
+
+constexpr std::array kPdfFields{
+    &text::PdfInfo::version, &text::PdfInfo::title,    &text::PdfInfo::author,
+    &text::PdfInfo::subject, &text::PdfInfo::creator,  &text::PdfInfo::producer,
+    &text::PdfInfo::created, &text::PdfInfo::modified, &text::PdfInfo::problem,
+};
+
+struct PdfInfoHeader {
+    std::uint32_t magic{kPdfInfoMagic};
+    std::uint32_t pages{0};
+    std::uint8_t has_pages{0};
+    std::uint8_t encrypted{0};
+    std::array<std::uint8_t, 2> reserved{};
+    std::array<std::uint8_t, kPdfFields.size()> lengths{};
+    std::array<std::uint8_t, 3> pad{};
+};
+
+static_assert(sizeof(PdfInfoHeader) == 24);
+
+std::string_view cut_utf8_bytes(std::string_view text, std::size_t max_bytes) noexcept {
+    if (text.size() <= max_bytes) {
+        return text;
+    }
+    std::size_t end = max_bytes;
+    while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xC0U) == 0x80U) {
+        --end;
+    }
+    return text.substr(0, end);
+}
+
+}  // namespace
+
+std::vector<std::byte> encode_pdf_info(const text::PdfInfo& info) {
+    PdfInfoHeader header;
+    header.pages = info.has_pages ? info.pages : 0;
+    header.has_pages = info.has_pages ? 1 : 0;
+    header.encrypted = info.encrypted ? 1 : 0;
+    std::vector<std::byte> out(sizeof(header));
+    for (std::size_t i = 0; i < kPdfFields.size(); ++i) {
+        const std::string_view field = cut_utf8_bytes(info.*kPdfFields.at(i), kMaxField);
+        header.lengths.at(i) = static_cast<std::uint8_t>(field.size());
+        if (!field.empty()) {
+            const auto* bytes = reinterpret_cast<const std::byte*>(field.data());  // NOLINT: bytes
+            out.insert(out.end(), bytes, bytes + field.size());
+        }
+    }
+    std::memcpy(out.data(), &header, sizeof(header));
+    return out;
+}
+
+std::optional<text::PdfInfo> decode_pdf_info(std::span<const std::byte> bytes) {
+    PdfInfoHeader header;
+    if (bytes.size() < sizeof(header)) {
+        return std::nullopt;
+    }
+    std::memcpy(&header, bytes.data(), sizeof(header));
+    if (header.magic != kPdfInfoMagic || header.has_pages > 1 || header.encrypted > 1 ||
+        (header.has_pages == 0 && header.pages != 0) || header.reserved[0] != 0 ||
+        header.reserved[1] != 0 || header.pad[0] != 0 || header.pad[1] != 0 || header.pad[2] != 0) {
+        return std::nullopt;
+    }
+    std::size_t at = sizeof(header);
+    text::PdfInfo info;
+    info.has_pages = header.has_pages != 0;
+    info.pages = header.pages;
+    info.encrypted = header.encrypted != 0;
+    for (std::size_t i = 0; i < kPdfFields.size(); ++i) {
+        const std::size_t length = header.lengths.at(i);
+        if (bytes.size() - at < length) {
+            return std::nullopt;
+        }
+        const auto* chars = reinterpret_cast<const char*>(bytes.data() + at);  // NOLINT: bytes
+        const std::string_view field{chars, length};
+        const bool has_control = std::ranges::any_of(field, [](char ch) {
+            const auto byte = static_cast<unsigned char>(ch);
+            return byte < 0x20U || byte == 0x7FU;
+        });
+        if (has_control) {
+            return std::nullopt;
+        }
+        (info.*kPdfFields.at(i)).assign(field);
+        at += length;
+    }
+    if (at != bytes.size()) {
+        return std::nullopt;
+    }
+    return info;
+}
+
 std::size_t text_payload_size(std::uint32_t bytes, std::uint32_t spans) {
     return ((std::size_t{bytes} + 3) / 4 * 4) + (std::size_t{spans} * 3 * sizeof(std::uint32_t));
 }
@@ -344,17 +434,6 @@ bool read_string(std::span<const std::byte> in, std::size_t& at, std::size_t max
     at += len;
     budget -= len;
     return true;
-}
-
-std::string_view cut_utf8_bytes(std::string_view text, std::size_t max_bytes) noexcept {
-    if (text.size() <= max_bytes) {
-        return text;
-    }
-    std::size_t end = max_bytes;
-    while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xC0U) == 0x80U) {
-        --end;
-    }
-    return text.substr(0, end);
 }
 
 bool read_inlines(std::span<const std::byte> in, std::size_t& at, std::size_t& budget,

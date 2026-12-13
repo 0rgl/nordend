@@ -17,6 +17,7 @@
 #include "nordend/fs/mime.hpp"
 #include "nordend/picture/load.hpp"
 #include "nordend/picture/photo_info.hpp"
+#include "nordend/text/pdf_info.hpp"
 #include "nordend/text/text.hpp"
 
 // What Quick Look shows for a file, made on a worker. One provider per kind of file (DESIGN,
@@ -26,6 +27,9 @@ namespace nordend::preview {
 
 // The beginning of a text file, ready to draw line by line (read by the base engine).
 using Text = text::Text;
+
+// Metadata of a PDF document (read by the base engine).
+using Pdf = text::PdfInfo;
 
 // What the information card shows beyond the directory entry itself.
 struct Info {
@@ -51,11 +55,11 @@ struct Archive {
     std::uint64_t top_count{0};  // all the entries at its top
 };
 
-using Content = std::variant<picture::Loaded, Text, Info, Archive>;
+using Content = std::variant<picture::Loaded, Text, Info, Archive, Pdf>;
 
 // What a provider makes: the alternative of Content it returns (Text may become Info: a "text"
 // file with NUL bytes in it).
-enum class Kind : std::uint8_t { image, text, info, archive };
+enum class Kind : std::uint8_t { image, text, info, archive, pdf };
 
 struct Request {
     std::filesystem::path path;
@@ -115,6 +119,7 @@ struct Summary {
     std::optional<picture::PhotoInfo> photo;  // images and camera raw files
     std::optional<Text> text;                 // the first lines of a text file
     std::optional<Archive> archive;           // an archive (no entries listed: the counts)
+    std::optional<Pdf> pdf;                   // a PDF document's metadata
 };
 
 inline constexpr std::size_t kSummaryLines = 40;

@@ -17,6 +17,7 @@
 #include "nordend/engines/engines.hpp"
 #include "nordend/formats/archive/archive.hpp"
 #include "nordend/formats/document/document.hpp"
+#include "nordend/formats/document/pdf.hpp"
 #include "nordend/formats/image/load.hpp"
 #include "nordend/formats/image/photo.hpp"
 #include "nordend/formats/text/read.hpp"
@@ -65,6 +66,9 @@ int main(int argc, char** argv) {
             return nordend::formats::document::load(request);
         }
         return nordend::formats::text::load(request);
+    });
+    nordend::text::set_pdf_loader([](const std::filesystem::path& path) {
+        return nordend::formats::document::load_pdf_info(path);
     });
     nordend::archive::set_lister(
         [](const std::filesystem::path& path, const nordend::archive::Limits& limits) {

@@ -217,11 +217,17 @@ README's [What's next](../README.md#whats-next).
   text without opening, and images shown as alt text only (never fetched from the network or read
   from disk) — parsed by Nordend's own linear-time parser inside `nordend-preview`, with a
   **Preview / Source** toggle pill beside the caption and `Ctrl+U` to switch to highlighted source
-  at any time (the info pane keeps its lightweight highlighted first lines).
+  at any time (the info pane keeps its lightweight highlighted first lines). **PDF files** open as
+  a metadata card (pages, title, author, subject, creator, producer, creation/modification dates,
+  PDF version, encryption state and size) read by Nordend's own bounded PDF reader inside the caged
+  `nordend-preview` helper (zero external PDF libraries, no page rendering; encrypted files are
+  flagged without attempting decryption, and damaged or non-PDF files state the reason plainly).
 - **The info pane** beside every view shows the preview and what the file is: size, pixel size,
-  dates (including the birth time), type, and for photos the shot itself (camera, lens,
-  exposure, aperture, ISO, focal length, when). "More details" adds permissions, owner and group, link target and item count. In the
-  grid and the details Ctrl+I hides it, and its edge can be dragged from 240 to 720 px.
+  dates (including the birth time), type, for photos the shot itself (camera, lens, exposure,
+  aperture, ISO, focal length, when), and for PDF files a **DOCUMENT** section (pages, title,
+  author, encrypted flag; subject, creator, producer and PDF version under "More details"). "More
+  details" also adds permissions, owner and group, link target and item count. In the grid and the
+  details Ctrl+I hides it, and its edge can be dragged from 240 to 720 px.
 - **A folder's size** in the info pane: once the cursor rests on a folder for a quarter of a
   second, a parallel `getdents64` + `fstatat` walk adds up everything inside ("Counting… 1.2 GB" as
   it grows), then "Size" and "Contains" (files and folders). Several entries selected with folders

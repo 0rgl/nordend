@@ -4,12 +4,14 @@
 #include <utility>
 
 #include "nordend/core/i18n.hpp"
+#include "nordend/text/pdf_info.hpp"
 
 namespace nordend::text {
 namespace {
 
 std::mutex loader_mutex;
-Loader current_loader;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
+Loader current_loader;         // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
+PdfLoader current_pdf_loader;  // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
 
 }  // namespace
 
@@ -55,6 +57,25 @@ Loaded load_text(const LoadRequest& request) {
                 .text = {}};
     }
     return loader(request);
+}
+
+void set_pdf_loader(PdfLoader loader) {
+    const std::scoped_lock lock{loader_mutex};
+    current_pdf_loader = std::move(loader);
+}
+
+PdfInfo load_pdf_info(const std::filesystem::path& path) {
+    PdfLoader loader;
+    {
+        const std::scoped_lock lock{loader_mutex};
+        loader = current_pdf_loader;
+    }
+    if (!loader) {
+        PdfInfo info;
+        info.problem = core::translatable("no engine reads PDF metadata");
+        return info;
+    }
+    return loader(path);
 }
 
 }  // namespace nordend::text
