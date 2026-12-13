@@ -3,12 +3,14 @@
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <functional>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -23,7 +25,12 @@
 #include "nordend/fs/directory_watcher.hpp"
 #include "nordend/fs/mime.hpp"
 #include "nordend/fs/walk.hpp"
+#include "nordend/theme/palette.hpp"
+#include "nordend/ui/geometry.hpp"
+#include "nordend/ui/offscreen.hpp"
+#include "nordend/ui/renderer.hpp"
 #include "nordend/ui/seat.hpp"
+#include "nordend/ui/text.hpp"
 #include "nordend/views/browser.hpp"
 #include "nordend/views/command_palette.hpp"
 #include "nordend/views/fuzzy.hpp"
@@ -277,6 +284,104 @@ TEST_CASE("file finder: lists once, a query typed at once is answered, the neare
     CHECK(finder.bytes() > 0);
 }
 
+TEST_CASE("file finder: changing the query keeps previous results until the new match finishes") {
+    const TempDir dir;
+    make_tree(dir.path);
+    EventLoop loop;
+    WorkerPool pool{loop, 2};
+    std::vector<std::size_t> observed_sizes;
+    FileFinder* finder_ptr = nullptr;
+    FileFinder finder{pool,
+                      [&] {
+                          if (finder_ptr != nullptr) {
+                              observed_sizes.push_back(finder_ptr->results().size());
+                          }
+                      },
+                      {.batch = 2}};
+    finder_ptr = &finder;
+    finder.start(dir.path, false);
+    REQUIRE(run_until(loop, [&] { return !finder.scanning() && !finder.matching(); }));
+    REQUIRE(finder.results().size() == 10);
+    const std::vector<FoundFile> nearest = finder.results();
+
+    observed_sizes.clear();
+    finder.set_query("orf");
+    CHECK(finder.matching());
+    CHECK(finder.results() == nearest);
+    CHECK(observed_sizes.empty());
+    REQUIRE(run_until(loop, [&] { return !finder.matching(); }));
+    CHECK(observed_sizes == std::vector<std::size_t>{4});
+    const std::vector<FoundFile> orf_results = finder.results();
+    REQUIRE(orf_results.size() == 4);
+
+    // A query with no matches also keeps the previous list until all shares finish.
+    observed_sizes.clear();
+    finder.set_query("zzz-no-match");
+    CHECK(finder.matching());
+    CHECK(finder.results() == orf_results);
+    CHECK(observed_sizes.empty());
+    REQUIRE(run_until(loop, [&] { return !finder.matching(); }));
+    CHECK(observed_sizes == std::vector<std::size_t>{0});
+    CHECK(finder.results().empty());
+
+    // Clearing the query refills the nearest immediately.
+    observed_sizes.clear();
+    finder.set_query("");
+    CHECK_FALSE(finder.matching());
+    CHECK_FALSE(finder.replacing());
+    CHECK(finder.results().size() == 10);
+    CHECK(observed_sizes == std::vector<std::size_t>{10});
+
+    // Rapid consecutive queries cancel the earlier generation without leaking its results or
+    // clearing the visible list in between.
+    observed_sizes.clear();
+    finder.set_query("shot");
+    CHECK(finder.replacing());
+    finder.set_query("far");
+    CHECK(finder.replacing());
+    CHECK(finder.results().size() == 10);
+    CHECK(observed_sizes.empty());
+    REQUIRE(run_until(loop, [&] { return !finder.matching(); }));
+    CHECK_FALSE(finder.replacing());
+    CHECK(observed_sizes == std::vector<std::size_t>{1});
+    REQUIRE(finder.results().size() == 1);
+    CHECK(finder.results().front().path == "photos/deep/deeper/far.orf");
+}
+
+TEST_CASE("file finder: query replacement during an active scan keeps late batches and finishes") {
+    const TempDir dir;
+    for (int i = 0; i < 40; ++i) {
+        touch(dir.path / std::format("item_{:02}.txt", i));
+    }
+    touch(dir.path / "sub" / "needle.orf");
+    EventLoop loop;
+    WorkerPool pool{loop, 2};
+    FileFinder* finder_ptr = nullptr;
+    bool queried = false;
+    bool saw_empty_while_replacing = false;
+    FileFinder finder{pool,
+                      [&] {
+                          if (finder_ptr == nullptr) {
+                              return;
+                          }
+                          if (!queried && !finder_ptr->results().empty()) {
+                              queried = true;
+                              finder_ptr->set_query("needle");
+                          } else if (finder_ptr->replacing() && finder_ptr->results().empty()) {
+                              saw_empty_while_replacing = true;
+                          }
+                      },
+                      {.batch = 2}};
+    finder_ptr = &finder;
+    finder.start(dir.path, false);
+    REQUIRE(run_until(loop, [&] { return !finder.scanning() && !finder.matching(); }));
+    CHECK(queried);
+    CHECK_FALSE(saw_empty_while_replacing);
+    CHECK_FALSE(finder.replacing());
+    REQUIRE(finder.results().size() == 1);
+    CHECK(finder.results().front().path == "sub/needle.orf");
+}
+
 namespace {
 
 // Two folders: a/{one.txt, photos/{shot.orf, deep/far.orf}}, in the grid at a.
@@ -438,4 +543,145 @@ TEST_CASE("find files: in the columns, the way down from the first column stays"
     }));
     CHECK(f.browser.columns().column(0).folder().path() == f.a);
     CHECK(f.browser.columns().column_count() == 3);  // a, photos, deep
+}
+
+TEST_CASE("find files: palette keeps previous rows while the next keystroke matches") {
+    Fixture f;
+    f.find("orf");
+    const auto& palette = f.browser.command_palette();
+    REQUIRE(palette.shown().size() == 2);
+    const std::string before = palette.items()[palette.shown().front()].label;
+
+    f.browser.command_palette().set_query("far");
+    REQUIRE(f.browser.file_finder() != nullptr);
+    CHECK(f.browser.file_finder()->matching());
+    REQUIRE(palette.shown().size() == 2);
+    CHECK(palette.items()[palette.shown().front()].label == before);
+
+    REQUIRE(run_until(f.loop, [&f] {
+        const FileFinder* finder = f.browser.file_finder();
+        return finder != nullptr && !finder->matching();
+    }));
+    REQUIRE(palette.shown().size() == 1);
+    CHECK(palette.items()[palette.shown().front()].label == "photos/deep/far.orf");
+}
+
+TEST_CASE("find files: Enter during replacement waits and runs on the new first result") {
+    Fixture f;
+    f.find("shot");
+    const auto& palette = f.browser.command_palette();
+    REQUIRE(palette.shown().size() == 1);
+    CHECK(palette.items()[palette.shown().front()].label == "photos/shot.orf");
+
+    // Change query to "far" and press Enter before the new match completes.
+    f.browser.command_palette().set_query("far");
+    REQUIRE(f.browser.file_finder() != nullptr);
+    REQUIRE(f.browser.file_finder()->replacing());
+    f.press(key(XKB_KEY_Return));
+    // Must not close or open the previous "shot.orf" row while replacing.
+    CHECK(palette.is_open());
+
+    // Once matching finishes, the deferred Enter runs on "photos/deep/far.orf".
+    REQUIRE(run_until(f.loop, [&f] { return !f.browser.command_palette().is_open(); }));
+    REQUIRE(f.shown("far.orf"));
+    CHECK(f.browser.grid().folder()->path() == f.a / "photos" / "deep");
+
+    // Enter pressed while replacing into a query with no matches does nothing once finished.
+    f.find("shot");
+    f.browser.command_palette().set_query("zzz-none");
+    REQUIRE(f.browser.file_finder() != nullptr);
+    REQUIRE(f.browser.file_finder()->replacing());
+    f.press(key(XKB_KEY_Return));
+    CHECK(palette.is_open());
+    REQUIRE(run_until(f.loop, [&f] {
+        const FileFinder* finder = f.browser.file_finder();
+        return finder != nullptr && !finder->matching();
+    }));
+    CHECK(palette.is_open());
+    CHECK(palette.shown().empty());
+    f.press(key(XKB_KEY_Escape));
+    CHECK_FALSE(palette.is_open());
+}
+
+TEST_CASE("command palette: Shift+Enter and Space wait while external results are pending") {
+    int acted = 0;
+    int opened = 0;
+    int quick_looked = 0;
+    nordend::views::CommandPalette palette{[] {}};
+    palette.open_external("Find", [](const std::string&) {});
+    const auto make_item = [](std::string id, int& act_target, int& open_target, int& ql_target) {
+        return nordend::views::PaletteItem{.id = std::move(id),
+                                           .label = "a.txt",
+                                           .keys = {},
+                                           .remember = false,
+                                           .action = [&act_target] { ++act_target; },
+                                           .path = true,
+                                           .quick_look = [&ql_target] { ++ql_target; },
+                                           .open = [&open_target] { ++open_target; }};
+    };
+    int old_acted = 0;
+    int old_opened = 0;
+    int old_ql = 0;
+    palette.set_results({make_item("old", old_acted, old_opened, old_ql)}, "1 item");
+
+    // Shift+Enter while pending must not run on "old", then runs open() on "new".
+    palette.set_results_pending(true);
+    palette.key(key(XKB_KEY_Return, {.shift = true}));
+    CHECK(palette.is_open());
+    CHECK(old_opened == 0);
+    palette.set_results({make_item("old", old_acted, old_opened, old_ql)}, "Searching…", true);
+    CHECK(palette.is_open());
+    CHECK(old_opened == 0);
+    palette.set_results({make_item("new", acted, opened, quick_looked)}, "1 item", false);
+    CHECK_FALSE(palette.is_open());
+    CHECK(old_acted == 0);
+    CHECK(old_opened == 0);
+    CHECK(acted == 0);
+    CHECK(opened == 1);
+
+    // Space in the list while pending runs quick_look() on the new first item.
+    palette.open_external("Find", [](const std::string&) {});
+    palette.set_results({make_item("old", old_acted, old_opened, old_ql)}, "1 item");
+    palette.set_results_pending(true);
+    palette.key(key(XKB_KEY_Down));
+    palette.key(key(XKB_KEY_space, {}, " "));
+    CHECK(palette.is_open());
+    CHECK(old_ql == 0);
+    palette.set_results({make_item("new", acted, opened, quick_looked)}, "1 item", false);
+    CHECK_FALSE(palette.is_open());
+    CHECK(old_ql == 0);
+    CHECK(quick_looked == 1);
+
+    // Clicking a stale row while results are pending is ignored (neither old nor new opens).
+    constexpr std::int32_t width = 800;
+    constexpr std::int32_t height = 600;
+    std::unique_ptr<nordend::ui::Offscreen> gl;
+    try {
+        gl = std::make_unique<nordend::ui::Offscreen>(width, height);
+    } catch (const std::runtime_error& error) {
+        MESSAGE("no offscreen OpenGL: " << error.what());
+        return;
+    }
+    nordend::ui::FontSystem fonts;
+    nordend::ui::Renderer renderer{fonts};
+    palette.open_external("Find", [](const std::string&) {});
+    palette.set_results({make_item("old", old_acted, old_opened, old_ql)}, "1 item");
+    renderer.begin_frame(width, height, 1.0F, {});
+    palette.draw(renderer, {0.0F, 0.0F, width, height}, nordend::theme::Palette{});
+    renderer.end_frame();
+    const nordend::ui::Rect list = palette.list_bounds();
+    REQUIRE_FALSE(list.empty());
+    palette.set_results_pending(true);
+    palette.pointer({.kind = nordend::ui::PointerEvent::Kind::press,
+                     .x = list.x + 20.0F,
+                     .y = list.y + 10.0F,
+                     .button = nordend::ui::PointerButton::left,
+                     .click_count = 1,
+                     .modifiers = {}});
+    CHECK(palette.is_open());
+    CHECK(old_acted == 0);
+    palette.set_results({make_item("new", acted, opened, quick_looked)}, "1 item", false);
+    CHECK(palette.is_open());
+    CHECK(old_acted == 0);
+    CHECK(acted == 0);
 }

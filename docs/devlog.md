@@ -4,6 +4,30 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-13 — Fix Ctrl+F (Find Files) panel flicker while typing
+
+**Done**
+- Stopped `FileFinder::set_query()` (`src/views/include/nordend/views/file_finder.hpp`,
+  `src/views/src/file_finder.cpp`) from clearing `results_` and firing `changed_()` immediately
+  when batches are already present. Matches for a new query now accumulate in `pending_` and swap
+  into `results_` with a single `changed_()` once the `set_query()` shares finish
+  (`pending_shares_ == 0`), preventing both the palette collapse/step-growth flicker and starvation
+  from ongoing scan batches. Replaced `std::ranges::merge` in `merge_results` with a bounded
+  two-pointer move-merge capped at `kMaxResults`.
+- Kept immediate `fill_nearest()` for empty queries, immediate clear when no batches exist yet,
+  routing of late scan batches into `pending_` while `replacing()` is active, and status updates
+  during scanning without clearing the displayed list.
+- Added pending-result handling in `CommandPalette` (`src/views/include/nordend/views/command_palette.hpp`,
+  `src/views/src/command_palette.cpp`, `src/views/src/browser_palette.cpp`): `Enter`,
+  `Shift+Enter`, or `Space` in the list while results are still being replaced waits and runs on
+  the first result of the current query once replacement finishes (or does nothing if no results
+  match), never opening a row from the stale list; clicking a row while results are pending is
+  ignored so it cannot open an unrelated row after the list swaps.
+- Added regression tests in `tests/file_finder_test.cpp` covering `FileFinder` (single swap, rapid
+  consecutive queries, active scan replacement), `Browser`'s palette and deferred actions.
+
+---
+
 ## 2026-12-13 — Rendered Markdown preview and Preview/Source toggle in Quick Look
 
 **Done**

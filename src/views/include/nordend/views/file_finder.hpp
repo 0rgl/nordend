@@ -58,6 +58,9 @@ public:
     // A query is being matched.
     [[nodiscard]] bool matching() const noexcept { return matching_ > 0; }
 
+    // A new query is replacing the previous results; results() still holds the old list.
+    [[nodiscard]] bool replacing() const noexcept { return pending_shares_ > 0; }
+
     [[nodiscard]] std::size_t entries() const noexcept { return entries_; }
 
     [[nodiscard]] const fs::WalkResult& walked() const noexcept { return walked_; }
@@ -71,8 +74,7 @@ public:
 private:
     using Batch = std::shared_ptr<const fs::PathBatch>;
 
-    void match(std::vector<Batch> batches);
-    void merge(std::vector<FoundFile> found);
+    void match(std::vector<Batch> batches, bool from_replace);
     void fill_nearest();
 
     core::WorkerPool& pool_;
@@ -88,6 +90,8 @@ private:
     std::uint64_t generation_{0};
     std::vector<core::CancelToken> match_tokens_;
     std::size_t matching_{0};
+    std::size_t pending_shares_{0};
+    std::vector<FoundFile> pending_;
     std::vector<FoundFile> results_;
     std::shared_ptr<bool> alive_{std::make_shared<bool>(true)};
 };
