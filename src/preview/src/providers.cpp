@@ -50,9 +50,10 @@ public:
     [[nodiscard]] Content load(const Request& request,
                                const core::CancelToken& cancel) const override {
         // A log's newest lines are at its end: read from there.
-        text::Loaded loaded = text::load_text({.path = request.path,
-                                               .mime = request.mime,
-                                               .limits = {.tail = request.mime == "text/x-log"}});
+        text::Loaded loaded =
+            text::load_text({.path = request.path,
+                             .mime = request.mime,
+                             .limits = {.tail = request.mime == "text/x-log", .markdown = true}});
         if (loaded.failure == text::Failure::none) {
             return std::move(loaded.text);
         }

@@ -42,6 +42,7 @@ add_executable(nordend-tests
     links_test.cpp
     layout_cache_test.cpp
     load_test.cpp
+    markdown_test.cpp
     memory_test.cpp
     spawn_test.cpp
     mime_test.cpp

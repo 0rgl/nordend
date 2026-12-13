@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "nordend/formats/text/markdown.hpp"
 #include "nordend/formats/text/syntax.hpp"
 
 namespace nordend::formats::text {
@@ -371,6 +372,9 @@ Loaded load(const nordend::text::LoadRequest& request) {
     ::close(fd);
     if (loaded.failure == Failure::none) {
         colour(loaded.text, request.path.filename().string(), request.mime);
+        if (request.limits.markdown && loaded.text.language == "Markdown") {
+            loaded.text.markdown = parse_markdown(loaded.text.lines);
+        }
     }
     return loaded;
 }

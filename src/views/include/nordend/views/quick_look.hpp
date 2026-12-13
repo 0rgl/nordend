@@ -30,6 +30,8 @@
 
 namespace nordend::views {
 
+class MarkdownView;
+
 // Quick Look: an overlay showing the entry under a folder's cursor, large. It follows the
 // cursor: the view underneath keeps the keys, so arrows walk the folder and Quick Look shows
 // where they land. What it shows comes from preview::provider_for: images and camera raw files
@@ -88,8 +90,20 @@ public:
     // sharp image reached the screen.
     void frame_shown(Clock::time_point now);
 
-    // A text page is shown (Ctrl+A and Ctrl+C are then its own).
-    [[nodiscard]] bool shows_text() const { return shown_text() != nullptr; }
+    // A text page is shown (Ctrl+A and Ctrl+C are then its own; false for rendered Markdown).
+    [[nodiscard]] bool shows_text() const {
+        return shown_text() != nullptr && !showing_markdown_preview();
+    }
+
+    // Whether the shown entry has a rendered Markdown preview (Preview / Source toggle).
+    [[nodiscard]] bool has_markdown() const;
+    [[nodiscard]] bool showing_markdown_preview() const;
+    bool toggle_markdown_source();
+    void set_markdown_source(bool source);
+
+    [[nodiscard]] ui::Rect preview_button_rect() const noexcept { return preview_btn_; }
+
+    [[nodiscard]] ui::Rect source_button_rect() const noexcept { return source_btn_; }
 
     // Selects the whole text shown.
     void select_all_text();
@@ -171,6 +185,12 @@ private:
     void draw_text(ui::Renderer& renderer, const ui::Rect& area, const theme::Palette& palette,
                    const fs::Entry& entry, const preview::Text& text, float fade,
                    Clock::time_point now);
+    void draw_markdown(ui::Renderer& renderer, const ui::Rect& area, const theme::Palette& palette,
+                       const fs::Entry& entry, const preview::Text& text, float fade,
+                       Clock::time_point now);
+    void draw_markdown_bar(ui::Renderer& renderer, const ui::Rect& area,
+                           const theme::Palette& palette, const std::string& caption, float fade);
+    void update_toggle_hover(float x, float y);
     void draw_card(ui::Renderer& renderer, const ui::Rect& area, const theme::Palette& palette,
                    ui::IconSet& icons, const fs::Entry& entry, const preview::Info* info,
                    float fade);
@@ -231,6 +251,11 @@ private:
     std::string notice_;
     bool notice_error_{false};
     core::EventLoop::SourceId notice_timer_{0};
+    bool markdown_source_{false};
+    ui::Rect preview_btn_;
+    ui::Rect source_btn_;
+    std::uint8_t hovered_toggle_{0};  // 0: none, 1: preview, 2: source
+    std::unique_ptr<MarkdownView> markdown_view_;
     // False once destroyed: results still on their way find out here.
     std::shared_ptr<bool> alive_{std::make_shared<bool>(true)};
 };

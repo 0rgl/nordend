@@ -544,6 +544,12 @@ constexpr std::array kShortcuts{
              .action = core::translatable("Open the file in its app"),
              .scope = scope::kQuickLook,
              .keysyms = {XKB_KEY_Return, XKB_KEY_KP_Enter}},
+    Shortcut{.group = core::translatable("Quick Look"),
+             .keys = "Ctrl+U",
+             .action = core::translatable("Markdown: preview or source"),
+             .scope = scope::kQuickLook,
+             .modifiers = kCtrl,
+             .keysyms = {XKB_KEY_u, XKB_KEY_U}},
 };
 
 }  // namespace

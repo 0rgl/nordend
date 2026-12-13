@@ -38,7 +38,7 @@ namespace nordend::engines {
 
 // The protocol Nordend speaks with its engines (isolate/src/protocol.hpp): an engine whose
 // manifest names another is skipped. Raised with every change to the messages.
-inline constexpr std::int64_t kProtocol = 6;
+inline constexpr std::int64_t kProtocol = 7;
 
 // What a family gives back for Nordend to draw.
 enum class Shows : std::uint8_t {

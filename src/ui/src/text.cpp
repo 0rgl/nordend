@@ -230,12 +230,15 @@ struct FontSystem::Impl {
         bool failed{false};
     };
 
+    static constexpr std::size_t kTypefaceCount = 5;
+
     FT_Library library{nullptr};
     std::vector<Font> fonts;  // every font: the chains below and add_font_file's
     // The fontconfig fallback chain of each typeface, primary first, as indexes into fonts.
-    std::array<std::vector<std::uint32_t>, 2> chains;
+    std::array<std::vector<std::uint32_t>, kTypefaceCount> chains;
+    std::array<bool, kTypefaceCount> chain_found{true, false, false, false, false};
+    std::string proportional_family;
     std::string monospace_family;
-    bool monospace_found{false};
     hb_buffer_t* buffer{hb_buffer_create()};
     // Lookups try layouts, then previous_layouts, whose hits move to layouts. A full layouts
     // becomes previous_layouts: what is still drawn survives, the rest goes.
@@ -244,36 +247,55 @@ struct FontSystem::Impl {
     std::size_t shaped{0};
 
     Impl(const std::string& family, std::string monospace)
-        : monospace_family{std::move(monospace)} {
+        : proportional_family{family}, monospace_family{std::move(monospace)} {
         if (FT_Init_FreeType(&library) != 0) {
             throw std::runtime_error{"FreeType initialization failed"};
         }
         std::vector<std::uint32_t>& primary = chains[0];
-        primary = discover(family);
+        primary = discover(proportional_family);
         if (primary.empty() || !load(primary.front())) {
-            throw std::runtime_error{std::format("no usable font for '{}'", family)};
+            throw std::runtime_error{std::format("no usable font for '{}'", proportional_family)};
         }
         log::info("font: {} ({} fallbacks)", fonts[primary.front()].path, primary.size() - 1);
     }
 
-    // The chain of a typeface; the monospace one is looked up the first time, and is the
-    // proportional one when no monospace font loads.
+    // The chain of a typeface; variants beyond proportional are looked up on first use and fall
+    // back to proportional when none loads.
     const std::vector<std::uint32_t>& chain(Typeface typeface) {
-        if (typeface == Typeface::proportional) {
-            return chains[0];
+        const auto index = static_cast<std::size_t>(typeface);
+        if (chain_found.at(index)) {
+            return chains.at(index);
         }
-        if (!monospace_found) {
-            monospace_found = true;
-            chains[1] = discover(monospace_family);
-            if (chains[1].empty() || !load(chains[1].front())) {
-                log::warn("no usable monospace font for '{}'", monospace_family);
-                chains[1] = chains[0];
-            } else {
-                log::info("monospace font: {} ({} fallbacks)", fonts[chains[1].front()].path,
-                          chains[1].size() - 1);
-            }
+        chain_found.at(index) = true;
+        std::vector<std::uint32_t>& found = chains.at(index);
+        std::string_view label = "monospace";
+        switch (typeface) {
+            case Typeface::monospace:
+                found = discover(monospace_family);
+                break;
+            case Typeface::bold:
+                label = "bold";
+                found = discover(proportional_family, FC_WEIGHT_BOLD, -1);
+                break;
+            case Typeface::italic:
+                label = "italic";
+                found = discover(proportional_family, -1, FC_SLANT_ITALIC);
+                break;
+            case Typeface::bold_italic:
+                label = "bold italic";
+                found = discover(proportional_family, FC_WEIGHT_BOLD, FC_SLANT_ITALIC);
+                break;
+            case Typeface::proportional:
+                return chains[0];
         }
-        return chains[1];
+        if (found.empty() || !load(found.front())) {
+            log::warn("no usable {} font", label);
+            found = chains[0];
+        } else {
+            log::info("{} font: {} ({} fallbacks)", label, fonts[found.front()].path,
+                      found.size() - 1);
+        }
+        return found;
     }
 
     ~Impl() {
@@ -295,10 +317,19 @@ struct FontSystem::Impl {
     Impl(Impl&&) = delete;
     Impl& operator=(Impl&&) = delete;
 
-    std::vector<std::uint32_t> discover(const std::string& family) {
+    std::vector<std::uint32_t> discover(const std::string& family, int weight = -1,
+                                        int slant = -1) {
         std::vector<std::uint32_t> chain;
         FcPattern* pattern =
             FcNameParse(reinterpret_cast<const FcChar8*>(family.c_str()));  // NOLINT
+        if (weight >= 0) {
+            FcPatternDel(pattern, FC_WEIGHT);
+            FcPatternAddInteger(pattern, FC_WEIGHT, weight);
+        }
+        if (slant >= 0) {
+            FcPatternDel(pattern, FC_SLANT);
+            FcPatternAddInteger(pattern, FC_SLANT, slant);
+        }
         FcConfigSubstitute(nullptr, pattern, FcMatchPattern);
         FcDefaultSubstitute(pattern);
         FcResult result = FcResultNoMatch;

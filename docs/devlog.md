@@ -4,6 +4,41 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-13 — Rendered Markdown preview and Preview/Source toggle in Quick Look
+
+**Done**
+- Extended `ui::FontSystem` (`src/ui/include/nordend/ui/text.hpp`, `src/ui/src/text.cpp`) with
+  `Typeface::bold`, `italic` and `bold_italic`, discovered lazily via fontconfig (`FC_WEIGHT_BOLD`,
+  `FC_SLANT_ITALIC`) on first use and deduplicated with already-loaded font files (0 B idle RAM
+  cost when no Markdown preview is opened; ~150–400 KiB for FreeType/HarfBuzz faces once bold and
+  italic variants are first shaped).
+- Added a bounded flat `text::MarkdownDocument` model (`src/text/include/nordend/text/text.hpp`)
+  and Nordend's own linear-time Markdown parser (`src/formats/text/src/markdown.cpp`, zero external
+  libraries, linked only into `nordend-preview`, tests and fuzzers):
+  - ATX & Setext headings, bold/italic/bold-italic (preserving `snake_case`), inline code, links
+    and reference links as text (never opened), autolinks, images rendered as alt text only (never
+    fetched from the network or opened from disk), horizontal rules, YAML/TOML front matter
+    omission, bullet/numbered/task/nested lists, nested blockquotes, fenced/indented code blocks
+    with existing `formats::text::highlight` syntax colouring, and GFM tables with alignments and
+    escaped/code pipes.
+  - Hard bounds: 2 048 blocks, 256 inline runs per block, 512 lines per code block, 200 × 32 table
+    cells, nesting cap 6, inline recursion depth cap 4, 512 KiB text budget, 2 MiB payload cap,
+    and per-opener failure memoization so pathological inputs stay O(n).
+- Raised `engines::kProtocol` to `7` (`data/engines/base.toml`, `protocol.{hpp,cpp}`,
+  `helper_main.cpp`, `helpers.cpp`): `TextRequest::markdown` opts into Markdown parsing (set by
+  `TextProvider` for Quick Look; off in `preview::summarize` so the info pane keeps its plain
+  highlighted first lines without extra work), serialized in the same `sealed memfd` alongside the
+  highlighted source lines so switching Preview ↔ Source needs zero extra I/O or IPC.
+- Added `MarkdownView` (`src/views/src/markdown_view.{hpp,cpp}`) and integrated rendered Markdown
+  and a `Preview | Source` toggle pill + `Ctrl+U` shortcut (`quick_look.{hpp,cpp}`, `browser.cpp`,
+  `shortcuts.cpp`) without conflicting with `Ctrl+C`, `Ctrl+O`, `Enter`, `Ctrl+A`, `Home`/`End` or
+  `PgUp`/`PgDn`.
+- Added libFuzzer target `nordend-fuzz-markdown` (`tests/fuzz/fuzz_markdown.cpp`), unit and caged
+  integration tests (`tests/markdown_test.cpp`, updated `tests/engines_test.cpp`), translations
+  (`po/nordend.pot` and all 8 `.po` catalogs) and `docs/features.md`.
+
+---
+
 ## 2026-12-13 — Document and table previews in Quick Look and the info pane
 
 **Done**

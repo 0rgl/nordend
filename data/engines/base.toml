@@ -5,7 +5,7 @@
 [engine]
 name = "base"
 program = "nordend-preview"
-protocol = 6
+protocol = 7
 
 [[family]]
 name = "image"

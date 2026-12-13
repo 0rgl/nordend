@@ -33,6 +33,7 @@
 #include "nordend/formats/archive/archive.hpp"
 #include "nordend/formats/document/document.hpp"
 #include "nordend/formats/formats.hpp"
+#include "nordend/formats/text/markdown.hpp"
 #include "nordend/formats/text/read.hpp"
 #include "nordend/formats/text/syntax.hpp"
 #include "nordend/picture/load.hpp"
@@ -143,6 +144,9 @@ void answer_text(int socket, int file, const protocol::TextAsk& ask) {
         loaded = nordend::formats::text::read(file, ask.limits);
         if (loaded.failure == nordend::text::Failure::none) {
             nordend::formats::text::colour(loaded.text, ask.name, ask.mime);
+            if (ask.limits.markdown && loaded.text.language == "Markdown") {
+                loaded.text.markdown = nordend::formats::text::parse_markdown(loaded.text.lines);
+            }
         }
     }
     protocol::TextResponse response;
@@ -158,8 +162,16 @@ void answer_text(int socket, int file, const protocol::TextAsk& ask) {
         language = std::string_view{loaded.text.language}.substr(0, protocol::kMaxField);
         std::uint32_t text_bytes = 0;
         std::uint32_t spans = 0;
-        const std::vector<std::byte> all =
-            protocol::encode_text_payload(loaded.text, text_bytes, spans);
+        std::vector<std::byte> all = protocol::encode_text_payload(loaded.text, text_bytes, spans);
+        std::uint32_t markdown_bytes = 0;
+        if (loaded.text.markdown) {
+            const std::vector<std::byte> md =
+                protocol::encode_markdown_payload(*loaded.text.markdown);
+            if (md.size() <= nordend::text::kMaxMarkdownPayloadBytes) {
+                markdown_bytes = static_cast<std::uint32_t>(md.size());
+                all.insert(all.end(), md.begin(), md.end());
+            }
+        }
         payload = all.empty() ? -1 : sealed_memfd("nordend-text", all);
         if (!all.empty() && payload < 0) {
             response.failure = static_cast<std::uint8_t>(nordend::text::Failure::unreadable);
@@ -168,6 +180,7 @@ void answer_text(int socket, int file, const protocol::TextAsk& ask) {
             response.lines = static_cast<std::uint32_t>(loaded.text.lines.size());
             response.bytes = text_bytes;
             response.spans = spans;
+            response.markdown_bytes = markdown_bytes;
         }
     }
     const std::string_view detail = std::string_view{loaded.detail}.substr(0, protocol::kMaxDetail);

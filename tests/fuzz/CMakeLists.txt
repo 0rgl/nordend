@@ -45,3 +45,11 @@ target_include_directories(nordend-fuzz-document
     PRIVATE ${PROJECT_SOURCE_DIR}/src/formats/document/src)
 target_link_libraries(nordend-fuzz-document PRIVATE nordend::formats::document nordend::warnings)
 target_link_options(nordend-fuzz-document PRIVATE -fsanitize=fuzzer)
+
+# Markdown (0.16.5): own Markdown block/inline parser and its IPC payload decoder.
+add_executable(nordend-fuzz-markdown fuzz_markdown.cpp)
+target_include_directories(nordend-fuzz-markdown
+    PRIVATE ${PROJECT_SOURCE_DIR}/src/isolate/src)
+target_link_libraries(nordend-fuzz-markdown
+    PRIVATE nordend::formats::text nordend::isolate nordend::warnings)
+target_link_options(nordend-fuzz-markdown PRIVATE -fsanitize=fuzzer)
