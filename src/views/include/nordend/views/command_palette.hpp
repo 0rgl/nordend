@@ -67,7 +67,12 @@ public:
 
     // The list, best first, and a dim line under it ("Searching… 1 234 items"). The highlight
     // stays on the item it was moved to while that item is still there, else on the first.
-    void set_results(std::vector<PaletteItem> items, std::string status);
+    // pending: results are still from the previous query while the current one matches.
+    void set_results(std::vector<PaletteItem> items, std::string status, bool pending = false);
+
+    // Marks the current results as stale while an external query is still matching: actions on a
+    // result wait and run on the first new result once set_results(..., false) arrives.
+    void set_results_pending(bool pending) noexcept;
 
     void close();
 
@@ -151,6 +156,8 @@ private:
     bool moved_{false};    // the highlight was moved by hand
     bool in_list_{false};  // the keyboard is in the list: Space is Quick Look (a file found)
     bool open_{false};
+    bool results_pending_{false};
+    std::optional<int> pending_choose_;
     std::vector<PaletteItem> items_;
     std::vector<std::size_t> recent_;  // indexes into items_, most recent first
     std::string placeholder_;

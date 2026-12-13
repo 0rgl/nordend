@@ -421,6 +421,7 @@ void Browser::open_finder() {
     palette_.open_external(core::trf("Find in {}", name), [this](const std::string& query) {
         if (finder_) {
             finder_->set_query(query);
+            palette_.set_results_pending(finder_->replacing());
         }
     });
     finder_->start(root, show_hidden_);
@@ -516,7 +517,7 @@ void Browser::refresh_found() {
                          .quick_look = then(FoundAction::quick_look),
                          .open = then(FoundAction::open)});
     }
-    palette_.set_results(std::move(items), finder_->status());
+    palette_.set_results(std::move(items), finder_->status(), finder_->replacing());
 }
 
 void Browser::show_found(const std::filesystem::path& root, const std::string& relative,

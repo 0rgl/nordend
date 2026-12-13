@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 #include <xkbcommon/xkbcommon-keysyms.h>
 
 #include "nordend/core/i18n.hpp"
@@ -200,6 +201,8 @@ void CommandPalette::open(std::vector<PaletteItem> items, const std::vector<std:
     status_.clear();
     moved_ = false;
     in_list_ = false;
+    results_pending_ = false;
+    pending_choose_.reset();
     open_ = true;
     panel_ = {};
     filter();
@@ -219,12 +222,21 @@ void CommandPalette::open_external(std::string placeholder,
     status_.clear();
     moved_ = false;
     in_list_ = false;
+    results_pending_ = false;
+    pending_choose_.reset();
     open_ = true;
     panel_ = {};
     redraw_();
 }
 
-void CommandPalette::set_results(std::vector<PaletteItem> items, std::string status) {
+void CommandPalette::set_results_pending(bool pending) noexcept {
+    results_pending_ = pending;
+    if (!pending) {
+        pending_choose_.reset();
+    }
+}
+
+void CommandPalette::set_results(std::vector<PaletteItem> items, std::string status, bool pending) {
     if (!open_) {
         return;
     }
@@ -252,6 +264,13 @@ void CommandPalette::set_results(std::vector<PaletteItem> items, std::string sta
     }
     scroll_to_highlight();
     redraw_();
+    results_pending_ = pending;
+    if (!results_pending_ && pending_choose_) {
+        const std::optional<int> how = std::exchange(pending_choose_, std::nullopt);
+        if (how && !shown_.empty()) {
+            choose(0, *how);
+        }
+    }
 }
 
 void CommandPalette::close() {
@@ -259,6 +278,8 @@ void CommandPalette::close() {
         return;
     }
     open_ = false;
+    results_pending_ = false;
+    pending_choose_.reset();
     items_.clear();
     shown_.clear();
     recent_.clear();
@@ -311,6 +332,7 @@ std::string CommandPalette::cut() {
 void CommandPalette::filter() {
     if (query_changed_) {
         moved_ = false;
+        pending_choose_.reset();
         query_changed_(field_.text());  // the results come through set_results()
         return;
     }
@@ -366,6 +388,9 @@ void CommandPalette::scroll_to_highlight() {
 }
 
 void CommandPalette::choose(std::size_t row, int how) {
+    if (results_pending_) {
+        return;
+    }
     if (row >= shown_.size()) {
         return;
     }
@@ -390,6 +415,10 @@ void CommandPalette::choose(std::size_t row, int how) {
 }
 
 void CommandPalette::choose_highlighted() {
+    if (results_pending_) {
+        pending_choose_ = 0;
+        return;
+    }
     if (highlighted_) {
         choose(*highlighted_);
     }
@@ -405,33 +434,46 @@ bool CommandPalette::key(const ui::KeyEvent& event) {
             close();
             return true;
         case XKB_KEY_Return:
-        case XKB_KEY_KP_Enter:
-            if (highlighted_) {
-                choose(*highlighted_, event.modifiers == ui::Modifiers{.shift = true} ? 2 : 0);
+        case XKB_KEY_KP_Enter: {
+            const int how = event.modifiers == ui::Modifiers{.shift = true} ? 2 : 0;
+            if (results_pending_) {
+                pending_choose_ = how;
+            } else if (highlighted_) {
+                choose(*highlighted_, how);
             }
             return true;
+        }
         case XKB_KEY_space:
             // Quick Look for a file found; on a row without one a space is typed (a pattern may
             // have one).
-            if (external() && in_list_ && event.modifiers == ui::Modifiers{} && highlighted_ &&
-                items_[shown_[*highlighted_]].quick_look) {
-                choose(*highlighted_, 1);
-                return true;
+            if (external() && in_list_ && event.modifiers == ui::Modifiers{}) {
+                if (results_pending_) {
+                    pending_choose_ = 1;
+                    return true;
+                }
+                if (highlighted_ && items_[shown_[*highlighted_]].quick_look) {
+                    choose(*highlighted_, 1);
+                    return true;
+                }
             }
             break;  // a space in the query: terms
         case XKB_KEY_Up:
+            pending_choose_.reset();
             in_list_ = true;
             move_highlight(-1);
             return true;
         case XKB_KEY_Down:
+            pending_choose_.reset();
             in_list_ = true;
             move_highlight(1);
             return true;
         case XKB_KEY_Page_Up:
+            pending_choose_.reset();
             in_list_ = true;
             move_highlight(-page);
             return true;
         case XKB_KEY_Page_Down:
+            pending_choose_.reset();
             in_list_ = true;
             move_highlight(page);
             return true;
@@ -445,6 +487,7 @@ bool CommandPalette::key(const ui::KeyEvent& event) {
     const auto caret = field_.selection();
     field_.key(event);  // what the field does not use is swallowed all the same
     if (field_.text() != before || field_.selection() != caret) {
+        pending_choose_.reset();
         in_list_ = false;  // back to the field (not for Shift or Ctrl alone)
     }
     if (field_.text() != before) {
@@ -481,8 +524,13 @@ bool CommandPalette::pointer(const ui::PointerEvent& event) {
             break;
         case Kind::press:
             if (const std::optional<std::size_t> row = row_at(event.x, event.y)) {
-                choose(*row);
+                if (results_pending_) {
+                    pending_choose_.reset();
+                } else {
+                    choose(*row);
+                }
             } else if (contains(field_rect_, event.x, event.y)) {
+                pending_choose_.reset();
                 in_list_ = false;
                 field_.press(event);
                 redraw_();

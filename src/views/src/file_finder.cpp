@@ -29,6 +29,38 @@ std::string count(std::size_t n) {
     return digits;
 }
 
+void merge_results(std::vector<FoundFile>& target, std::vector<FoundFile> found) {
+    if (found.empty()) {
+        return;
+    }
+    if (target.empty()) {
+        if (found.size() > FileFinder::kMaxResults) {
+            found.resize(FileFinder::kMaxResults);
+        }
+        target = std::move(found);
+        return;
+    }
+    const std::size_t limit = std::min(target.size() + found.size(), FileFinder::kMaxResults);
+    std::vector<FoundFile> merged;
+    merged.reserve(limit);
+    std::size_t i = 0;
+    std::size_t j = 0;
+    while (merged.size() < limit && i < target.size() && j < found.size()) {
+        if (better(found[j], target[i])) {
+            merged.push_back(std::move(found[j++]));
+        } else {
+            merged.push_back(std::move(target[i++]));
+        }
+    }
+    while (merged.size() < limit && i < target.size()) {
+        merged.push_back(std::move(target[i++]));
+    }
+    while (merged.size() < limit && j < found.size()) {
+        merged.push_back(std::move(found[j++]));
+    }
+    target = std::move(merged);
+}
+
 }  // namespace
 
 std::vector<FoundFile> match_paths(const std::vector<std::shared_ptr<const fs::PathBatch>>& batches,
@@ -79,6 +111,14 @@ FileFinder::~FileFinder() {
 
 void FileFinder::start(const std::filesystem::path& root, bool hidden) {
     scan_token_.cancel();
+    ++generation_;
+    for (const core::CancelToken& token : match_tokens_) {
+        token.cancel();
+    }
+    match_tokens_.clear();
+    matching_ = 0;
+    pending_shares_ = 0;
+    pending_.clear();
     root_ = root;
     batches_.clear();
     entries_ = 0;
@@ -100,10 +140,10 @@ void FileFinder::start(const std::filesystem::path& root, bool hidden) {
             }
             entries_ += batch->size();
             batches_.push_back(batch);
-            if (query_.empty()) {
+            if (FuzzyQuery{query_}.empty()) {
                 fill_nearest();
             } else {
-                match({std::move(batch)});  // the new entries for the query typed
+                match({std::move(batch)}, false);  // the new entries for the query typed
             }
             changed_();
         },
@@ -128,10 +168,15 @@ void FileFinder::set_query(const std::string& query) {
     }
     match_tokens_.clear();
     matching_ = 0;
-    results_.clear();
+    pending_shares_ = 0;
+    pending_.clear();
     if (FuzzyQuery{query_}.empty()) {
         fill_nearest();
-    } else if (!batches_.empty()) {
+        changed_();
+    } else if (batches_.empty()) {
+        results_.clear();
+        changed_();
+    } else {
         // Spread over the workers: a share of the batches each.
         const std::size_t shares =
             std::clamp<std::size_t>(pool_.thread_count(), 1, batches_.size());
@@ -140,40 +185,41 @@ void FileFinder::set_query(const std::string& query) {
             parts[i % shares].push_back(batches_[i]);
         }
         for (std::vector<Batch>& part : parts) {
-            match(std::move(part));
+            match(std::move(part), true);
         }
     }
-    changed_();
 }
 
-void FileFinder::match(std::vector<Batch> batches) {
+void FileFinder::match(std::vector<Batch> batches, bool from_replace) {
     ++matching_;
+    if (from_replace) {
+        ++pending_shares_;
+    }
     match_tokens_.push_back(pool_.submit(
         core::Priority::visible,
         [batches = std::move(batches), query = query_](const core::CancelToken& token) {
             return match_paths(batches, query, kMaxResults, token);
         },
-        [this, alive = alive_, generation = generation_](const std::vector<FoundFile>& found) {
+        [this, alive = alive_, generation = generation_,
+         from_replace](std::vector<FoundFile> found) {
             if (!*alive || generation != generation_) {
                 return;
             }
             --matching_;
-            merge(found);
+            if (from_replace) {
+                --pending_shares_;
+            }
+            if (pending_shares_ > 0 || from_replace) {
+                merge_results(pending_, std::move(found));
+                if (pending_shares_ == 0) {
+                    results_ = std::exchange(pending_, {});
+                    changed_();
+                }
+                return;
+            }
+            merge_results(results_, std::move(found));
             changed_();
         }));
-}
-
-void FileFinder::merge(std::vector<FoundFile> found) {
-    if (found.empty()) {
-        return;
-    }
-    std::vector<FoundFile> merged;
-    merged.reserve(std::min(results_.size() + found.size(), kMaxResults));
-    std::ranges::merge(std::move(results_), std::move(found), std::back_inserter(merged), better);
-    if (merged.size() > kMaxResults) {
-        merged.resize(kMaxResults);
-    }
-    results_ = std::move(merged);
 }
 
 void FileFinder::fill_nearest() {
