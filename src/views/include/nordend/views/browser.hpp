@@ -370,6 +370,9 @@ public:
 
     // A line in the status bar for a few seconds (what opening a file did).
     void show_message(std::string text, bool error) {
+        if (quick_look_.is_open()) {
+            quick_look_.show_notice(text, error);
+        }
         status_bar_.show_message(std::move(text), error);
     }
 
@@ -1095,6 +1098,9 @@ private:
     // Opens the selected files when the cursor is on a file (only the cursor's when it is not
     // selected); false when the cursor is on a folder or nowhere.
     bool open_selection();
+    void take_entries(const Folder& folder, std::vector<std::string> names, bool cut);
+    void copy_shown();
+    void open_shown();
     // Hands paths to chosen_ (one only without Pick::multiple).
     void choose(std::vector<std::filesystem::path> paths);
     // Saving: the name typed, into the folder shown (asking before replacing).

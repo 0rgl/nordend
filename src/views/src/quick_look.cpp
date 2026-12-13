@@ -168,9 +168,11 @@ void draw_caption(ui::Renderer& renderer, const ui::Rect& area, const theme::Pal
 
 }  // namespace
 
-QuickLook::QuickLook(core::WorkerPool& pool, std::shared_ptr<const fs::MimeDatabase> mime,
+QuickLook::QuickLook(core::EventLoop& loop, core::WorkerPool& pool,
+                     std::shared_ptr<const fs::MimeDatabase> mime,
                      std::shared_ptr<const thumbs::Cache> thumbnails, std::function<void()> redraw)
-    : pool_{pool},
+    : loop_{loop},
+      pool_{pool},
       mime_{std::move(mime)},
       thumbnails_{std::move(thumbnails)},
       redraw_{std::move(redraw)} {
@@ -181,6 +183,7 @@ QuickLook::QuickLook(core::WorkerPool& pool, std::shared_ptr<const fs::MimeDatab
 
 QuickLook::~QuickLook() {
     *alive_ = false;
+    loop_.remove(notice_timer_);
     for (auto& [key, slot] : slots_) {
         drop(slot);
     }
@@ -211,11 +214,13 @@ void QuickLook::drop(Slot& slot) {
 }
 
 void QuickLook::open(std::shared_ptr<Folder> folder, Clock::time_point now) {
+    clear_notice();
     opened_ = now;
     follow(std::move(folder));
 }
 
 void QuickLook::close() {
+    clear_notice();
     text_bar_.reset();
     sideways_bar_.reset();
     for (auto& [key, slot] : slots_) {
@@ -230,6 +235,33 @@ void QuickLook::close() {
     layout_ = {};
     bottom_for_.clear();
     redraw_();
+}
+
+void QuickLook::show_notice(std::string text, bool error, std::chrono::milliseconds time) {
+    if (!is_open() || text.empty()) {
+        return;
+    }
+    if (notice_timer_ != 0) {
+        loop_.remove(notice_timer_);
+    }
+    notice_ = std::move(text);
+    notice_error_ = error;
+    notice_timer_ = loop_.add_timer(time, std::chrono::milliseconds{0}, [this] {
+        notice_timer_ = 0;
+        notice_.clear();
+        notice_error_ = false;
+        redraw_();
+    });
+    redraw_();
+}
+
+void QuickLook::clear_notice() {
+    if (notice_timer_ != 0) {
+        loop_.remove(notice_timer_);
+        notice_timer_ = 0;
+    }
+    notice_.clear();
+    notice_error_ = false;
 }
 
 QuickLook::Slot& QuickLook::ensure(const fs::Entry& entry, bool current) {
@@ -623,23 +655,42 @@ void QuickLook::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme
     target_height_ = static_cast<std::uint32_t>(std::max(1.0F, area.height * renderer.scale()));
     if (slot.kind == preview::Kind::image) {
         draw_image(renderer, area, palette, icons, *entry, slot, fade);
+    } else {
+        const preview::Content* const shown = slot.content.get();
+        if (const auto* text = shown == nullptr ? nullptr : std::get_if<preview::Text>(shown)) {
+            draw_text(renderer, area, palette, *entry, *text, fade, now);
+        } else if (const auto* held =
+                       shown == nullptr ? nullptr : std::get_if<preview::Archive>(shown)) {
+            draw_archive(renderer, area, palette, icons, *entry, *held, fade);
+        } else if ((slot.kind != preview::Kind::text && slot.kind != preview::Kind::archive) ||
+                   shown != nullptr) {
+            const auto* const info = shown == nullptr ? nullptr : std::get_if<preview::Info>(shown);
+            draw_card(renderer, area, palette, icons, *entry, info, fade);
+        }
+    }
+    if (!notice_.empty()) {
+        draw_notice(renderer, bounds, palette, fade);
+    }
+}
+
+void QuickLook::draw_notice(ui::Renderer& renderer, const ui::Rect& bounds,
+                            const theme::Palette& palette, float fade) const {
+    const float max_text = bounds.width - (2.0F * kMargin) - 28.0F;
+    if (max_text <= 1.0F) {
         return;
     }
-    const preview::Content* const shown = slot.content.get();
-    if (const auto* text = shown == nullptr ? nullptr : std::get_if<preview::Text>(shown)) {
-        draw_text(renderer, area, palette, *entry, *text, fade, now);
-        return;
-    }
-    if (const auto* held = shown == nullptr ? nullptr : std::get_if<preview::Archive>(shown)) {
-        draw_archive(renderer, area, palette, icons, *entry, *held, fade);
-        return;
-    }
-    if ((slot.kind == preview::Kind::text || slot.kind == preview::Kind::archive) &&
-        shown == nullptr) {
-        return;  // a moment: the card would flash before the text or the archive's page
-    }
-    const auto* const info = shown == nullptr ? nullptr : std::get_if<preview::Info>(shown);
-    draw_card(renderer, area, palette, icons, *entry, info, fade);
+    const float text_w = std::min(text_width(renderer, notice_, 13.0F), max_text);
+    const ui::Rect pill{bounds.x + ((bounds.width - text_w) / 2.0F) - 14.0F, bounds.y + 16.0F,
+                        text_w + 28.0F, 28.0F};
+    renderer.draw_shadow({pill.x, pill.y + 4.0F, pill.width, pill.height}, ui::Corners::all(14.0F),
+                         14.0F, palette.shadow.with_alpha(0.5F * fade));
+    renderer.draw_box(pill, {.fill = palette.surface_container_highest.with_alpha(0.96F * fade),
+                             .radius = ui::Corners::all(14.0F),
+                             .border_width = 1.0F / renderer.scale(),
+                             .border = palette.outline_variant.with_alpha(fade)});
+    const ui::Color color = notice_error_ ? palette.error : palette.on_surface;
+    renderer.draw_text(notice_, pill.x + 14.0F, pill.y + 6.0F, 13.0F, color.with_alpha(fade),
+                       text_w, ui::Ellipsis::middle);
 }
 
 void QuickLook::draw_image(ui::Renderer& renderer, const ui::Rect& area,

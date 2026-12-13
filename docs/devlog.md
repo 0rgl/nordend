@@ -4,6 +4,24 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-13 — File actions in Quick Look (Ctrl+C, Ctrl+O / Enter)
+
+**Done**
+- In Quick Look, `Ctrl+C` without a text selection copies only the shown file (never a
+  multi-selection underneath), while a text selection on a text page still copies the selected
+  text.
+- `Ctrl+O` and `Enter` in Quick Look open the shown file in its default application (including
+  extracting a file inside an archive and mounting disc images) while keeping Quick Look open;
+  on folders and in `--pick` they do nothing, and in the trash they show "Restore it first to
+  open it".
+- Added a brief top notice pill in `QuickLook` driven by a one-shot `EventLoop` timer (cleared on
+  open, close and destruction; 0 timers in idle), fed from `Browser::show_message()` while Quick
+  Look is open so copy and open confirmations stay visible above the scrim.
+- Updated the Quick Look group in `shortcuts.cpp`, `po/nordend.pot` and all 8 translation
+  catalogs, `tests/quick_look_test.cpp` and `docs/features.md`.
+
+---
+
 ## 2026-12-13 — Split view button and tooltips in the status bar
 
 **Done**

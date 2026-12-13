@@ -175,7 +175,7 @@ Browser::Browser(core::EventLoop& loop, core::WorkerPool& pool, fs::DirectoryWat
       info_pane_{loop, pool, thumbnails_.get(), redraw},
       watcher_{watcher},
       mime_{mime},
-      quick_look_{pool, mime, std::move(thumbnails), redraw},
+      quick_look_{loop, pool, mime, std::move(thumbnails), redraw},
       sidebar_{redraw, resize_cursor(), [this](const fs::Place& place) { open_place(place); }},
       breadcrumb_{redraw,
                   [this](const std::filesystem::path& folder, const std::string& child) {
@@ -854,14 +854,17 @@ void Browser::take_selection(bool cut) {
     if (!folder) {
         return;
     }
-    std::vector<std::string> names = targets(*folder);
+    take_entries(*folder, targets(*folder), cut);
+}
+
+void Browser::take_entries(const Folder& folder, std::vector<std::string> names, bool cut) {
     if (names.empty()) {
         return;
     }
     const std::size_t count = names.size();
-    const bool archive = folder->is_archive();
+    const bool archive = folder.is_archive();
     clipboard_ = {
-        .directory = folder->path(), .names = std::move(names), .cut = cut, .archive = archive};
+        .directory = folder.path(), .names = std::move(names), .cut = cut, .archive = archive};
     cut_marks_ = {};
     if (cut) {
         cut_marks_ = {.directory = clipboard_.directory,
@@ -6849,23 +6852,33 @@ bool Browser::take_key(const ui::KeyEvent& event, Clock::time_point now) {
             return true;
         }
         // On a text page Home, End, Page Up and Page Down move through it; Ctrl+A selects its
-        // text and Ctrl+C copies it (with nothing selected, Ctrl+C copies the file, as without
-        // Quick Look).
+        // text and Ctrl+C copies it (with nothing selected, Ctrl+C copies the shown file).
         if (quick_look_.text_key(event, now)) {
             return true;
         }
-        if (quick_look_.shows_text()) {
-            if ((event.keysym == XKB_KEY_a || event.keysym == XKB_KEY_A) &&
-                event.modifiers == ui::Modifiers{.ctrl = true}) {
-                quick_look_.select_all_text();
-                return true;
-            }
-            if (command == Command::copy) {
+        if (quick_look_.shows_text() && (event.keysym == XKB_KEY_a || event.keysym == XKB_KEY_A) &&
+            event.modifiers == ui::Modifiers{.ctrl = true}) {
+            quick_look_.select_all_text();
+            return true;
+        }
+        if (command == Command::copy) {
+            if (quick_look_.shows_text()) {
                 if (std::string text = quick_look_.selected_text(); !text.empty()) {
                     copy_text(std::move(text));
                     return true;
                 }
             }
+            copy_shown();
+            return true;
+        }
+        const bool open_key =
+            ((event.keysym == XKB_KEY_o || event.keysym == XKB_KEY_O) &&
+             event.modifiers == ui::Modifiers{.ctrl = true}) ||
+            ((event.keysym == XKB_KEY_Return || event.keysym == XKB_KEY_KP_Enter) &&
+             event.modifiers == ui::Modifiers{});
+        if (open_key) {
+            open_shown();
+            return true;
         }
         if (command != Command::none) {
             if (command == Command::switch_pane && !is_split()) {
@@ -7197,6 +7210,57 @@ bool Browser::open_selection() {
     }
     open_(folder->path(), std::move(files));
     return true;
+}
+
+void Browser::copy_shown() {
+    const std::shared_ptr<Folder> folder = current_folder();
+    const fs::Entry* const cursor = folder ? folder->cursor_entry() : nullptr;
+    if (cursor == nullptr || cursor->name != quick_look_.shown()) {
+        quick_look_.follow(folder);
+        return;
+    }
+    if (folder->is_trash()) {
+        show_message(core::tr("The trash only gives back: right click, Restore"), false);
+        return;
+    }
+    take_entries(*folder, {cursor->name}, false);
+}
+
+void Browser::open_shown() {
+    if (pick_) {
+        return;
+    }
+    const std::shared_ptr<Folder> folder = current_folder();
+    const fs::Entry* const cursor = folder ? folder->cursor_entry() : nullptr;
+    if (cursor == nullptr || cursor->name != quick_look_.shown()) {
+        quick_look_.follow(folder);
+        return;
+    }
+    if (cursor->is_directory()) {
+        return;
+    }
+    if (folder->is_trash()) {
+        show_message(core::tr("Restore it first to open it"), false);
+        return;
+    }
+    fs::Entry typed = *cursor;
+    typed.mime = folder->mime_of(*cursor);
+    if (folder->is_archive()) {
+        open_from_archive(*folder, {std::move(typed)});
+        return;
+    }
+    if (devices_.mount_image) {
+        const fs::MimeId type =
+            typed.mime != fs::kUnknownMime ? typed.mime : mime_->by_name(typed.name).mime;
+        if (is_disc_image(mime_->name(type))) {
+            mount_image(folder->path() / typed.name);
+            return;
+        }
+    }
+    if (!open_) {
+        return;
+    }
+    open_(folder->path(), {std::move(typed)});
 }
 
 void Browser::set_pick(Pick pick, Chosen chosen, std::function<void()> cancel) {
