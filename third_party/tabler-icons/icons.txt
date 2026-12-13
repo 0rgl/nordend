@@ -10,6 +10,7 @@ chevron-down
 chevron-left
 chevron-right
 chevron-up
+columns-2
 database
 database-off
 device-desktop

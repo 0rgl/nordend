@@ -274,6 +274,7 @@ Browser::Browser(core::EventLoop& loop, core::WorkerPool& pool, fs::DirectoryWat
     status_bar_.set_cancel_handler([this] { cancel_transfer(); });
     status_bar_.set_pause_handler([this] { toggle_pause_transfer(); });
     status_bar_.set_operations_handler([this] { open_operations(); });
+    status_bar_.set_split_handler([this] { toggle_split(); });
     sidebar_.set_menu_handler(
         [this](const fs::Place& place, float x, float y) { place_menu(place, x, y); });
     sidebar_.set_rename_handler(
@@ -4663,7 +4664,7 @@ void Browser::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme::
                                palette.outline_variant);
         }
         status_bar_.draw(renderer, {view.x, view.bottom() - bar, view.width, bar}, palette, icons,
-                         *folder, static_cast<std::size_t>(pane().mode));
+                         *folder, static_cast<std::size_t>(pane().mode), !pick_, is_split());
         if (pick_bar > 0.0F) {
             pick_bar_.draw(renderer, {view.x, view.bottom() - bar - pick_bar, view.width, pick_bar},
                            palette, icons);
@@ -4691,6 +4692,11 @@ void Browser::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme::
     draw_view(renderer, view_area_, palette, icons, now);
     draw_band(renderer, palette);
     editor_.draw(renderer, palette);
+    if (overlay_open()) {
+        status_bar_.dismiss_tooltip();
+    } else {
+        status_bar_.draw_tooltip(renderer, bounds, palette);
+    }
     if (quick_look_.is_open()) {
         quick_look_.follow(current_folder());  // entries may have moved or gone meanwhile
     }
@@ -4965,14 +4971,22 @@ ui::CursorShape Browser::cursor_at(float x, float y) const {
     return hand(info_pane_.clickable_at(x, y));
 }
 
+bool Browser::overlay_open() const {
+    return quit_confirm_.is_open() || conflict_.is_open() || confirm_.is_open() ||
+           rename_panel_.is_open() || disk_usage_panel_.is_open() || operations_panel_.is_open() ||
+           palette_.is_open() || menu_.is_open() || shortcuts_.is_open() || quick_look_.is_open();
+}
+
 void Browser::take_pointer(const ui::PointerEvent& event, Clock::time_point now) {
     if (event.kind == ui::PointerEvent::Kind::press) {
         found_after_.reset();
     }
-    if (event.kind == ui::PointerEvent::Kind::release &&
-        (quit_confirm_.is_open() || conflict_.is_open() || confirm_.is_open() ||
-         rename_panel_.is_open() || disk_usage_panel_.is_open() || operations_panel_.is_open() ||
-         palette_.is_open() || menu_.is_open() || shortcuts_.is_open() || quick_look_.is_open())) {
+    const bool has_overlay = overlay_open();
+    if (has_overlay && pointer_target_ == Target::status_bar) {
+        status_bar_.pointer({.kind = ui::PointerEvent::Kind::leave});
+        pointer_target_ = Target::view;
+    }
+    if (event.kind == ui::PointerEvent::Kind::release && has_overlay) {
         // Taken by what the press opened (a menu from a right click): the button is up all the
         // same, and the next press finds its target again; a text field's drag ends.
         button_held_ = false;
@@ -6724,6 +6738,7 @@ bool Browser::key(const ui::KeyEvent& event, Clock::time_point now) {
 }
 
 bool Browser::take_key(const ui::KeyEvent& event, Clock::time_point now) {
+    status_bar_.hide_tooltip();
     if (quit_confirm_.is_open()) {
         return quit_confirm_.key(event);
     }
@@ -7185,6 +7200,7 @@ bool Browser::open_selection() {
 }
 
 void Browser::set_pick(Pick pick, Chosen chosen, std::function<void()> cancel) {
+    status_bar_.hide_tooltip();
     pick_ = std::move(pick);
     chosen_ = std::move(chosen);
     cancel_ = std::move(cancel);

@@ -34,10 +34,26 @@ TEST_CASE("icons: every name exists in the icon font") {
         CHECK_MESSAGE(icons.has(name), name);
     }
     // The views' own: sidebar, breadcrumb, status bar, info pane, details header, title bar.
-    for (const std::string_view name :
-         {"player-eject", "chevron-right", "chevron-up", "chevron-down", "x", "layout-columns",
-          "layout-grid", "list-details", "help", "files", "home", "server", "trash", "trash-filled",
-          "usb", "database-off", "minus", "square", "squares"}) {
+    for (const std::string_view name : {"player-eject",
+                                        "chevron-right",
+                                        "chevron-up",
+                                        "chevron-down",
+                                        "x",
+                                        "layout-columns",
+                                        "layout-grid",
+                                        "list-details",
+                                        "columns-2",
+                                        "help",
+                                        "files",
+                                        "home",
+                                        "server",
+                                        "trash",
+                                        "trash-filled",
+                                        "usb",
+                                        "database-off",
+                                        "minus",
+                                        "square",
+                                        "squares"}) {
         CHECK_MESSAGE(icons.has(name), name);
     }
     CHECK_FALSE(icons.has("no-such-icon"));

@@ -54,7 +54,11 @@ class StatusBar {
 public:
     static constexpr float kHeight = 30.0F;
     static constexpr std::size_t kViews = 3;  // columns, grid, details: the browser's modes
+    static constexpr std::size_t kSplitButton = kViews;
+    static constexpr std::size_t kHelpButton = kViews + 1;
+    static constexpr std::size_t kButtonCount = kViews + 2;
     static constexpr std::chrono::seconds kMessageTime{4};
+    static constexpr std::chrono::milliseconds kTooltipDelay{450};
 
     // choose_view(i): a view's button was clicked; help: the "?" button was.
     StatusBar(core::EventLoop& loop, core::WorkerPool& pool, std::function<void()> redraw,
@@ -68,7 +72,15 @@ public:
 
     // view: the index of the view shown.
     void draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme::Palette& palette,
-              ui::IconSet& icons, const Folder& folder, std::size_t view);
+              ui::IconSet& icons, const Folder& folder, std::size_t view,
+              bool split_available = false, bool split_active = false);
+
+    // Draws the hovered button's tooltip above the bar, clamped to window_bounds.
+    void draw_tooltip(ui::Renderer& renderer, const ui::Rect& window_bounds,
+                      const theme::Palette& palette) const;
+
+    void hide_tooltip();
+    void dismiss_tooltip();
 
     // Reads the free space of folder unless it is known for its current listing (draw() does
     // this; tests call it without drawing).
@@ -104,6 +116,10 @@ public:
         open_operations_ = std::move(open_operations);
     }
 
+    void set_split_handler(std::function<void()> toggle_split) {
+        toggle_split_ = std::move(toggle_split);
+    }
+
     void pointer(const ui::PointerEvent& event);
 
     // The free space as last read; nullopt before it arrives or when it cannot be read.
@@ -112,15 +128,36 @@ public:
     // The free space is being read (snapshots, tests).
     [[nodiscard]] bool loading() const noexcept { return job_.has_value(); }
 
+    [[nodiscard]] bool tooltip_visible() const noexcept {
+        return tooltip_shown_ && hovered_.has_value();
+    }
+
+    [[nodiscard]] bool tooltip_pending() const noexcept { return tooltip_timer_ != 0; }
+
+    [[nodiscard]] std::string tooltip_text() const;
+
+    [[nodiscard]] ui::Rect button_bounds(std::size_t index) const {
+        return index < buttons_.size() ? buttons_.at(index) : ui::Rect{};
+    }
+
 private:
-    // A button: a view's (0 to kViews - 1) or help (kViews).
+    struct TooltipContent {
+        std::string label;
+        std::string keys;
+    };
+
+    // A button: a view's (0 to kViews - 1), split (kSplitButton) or help (kHelpButton).
     [[nodiscard]] std::optional<std::size_t> button_at(float x, float y) const;
+    [[nodiscard]] TooltipContent tooltip_for(std::size_t button) const;
+    void schedule_tooltip();
+    bool clear_tooltip();
 
     core::EventLoop& loop_;
     core::WorkerPool& pool_;
     std::function<void()> redraw_;
     std::function<void(std::size_t)> choose_view_;
     std::function<void()> help_;
+    std::function<void()> toggle_split_;
 
     // What free_ is about: the folder and its listing's revision.
     std::filesystem::path path_;
@@ -144,8 +181,11 @@ private:
     core::EventLoop::SourceId message_timer_{0};
 
     ui::Rect bounds_{};
-    std::array<ui::Rect, kViews + 1> buttons_{};  // as last drawn
+    std::array<ui::Rect, kButtonCount> buttons_{};  // as last drawn
     std::optional<std::size_t> hovered_;
+    bool split_active_{false};
+    bool tooltip_shown_{false};
+    core::EventLoop::SourceId tooltip_timer_{0};
     // False once destroyed: results still on their way find out here.
     std::shared_ptr<bool> alive_{std::make_shared<bool>(true)};
 };

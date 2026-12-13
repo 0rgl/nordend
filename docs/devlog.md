@@ -4,6 +4,21 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-13 — Split view button and tooltips in the status bar
+
+**Done**
+- Added a split view toggle button (`columns-2` from Tabler Icons 3.50.0, rebuilt with
+  `scripts/make-icon-font.sh` and updated in `THIRD_PARTY.md`) beside the view buttons in
+  `StatusBar`, highlighted while split view is active and hidden in `--pick`.
+- Added hover tooltips with shortcuts from `shortcuts.cpp` (`keys_for()`) on all five status bar
+  buttons (Columns, Grid, Details, Split View / Close Split View, Keyboard Shortcuts), driven by a
+  one-shot `EventLoop` timer that is cleared on leave, press, key events and destruction (0 timers
+  in idle) and drawn above the view clamped to the window bounds.
+- Updated `tests/icon_test.cpp`, `tests/split_view_test.cpp` and `docs/features.md` (all tooltip
+  labels reuse existing translated strings in `po/`).
+
+---
+
 ## 2026-12-13 — Void template tests and root test guards
 
 **Done**
