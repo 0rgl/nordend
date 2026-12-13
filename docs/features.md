@@ -294,6 +294,8 @@ README's [What's next](../README.md#whats-next).
   ever replaced, a failure puts everything back, and one Ctrl+Z undoes the whole batch. Tab goes
   from field to field, Enter renames, Escape closes; the rules stay for the next time.
 - **New folder** (Ctrl+Shift+N): "New Folder" (or "New Folder 2"...), ready to be named.
+- **New empty file** (Ctrl+Alt+N): "New File" (or "New File 2"...), ready to be named; Ctrl+Z
+  undoes it.
 - **Symbolic links** ("Create Link" in the menu and in Ctrl+K): a link to each selected item next
   to it, "Link to P1.ORF" ("Link to P1 2.ORF" when taken; a folder or a name starting with a dot
   takes its number at the end: "Link to Trip.2023 2"), pointing to the item's absolute path and
@@ -465,8 +467,8 @@ README's [What's next](../README.md#whats-next).
     folders nobody else may write to; a link only to what passes the same checks; hidden names,
     a third level of folders and anything past 200 scripts left out, said in the log and by
     `--check-config`. Read on a worker and followed live; never in the trash or the file chooser;
-  - New File makes an empty file, or a copy of one of your templates (`XDG_TEMPLATES_DIR`),
-    never over an existing file, with the name ready to edit;
+  - New File makes an empty file (Ctrl+Alt+N), or a copy of one of your templates
+    (`XDG_TEMPLATES_DIR`), never over an existing file, with the name ready to edit;
   - drawn by Nordend in your theme's colors, it stays whole near the window's edges, and the
     keyboard works in it: arrows, Enter, → into a submenu, ← and Escape back.
 - **Empty files open as their name says**: a new, empty `notes.txt` opens in your text editor
@@ -507,16 +509,15 @@ README's [What's next](../README.md#whats-next).
 
 - **Command palette** (Ctrl+K): a card at the top of the window; type a few letters of anything
   Nordend can do and Enter runs it. Every command is there, the ones with a shortcut (shown at the
-  right) and the ones only in menus (Sort by…, Open With…, New Empty File, Empty Trash, Eject,
-  Zoom, Select All, Quit); only what can be used at that moment is offered ("Paste" with
-  something to paste, "Rename…" with one entry). The sidebar's places are there as "Go to …" and
-  the other tabs as "Tab 2: …". The letters are matched in order anywhere (fzy, as Noctalia's
-  launcher): "nf" finds New Folder, "gdo" Go to Downloads; spaces split what you type into terms,
-  all needed, in any order ("pa co" finds Copy Path); the matched letters show in the accent.
-  With nothing typed, the ten most recently used come first, remembered in `state.toml`. ↑ ↓
-  and Page Up/Down move, Enter runs, Escape or Ctrl+K again closes; the mouse works too. Each item
-  goes the same way as its key or menu item, so they never differ. "Open With…" lists the
-  applications in the palette itself.
+  right) and the ones only in menus (Sort by…, Open With…, Empty Trash, Eject, Zoom, Select All,
+  Quit); only what can be used at that moment is offered ("Paste" with something to paste,
+  "Rename…" with one entry). The sidebar's places are there as "Go to …" and the other tabs as
+  "Tab 2: …". The letters are matched in order anywhere (fzy, as Noctalia's launcher): "nf" finds
+  New Folder, "gdo" Go to Downloads; spaces split what you type into terms, all needed, in any
+  order ("pa co" finds Copy Path); the matched letters show in the accent. With nothing typed, the
+  ten most recently used come first, remembered in `state.toml`. ↑ ↓ and Page Up/Down move, Enter
+  runs, Escape or Ctrl+K again closes; the mouse works too. Each item goes the same way as its key
+  or menu item, so they never differ. "Open With…" lists the applications in the palette itself.
 - **Find files** (Ctrl+F): the same card, on every file and folder under the folder you are in,
   at any depth. They are listed once, nearest first, on a worker (273 000 entries in under half a
   second), and what you type is matched against their paths on all the workers, a new letter

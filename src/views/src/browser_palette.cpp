@@ -14,7 +14,6 @@
 #include <xkbcommon/xkbcommon.h>
 
 #include "nordend/core/i18n.hpp"
-#include "nordend/fs/operations.hpp"
 #include "nordend/ui/seat.hpp"
 #include "nordend/views/browser.hpp"
 #include "nordend/views/command_palette.hpp"
@@ -126,9 +125,7 @@ std::vector<PaletteItem> Browser::palette_items() {
     // Files.
     if (editable) {
         command(Command::new_folder, "new_folder", core::tr("New Folder"));
-        add("command:new_file", core::tr("New Empty File"), "", [this] {
-            new_file(fs::default_name(core::trc("file name", "New File"), "New File"), {});
-        });
+        command(Command::new_file, "new_file", core::tr("New Empty File"));
     }
     if (!names.empty() && !in_trash) {
         command(Command::copy, "copy", core::tr("Copy"));

@@ -283,6 +283,7 @@ TEST_CASE("context menu: the items for one entry, several, empty space; paste on
                                          "open_terminal", "copy_path", "disk_usage", "sort"});
     REQUIRE(f.settle());  // the templates looked for: none
     CHECK(ids(f.menu().items()[1].children) == Names{"empty_file"});
+    CHECK(f.menu().items()[1].children[0].keys == "Ctrl+Alt+N");
 }
 
 TEST_CASE("context menu: config.toml's actions where they fit, grouped, run on the selection") {

@@ -13,6 +13,7 @@ constexpr ui::Modifiers kCtrl{.ctrl = true};
 constexpr ui::Modifiers kShift{.shift = true};
 constexpr ui::Modifiers kAlt{.alt = true};
 constexpr ui::Modifiers kCtrlShift{.ctrl = true, .shift = true};
+constexpr ui::Modifiers kCtrlAlt{.ctrl = true, .alt = true};
 
 // The keys that move the cursor; Left and Right move it only in the grid (in the columns and the
 // details they go up and in), but Shift and Ctrl work with all of them.
@@ -341,6 +342,13 @@ constexpr std::array kShortcuts{
              .modifiers = {.ctrl = true, .shift = true},
              .keysyms = {XKB_KEY_n, XKB_KEY_N},
              .command = Command::new_folder},
+    Shortcut{.group = core::translatable("Files"),
+             .keys = "Ctrl+Alt+N",
+             .action = core::translatable("New empty file"),
+             .scope = scope::kViews | scope::kQuickLook,
+             .modifiers = kCtrlAlt,
+             .keysyms = {XKB_KEY_n, XKB_KEY_N},
+             .command = Command::new_file},
     Shortcut{.group = core::translatable("Files"),
              .keys = "Ctrl+C",
              .action = core::translatable("Copy"),

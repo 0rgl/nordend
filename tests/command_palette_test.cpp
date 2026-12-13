@@ -472,6 +472,7 @@ TEST_CASE("palette in the browser: every command is offered where it can be used
         {Command::rename, "rename"},
         {Command::batch_rename, "batch_rename"},
         {Command::new_folder, "new_folder"},
+        {Command::new_file, "new_file"},
         {Command::copy, "copy"},
         {Command::copy_path, "copy_path"},
         {Command::cut, "cut"},
@@ -515,7 +516,6 @@ TEST_CASE("palette in the browser: every command is offered where it can be used
              "view:parent",
              "go:",
              "command:empty_trash",
-             "command:new_file",
              "command:open",
              "command:create_link",
              "command:swap_panes",
@@ -531,6 +531,13 @@ TEST_CASE("palette in the browser: every command is offered where it can be used
     // The other tab, by number; no Quit without a handler.
     CHECK(seen.contains("tab:0"));  // from the second tab, the first
     CHECK_FALSE(seen.contains("command:quit"));
+    f.browser.open_palette();
+    const auto& items = f.browser.command_palette().items();
+    const auto new_file_item =
+        std::ranges::find(items, "command:new_file", &nordend::views::PaletteItem::id);
+    REQUIRE(new_file_item != items.end());
+    CHECK(new_file_item->keys == "Ctrl+Alt+N");
+    f.browser.command_palette().close();
     f.browser.set_quit_handler([] {});
     CHECK(f.ids().contains("command:quit"));
 }
