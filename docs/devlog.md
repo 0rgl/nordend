@@ -4,6 +4,16 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-13 — The OBS .dsc template beside the services
+
+**Done**
+- The first service run in `home:0rgl:nordend` from the 0.16.5 tag failed in `set_version`
+  (`No such file or directory: 'nordend.dsc'`): it does not see the template `obs_scm` extracts.
+  `packaging/obs/_service` no longer extracts `packaging/debian/nordend.dsc`; the template sits in
+  the OBS package beside `_service`, as in the trial project, and the run gives 0.16.5.
+
+---
+
 ## 2026-12-13 — Nordend 0.16.5
 
 **Done**

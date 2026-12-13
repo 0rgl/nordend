@@ -737,7 +737,9 @@ README's [What's next](../README.md#whats-next).
   on Void with GNOME and Plasma.
 - **Open Build Service:** OBS pulls the release tarball and packaging files (RPM spec and Debian
   files) from the newest `v*` tag through its source services (`packaging/obs/_service`), and the
-  release workflow only triggers a run.
+  release workflow only triggers a run. The `.dsc` template (`packaging/debian/nordend.dsc`) is
+  kept in the OBS package beside `_service`, since `set_version` does not see files that
+  `obs_scm` extracts; it is uploaded again when `Build-Depends` change.
 - **musl** (#189): built and tested on Alpine edge in CI (the `musl` job). Programs, the
   preview helper, `--version` checks and `nordend --pick` start with `clone` (`CLONE_VM`,
   `CLONE_VFORK`) and `close_range` there, glibc's `posix_spawn` with `closefrom` elsewhere:

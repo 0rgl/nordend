@@ -7,7 +7,6 @@
     <param name="versionformat">@PARENT_TAG@</param>
     <param name="versionrewrite-pattern">v(.*)</param>
     <param name="extract">packaging/rpm/nordend.spec</param>
-    <param name="extract">packaging/debian/nordend.dsc</param>
     <param name="extract-rename">packaging/debian/control:debian.control</param>
     <param name="extract-rename">packaging/debian/rules:debian.rules</param>
     <param name="extract-rename">packaging/debian/changelog:debian.changelog</param>
