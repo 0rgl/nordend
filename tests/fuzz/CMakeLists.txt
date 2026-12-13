@@ -53,3 +53,11 @@ target_include_directories(nordend-fuzz-markdown
 target_link_libraries(nordend-fuzz-markdown
     PRIVATE nordend::formats::text nordend::isolate nordend::warnings)
 target_link_options(nordend-fuzz-markdown PRIVATE -fsanitize=fuzzer)
+
+# PDF metadata (0.16.5): own bounded PDF reader and its IPC payload decoder.
+add_executable(nordend-fuzz-pdf fuzz_pdf.cpp)
+target_include_directories(nordend-fuzz-pdf
+    PRIVATE ${PROJECT_SOURCE_DIR}/src/isolate/src)
+target_link_libraries(nordend-fuzz-pdf
+    PRIVATE nordend::formats::document nordend::isolate nordend::warnings)
+target_link_options(nordend-fuzz-pdf PRIVATE -fsanitize=fuzzer)

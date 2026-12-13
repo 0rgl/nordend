@@ -198,6 +198,9 @@ private:
     void draw_archive(ui::Renderer& renderer, const ui::Rect& area, const theme::Palette& palette,
                       ui::IconSet& icons, const fs::Entry& entry, const preview::Archive& archive,
                       float fade);
+    // A PDF document's metadata card.
+    void draw_pdf(ui::Renderer& renderer, const ui::Rect& area, const theme::Palette& palette,
+                  ui::IconSet& icons, const fs::Entry& entry, const preview::Pdf& pdf, float fade);
     void draw_notice(ui::Renderer& renderer, const ui::Rect& bounds, const theme::Palette& palette,
                      float fade) const;
     void clear_notice();

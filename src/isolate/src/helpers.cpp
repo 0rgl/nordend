@@ -511,6 +511,38 @@ picture::PhotoInfo Helpers::photo_info(const std::filesystem::path& path) {
     return done ? info : picture::PhotoInfo{};
 }
 
+text::PdfInfo Helpers::pdf_info(const std::filesystem::path& path) {
+    const int file = open_regular(path);
+    if (file < 0) {
+        text::PdfInfo info;
+        info.problem = core::translatable("the file could not be read");
+        return info;
+    }
+    const protocol::Request message{.magic = protocol::kRequestMagic,
+                                    .kind = protocol::Kind::pdf_info};
+    text::PdfInfo info;
+    const auto accept = [&](protocol::Packet& reply, std::string& why) {
+        const std::optional<text::PdfInfo> decoded =
+            protocol::decode_pdf_info(std::span{reply.bytes}.first(reply.length));
+        if (!decoded) {
+            why = core::translatable("the preview helper said something else");
+            return false;
+        }
+        info = *decoded;
+        return true;
+    };
+    std::string why;
+    const std::array<int, 1> fds{file};
+    const bool done = run(std::as_bytes(std::span{&message, 1}), fds, accept, why);
+    ::close(file);
+    if (!done) {
+        text::PdfInfo failed_info;
+        failed_info.problem = std::move(why);
+        return failed_info;
+    }
+    return info;
+}
+
 text::Loaded Helpers::load_text(const text::LoadRequest& request) {
     const int file = open_regular(request.path);
     if (file < 0) {
@@ -871,6 +903,13 @@ void use_engines(const engines::Registry& registry, HelperOptions options) {
             [helpers](const text::LoadRequest& request) { return helpers->load_text(request); });
     } else {
         log::warn("no engine reads text: no previews of text");
+    }
+    if (const engines::Engine* engine = first_showing(engines::Shows::pdf)) {
+        std::shared_ptr<Helpers> helpers = helpers_of(*engine);
+        text::set_pdf_loader(
+            [helpers](const std::filesystem::path& path) { return helpers->pdf_info(path); });
+    } else {
+        log::warn("no engine reads PDF metadata");
     }
     if (const engines::Engine* engine = first_showing(engines::Shows::archive)) {
         std::shared_ptr<Helpers> helpers = helpers_of(*engine);

@@ -19,6 +19,7 @@
 
 #include "nordend/archive/archive.hpp"
 #include "nordend/picture/photo_info.hpp"
+#include "nordend/text/pdf_info.hpp"
 #include "nordend/text/text.hpp"
 
 namespace nordend::isolate::protocol {
@@ -30,6 +31,7 @@ inline constexpr std::uint32_t kRequestMagic = 0x4E505251;   // "NPRQ"
 inline constexpr std::uint32_t kResponseMagic = 0x4E505253;  // "NPRS"
 inline constexpr std::uint32_t kGoodbyeMagic = 0x4E504259;   // "NPBY"
 inline constexpr std::uint32_t kInfoMagic = 0x4E50494E;      // "NPIN"
+inline constexpr std::uint32_t kPdfInfoMagic = 0x4E505046;   // "NPPF"
 
 inline constexpr std::size_t kMaxDetail = 1024;
 inline constexpr std::size_t kMaxPacket = 8192;
@@ -46,6 +48,7 @@ enum class Kind : std::uint32_t {  // NOLINT(performance-enum-size)
     text = 2,                      // the file's text (TextRequest)
     archive_list = 3,              // an archive's entries (ArchiveListRequest)
     archive_read = 4,  // one entry's bytes, into a second descriptor (ArchiveReadRequest)
+    pdf_info = 5,      // a PDF's metadata (PdfInfo)
 };
 
 struct Request {
@@ -246,5 +249,10 @@ struct Packet {
 // kMaxField bytes), and back; nullopt when the bytes are not that.
 [[nodiscard]] std::vector<std::byte> encode_info(const picture::PhotoInfo& info);
 [[nodiscard]] std::optional<picture::PhotoInfo> decode_info(std::span<const std::byte> bytes);
+
+// A PDF's metadata as one packet (kPdfInfoMagic, counts/flags, then each text field cut at
+// kMaxField bytes on UTF-8 boundaries), and back; nullopt when malformed.
+[[nodiscard]] std::vector<std::byte> encode_pdf_info(const text::PdfInfo& info);
+[[nodiscard]] std::optional<text::PdfInfo> decode_pdf_info(std::span<const std::byte> bytes);
 
 }  // namespace nordend::isolate::protocol

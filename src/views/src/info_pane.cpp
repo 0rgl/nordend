@@ -382,6 +382,7 @@ void InfoPane::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme:
         summary == nullptr || !summary->photo ? nullptr : &*summary->photo;
     const preview::Archive* const held =
         summary == nullptr || !summary->archive ? nullptr : &*summary->archive;
+    const preview::Pdf* const pdf = summary == nullptr || !summary->pdf ? nullptr : &*summary->pdf;
 
     // The preview takes the pane's whole width (a wider pane, a larger photo); the rows keep to
     // the column.
@@ -523,6 +524,20 @@ void InfoPane::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme:
         out.row(core::tr("Rating"), photo->rating ? rating_of(*photo->rating) : std::string{});
     }
 
+    // A PDF document's metadata.
+    if (pdf != nullptr &&
+        (pdf->has_pages || !pdf->title.empty() || !pdf->author.empty() || pdf->encrypted)) {
+        out.section(core::tr("DOCUMENT"));
+        if (pdf->has_pages) {
+            out.row(core::tr("Pages"), std::format("{}", pdf->pages));
+        }
+        out.row(core::tr("Title"), pdf->title);
+        out.row(core::tr("Author"), pdf->author);
+        if (pdf->encrypted) {
+            out.row(core::tr("Encrypted"), core::tr("Yes"));
+        }
+    }
+
     // The rest, on request.
     if (info != nullptr) {
         out.skip(8.0F);
@@ -552,6 +567,14 @@ void InfoPane::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme:
                 out.row(core::tr("Flash"), translated(photo->flash));
                 out.row(core::tr("Software"), photo->software);
             }
+            if (pdf != nullptr) {
+                out.row(core::tr("Subject"), pdf->subject);
+                out.row(core::tr("Creator"), pdf->creator);
+                out.row(core::tr("Producer"), pdf->producer);
+                if (!pdf->version.empty()) {
+                    out.row(core::tr("Version"), "PDF " + pdf->version);
+                }
+            }
         }
         if (!info->error.empty()) {
             out.skip(6.0F);
@@ -561,6 +584,9 @@ void InfoPane::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme:
                    !problem.empty()) {
             out.skip(6.0F);
             out.centered(problem, kSmallSize, palette.error, 20.0F);
+        } else if (pdf != nullptr && !pdf->problem.empty()) {
+            out.skip(6.0F);
+            out.centered(translated(pdf->problem), kSmallSize, palette.error, 20.0F);
         }
     }
     finish();

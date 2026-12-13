@@ -26,6 +26,8 @@ Summary summarize(const std::filesystem::path& path, std::string_view mime, Kind
         }
     } else if (kind == Kind::archive) {
         summary.archive = read_archive(path, types, 0);
+    } else if (kind == Kind::pdf) {
+        summary.pdf = text::load_pdf_info(path);
     }
     return summary;
 }

@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Nordend\n"
 "Report-Msgid-Bugs-To: https://github.com/0rgl/nordend-fm/issues\n"
-"POT-Creation-Date: 2026-12-13 15:24+0100\n"
+"POT-Creation-Date: 2026-12-13 17:10+0100\n"
 "PO-Revision-Date: 2026-11-30 13:51+0100\n"
 "Last-Translator: Nordend\n"
 "Language-Team: Nordend\n"
@@ -104,13 +104,16 @@ msgstr "demasiado grande para ler"
 
 #: src/formats/archive/src/stream.cpp:29
 #: src/formats/document/src/document.cpp:142
-#: src/formats/document/src/rtf.cpp:98 src/formats/document/src/zip_doc.cpp:988
-#: src/formats/document/src/zip_doc.cpp:1129
+#: src/formats/document/src/pdf.cpp:1359 src/formats/document/src/pdf.cpp:1371
+#: src/formats/document/src/pdf.cpp:1386 src/formats/document/src/pdf.cpp:1473
+#: src/formats/document/src/pdf.cpp:1480 src/formats/document/src/rtf.cpp:98
+#: src/formats/document/src/zip_doc.cpp:988
+#: src/formats/document/src/zip_doc.cpp:1129 src/isolate/src/helpers.cpp:518
 msgid "the file could not be read"
 msgstr "não foi possível ler o ficheiro"
 
 #: src/formats/archive/src/stream.cpp:162 src/fs/src/compress.cpp:155
-#: src/isolate/src/helper_main.cpp:225 src/views/src/quick_look.cpp:82
+#: src/isolate/src/helper_main.cpp:226 src/views/src/quick_look.cpp:82
 msgid "out of memory"
 msgstr "memória insuficiente"
 
@@ -246,6 +249,16 @@ msgstr "duas entradas partilham os seus bytes"
 #: src/formats/archive/src/zip.cpp:478
 msgid "no such entry"
 msgstr "essa entrada não existe"
+
+#: src/formats/document/src/pdf.cpp:1364 src/formats/document/src/pdf.cpp:1372
+#: src/formats/document/src/pdf.cpp:1378
+msgid "not a PDF file"
+msgstr "não é um arquivo PDF"
+
+#: src/formats/document/src/pdf.cpp:1387 src/formats/document/src/pdf.cpp:1392
+#: src/formats/document/src/pdf.cpp:1412
+msgid "damaged PDF"
+msgstr "PDF danificado"
 
 #: src/formats/image/src/camera/info.cpp:225
 msgid "Not defined"
@@ -829,11 +842,11 @@ msgstr ""
 msgid "{}: a folder is not replaced; keep both or skip"
 msgstr "{}: uma pasta não é substituída; mantenha ambas ou ignore"
 
-#: src/isolate/src/helper_main.cpp:213
+#: src/isolate/src/helper_main.cpp:214
 msgid "its list is too large"
 msgstr "a lista é demasiado grande"
 
-#: src/isolate/src/helper_main.cpp:260
+#: src/isolate/src/helper_main.cpp:261
 msgid "not an entry"
 msgstr "não é uma entrada"
 
@@ -846,7 +859,7 @@ msgstr "o auxiliar de pré-visualização demorou mais de {} ms"
 msgid "the preview helper stopped"
 msgstr "o auxiliar de pré-visualização parou"
 
-#: src/isolate/src/helpers.cpp:345 src/isolate/src/helpers.cpp:748
+#: src/isolate/src/helpers.cpp:345 src/isolate/src/helpers.cpp:779
 msgid "the preview helper could not start"
 msgstr "o auxiliar de pré-visualização não conseguiu iniciar"
 
@@ -864,10 +877,10 @@ msgid "the preview helper could not set up its sandbox"
 msgstr "o auxiliar de pré-visualização não conseguiu preparar a sua sandbox"
 
 #: src/isolate/src/helpers.cpp:450 src/isolate/src/helpers.cpp:456
-#: src/isolate/src/helpers.cpp:501 src/isolate/src/helpers.cpp:525
-#: src/isolate/src/helpers.cpp:538 src/isolate/src/helpers.cpp:642
-#: src/isolate/src/helpers.cpp:652 src/isolate/src/helpers.cpp:692
-#: src/isolate/src/helpers.cpp:700
+#: src/isolate/src/helpers.cpp:501 src/isolate/src/helpers.cpp:528
+#: src/isolate/src/helpers.cpp:557 src/isolate/src/helpers.cpp:570
+#: src/isolate/src/helpers.cpp:673 src/isolate/src/helpers.cpp:683
+#: src/isolate/src/helpers.cpp:723 src/isolate/src/helpers.cpp:731
 msgid "the preview helper said something else"
 msgstr "o auxiliar de pré-visualização respondeu outra coisa"
 
@@ -875,15 +888,15 @@ msgstr "o auxiliar de pré-visualização respondeu outra coisa"
 msgid "the preview helper's pixels are wrong"
 msgstr "os píxeis do auxiliar de pré-visualização estão incorretos"
 
-#: src/isolate/src/helpers.cpp:571 src/isolate/src/helpers.cpp:578
+#: src/isolate/src/helpers.cpp:602 src/isolate/src/helpers.cpp:609
 msgid "the preview helper's text is wrong"
 msgstr "o texto do auxiliar de pré-visualização está incorreto"
 
-#: src/isolate/src/helpers.cpp:667
+#: src/isolate/src/helpers.cpp:698
 msgid "the preview helper's list is wrong"
 msgstr "a lista do auxiliar de pré-visualização está incorreta"
 
-#: src/isolate/src/helpers.cpp:827
+#: src/isolate/src/helpers.cpp:858
 msgid "not the size the archive says"
 msgstr "não tem o tamanho que o arquivo indica"
 
@@ -1059,9 +1072,13 @@ msgstr "Volume de {:.0f} GB"
 msgid "{:.0f} MB Volume"
 msgstr "Volume de {:.0f} MB"
 
-#: src/text/src/text.cpp:54
+#: src/text/src/text.cpp:56
 msgid "no engine reads text"
 msgstr "nenhum motor lê texto"
+
+#: src/text/src/text.cpp:75
+msgid "no engine reads PDF metadata"
+msgstr "nenhum motor lê metadados PDF"
 
 #: src/views/include/nordend/views/confirm_dialog.hpp:39
 msgid "Nothing goes to the trash: this cannot be undone."
@@ -2036,14 +2053,15 @@ msgstr "Nome"
 
 #: src/views/src/browser.cpp:4178 src/views/src/details_view.cpp:36
 #: src/views/src/info_pane.cpp:346 src/views/src/info_pane.cpp:349
-#: src/views/src/info_pane.cpp:468 src/views/src/info_pane.cpp:475
-#: src/views/src/quick_look.cpp:1212 src/views/src/quick_look.cpp:1271
+#: src/views/src/info_pane.cpp:469 src/views/src/info_pane.cpp:476
+#: src/views/src/quick_look.cpp:1222 src/views/src/quick_look.cpp:1281
+#: src/views/src/quick_look.cpp:1389
 msgid "Size"
 msgstr "Tamanho"
 
 #: src/views/src/browser.cpp:4181 src/views/src/details_view.cpp:37
-#: src/views/src/info_pane.cpp:501 src/views/src/quick_look.cpp:1216
-#: src/views/src/quick_look.cpp:1276
+#: src/views/src/info_pane.cpp:502 src/views/src/quick_look.cpp:1226
+#: src/views/src/quick_look.cpp:1286 src/views/src/quick_look.cpp:1382
 msgid "Modified"
 msgstr "Modificação"
 
@@ -2663,7 +2681,7 @@ msgstr "{} de {} correspondem"
 msgid "Nothing matches any more"
 msgstr "Já nada corresponde"
 
-#: src/views/src/browser_palette.cpp:512 src/views/src/info_pane.cpp:450
+#: src/views/src/browser_palette.cpp:512 src/views/src/info_pane.cpp:451
 msgid "Folder"
 msgstr "Pasta"
 
@@ -2836,148 +2854,182 @@ msgid "at least {}"
 msgstr "pelo menos {}"
 
 #: src/views/src/info_pane.cpp:345 src/views/src/info_pane.cpp:348
-#: src/views/src/info_pane.cpp:458
+#: src/views/src/info_pane.cpp:459
 msgid "INFORMATION"
 msgstr "INFORMAÇÕES"
 
-#: src/views/src/info_pane.cpp:460 src/views/src/info_pane.cpp:463
-#: src/views/src/quick_look.cpp:1214
+#: src/views/src/info_pane.cpp:461 src/views/src/info_pane.cpp:464
+#: src/views/src/quick_look.cpp:1224
 msgid "Items"
 msgstr "Itens"
 
-#: src/views/src/info_pane.cpp:471 src/views/src/info_pane.cpp:483
-#: src/views/src/quick_look.cpp:1272
+#: src/views/src/info_pane.cpp:472 src/views/src/info_pane.cpp:484
+#: src/views/src/quick_look.cpp:1282
 msgid "Contains"
 msgstr "Conteúdo"
 
-#: src/views/src/info_pane.cpp:478
+#: src/views/src/info_pane.cpp:479
 msgid "Compressed"
 msgstr "Comprimido"
 
-#: src/views/src/info_pane.cpp:484 src/views/src/quick_look.cpp:1273
+#: src/views/src/info_pane.cpp:485 src/views/src/quick_look.cpp:1283
 msgid "Unpacked"
 msgstr "Descomprimido"
 
-#: src/views/src/info_pane.cpp:485 src/views/src/quick_look.cpp:1274
+#: src/views/src/info_pane.cpp:486 src/views/src/info_pane.cpp:537
+#: src/views/src/quick_look.cpp:1284 src/views/src/quick_look.cpp:1387
 msgid "Encrypted"
 msgstr "Cifrado"
 
-#: src/views/src/info_pane.cpp:486 src/views/src/quick_look.cpp:1275
+#: src/views/src/info_pane.cpp:487 src/views/src/quick_look.cpp:1285
 msgid "Not readable yet"
 msgstr "Ainda não legível"
 
-#: src/views/src/info_pane.cpp:490
+#: src/views/src/info_pane.cpp:491
 msgid "Runs as program"
 msgstr "Executa como programa"
 
-#: src/views/src/info_pane.cpp:491
+#: src/views/src/info_pane.cpp:492 src/views/src/quick_look.cpp:1387
 msgid "No"
 msgstr "Não"
 
-#: src/views/src/info_pane.cpp:491
+#: src/views/src/info_pane.cpp:492 src/views/src/info_pane.cpp:537
+#: src/views/src/quick_look.cpp:1387
 msgid "Yes"
 msgstr "Sim"
 
-#: src/views/src/info_pane.cpp:495
+#: src/views/src/info_pane.cpp:496
 msgid "Dimensions"
 msgstr "Dimensões"
 
-#: src/views/src/info_pane.cpp:498
+#: src/views/src/info_pane.cpp:499 src/views/src/quick_look.cpp:1381
 msgid "Created"
 msgstr "Criado"
 
-#: src/views/src/info_pane.cpp:504
+#: src/views/src/info_pane.cpp:505
 msgid "Original location"
 msgstr "Localização original"
 
-#: src/views/src/info_pane.cpp:506
+#: src/views/src/info_pane.cpp:507
 #, c++-format
 msgid "{} (off its disk)"
 msgstr "{} (fora do seu disco)"
 
-#: src/views/src/info_pane.cpp:510
+#: src/views/src/info_pane.cpp:511
 msgid "Deleted"
 msgstr "Eliminado"
 
-#: src/views/src/info_pane.cpp:517
+#: src/views/src/info_pane.cpp:518
 msgid "PHOTO"
 msgstr "FOTO"
 
-#: src/views/src/info_pane.cpp:518
+#: src/views/src/info_pane.cpp:519
 msgid "Camera"
 msgstr "Câmara"
 
-#: src/views/src/info_pane.cpp:519
+#: src/views/src/info_pane.cpp:520
 msgid "Lens"
 msgstr "Objetiva"
 
-#: src/views/src/info_pane.cpp:520
+#: src/views/src/info_pane.cpp:521
 msgid "Exposure"
 msgstr "Exposição"
 
-#: src/views/src/info_pane.cpp:521
+#: src/views/src/info_pane.cpp:522
 msgid "Focal length"
 msgstr "Distância focal"
 
-#: src/views/src/info_pane.cpp:522
+#: src/views/src/info_pane.cpp:523
 msgid "Taken"
 msgstr "Data de captura"
 
-#: src/views/src/info_pane.cpp:523
+#: src/views/src/info_pane.cpp:524
 msgid "Rating"
 msgstr "Classificação"
 
 #: src/views/src/info_pane.cpp:530
+msgid "DOCUMENT"
+msgstr "DOCUMENTO"
+
+#: src/views/src/info_pane.cpp:532 src/views/src/quick_look.cpp:1374
+msgid "Pages"
+msgstr "Páginas"
+
+#: src/views/src/info_pane.cpp:534 src/views/src/quick_look.cpp:1376
+msgid "Title"
+msgstr "Título"
+
+#: src/views/src/info_pane.cpp:535 src/views/src/quick_look.cpp:1377
+msgid "Author"
+msgstr "Autor"
+
+#: src/views/src/info_pane.cpp:545
 msgid "Fewer details"
 msgstr "Menos detalhes"
 
-#: src/views/src/info_pane.cpp:530
+#: src/views/src/info_pane.cpp:545
 msgid "More details"
 msgstr "Mais detalhes"
 
-#: src/views/src/info_pane.cpp:540
+#: src/views/src/info_pane.cpp:555
 msgid "MORE"
 msgstr "MAIS"
 
-#: src/views/src/info_pane.cpp:541 src/views/src/quick_look.cpp:1218
+#: src/views/src/info_pane.cpp:556 src/views/src/quick_look.cpp:1228
 msgid "Permissions"
 msgstr "Permissões"
 
-#: src/views/src/info_pane.cpp:543 src/views/src/quick_look.cpp:1221
+#: src/views/src/info_pane.cpp:558 src/views/src/quick_look.cpp:1231
 msgid "Owner"
 msgstr "Proprietário"
 
-#: src/views/src/info_pane.cpp:545
+#: src/views/src/info_pane.cpp:560
 msgid "Location"
 msgstr "Localização"
 
-#: src/views/src/info_pane.cpp:546 src/views/src/quick_look.cpp:1224
+#: src/views/src/info_pane.cpp:561 src/views/src/quick_look.cpp:1234
 msgid "Link to"
 msgstr "Ligação para"
 
-#: src/views/src/info_pane.cpp:548
+#: src/views/src/info_pane.cpp:563
 msgid "Program"
 msgstr "Programa"
 
-#: src/views/src/info_pane.cpp:549
+#: src/views/src/info_pane.cpp:564
 msgid "Compensation"
 msgstr "Compensação"
 
-#: src/views/src/info_pane.cpp:550
+#: src/views/src/info_pane.cpp:565
 msgid "Metering"
 msgstr "Medição"
 
-#: src/views/src/info_pane.cpp:551
+#: src/views/src/info_pane.cpp:566
 msgid "White balance"
 msgstr "Equilíbrio de brancos"
 
-#: src/views/src/info_pane.cpp:552
+#: src/views/src/info_pane.cpp:567
 msgid "Flash"
 msgstr "Flash"
 
-#: src/views/src/info_pane.cpp:553
+#: src/views/src/info_pane.cpp:568
 msgid "Software"
 msgstr "Software"
+
+#: src/views/src/info_pane.cpp:571 src/views/src/quick_look.cpp:1378
+msgid "Subject"
+msgstr "Assunto"
+
+#: src/views/src/info_pane.cpp:572 src/views/src/quick_look.cpp:1379
+msgid "Creator"
+msgstr "Criador"
+
+#: src/views/src/info_pane.cpp:573 src/views/src/quick_look.cpp:1380
+msgid "Producer"
+msgstr "Produtor"
+
+#: src/views/src/info_pane.cpp:575 src/views/src/quick_look.cpp:1384
+msgid "Version"
+msgstr "Versão"
 
 #: src/views/src/operations_panel.cpp:322
 msgid "Operations"
@@ -3038,40 +3090,40 @@ msgstr "demasiado grande para mostrar a partir de dentro do arquivo"
 
 #. TRANSLATORS: after a language name in a caption ("JavaScript (minified)"); keep the
 #. space in front
-#: src/views/src/quick_look.cpp:1054
+#: src/views/src/quick_look.cpp:1060
 msgid " (minified)"
 msgstr " (minificado)"
 
-#: src/views/src/quick_look.cpp:1066
+#: src/views/src/quick_look.cpp:1072
 #, c++-format
 msgid "last {} line"
 msgid_plural "last {} lines"
 msgstr[0] "última {} linha"
 msgstr[1] "últimas {} linhas"
 
-#: src/views/src/quick_look.cpp:1068 src/views/src/quick_look.cpp:1187
+#: src/views/src/quick_look.cpp:1074 src/views/src/quick_look.cpp:1197
 #, c++-format
 msgid "first {} line"
 msgid_plural "first {} lines"
 msgstr[0] "primeira {} linha"
 msgstr[1] "primeiras {} linhas"
 
-#: src/views/src/quick_look.cpp:1070 src/views/src/quick_look.cpp:1189
+#: src/views/src/quick_look.cpp:1076 src/views/src/quick_look.cpp:1199
 #, c++-format
 msgid "{} line"
 msgid_plural "{} lines"
 msgstr[0] "{} linha"
 msgstr[1] "{} linhas"
 
-#: src/views/src/quick_look.cpp:1085
+#: src/views/src/quick_look.cpp:1091
 msgid "Preview"
 msgstr "Pré-visualização"
 
-#: src/views/src/quick_look.cpp:1086
+#: src/views/src/quick_look.cpp:1092
 msgid "Source"
 msgstr "Código"
 
-#: src/views/src/quick_look.cpp:1343
+#: src/views/src/quick_look.cpp:1353
 #, c++-format
 msgid "and {} more"
 msgstr "e mais {}"
