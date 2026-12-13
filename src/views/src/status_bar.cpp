@@ -5,9 +5,11 @@
 #include <sys/statvfs.h>
 #include <utility>
 
+#include "draw_helpers.hpp"
 #include "nordend/archive/archive.hpp"
 #include "nordend/core/i18n.hpp"
 #include "nordend/views/format.hpp"
+#include "nordend/views/shortcuts.hpp"
 
 namespace nordend::views {
 namespace {
@@ -17,12 +19,21 @@ constexpr float kTextSize = 12.0F;
 constexpr float kButtonWidth = 30.0F;
 constexpr float kButtonHeight = 22.0F;
 constexpr float kButtonGap = 2.0F;
-constexpr float kHelpGap = 10.0F;  // between the views' buttons and "?"
+constexpr float kSplitGap = 8.0F;  // between the views' buttons and split
+constexpr float kHelpGap = 10.0F;  // before "?"
 constexpr float kIconSize = 16.0F;
 constexpr float kProgressHeight = 2.0F;
+constexpr float kTooltipHeight = 24.0F;
+constexpr float kTooltipPadX = 10.0F;
+constexpr float kTooltipKeyGap = 8.0F;
+constexpr float kTooltipGap = 6.0F;
+constexpr float kTooltipMargin = 8.0F;
 constexpr std::string_view kStopKey = "Shift+Esc";  // shown next to a transfer's ×
-constexpr std::array<std::string_view, StatusBar::kViews + 1> kIcons{
-    "layout-columns", "layout-grid", "list-details", "help"};
+constexpr std::array<std::string_view, StatusBar::kButtonCount> kIcons{
+    "layout-columns", "layout-grid", "list-details", "columns-2", "help"};
+constexpr std::array<Command, StatusBar::kButtonCount> kCommands{
+    Command::columns_view, Command::grid_view, Command::details_view, Command::toggle_split,
+    Command::show_shortcuts};
 
 }  // namespace
 
@@ -76,6 +87,7 @@ StatusBar::StatusBar(core::EventLoop& loop, core::WorkerPool& pool, std::functio
 StatusBar::~StatusBar() {
     *alive_ = false;
     loop_.remove(message_timer_);
+    loop_.remove(tooltip_timer_);
     if (job_) {
         job_->cancel();
     }
@@ -145,25 +157,40 @@ void StatusBar::set_transfer(std::optional<TransferStatus> transfer) {
 }
 
 void StatusBar::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme::Palette& palette,
-                     ui::IconSet& icons, const Folder& folder, std::size_t view) {
+                     ui::IconSet& icons, const Folder& folder, std::size_t view,
+                     bool split_available, bool split_active) {
     bounds_ = bounds;
+    split_active_ = split_available && split_active;
+    if (!split_available && hovered_ == kSplitButton) {
+        hovered_.reset();
+        static_cast<void>(clear_tooltip());
+    }
     update(folder);
     renderer.fill_rect({bounds.x, bounds.y, bounds.width, 1.0F / renderer.scale()},
                        palette.outline_variant);
 
-    // The buttons, from the right: "?", then the views.
+    // The buttons, from the right: "?", split (when available), then the views.
     const float top = bounds.y + ((kHeight - kButtonHeight) / 2.0F);
     float x = bounds.right() - kPadding + kButtonGap;
-    for (std::size_t i = kViews + 1; i-- > 0;) {
-        x -= kButtonWidth + kButtonGap;
-        if (i == kViews - 1) {
-            x -= kHelpGap;
+    buttons_.fill({});
+    for (std::size_t i = kButtonCount; i-- > 0;) {
+        if (i == kSplitButton && !split_available) {
+            continue;
         }
+        if (i == kSplitButton) {
+            x -= kHelpGap;
+        } else if (i == kViews - 1) {
+            x -= split_available ? kSplitGap : kHelpGap;
+        }
+        x -= kButtonWidth + kButtonGap;
         buttons_.at(i) = {x, top, kButtonWidth, kButtonHeight};
     }
-    for (std::size_t i = 0; i <= kViews; ++i) {
+    for (std::size_t i = 0; i < kButtonCount; ++i) {
         const ui::Rect& button = buttons_.at(i);
-        const bool active = i == view;
+        if (button.empty()) {
+            continue;
+        }
+        const bool active = i == view || (i == kSplitButton && split_active_);
         if (active || hovered_ == i) {
             renderer.draw_box(button, {.fill = active ? palette.surface_container_highest
                                                       : palette.surface_container_high,
@@ -254,10 +281,128 @@ void StatusBar::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme
                        kTextSize, color, room, ui::Ellipsis::middle);
 }
 
+void StatusBar::draw_tooltip(ui::Renderer& renderer, const ui::Rect& window_bounds,
+                             const theme::Palette& palette) const {
+    if (!tooltip_shown_ || !hovered_) {
+        return;
+    }
+    const std::size_t index = *hovered_;
+    const ui::Rect& button = buttons_.at(index);
+    if (button.empty()) {
+        return;
+    }
+    const TooltipContent tip = tooltip_for(index);
+    if (tip.label.empty()) {
+        return;
+    }
+    const float max_width = window_bounds.width - (2.0F * kTooltipMargin);
+    if (max_width <= 2.0F * kTooltipPadX) {
+        return;
+    }
+    const float label_w = text_width(renderer, tip.label, kTextSize);
+    const float keys_w = tip.keys.empty() ? 0.0F : text_width(renderer, tip.keys, kTextSize);
+    const float natural_w =
+        (2.0F * kTooltipPadX) + label_w + (keys_w > 0.0F ? kTooltipKeyGap + keys_w : 0.0F);
+    const float width = std::min(natural_w, max_width);
+    const float inner = width - (2.0F * kTooltipPadX);
+    const bool show_keys = !tip.keys.empty() && keys_w + kTooltipKeyGap < inner;
+    float label_limit = 0.0F;
+    if (natural_w > max_width) {
+        label_limit = show_keys ? inner - kTooltipKeyGap - keys_w : inner;
+    }
+    const float min_x = window_bounds.x + kTooltipMargin;
+    const float max_x = std::max(min_x, window_bounds.right() - kTooltipMargin - width);
+    const float x = std::clamp(button.x + ((button.width - width) / 2.0F), min_x, max_x);
+    const float y =
+        std::max(window_bounds.y + kTooltipMargin, button.y - kTooltipGap - kTooltipHeight);
+    const ui::Rect box{x, y, width, kTooltipHeight};
+    renderer.draw_shadow({box.x, box.y + 3.0F, box.width, box.height}, ui::Corners::all(6.0F),
+                         10.0F, palette.shadow.with_alpha(0.4F));
+    renderer.draw_box(box, {.fill = palette.surface_container_highest,
+                            .radius = ui::Corners::all(6.0F),
+                            .border_width = 1.0F / renderer.scale(),
+                            .border = palette.outline_variant});
+    const float text_y = box.y + ((kTooltipHeight - kTextSize) / 2.0F) - 2.0F;
+    const float drawn_label = renderer.draw_text(tip.label, box.x + kTooltipPadX, text_y, kTextSize,
+                                                 palette.on_surface, label_limit);
+    if (show_keys) {
+        renderer.draw_text(tip.keys, box.x + kTooltipPadX + drawn_label + kTooltipKeyGap, text_y,
+                           kTextSize, palette.on_surface_variant);
+    }
+}
+
+bool StatusBar::clear_tooltip() {
+    const bool had = tooltip_shown_;
+    if (tooltip_timer_ != 0) {
+        loop_.remove(tooltip_timer_);
+        tooltip_timer_ = 0;
+    }
+    tooltip_shown_ = false;
+    return had;
+}
+
+void StatusBar::hide_tooltip() {
+    if (clear_tooltip()) {
+        redraw_();
+    }
+}
+
+void StatusBar::dismiss_tooltip() { static_cast<void>(clear_tooltip()); }
+
+void StatusBar::schedule_tooltip() {
+    if (tooltip_timer_ != 0) {
+        loop_.remove(tooltip_timer_);
+    }
+    tooltip_timer_ = loop_.add_timer(kTooltipDelay, std::chrono::milliseconds{0}, [this] {
+        tooltip_timer_ = 0;
+        if (!hovered_) {
+            return;
+        }
+        tooltip_shown_ = true;
+        redraw_();
+    });
+}
+
+StatusBar::TooltipContent StatusBar::tooltip_for(std::size_t button) const {
+    std::string label;
+    switch (button) {
+        case 0:
+            label = core::tr("Columns");
+            break;
+        case 1:
+            label = core::tr("Grid");
+            break;
+        case 2:
+            label = core::tr("Details");
+            break;
+        case kSplitButton:
+            label = split_active_ ? core::tr("Close Split View") : core::tr("Split View");
+            break;
+        case kHelpButton:
+            label = core::tr("Keyboard Shortcuts");
+            break;
+        default:
+            return {};
+    }
+    return {.label = std::move(label), .keys = keys_for(kCommands.at(button))};
+}
+
+std::string StatusBar::tooltip_text() const {
+    if (!tooltip_shown_ || !hovered_) {
+        return {};
+    }
+    const TooltipContent tip = tooltip_for(*hovered_);
+    if (tip.label.empty()) {
+        return {};
+    }
+    return tip.keys.empty() ? tip.label : tip.label + "  " + tip.keys;
+}
+
 std::optional<std::size_t> StatusBar::button_at(float x, float y) const {
     for (std::size_t i = 0; i < buttons_.size(); ++i) {
         const ui::Rect& button = buttons_.at(i);
-        if (x >= button.x && x < button.right() && y >= button.y && y < button.bottom()) {
+        if (!button.empty() && x >= button.x && x < button.right() && y >= button.y &&
+            y < button.bottom()) {
             return i;
         }
     }
@@ -283,11 +428,22 @@ void StatusBar::pointer(const ui::PointerEvent& event) {
     const std::optional<std::size_t> over = inside ? button_at(event.x, event.y) : std::nullopt;
     if (on_cancel != cancel_hovered_ || on_pause != pause_hovered_ ||
         on_transfer != transfer_hovered_ || over != hovered_) {
+        const bool button_changed = over != hovered_;
         cancel_hovered_ = on_cancel;
         pause_hovered_ = on_pause;
         transfer_hovered_ = on_transfer;
         hovered_ = over;
+        if (button_changed) {
+            if (!over) {
+                static_cast<void>(clear_tooltip());
+            } else if (!tooltip_shown_) {
+                schedule_tooltip();
+            }
+        }
         redraw_();
+    }
+    if (event.kind == Kind::press) {
+        hide_tooltip();
     }
     if (event.kind != Kind::press || event.button != ui::PointerButton::left) {
         return;
@@ -313,9 +469,13 @@ void StatusBar::pointer(const ui::PointerEvent& event) {
     if (!over) {
         return;
     }
-    if (*over == kViews) {
+    if (*over == kHelpButton) {
         if (help_) {
             help_();
+        }
+    } else if (*over == kSplitButton) {
+        if (toggle_split_) {
+            toggle_split_();
         }
     } else if (choose_view_) {
         choose_view_(*over);

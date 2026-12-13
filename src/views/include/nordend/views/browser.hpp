@@ -1147,6 +1147,7 @@ private:
     void confirm_exit(std::function<void()> action);
     void sync_quit_confirm();
     void ask(const fs::Conflict& conflict, std::function<void(fs::Resolution)> answer);
+    [[nodiscard]] bool overlay_open() const;
     bool take_key(const ui::KeyEvent& event, Clock::time_point now);
     void take_pointer(const ui::PointerEvent& event, Clock::time_point now);
     bool view_key(const ui::KeyEvent& event, Clock::time_point now);

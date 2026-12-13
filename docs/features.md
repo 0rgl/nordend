@@ -55,12 +55,14 @@ README's [What's next](../README.md#whats-next).
   divider resizes the split (double click resets it to 50/50) and a thin accent line marks the
   active pane. The breadcrumb, status bar, info pane (drawn once to the right of both panes when
   there is room), Quick Look, file operations, undo/redo and Ctrl+L follow the active pane; files
-  drag and drop directly between panes. Ctrl+K lists Split View / Close Split View, Switch Pane,
+  drag and drop directly between panes. A button in the status bar beside the view buttons toggles
+  split view (hidden in `--pick`), Ctrl+K lists Split View / Close Split View, Switch Pane,
   Swap Panes and Open Same Folder in Other Pane (the shortcuts card lists F3 and Tab), and folder
   context menus add Open in Split View / Open in Other Pane. Split tabs show `left | right` in the
   tab bar and are saved in `state.toml` and restored by Ctrl+Shift+T with both histories.
 - **One folder, three ways of looking at it.** Switching views keeps the cursor, the selection and
-  the file types already detected. The status bar has a button for each view.
+  the file types already detected. The status bar has a button for each view, a split-view toggle
+  and the shortcuts button, each with a hover tooltip showing its shortcut.
 - **A view for each folder**, off by default, as Thunar's "Remember view settings for each
   folder" and Dolphin's "Remember display style for each folder": with `[view] per_folder =
   true`, the view (Ctrl+1, 2, 3) and the order (Sort By, a click on a title of the details)

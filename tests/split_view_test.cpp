@@ -12,6 +12,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 #include <xkbcommon/xkbcommon-keysyms.h>
 
@@ -762,4 +763,152 @@ TEST_CASE(
     f.loop.remove(wait_timer);
     CHECK_FALSE(f.browser.animating());
     f.browser.drop_event({.kind = DropEvent::Kind::leave});
+}
+
+TEST_CASE("split view: status bar button toggles split, hides in --pick, and shows tooltips") {
+    const auto gl = offscreen(1000, 640);
+    if (!gl) {
+        return;
+    }
+    SplitFixture f;
+    nordend::ui::FontSystem fonts;
+    nordend::ui::Renderer renderer{fonts};
+    nordend::ui::IconSet icons{fonts};
+    const nordend::theme::Palette palette;
+    const nordend::ui::Rect bounds{0.0F, 0.0F, 1000.0F, 640.0F};
+    const auto now = Browser::Clock::now();
+    const auto draw = [&] {
+        renderer.begin_frame(1000, 640, 1.0F, palette.surface);
+        f.browser.draw(renderer, bounds, palette, icons, now);
+        renderer.end_frame();
+    };
+    const auto center_of = [](const nordend::ui::Rect& rect) {
+        return std::pair{rect.x + (rect.width / 2.0F), rect.y + (rect.height / 2.0F)};
+    };
+    const auto hover = [&](const nordend::ui::Rect& rect) {
+        const auto [x, y] = center_of(rect);
+        f.browser.pointer({.kind = PointerEvent::Kind::motion, .x = x, .y = y}, now);
+    };
+    const auto click = [&](const nordend::ui::Rect& rect) {
+        const auto [x, y] = center_of(rect);
+        f.browser.pointer({.kind = PointerEvent::Kind::motion, .x = x, .y = y}, now);
+        f.browser.pointer({.kind = PointerEvent::Kind::press,
+                           .x = x,
+                           .y = y,
+                           .button = PointerButton::left,
+                           .click_count = 1},
+                          now);
+        f.browser.pointer(
+            {.kind = PointerEvent::Kind::release, .x = x, .y = y, .button = PointerButton::left},
+            now);
+    };
+
+    draw();
+    const auto& bar = f.browser.status_bar();
+    REQUIRE_FALSE(bar.tooltip_visible());
+    REQUIRE_FALSE(bar.tooltip_pending());
+
+    const nordend::ui::Rect split_rect = bar.button_bounds(nordend::views::StatusBar::kSplitButton);
+    REQUIRE_FALSE(split_rect.empty());
+    CHECK(bar.clickable_at(split_rect.x + 4.0F, split_rect.y + 4.0F));
+
+    // Clicking the split button toggles split view just like F3.
+    CHECK_FALSE(f.browser.is_split());
+    click(split_rect);
+    REQUIRE(f.settle());
+    CHECK(f.browser.is_split());
+    draw();
+
+    // Hovering a button arms a one-shot timer; moving across all 5 buttons updates the tooltip.
+    hover(bar.button_bounds(0));
+    CHECK(bar.tooltip_pending());
+    CHECK_FALSE(bar.tooltip_visible());
+    REQUIRE(run_until(f.loop, [&] { return bar.tooltip_visible(); }));
+    CHECK_FALSE(bar.tooltip_pending());
+    CHECK(bar.tooltip_text() == "Columns  Ctrl+1");
+    draw();
+
+    hover(bar.button_bounds(1));
+    CHECK(bar.tooltip_text() == "Grid  Ctrl+2");
+    hover(bar.button_bounds(2));
+    CHECK(bar.tooltip_text() == "Details  Ctrl+3");
+    hover(bar.button_bounds(nordend::views::StatusBar::kSplitButton));
+    CHECK(bar.tooltip_text() == "Close Split View  F3");
+    hover(bar.button_bounds(nordend::views::StatusBar::kHelpButton));
+    CHECK(bar.tooltip_text() == "Keyboard Shortcuts  F1  ?");
+    draw();
+
+    // Leaving cancels and hides the tooltip (no timers left running in idle).
+    f.browser.pointer({.kind = PointerEvent::Kind::leave}, now);
+    CHECK_FALSE(bar.tooltip_visible());
+    CHECK_FALSE(bar.tooltip_pending());
+
+    // Clicking the split button again closes split view and updates the tooltip label.
+    click(bar.button_bounds(nordend::views::StatusBar::kSplitButton));
+    CHECK_FALSE(f.browser.is_split());
+    CHECK_FALSE(bar.tooltip_visible());
+    CHECK_FALSE(bar.tooltip_pending());
+    draw();
+
+    f.browser.pointer({.kind = PointerEvent::Kind::leave}, now);
+    hover(bar.button_bounds(nordend::views::StatusBar::kSplitButton));
+    REQUIRE(run_until(f.loop, [&] { return bar.tooltip_visible(); }));
+    CHECK(bar.tooltip_text() == "Split View  F3");
+
+    // Pressing a key hides the tooltip without leaving a timer behind.
+    f.browser.key(key(XKB_KEY_Down), now);
+    CHECK_FALSE(bar.tooltip_visible());
+    CHECK_FALSE(bar.tooltip_pending());
+
+    // Opening shortcuts via "?" clears status bar hover on overlay events and lets tooltips work
+    // again once closed.
+    click(bar.button_bounds(nordend::views::StatusBar::kHelpButton));
+    REQUIRE(f.browser.shortcuts_overlay().is_open());
+    draw();
+    CHECK_FALSE(bar.tooltip_visible());
+    CHECK_FALSE(bar.tooltip_pending());
+    f.browser.key(key(XKB_KEY_Escape), now);
+    REQUIRE_FALSE(f.browser.shortcuts_overlay().is_open());
+    hover(bar.button_bounds(nordend::views::StatusBar::kHelpButton));
+    REQUIRE(run_until(f.loop, [&] { return bar.tooltip_visible(); }));
+    CHECK(bar.tooltip_text() == "Keyboard Shortcuts  F1  ?");
+
+    // Narrow window with a visible tooltip renders without overflow.
+    renderer.begin_frame(1000, 640, 1.0F, palette.surface);
+    f.browser.draw(renderer, {0.0F, 0.0F, 160.0F, 640.0F}, palette, icons, now);
+    renderer.end_frame();
+    draw();
+
+    // Closing split view from the status bar button while the right pane is active keeps the
+    // right pane (matching F3).
+    click(bar.button_bounds(nordend::views::StatusBar::kSplitButton));
+    REQUIRE(f.settle());
+    REQUIRE(f.browser.is_split());
+    f.browser.open(f.right);
+    REQUIRE(f.settle());
+    REQUIRE(f.active_path() == f.right);
+    draw();
+    click(bar.button_bounds(nordend::views::StatusBar::kSplitButton));
+    CHECK_FALSE(f.browser.is_split());
+    CHECK(f.active_path() == f.right);
+
+    // Active transfer controls stay to the left of the view/split buttons without overlapping.
+    f.browser.status_bar().set_transfer(
+        nordend::views::TransferStatus{.text = "Copying 5 items", .fraction = 0.5F});
+    draw();
+    const nordend::ui::Rect cols_rect = bar.button_bounds(0);
+    const nordend::ui::Rect split_during_transfer =
+        bar.button_bounds(nordend::views::StatusBar::kSplitButton);
+    CHECK(split_during_transfer.x >= cols_rect.right());
+    click(split_during_transfer);
+    REQUIRE(f.settle());
+    CHECK(f.browser.is_split());
+    f.browser.status_bar().set_transfer(std::nullopt);
+
+    // In --pick mode, the split button is hidden and any tooltip is dismissed.
+    f.browser.set_pick(Browser::Pick{}, [](const Browser::Picked&) {}, [] {});
+    draw();
+    CHECK(bar.button_bounds(nordend::views::StatusBar::kSplitButton).empty());
+    CHECK_FALSE(bar.button_bounds(0).empty());
+    CHECK_FALSE(bar.button_bounds(nordend::views::StatusBar::kHelpButton).empty());
 }
