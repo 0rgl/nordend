@@ -118,14 +118,18 @@ TEST_CASE("set_running: allowing takes away the mark that asks first, stopping k
 
     // Read-only with setgid: no chmod for the moment (it could drop setgid), so the mark stays;
     // that is no error, Enter keeps asking.
-    const fs::path shared = dir.write("shared", "x");
-    REQUIRE(::setxattr(shared.c_str(), nordend::fs::kOriginAttribute, "x", 1, 0) == 0);
-    if (::chmod(shared.c_str(), 02555) == 0 && mode_of(shared) == 02555) {
-        const ModeResult kept = nordend::fs::set_running({shared}, true);
-        CHECK(kept.errors ==
-              std::vector<std::string>{"shared: it will keep asking before it runs"});
-        CHECK(nordend::fs::origin_of(shared) == "x");
-        CHECK(mode_of(shared) == 02555);
+    if (::geteuid() == 0) {
+        MESSAGE("root removes attributes on read-only files: skipped");
+    } else {
+        const fs::path shared = dir.write("shared", "x");
+        REQUIRE(::setxattr(shared.c_str(), nordend::fs::kOriginAttribute, "x", 1, 0) == 0);
+        if (::chmod(shared.c_str(), 02555) == 0 && mode_of(shared) == 02555) {
+            const ModeResult kept = nordend::fs::set_running({shared}, true);
+            CHECK(kept.errors ==
+                  std::vector<std::string>{"shared: it will keep asking before it runs"});
+            CHECK(nordend::fs::origin_of(shared) == "x");
+            CHECK(mode_of(shared) == 02555);
+        }
     }
 
     // The user's own read-only file without a mark: allowed, though nothing could be removed.

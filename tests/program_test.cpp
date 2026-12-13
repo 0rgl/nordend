@@ -10,6 +10,7 @@
 #include <string>
 #include <sys/stat.h>
 #include <sys/xattr.h>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 
@@ -329,6 +330,10 @@ TEST_CASE("opener: a program with its bit that came from an archive or a downloa
 
     // A mark that cannot be removed (here: read-only with setgid, as someone else's program
     // would be): asked every time, and the yes still runs it.
+    if (::geteuid() == 0) {
+        MESSAGE("root removes attributes on read-only files: the rest skipped");
+        return;
+    }
     REQUIRE(::setxattr(tool.c_str(), nordend::fs::kOriginAttribute, "x", 1, 0) == 0);
     if (::chmod(tool.c_str(), 02555) != 0 ||
         (fs::status(tool).permissions() & fs::perms::set_gid) == fs::perms::none) {

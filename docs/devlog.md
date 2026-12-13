@@ -4,6 +4,16 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-13 — Void template tests and root test guards
+
+**Done**
+- Enabled `nordend-tests` in `packaging/void/nordend/template` (dropped `-DNORDEND_BUILD_TESTS=OFF`
+  and added `checkdepends="doctest-devel shared-mime-info dejavu-fonts-ttf"`).
+- Skipped the read-only setgid `user.xdg.origin.url` checks in `tests/permissions_test.cpp` and
+  `tests/program_test.cpp` when `geteuid() == 0`, since root can remove xattrs on read-only files.
+
+---
+
 ## 2026-12-10 — Nordend 0.16.0
 
 **Done**

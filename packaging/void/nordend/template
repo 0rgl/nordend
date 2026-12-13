@@ -6,7 +6,7 @@ version=0.16.0
 revision=1
 build_style=cmake
 # NORDEND_WERROR: a newer compiler's new warning must not break the package
-configure_args="-DNORDEND_BUILD_TESTS=OFF -DNORDEND_WERROR=OFF"
+configure_args="-DNORDEND_WERROR=OFF"
 hostmakedepends="pkgconf wayland-devel gettext"
 makedepends="wayland-devel wayland-protocols libglvnd-devel libxkbcommon-devel
  harfbuzz-devel freetype-devel fontconfig-devel tomlplusplus-devel
@@ -14,6 +14,7 @@ makedepends="wayland-devel wayland-protocols libglvnd-devel libxkbcommon-devel
 # MIME types from shared-mime-info's database; udisks2 (disks in the sidebar)
 # and xdg-desktop-portal (desktop colours, the file chooser) are used when present
 depends="shared-mime-info hicolor-icon-theme"
+checkdepends="doctest-devel shared-mime-info dejavu-fonts-ttf"
 short_desc="Fast, native file manager for Wayland, made for photographers"
 maintainer="0rgl <30941756+0rgl@users.noreply.github.com>"
 license="MIT"
