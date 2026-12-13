@@ -4,7 +4,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Nordend\n"
 "Report-Msgid-Bugs-To: https://github.com/0rgl/nordend-fm/issues\n"
-"POT-Creation-Date: 2026-12-13 13:53+0100\n"
+"POT-Creation-Date: 2026-12-13 15:24+0100\n"
 "PO-Revision-Date: 2026-11-30 12:00+0100\n"
 "Last-Translator: Nordend\n"
 "Language-Team: Nordend\n"
@@ -61,12 +61,12 @@ msgid "cut short in its end"
 msgstr "tronquée à la fin"
 
 #: src/formats/archive/src/archive.cpp:98 src/formats/archive/src/zip.cpp:337
-#: src/views/src/quick_look.cpp:66
+#: src/views/src/quick_look.cpp:67
 msgid "it is encrypted"
 msgstr "elle est chiffrée"
 
 #: src/formats/archive/src/archive.cpp:100 src/formats/archive/src/zip.cpp:358
-#: src/views/src/quick_look.cpp:68
+#: src/views/src/quick_look.cpp:69
 msgid "its compression is not read yet"
 msgstr "sa compression n’est pas encore prise en charge"
 
@@ -94,15 +94,19 @@ msgstr "une entrée est tronquée"
 
 #: src/formats/archive/src/archive.cpp:208
 #: src/formats/archive/src/archive.cpp:287
+#: src/formats/document/src/zip_doc.cpp:1128
 msgid "too large to read"
 msgstr "trop volumineuse pour être lue"
 
 #: src/formats/archive/src/stream.cpp:29
+#: src/formats/document/src/document.cpp:142
+#: src/formats/document/src/rtf.cpp:98 src/formats/document/src/zip_doc.cpp:988
+#: src/formats/document/src/zip_doc.cpp:1129
 msgid "the file could not be read"
 msgstr "le fichier n’a pas pu être lu"
 
 #: src/formats/archive/src/stream.cpp:162 src/fs/src/compress.cpp:155
-#: src/isolate/src/helper_main.cpp:205 src/views/src/quick_look.cpp:81
+#: src/isolate/src/helper_main.cpp:225 src/views/src/quick_look.cpp:82
 msgid "out of memory"
 msgstr "mémoire insuffisante"
 
@@ -819,11 +823,11 @@ msgstr "{} : son entrée de corbeille pointe hors de son disque : non restaur�
 msgid "{}: a folder is not replaced; keep both or skip"
 msgstr "{} : un dossier n’est pas remplacé ; gardez les deux ou ignorez"
 
-#: src/isolate/src/helper_main.cpp:193
+#: src/isolate/src/helper_main.cpp:213
 msgid "its list is too large"
 msgstr "sa liste est trop grande"
 
-#: src/isolate/src/helper_main.cpp:240
+#: src/isolate/src/helper_main.cpp:260
 msgid "not an entry"
 msgstr "pas une entrée"
 
@@ -836,7 +840,7 @@ msgstr "le processus d’aperçu a dépassé {} ms"
 msgid "the preview helper stopped"
 msgstr "le processus d’aperçu s’est arrêté"
 
-#: src/isolate/src/helpers.cpp:345 src/isolate/src/helpers.cpp:733
+#: src/isolate/src/helpers.cpp:345 src/isolate/src/helpers.cpp:748
 msgid "the preview helper could not start"
 msgstr "le processus d’aperçu n’a pas pu démarrer"
 
@@ -855,9 +859,9 @@ msgstr "le processus d’aperçu n’a pas pu mettre en place son bac à sable"
 
 #: src/isolate/src/helpers.cpp:450 src/isolate/src/helpers.cpp:456
 #: src/isolate/src/helpers.cpp:501 src/isolate/src/helpers.cpp:525
-#: src/isolate/src/helpers.cpp:535 src/isolate/src/helpers.cpp:627
-#: src/isolate/src/helpers.cpp:637 src/isolate/src/helpers.cpp:677
-#: src/isolate/src/helpers.cpp:685
+#: src/isolate/src/helpers.cpp:538 src/isolate/src/helpers.cpp:642
+#: src/isolate/src/helpers.cpp:652 src/isolate/src/helpers.cpp:692
+#: src/isolate/src/helpers.cpp:700
 msgid "the preview helper said something else"
 msgstr "le processus d’aperçu a répondu autre chose"
 
@@ -865,15 +869,15 @@ msgstr "le processus d’aperçu a répondu autre chose"
 msgid "the preview helper's pixels are wrong"
 msgstr "les pixels du processus d’aperçu sont incorrects"
 
-#: src/isolate/src/helpers.cpp:564
+#: src/isolate/src/helpers.cpp:571 src/isolate/src/helpers.cpp:578
 msgid "the preview helper's text is wrong"
 msgstr "le texte du processus d’aperçu est incorrect"
 
-#: src/isolate/src/helpers.cpp:652
+#: src/isolate/src/helpers.cpp:667
 msgid "the preview helper's list is wrong"
 msgstr "la liste du processus d’aperçu est incorrecte"
 
-#: src/isolate/src/helpers.cpp:812
+#: src/isolate/src/helpers.cpp:827
 msgid "not the size the archive says"
 msgstr "taille différente de celle indiquée par l’archive"
 
@@ -1058,7 +1062,7 @@ msgstr "Rien n’ira à la corbeille : cette action est irréversible."
 
 #: src/views/include/nordend/views/pick_bar.hpp:111
 #: src/views/src/browser.cpp:3202 src/views/src/browser.cpp:3536
-#: src/views/src/browser.cpp:7302 src/views/src/browser_palette.cpp:82
+#: src/views/src/browser.cpp:7307 src/views/src/browser_palette.cpp:82
 #: src/views/src/pick_bar.cpp:50
 msgid "Open"
 msgstr "Ouvrir"
@@ -1839,8 +1843,8 @@ msgstr "Une suppression définitive est irréversible"
 msgid "“{}” has changed since it was made: not undone"
 msgstr "« {} » a changé depuis sa création : non annulé"
 
-#: src/views/src/browser.cpp:3025 src/views/src/browser.cpp:6963
-#: src/views/src/browser.cpp:7232
+#: src/views/src/browser.cpp:3025 src/views/src/browser.cpp:6968
+#: src/views/src/browser.cpp:7237
 msgid "The trash only gives back: right click, Restore"
 msgstr "Depuis la corbeille, on ne peut que restaurer : clic droit, Restaurer"
 
@@ -2027,13 +2031,13 @@ msgstr "Nom"
 #: src/views/src/browser.cpp:4178 src/views/src/details_view.cpp:36
 #: src/views/src/info_pane.cpp:346 src/views/src/info_pane.cpp:349
 #: src/views/src/info_pane.cpp:468 src/views/src/info_pane.cpp:475
-#: src/views/src/quick_look.cpp:953 src/views/src/quick_look.cpp:1012
+#: src/views/src/quick_look.cpp:1212 src/views/src/quick_look.cpp:1271
 msgid "Size"
 msgstr "Taille"
 
 #: src/views/src/browser.cpp:4181 src/views/src/details_view.cpp:37
-#: src/views/src/info_pane.cpp:501 src/views/src/quick_look.cpp:957
-#: src/views/src/quick_look.cpp:1017
+#: src/views/src/info_pane.cpp:501 src/views/src/quick_look.cpp:1216
+#: src/views/src/quick_look.cpp:1276
 msgid "Modified"
 msgstr "Modifié"
 
@@ -2251,108 +2255,108 @@ msgstr "« {} » n’a pas pu être éjecté : {}"
 msgid "“{}” can be unplugged now"
 msgstr "« {} » peut être débranché maintenant"
 
-#: src/views/src/browser.cpp:6985 src/views/src/browser.cpp:7728
+#: src/views/src/browser.cpp:6990 src/views/src/browser.cpp:7733
 msgid "A terminal cannot open inside an archive"
 msgstr "Un terminal ne peut pas s’ouvrir dans une archive"
 
-#: src/views/src/browser.cpp:7076
+#: src/views/src/browser.cpp:7081
 msgid "Nothing is being copied, moved or deleted"
 msgstr "Rien n’est en cours de copie, de déplacement ou de suppression"
 
-#: src/views/src/browser.cpp:7153 src/views/src/browser.cpp:7252
-#: src/views/src/browser.cpp:7724
+#: src/views/src/browser.cpp:7158 src/views/src/browser.cpp:7257
+#: src/views/src/browser.cpp:7729
 msgid "Restore it first to open it"
 msgstr "Restaurez-le d’abord pour l’ouvrir"
 
-#: src/views/src/browser.cpp:7300
+#: src/views/src/browser.cpp:7305
 msgid "Save"
 msgstr "Enregistrer"
 
-#: src/views/src/browser.cpp:7302
+#: src/views/src/browser.cpp:7307
 msgid "Select"
 msgstr "Sélectionner"
 
-#: src/views/src/browser.cpp:7539
+#: src/views/src/browser.cpp:7544
 msgid "Choose a file"
 msgstr "Choisir un fichier"
 
-#: src/views/src/browser.cpp:7539
+#: src/views/src/browser.cpp:7544
 msgid "Choose files"
 msgstr "Choisir des fichiers"
 
-#: src/views/src/browser.cpp:7541
+#: src/views/src/browser.cpp:7546
 msgid "Folders cannot be chosen here, only files"
 msgstr "Les dossiers ne peuvent pas être choisis ici, seulement des fichiers"
 
-#: src/views/src/browser.cpp:7564
+#: src/views/src/browser.cpp:7569
 msgid "Type a name for the file"
 msgstr "Saisissez un nom pour le fichier"
 
-#: src/views/src/browser.cpp:7569
+#: src/views/src/browser.cpp:7574
 msgid "A name cannot hold “/”"
 msgstr "Un nom ne peut pas contenir « / »"
 
-#: src/views/src/browser.cpp:7574
+#: src/views/src/browser.cpp:7579
 msgid "Nothing can be saved in the trash"
 msgstr "Rien ne peut être enregistré dans la corbeille"
 
-#: src/views/src/browser.cpp:7578
+#: src/views/src/browser.cpp:7583
 msgid "Nothing can be saved inside an archive"
 msgstr "Rien ne peut être enregistré dans une archive"
 
-#: src/views/src/browser.cpp:7612
+#: src/views/src/browser.cpp:7617
 #, c++-format
 msgid "Replace “{}”?"
 msgstr "Remplacer « {} » ?"
 
-#: src/views/src/browser.cpp:7613
+#: src/views/src/browser.cpp:7618
 #, c++-format
 msgid "A file with this name is already in {}."
 msgstr "Un fichier de ce nom est déjà dans {}."
 
-#: src/views/src/browser.cpp:7615 src/views/src/browser.cpp:7683
+#: src/views/src/browser.cpp:7620 src/views/src/browser.cpp:7688
 msgid "Replace"
 msgstr "Remplacer"
 
-#: src/views/src/browser.cpp:7621
+#: src/views/src/browser.cpp:7626
 msgid "The application writes its file over it."
 msgstr "L’application écrit son fichier par-dessus."
 
-#: src/views/src/browser.cpp:7628
+#: src/views/src/browser.cpp:7633
 #, c++-format
 msgid "Still waiting for {} to answer"
 msgstr "En attente d’une réponse de {}"
 
-#: src/views/src/browser.cpp:7678
+#: src/views/src/browser.cpp:7683
 #, c++-format
 msgid "“{}” already in {}."
 msgstr "« {} » est déjà dans {}."
 
-#: src/views/src/browser.cpp:7679
+#: src/views/src/browser.cpp:7684
 #, c++-format
 msgid "“{}” and {} more already in {}."
 msgstr "« {} » et {} autres sont déjà dans {}."
 
-#: src/views/src/browser.cpp:7682
+#: src/views/src/browser.cpp:7687
 #, c++-format
 msgid "Replace a file?"
 msgid_plural "Replace {} files?"
 msgstr[0] "Remplacer un fichier ?"
 msgstr[1] "Remplacer {} fichiers ?"
 
-#: src/views/src/browser.cpp:7689
+#: src/views/src/browser.cpp:7694
 msgid "The application writes its files over them."
 msgstr "L’application écrit ses fichiers par-dessus."
 
-#: src/views/src/browser.cpp:7697
+#: src/views/src/browser.cpp:7702
 msgid "Choose one file"
 msgstr "Choisissez un seul fichier"
 
-#: src/views/src/browser.cpp:7697
+#: src/views/src/browser.cpp:7702
 msgid "Choose one folder"
 msgstr "Choisissez un seul dossier"
 
-#: src/views/src/browser.cpp:7702
+#: src/views/src/browser.cpp:7707
 msgid "What is inside an archive cannot be chosen"
 msgstr "Le contenu d’une archive ne peut pas être choisi"
 
@@ -2441,6 +2445,7 @@ msgstr "Fermer l’aperçu rapide"
 #: src/views/src/shortcuts.cpp:514 src/views/src/shortcuts.cpp:519
 #: src/views/src/shortcuts.cpp:524 src/views/src/shortcuts.cpp:530
 #: src/views/src/shortcuts.cpp:536 src/views/src/shortcuts.cpp:542
+#: src/views/src/shortcuts.cpp:547
 msgid "Quick Look"
 msgstr "Aperçu rapide"
 
@@ -2831,12 +2836,12 @@ msgid "INFORMATION"
 msgstr "INFORMATIONS"
 
 #: src/views/src/info_pane.cpp:460 src/views/src/info_pane.cpp:463
-#: src/views/src/quick_look.cpp:955
+#: src/views/src/quick_look.cpp:1214
 msgid "Items"
 msgstr "Éléments"
 
 #: src/views/src/info_pane.cpp:471 src/views/src/info_pane.cpp:483
-#: src/views/src/quick_look.cpp:1013
+#: src/views/src/quick_look.cpp:1272
 msgid "Contains"
 msgstr "Contient"
 
@@ -2844,15 +2849,15 @@ msgstr "Contient"
 msgid "Compressed"
 msgstr "Compressé"
 
-#: src/views/src/info_pane.cpp:484 src/views/src/quick_look.cpp:1014
+#: src/views/src/info_pane.cpp:484 src/views/src/quick_look.cpp:1273
 msgid "Unpacked"
 msgstr "Décompressé"
 
-#: src/views/src/info_pane.cpp:485 src/views/src/quick_look.cpp:1015
+#: src/views/src/info_pane.cpp:485 src/views/src/quick_look.cpp:1274
 msgid "Encrypted"
 msgstr "Chiffré"
 
-#: src/views/src/info_pane.cpp:486 src/views/src/quick_look.cpp:1016
+#: src/views/src/info_pane.cpp:486 src/views/src/quick_look.cpp:1275
 msgid "Not readable yet"
 msgstr "Pas encore lisible"
 
@@ -2929,11 +2934,11 @@ msgstr "Plus de détails"
 msgid "MORE"
 msgstr "PLUS"
 
-#: src/views/src/info_pane.cpp:541 src/views/src/quick_look.cpp:959
+#: src/views/src/info_pane.cpp:541 src/views/src/quick_look.cpp:1218
 msgid "Permissions"
 msgstr "Permissions"
 
-#: src/views/src/info_pane.cpp:543 src/views/src/quick_look.cpp:962
+#: src/views/src/info_pane.cpp:543 src/views/src/quick_look.cpp:1221
 msgid "Owner"
 msgstr "Propriétaire"
 
@@ -2941,7 +2946,7 @@ msgstr "Propriétaire"
 msgid "Location"
 msgstr "Emplacement"
 
-#: src/views/src/info_pane.cpp:546 src/views/src/quick_look.cpp:965
+#: src/views/src/info_pane.cpp:546 src/views/src/quick_look.cpp:1224
 msgid "Link to"
 msgstr "Lien vers"
 
@@ -3022,38 +3027,46 @@ msgid_plural "{} folders start with “{}”"
 msgstr[0] "{} dossier commence par « {} »"
 msgstr[1] "{} dossiers commencent par « {} »"
 
-#: src/views/src/quick_look.cpp:89
+#: src/views/src/quick_look.cpp:90
 msgid "too large to show from inside the archive"
 msgstr "trop volumineux pour être affiché depuis l’archive"
 
 #. TRANSLATORS: after a language name in a caption ("JavaScript (minified)"); keep the
 #. space in front
-#: src/views/src/quick_look.cpp:916
+#: src/views/src/quick_look.cpp:1054
 msgid " (minified)"
 msgstr " (minifié)"
 
-#: src/views/src/quick_look.cpp:926
+#: src/views/src/quick_look.cpp:1066
 #, c++-format
 msgid "last {} line"
 msgid_plural "last {} lines"
 msgstr[0] "{} dernière ligne"
 msgstr[1] "{} dernières lignes"
 
-#: src/views/src/quick_look.cpp:928
+#: src/views/src/quick_look.cpp:1068 src/views/src/quick_look.cpp:1187
 #, c++-format
 msgid "first {} line"
 msgid_plural "first {} lines"
 msgstr[0] "{} première ligne"
 msgstr[1] "{} premières lignes"
 
-#: src/views/src/quick_look.cpp:930
+#: src/views/src/quick_look.cpp:1070 src/views/src/quick_look.cpp:1189
 #, c++-format
 msgid "{} line"
 msgid_plural "{} lines"
 msgstr[0] "{} ligne"
 msgstr[1] "{} lignes"
 
-#: src/views/src/quick_look.cpp:1084
+#: src/views/src/quick_look.cpp:1085
+msgid "Preview"
+msgstr "Aperçu"
+
+#: src/views/src/quick_look.cpp:1086
+msgid "Source"
+msgstr "Source"
+
+#: src/views/src/quick_look.cpp:1343
 #, c++-format
 msgid "and {} more"
 msgstr "et {} autres"
@@ -3532,6 +3545,10 @@ msgstr "Copier le texte sélectionné ou le fichier"
 #: src/views/src/shortcuts.cpp:538 src/views/src/shortcuts.cpp:544
 msgid "Open the file in its app"
 msgstr "Ouvrir le fichier dans son application"
+
+#: src/views/src/shortcuts.cpp:549
+msgid "Markdown: preview or source"
+msgstr "Markdown : aperçu ou source"
 
 #: src/views/src/shortcuts_overlay.cpp:259
 msgid "Keyboard shortcuts"

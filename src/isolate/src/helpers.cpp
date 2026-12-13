@@ -531,7 +531,10 @@ text::Loaded Helpers::load_text(const text::LoadRequest& request) {
             response.failure > static_cast<std::uint8_t>(text::Failure::unreadable) ||
             response.encoding > static_cast<std::uint8_t>(text::Encoding::cp1252) ||
             response.truncated > 1 || response.crlf > 1 || response.tail > 1 ||
-            response.extracted > 1 || (response.lines > 0 && response.failure != 0)) {
+            response.extracted > 1 ||
+            ((response.lines > 0 || response.markdown_bytes > 0) && response.failure != 0) ||
+            response.markdown_bytes > text::kMaxMarkdownPayloadBytes ||
+            (response.markdown_bytes > 0 && !request.limits.markdown)) {
             why = core::translatable("the preview helper said something else");
             return false;
         }
@@ -552,18 +555,28 @@ text::Loaded Helpers::load_text(const text::LoadRequest& request) {
                 request.limits.max_bytes);
             // Its sizes checked before any room is made for them. Not against max_bytes: tabs
             // made spaces and other encodings made UTF-8 can take more bytes than the file.
+            const bool fits = response.lines <= most_lines &&
+                              protocol::text_payload_fits(response.lines, response.bytes,
+                                                          response.spans, request.limits);
+            const std::size_t text_size =
+                fits ? protocol::text_payload_size(response.bytes, response.spans) : 0;
             const std::optional<std::vector<std::byte>> payload =
-                response.lines > most_lines ||
-                        !protocol::text_payload_fits(response.lines, response.bytes, response.spans,
-                                                     request.limits)
-                    ? std::nullopt
-                    : read_sealed(reply.fds[0],
-                                  protocol::text_payload_size(response.bytes, response.spans));
-            if (!payload || !protocol::decode_text_payload(
-                                *payload, response.lines, response.bytes, response.spans,
-                                !result.text.language.empty(), request.limits, result.text)) {
+                fits ? read_sealed(reply.fds[0], text_size + response.markdown_bytes)
+                     : std::nullopt;
+            if (!payload ||
+                !protocol::decode_text_payload(
+                    std::span{*payload}.first(text_size), response.lines, response.bytes,
+                    response.spans, !result.text.language.empty(), request.limits, result.text)) {
                 why = core::translatable("the preview helper's text is wrong");
                 return false;
+            }
+            if (response.markdown_bytes > 0) {
+                result.text.markdown =
+                    protocol::decode_markdown_payload(std::span{*payload}.subspan(text_size));
+                if (!result.text.markdown) {
+                    why = core::translatable("the preview helper's text is wrong");
+                    return false;
+                }
             }
         }
         return true;

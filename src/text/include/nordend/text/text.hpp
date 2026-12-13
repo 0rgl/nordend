@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -46,6 +47,72 @@ struct Span {
     bool operator==(const Span&) const = default;
 };
 
+// Rendered Markdown blocks (0.16.5), parsed in the preview helper and sent alongside the source
+// lines so Quick Look can switch between rendered preview and highlighted source without
+// re-reading.
+enum class InlineStyle : std::uint8_t {
+    plain = 0,
+    bold = 1,
+    italic = 2,
+    bold_italic = 3,
+    code = 4,
+    link = 5,
+};
+inline constexpr std::size_t kInlineStyleCount = 6;
+
+struct InlineRun {
+    std::string text;
+    InlineStyle style{InlineStyle::plain};
+
+    bool operator==(const InlineRun&) const = default;
+};
+
+enum class BlockKind : std::uint8_t {
+    heading = 0,     // level 1..6, inlines
+    paragraph = 1,   // inlines
+    list_item = 2,   // level 0..kMaxMarkdownNesting-1, task, marker, inlines
+    blockquote = 3,  // level 1..kMaxMarkdownNesting, inlines
+    code_block = 4,  // marker (language), code_lines, code_spans
+    rule = 5,        // horizontal rule
+    table = 6,       // alignments, table_rows (row 0 is header)
+};
+inline constexpr std::size_t kBlockKindCount = 7;
+
+enum class TableAlign : std::uint8_t { left = 0, center = 1, right = 2 };
+inline constexpr std::size_t kTableAlignCount = 3;
+
+enum class TaskState : std::uint8_t { none = 0, unchecked = 1, checked = 2 };
+inline constexpr std::size_t kTaskStateCount = 3;
+
+inline constexpr std::size_t kMaxMarkdownBlocks = 2048;
+inline constexpr std::size_t kMaxMarkdownRunsPerBlock = 256;
+inline constexpr std::size_t kMaxMarkdownTotalRuns = 16384;
+inline constexpr std::size_t kMaxMarkdownCodeLines = 512;
+inline constexpr std::size_t kMaxMarkdownTableRows = 200;
+inline constexpr std::size_t kMaxMarkdownTableCols = 32;
+inline constexpr std::size_t kMaxMarkdownTotalTableCells = 4096;
+inline constexpr std::size_t kMaxMarkdownNesting = 6;
+inline constexpr std::size_t kMaxMarkdownMarkerBytes = 64;
+inline constexpr std::size_t kMaxMarkdownTextBytes = std::size_t{512} * 1024;
+inline constexpr std::size_t kMaxMarkdownPayloadBytes = std::size_t{2} * 1024 * 1024;
+
+struct MarkdownBlock {
+    BlockKind kind{BlockKind::paragraph};
+    std::uint8_t level{0};
+    TaskState task{TaskState::none};
+    std::string marker;
+    std::vector<InlineRun> inlines;
+    std::vector<std::string> code_lines;
+    std::vector<std::vector<Span>> code_spans;
+    std::vector<TableAlign> alignments;
+    std::vector<std::vector<std::vector<InlineRun>>> table_rows;
+};
+
+struct MarkdownDocument {
+    std::vector<MarkdownBlock> blocks;
+    bool truncated{false};
+};
+
 // The beginning of a text file (or its end, for a log), ready to draw line by line.
 struct Text {
     std::vector<std::string> lines;  // UTF-8, tabs expanded, no line ends, never a '\n'
@@ -58,6 +125,8 @@ struct Text {
     std::string language;
     // Each line's coloured pieces, in order, apart; empty (not one per line) without a language.
     std::vector<std::vector<Span>> spans;
+    // Rendered blocks for Markdown previews when requested by Limits::markdown.
+    std::optional<MarkdownDocument> markdown;
 };
 
 struct Limits {
@@ -67,6 +136,8 @@ struct Limits {
     std::size_t tab_width{4};
     // Read the file's end (a log's newest lines): its last max_bytes, from a line's start.
     bool tail{false};
+    // Also parse Markdown files into Text::markdown (Quick Look; off for info pane summaries).
+    bool markdown{false};
 };
 
 // Lines this long on average are a minified file's (JavaScript, CSS, JSON on one line): shown

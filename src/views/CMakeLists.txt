@@ -31,6 +31,7 @@ add_library(nordend_views
     src/fuzzy.cpp
     src/grid_view.cpp
     src/info_pane.cpp
+    src/markdown_view.cpp
     src/name_editor.cpp
     src/operations_panel.cpp
     src/pane.cpp

@@ -6859,6 +6859,11 @@ bool Browser::take_key(const ui::KeyEvent& event, Clock::time_point now) {
         if (quick_look_.text_key(event, now)) {
             return true;
         }
+        if ((event.keysym == XKB_KEY_u || event.keysym == XKB_KEY_U) &&
+            event.modifiers == ui::Modifiers{.ctrl = true}) {
+            quick_look_.toggle_markdown_source();
+            return true;
+        }
         if (quick_look_.shows_text() && (event.keysym == XKB_KEY_a || event.keysym == XKB_KEY_A) &&
             event.modifiers == ui::Modifiers{.ctrl = true}) {
             quick_look_.select_all_text();

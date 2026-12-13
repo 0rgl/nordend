@@ -16,8 +16,9 @@ enum class Ellipsis : std::uint8_t {
     middle,  // "a very lo…me.jpg": keeps the extension of a file name visible
 };
 
-// Which fallback chain text is set in: the interface font, or a monospace one (text previews).
-enum class Typeface : std::uint8_t { proportional, monospace };
+// Which fallback chain text is set in: the interface font (and its bold/italic variants,
+// discovered on first use), or a monospace one (text previews).
+enum class Typeface : std::uint8_t { proportional, monospace, bold, italic, bold_italic };
 
 // One positioned glyph. Positions are physical pixels relative to the start of the baseline.
 struct ShapedGlyph {

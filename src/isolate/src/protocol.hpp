@@ -84,12 +84,16 @@ struct TextRequest {
     std::uint16_t tab_width{0};
     std::uint8_t name_length{0};
     std::uint8_t mime_length{0};
-    std::uint8_t tail{0};  // 1: the file's end (text::Limits::tail)
+    std::uint8_t tail{0};      // 1: the file's end (text::Limits::tail)
+    std::uint8_t markdown{0};  // 1: also parse Markdown (text::Limits::markdown)
+    std::array<std::uint8_t, 2> reserved{};
 };
+
+static_assert(sizeof(TextRequest) == 28);
 
 // A text answer: this, then detail_length bytes of detail and language_length bytes of the
 // language's name; with failure none and something to send, a sealed memfd holding the payload
-// (encode_text_payload).
+// (encode_text_payload, followed by markdown_bytes from encode_markdown_payload when > 0).
 struct TextResponse {
     std::uint32_t magic{kTextMagic};
     std::uint8_t failure{0};   // text::Failure: none, binary or unreadable
@@ -104,9 +108,10 @@ struct TextResponse {
     std::uint8_t tail{0};       // 1: the lines are the file's end (text::Text::tail)
     std::uint8_t extracted{0};  // 1: extracted from a document (text::Text::extracted)
     std::array<std::uint8_t, 3> reserved{};
+    std::uint32_t markdown_bytes{0};  // bytes of MarkdownDocument payload after the text payload
 };
 
-static_assert(sizeof(TextResponse) == 28);
+static_assert(sizeof(TextResponse) == 32);
 
 // A text's payload: its lines joined by '\n' (bytes), zeros to a multiple of 4, then each span
 // as three 32-bit numbers: its line, its start, its length << 8 | its style. Spans come in
@@ -130,6 +135,12 @@ static_assert(sizeof(TextResponse) == 28);
 [[nodiscard]] bool decode_text_payload(std::span<const std::byte> payload, std::uint32_t lines,
                                        std::uint32_t bytes, std::uint32_t spans, bool coloured,
                                        const text::Limits& limits, text::Text& text);
+
+// Rendered Markdown payload (appended after the text payload in the same sealed memfd), and back;
+// nullopt if malformed or exceeding text::kMaxMarkdown* limits.
+[[nodiscard]] std::vector<std::byte> encode_markdown_payload(const text::MarkdownDocument& doc);
+[[nodiscard]] std::optional<text::MarkdownDocument> decode_markdown_payload(
+    std::span<const std::byte> payload);
 
 // What a text request asks for.
 struct TextAsk {

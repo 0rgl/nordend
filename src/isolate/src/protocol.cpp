@@ -286,6 +286,330 @@ bool decode_text_payload(std::span<const std::byte> payload, std::uint32_t lines
     return true;
 }
 
+namespace {
+
+void push_u8(std::vector<std::byte>& out, std::uint8_t value) {
+    out.push_back(static_cast<std::byte>(value));
+}
+
+void push_u32(std::vector<std::byte>& out, std::uint32_t value) {
+    const std::size_t at = out.size();
+    out.resize(at + sizeof(value));
+    std::memcpy(out.data() + at, &value, sizeof(value));
+}
+
+void push_string(std::vector<std::byte>& out, std::string_view text) {
+    push_u32(out, static_cast<std::uint32_t>(text.size()));
+    if (!text.empty()) {
+        const std::size_t at = out.size();
+        out.resize(at + text.size());
+        std::ranges::copy(std::as_bytes(std::span{text}),
+                          out.begin() + static_cast<std::ptrdiff_t>(at));
+    }
+}
+
+void push_inlines(std::vector<std::byte>& out, std::span<const text::InlineRun> runs) {
+    push_u32(out, static_cast<std::uint32_t>(runs.size()));
+    for (const text::InlineRun& run : runs) {
+        push_u8(out, static_cast<std::uint8_t>(run.style));
+        push_string(out, run.text);
+    }
+}
+
+bool read_u8(std::span<const std::byte> in, std::size_t& at, std::uint8_t& out) noexcept {
+    if (in.size() - at < 1) {
+        return false;
+    }
+    out = static_cast<std::uint8_t>(in[at++]);
+    return true;
+}
+
+bool read_u32(std::span<const std::byte> in, std::size_t& at, std::uint32_t& out) noexcept {
+    if (in.size() - at < sizeof(out)) {
+        return false;
+    }
+    std::memcpy(&out, in.data() + at, sizeof(out));
+    at += sizeof(out);
+    return true;
+}
+
+bool read_string(std::span<const std::byte> in, std::size_t& at, std::size_t max_len,
+                 std::size_t& budget, std::string& out) {
+    std::uint32_t len = 0;
+    if (!read_u32(in, at, len) || len > max_len || len > budget || in.size() - at < len) {
+        return false;
+    }
+    const auto* chars = reinterpret_cast<const char*>(in.data() + at);  // NOLINT: bytes
+    out.assign(chars, len);
+    at += len;
+    budget -= len;
+    return true;
+}
+
+std::string_view cut_utf8_bytes(std::string_view text, std::size_t max_bytes) noexcept {
+    if (text.size() <= max_bytes) {
+        return text;
+    }
+    std::size_t end = max_bytes;
+    while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xC0U) == 0x80U) {
+        --end;
+    }
+    return text.substr(0, end);
+}
+
+bool read_inlines(std::span<const std::byte> in, std::size_t& at, std::size_t& budget,
+                  std::size_t& total_runs, std::vector<text::InlineRun>& out) {
+    std::uint32_t count = 0;
+    if (!read_u32(in, at, count) || count > text::kMaxMarkdownRunsPerBlock ||
+        count > text::kMaxMarkdownTotalRuns - total_runs || (in.size() - at) / 5 < count) {
+        return false;
+    }
+    out.clear();
+    out.reserve(count);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        std::uint8_t style = 0;
+        std::string text_piece;
+        if (!read_u8(in, at, style) || style >= text::kInlineStyleCount ||
+            !read_string(in, at, text::kMaxMarkdownTextBytes, budget, text_piece)) {
+            return false;
+        }
+        out.push_back(
+            {.text = std::move(text_piece), .style = static_cast<text::InlineStyle>(style)});
+    }
+    total_runs += count;
+    return true;
+}
+
+}  // namespace
+
+std::vector<std::byte> encode_markdown_payload(const text::MarkdownDocument& doc) {
+    std::vector<std::byte> out;
+    push_u32(out, static_cast<std::uint32_t>(doc.blocks.size()));
+    push_u8(out, doc.truncated ? 1 : 0);
+    push_u8(out, 0);
+    push_u8(out, 0);
+    push_u8(out, 0);
+    for (const text::MarkdownBlock& block : doc.blocks) {
+        push_u8(out, static_cast<std::uint8_t>(block.kind));
+        push_u8(out, block.level);
+        push_u8(out, static_cast<std::uint8_t>(block.task));
+        push_u8(out, 0);
+        push_string(out, cut_utf8_bytes(block.marker, text::kMaxMarkdownMarkerBytes));
+        switch (block.kind) {
+            case text::BlockKind::heading:
+            case text::BlockKind::paragraph:
+            case text::BlockKind::list_item:
+            case text::BlockKind::blockquote:
+                push_inlines(out, block.inlines);
+                break;
+            case text::BlockKind::code_block: {
+                push_u32(out, static_cast<std::uint32_t>(block.code_lines.size()));
+                for (const std::string& line : block.code_lines) {
+                    push_string(out, line);
+                }
+                std::uint32_t span_count = 0;
+                for (const std::vector<text::Span>& line_spans : block.code_spans) {
+                    span_count += static_cast<std::uint32_t>(line_spans.size());
+                }
+                push_u32(out, span_count);
+                for (std::size_t line = 0; line < block.code_spans.size(); ++line) {
+                    for (const text::Span& span : block.code_spans[line]) {
+                        push_u32(out, static_cast<std::uint32_t>(line));
+                        push_u32(out, span.start);
+                        push_u32(out, (span.length << 8U) | static_cast<std::uint32_t>(span.style));
+                    }
+                }
+                break;
+            }
+            case text::BlockKind::rule:
+                break;
+            case text::BlockKind::table: {
+                const std::size_t cols = block.alignments.size();
+                push_u32(out, static_cast<std::uint32_t>(cols));
+                for (const text::TableAlign align : block.alignments) {
+                    push_u8(out, static_cast<std::uint8_t>(align));
+                }
+                push_u32(out, static_cast<std::uint32_t>(block.table_rows.size()));
+                for (const auto& row : block.table_rows) {
+                    for (std::size_t c = 0; c < cols; ++c) {
+                        if (c < row.size()) {
+                            push_inlines(out, row[c]);
+                        } else {
+                            push_inlines(out, {});
+                        }
+                    }
+                }
+                break;
+            }
+        }
+    }
+    return out;
+}
+
+std::optional<text::MarkdownDocument> decode_markdown_payload(std::span<const std::byte> payload) {
+    if (payload.size() > text::kMaxMarkdownPayloadBytes) {
+        return std::nullopt;
+    }
+    std::size_t at = 0;
+    std::uint32_t block_count = 0;
+    std::uint8_t truncated = 0;
+    std::uint8_t pad0 = 0;
+    std::uint8_t pad1 = 0;
+    std::uint8_t pad2 = 0;
+    if (!read_u32(payload, at, block_count) || !read_u8(payload, at, truncated) ||
+        !read_u8(payload, at, pad0) || !read_u8(payload, at, pad1) || !read_u8(payload, at, pad2) ||
+        block_count > text::kMaxMarkdownBlocks || truncated > 1 || pad0 != 0 || pad1 != 0 ||
+        pad2 != 0 || (payload.size() - at) / 8 < block_count) {
+        return std::nullopt;
+    }
+    text::MarkdownDocument doc;
+    doc.truncated = truncated != 0;
+    doc.blocks.reserve(block_count);
+    std::size_t budget = text::kMaxMarkdownTextBytes;
+    std::size_t marker_budget = text::kMaxMarkdownBlocks * text::kMaxMarkdownMarkerBytes;
+    std::size_t total_runs = 0;
+    std::size_t total_table_cells = 0;
+    for (std::uint32_t b = 0; b < block_count; ++b) {
+        std::uint8_t kind_raw = 0;
+        std::uint8_t level = 0;
+        std::uint8_t task_raw = 0;
+        std::uint8_t reserved = 0;
+        if (!read_u8(payload, at, kind_raw) || !read_u8(payload, at, level) ||
+            !read_u8(payload, at, task_raw) || !read_u8(payload, at, reserved) ||
+            kind_raw >= text::kBlockKindCount || task_raw >= text::kTaskStateCount ||
+            reserved != 0) {
+            return std::nullopt;
+        }
+        text::MarkdownBlock block;
+        block.kind = static_cast<text::BlockKind>(kind_raw);
+        block.level = level;
+        block.task = static_cast<text::TaskState>(task_raw);
+        if (!read_string(payload, at, text::kMaxMarkdownMarkerBytes, marker_budget, block.marker)) {
+            return std::nullopt;
+        }
+        switch (block.kind) {
+            case text::BlockKind::heading:
+                if (block.level < 1 || block.level > 6 ||
+                    !read_inlines(payload, at, budget, total_runs, block.inlines)) {
+                    return std::nullopt;
+                }
+                break;
+            case text::BlockKind::paragraph:
+                if (!read_inlines(payload, at, budget, total_runs, block.inlines)) {
+                    return std::nullopt;
+                }
+                break;
+            case text::BlockKind::list_item:
+                if (block.level >= text::kMaxMarkdownNesting ||
+                    !read_inlines(payload, at, budget, total_runs, block.inlines)) {
+                    return std::nullopt;
+                }
+                break;
+            case text::BlockKind::blockquote:
+                if (block.level < 1 || block.level > text::kMaxMarkdownNesting ||
+                    !read_inlines(payload, at, budget, total_runs, block.inlines)) {
+                    return std::nullopt;
+                }
+                break;
+            case text::BlockKind::code_block: {
+                std::uint32_t line_count = 0;
+                if (!read_u32(payload, at, line_count) ||
+                    line_count > text::kMaxMarkdownCodeLines ||
+                    (payload.size() - at) / 4 < line_count) {
+                    return std::nullopt;
+                }
+                block.code_lines.reserve(line_count);
+                std::size_t code_bytes = 0;
+                for (std::uint32_t l = 0; l < line_count; ++l) {
+                    std::string line;
+                    if (!read_string(payload, at, text::kMaxMarkdownTextBytes, budget, line)) {
+                        return std::nullopt;
+                    }
+                    code_bytes += line.size();
+                    block.code_lines.push_back(std::move(line));
+                }
+                std::uint32_t span_count = 0;
+                if (!read_u32(payload, at, span_count) || span_count > code_bytes ||
+                    (payload.size() - at) / 12 < span_count) {
+                    return std::nullopt;
+                }
+                if (span_count > 0) {
+                    block.code_spans.assign(line_count, {});
+                    std::uint64_t prev_line = 0;
+                    std::uint64_t prev_end = 0;
+                    for (std::uint32_t s = 0; s < span_count; ++s) {
+                        std::uint32_t line = 0;
+                        std::uint32_t start = 0;
+                        std::uint32_t packed = 0;
+                        if (!read_u32(payload, at, line) || !read_u32(payload, at, start) ||
+                            !read_u32(payload, at, packed)) {
+                            return std::nullopt;
+                        }
+                        const std::uint32_t length = packed >> 8U;
+                        const std::uint32_t style = packed & 0xFFU;
+                        if (line >= line_count || length == 0 || style >= text::kStyleCount ||
+                            line < prev_line || (s > 0 && line == prev_line && start < prev_end) ||
+                            std::uint64_t{start} + length > block.code_lines[line].size()) {
+                            return std::nullopt;
+                        }
+                        block.code_spans[line].push_back(
+                            {.start = start,
+                             .length = length,
+                             .style = static_cast<text::Style>(style)});
+                        prev_line = line;
+                        prev_end = std::uint64_t{start} + length;
+                    }
+                }
+                break;
+            }
+            case text::BlockKind::rule:
+                break;
+            case text::BlockKind::table: {
+                std::uint32_t col_count = 0;
+                if (!read_u32(payload, at, col_count) || col_count == 0 ||
+                    col_count > text::kMaxMarkdownTableCols || payload.size() - at < col_count) {
+                    return std::nullopt;
+                }
+                block.alignments.reserve(col_count);
+                for (std::uint32_t c = 0; c < col_count; ++c) {
+                    std::uint8_t align = 0;
+                    if (!read_u8(payload, at, align) || align >= text::kTableAlignCount) {
+                        return std::nullopt;
+                    }
+                    block.alignments.push_back(static_cast<text::TableAlign>(align));
+                }
+                std::uint32_t row_count = 0;
+                if (!read_u32(payload, at, row_count) || row_count > text::kMaxMarkdownTableRows ||
+                    row_count >
+                        (text::kMaxMarkdownTotalTableCells - total_table_cells) / col_count ||
+                    (payload.size() - at) / (std::size_t{col_count} * 4) < row_count) {
+                    return std::nullopt;
+                }
+                total_table_cells += std::size_t{row_count} * col_count;
+                block.table_rows.reserve(row_count);
+                for (std::uint32_t r = 0; r < row_count; ++r) {
+                    std::vector<std::vector<text::InlineRun>> row;
+                    row.reserve(col_count);
+                    for (std::uint32_t c = 0; c < col_count; ++c) {
+                        std::vector<text::InlineRun> cell;
+                        if (!read_inlines(payload, at, budget, total_runs, cell)) {
+                            return std::nullopt;
+                        }
+                        row.push_back(std::move(cell));
+                    }
+                    block.table_rows.push_back(std::move(row));
+                }
+                break;
+            }
+        }
+        doc.blocks.push_back(std::move(block));
+    }
+    if (at != payload.size()) {
+        return std::nullopt;
+    }
+    return doc;
+}
+
 std::vector<std::byte> encode_text_request(const text::Limits& limits, std::string_view name,
                                            std::string_view mime) {
     name = name.substr(0, kMaxField);
@@ -301,7 +625,9 @@ std::vector<std::byte> encode_text_request(const text::Limits& limits, std::stri
         .tab_width = static_cast<std::uint16_t>(std::min(limits.tab_width, kMaxTabWidth)),
         .name_length = static_cast<std::uint8_t>(name.size()),
         .mime_length = static_cast<std::uint8_t>(mime.size()),
-        .tail = static_cast<std::uint8_t>(limits.tail ? 1 : 0)};
+        .tail = static_cast<std::uint8_t>(limits.tail ? 1 : 0),
+        .markdown = static_cast<std::uint8_t>(limits.markdown ? 1 : 0),
+        .reserved = {}};
     std::vector<std::byte> bytes(sizeof(request) + name.size() + mime.size());
     std::memcpy(bytes.data(), &request, sizeof(request));
     std::memcpy(bytes.data() + sizeof(request), name.data(), name.size());
@@ -319,7 +645,8 @@ std::optional<TextAsk> decode_text_request(std::span<const std::byte> bytes) {
         bytes.size() != sizeof(request) + request.name_length + request.mime_length ||
         request.max_bytes == 0 || request.max_bytes > kMaxTextBytes ||
         request.max_line_bytes == 0 || request.max_line_bytes > kMaxTextLineBytes ||
-        request.tab_width == 0 || request.tab_width > kMaxTabWidth || request.tail > 1) {
+        request.tab_width == 0 || request.tab_width > kMaxTabWidth || request.tail > 1 ||
+        request.markdown > 1 || request.reserved[0] != 0 || request.reserved[1] != 0) {
         return std::nullopt;
     }
     const auto* chars = reinterpret_cast<const char*>(bytes.data());  // NOLINT: bytes
@@ -328,7 +655,8 @@ std::optional<TextAsk> decode_text_request(std::span<const std::byte> bytes) {
                   .max_line_bytes = request.max_line_bytes,
                   .max_lines = request.max_lines,
                   .tab_width = request.tab_width,
-                  .tail = request.tail != 0};
+                  .tail = request.tail != 0,
+                  .markdown = request.markdown != 0};
     ask.name.assign(chars + sizeof(request), request.name_length);
     ask.mime.assign(chars + sizeof(request) + request.name_length, request.mime_length);
     return ask;

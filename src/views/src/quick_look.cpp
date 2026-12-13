@@ -19,6 +19,7 @@
 
 #include "archive_text.hpp"
 #include "draw_helpers.hpp"
+#include "markdown_view.hpp"
 #include "nordend/archive/archive.hpp"
 #include "nordend/core/i18n.hpp"
 #include "nordend/core/log.hpp"
@@ -124,6 +125,10 @@ constexpr float kPageColumns = 120.0F;  // characters a page is wide, at most
 constexpr float kAutoscrollPerPixel = 12.0F;
 constexpr float kAutoscrollMax = 4000.0F;
 constexpr float kPageRadius = 10.0F;
+constexpr float kMdPadX = 28.0F;
+constexpr float kMdPadY = 22.0F;
+constexpr float kMdMaxWidth = 780.0F;
+constexpr float kMdTableMaxWidth = 860.0F;
 
 // Where a shadow falls: a little below what casts it.
 ui::Rect shifted_down(ui::Rect rect) {
@@ -234,6 +239,11 @@ void QuickLook::close() {
     selecting_ = false;
     layout_ = {};
     bottom_for_.clear();
+    markdown_source_ = false;
+    preview_btn_ = {};
+    source_btn_ = {};
+    hovered_toggle_ = 0;
+    markdown_view_.reset();
     redraw_();
 }
 
@@ -384,6 +394,13 @@ void QuickLook::follow(std::shared_ptr<Folder> folder) {
         selection_.clear();
         selecting_ = false;
         layout_ = {};
+        markdown_source_ = false;
+        preview_btn_ = {};
+        source_btn_ = {};
+        hovered_toggle_ = 0;
+        if (markdown_view_) {
+            markdown_view_->clear();
+        }
     }
     std::unordered_set<std::string> keep{key};
     ensure(*entry, true);
@@ -443,12 +460,115 @@ const preview::Text* QuickLook::shown_text() const {
     return shown == nullptr ? nullptr : std::get_if<preview::Text>(shown);
 }
 
+bool QuickLook::has_markdown() const {
+    const preview::Text* const text = shown_text();
+    return text != nullptr && text->markdown.has_value();
+}
+
+bool QuickLook::showing_markdown_preview() const { return has_markdown() && !markdown_source_; }
+
+bool QuickLook::toggle_markdown_source() {
+    if (!has_markdown()) {
+        return false;
+    }
+    set_markdown_source(!markdown_source_);
+    return true;
+}
+
+void QuickLook::set_markdown_source(bool source) {
+    if (!has_markdown() || markdown_source_ == source) {
+        return;
+    }
+    markdown_source_ = source;
+    text_scroller_.jump_to(0.0F);
+    text_sideways_.jump_to(0.0F);
+    text_bar_.reset();
+    sideways_bar_.reset();
+    selection_.clear();
+    selecting_ = false;
+    layout_ = {};
+    redraw_();
+}
+
+void QuickLook::update_toggle_hover(float x, float y) {
+    std::uint8_t next = 0;
+    if (has_markdown() && !selecting_) {
+        if (preview_btn_.contains(x, y)) {
+            next = 1;
+        } else if (source_btn_.contains(x, y)) {
+            next = 2;
+        }
+    }
+    if (next != hovered_toggle_) {
+        hovered_toggle_ = next;
+        redraw_();
+    }
+}
+
 bool QuickLook::pointer(const ui::PointerEvent& event, Clock::time_point now) {
     const preview::Text* const text = shown_text();
     if (text == nullptr) {
         return false;
     }
     using Kind = ui::PointerEvent::Kind;
+    if (has_markdown() && event.kind == Kind::press && event.button == ui::PointerButton::left) {
+        if (preview_btn_.contains(event.x, event.y)) {
+            set_markdown_source(false);
+            return true;
+        }
+        if (source_btn_.contains(event.x, event.y)) {
+            set_markdown_source(true);
+            return true;
+        }
+    }
+    if (showing_markdown_preview()) {
+        switch (event.kind) {
+            case Kind::scroll:
+                if (event.wheel_y != 0.0F) {
+                    text_scroller_.wheel(event.wheel_y, now);
+                } else if (event.scroll_y != 0.0F) {
+                    text_scroller_.finger(event.scroll_y, now);
+                }
+                if (event.scroll_finger && event.scroll_stop) {
+                    text_scroller_.release(now);
+                }
+                redraw_();
+                return false;
+            case Kind::press:
+                if (event.button != ui::PointerButton::left || !layout_.valid ||
+                    !layout_.page.contains(event.x, event.y)) {
+                    return false;
+                }
+                if (text_bar_.press(event.x, event.y, text_scroller_, now)) {
+                    redraw_();
+                }
+                return true;
+            case Kind::motion:
+                if (text_bar_.drag(event.x, event.y, text_scroller_)) {
+                    redraw_();
+                    return false;
+                }
+                update_toggle_hover(event.x, event.y);
+                hover_bars(event.x, event.y);
+                return false;
+            case Kind::release:
+                if (event.button == ui::PointerButton::left && text_bar_.release()) {
+                    hover_bars(event.x, event.y);
+                    redraw_();
+                }
+                return false;
+            case Kind::enter:
+                update_toggle_hover(event.x, event.y);
+                hover_bars(event.x, event.y);
+                return false;
+            case Kind::leave:
+                text_bar_.release();
+                update_toggle_hover(-1.0F, -1.0F);
+                hover_bars(-1.0F, -1.0F);
+                return false;
+        }
+        return false;
+    }
     switch (event.kind) {
         case Kind::scroll:
             // Shift turns the wheel sideways; a touchpad and a tilting wheel go both ways.
@@ -499,6 +619,7 @@ bool QuickLook::pointer(const ui::PointerEvent& event, Clock::time_point now) {
                 redraw_();
                 return false;
             }
+            update_toggle_hover(event.x, event.y);
             hover_bars(event.x, event.y);
             if (selecting_) {
                 pointer_x_ = event.x;
@@ -518,11 +639,13 @@ bool QuickLook::pointer(const ui::PointerEvent& event, Clock::time_point now) {
             }
             return false;
         case Kind::enter:
+            update_toggle_hover(event.x, event.y);
             hover_bars(event.x, event.y);
             return false;
         case Kind::leave:
             sideways_bar_.release();
             text_bar_.release();
+            update_toggle_hover(-1.0F, -1.0F);
             hover_bars(-1.0F, -1.0F);  // nowhere
             return false;
     }
@@ -599,6 +722,9 @@ bool QuickLook::text_key(const ui::KeyEvent& event, Clock::time_point now) {
 }
 
 void QuickLook::select_all_text() {
+    if (showing_markdown_preview()) {
+        return;
+    }
     if (const preview::Text* const text = shown_text()) {
         selection_.select_all(text->lines);
         redraw_();
@@ -606,6 +732,9 @@ void QuickLook::select_all_text() {
 }
 
 std::string QuickLook::selected_text() const {
+    if (showing_markdown_preview()) {
+        return {};
+    }
     const preview::Text* const text = shown_text();
     return text == nullptr ? std::string{} : selection_.text(text->lines);
 }
@@ -654,16 +783,26 @@ void QuickLook::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme
     target_width_ = static_cast<std::uint32_t>(std::max(1.0F, area.width * renderer.scale()));
     target_height_ = static_cast<std::uint32_t>(std::max(1.0F, area.height * renderer.scale()));
     if (slot.kind == preview::Kind::image) {
+        preview_btn_ = {};
+        source_btn_ = {};
         draw_image(renderer, area, palette, icons, *entry, slot, fade);
     } else {
         const preview::Content* const shown = slot.content.get();
         if (const auto* text = shown == nullptr ? nullptr : std::get_if<preview::Text>(shown)) {
-            draw_text(renderer, area, palette, *entry, *text, fade, now);
+            if (text->markdown && !markdown_source_) {
+                draw_markdown(renderer, area, palette, *entry, *text, fade, now);
+            } else {
+                draw_text(renderer, area, palette, *entry, *text, fade, now);
+            }
         } else if (const auto* held =
                        shown == nullptr ? nullptr : std::get_if<preview::Archive>(shown)) {
+            preview_btn_ = {};
+            source_btn_ = {};
             draw_archive(renderer, area, palette, icons, *entry, *held, fade);
         } else if ((slot.kind != preview::Kind::text && slot.kind != preview::Kind::archive) ||
                    shown != nullptr) {
+            preview_btn_ = {};
+            source_btn_ = {};
             const auto* const info = shown == nullptr ? nullptr : std::get_if<preview::Info>(shown);
             draw_card(renderer, area, palette, icons, *entry, info, fade);
         }
@@ -931,7 +1070,130 @@ void QuickLook::draw_text(ui::Renderer& renderer, const ui::Rect& area,
         caption += core::trnf("{} line", "{} lines", count, count);
     }
     caption += "   " + format_size(entry.size);
-    draw_caption(renderer, area, palette, caption, fade);
+    if (text.markdown) {
+        draw_markdown_bar(renderer, area, palette, caption, fade);
+    } else {
+        preview_btn_ = {};
+        source_btn_ = {};
+        draw_caption(renderer, area, palette, caption, fade);
+    }
+}
+
+void QuickLook::draw_markdown_bar(ui::Renderer& renderer, const ui::Rect& area,
+                                  const theme::Palette& palette, const std::string& caption,
+                                  float fade) {
+    const std::string preview_label = core::tr("Preview");
+    const std::string source_label = core::tr("Source");
+    const float prev_text_w = text_width(renderer, preview_label, 12.5F);
+    const float src_text_w = text_width(renderer, source_label, 12.5F);
+    const float seg_pad = 11.0F;
+    const float prev_w = prev_text_w + (2.0F * seg_pad);
+    const float src_w = src_text_w + (2.0F * seg_pad);
+    const float toggle_pad = 2.0F;
+    const float toggle_w = (2.0F * toggle_pad) + prev_w + 2.0F + src_w;
+    const float gap = 8.0F;
+    const float bar_y = area.bottom() + 12.0F;
+    const float bar_h = 26.0F;
+
+    const float avail_caption = area.width - toggle_w - gap - 28.0F;
+    const bool show_caption = avail_caption >= 32.0F;
+    float toggle_x = area.x + std::max(0.0F, (area.width - toggle_w) / 2.0F);
+    if (show_caption) {
+        const float caption_text_w = std::min(text_width(renderer, caption, 13.0F), avail_caption);
+        const float caption_pill_w = caption_text_w + 28.0F;
+        const float total_w = caption_pill_w + gap + toggle_w;
+        const float start_x = area.x + std::max(0.0F, (area.width - total_w) / 2.0F);
+        const ui::Rect pill{start_x, bar_y, caption_pill_w, bar_h};
+        renderer.draw_box(pill, {.fill = palette.surface_container_high.with_alpha(0.92F * fade),
+                                 .radius = ui::Corners::all(13.0F)});
+        renderer.draw_text(caption, pill.x + 14.0F, pill.y + 5.0F, 13.0F,
+                           palette.on_surface.with_alpha(fade), caption_text_w,
+                           ui::Ellipsis::middle);
+        toggle_x = pill.right() + gap;
+    }
+
+    const ui::Rect toggle{toggle_x, bar_y, toggle_w, bar_h};
+    renderer.draw_box(toggle, {.fill = palette.surface_container_high.with_alpha(0.92F * fade),
+                               .radius = ui::Corners::all(13.0F)});
+    preview_btn_ = {toggle.x + toggle_pad, toggle.y + toggle_pad, prev_w,
+                    bar_h - (2.0F * toggle_pad)};
+    source_btn_ = {preview_btn_.right() + 2.0F, toggle.y + toggle_pad, src_w,
+                   bar_h - (2.0F * toggle_pad)};
+
+    const auto draw_seg = [&](const ui::Rect& rect, std::string_view label, float label_w,
+                              bool active, bool hovered) {
+        if (active) {
+            renderer.draw_box(rect, {.fill = palette.surface_container_highest.with_alpha(fade),
+                                     .radius = ui::Corners::all(11.0F)});
+        } else if (hovered) {
+            renderer.draw_box(rect, {.fill = palette.surface_bright.with_alpha(0.75F * fade),
+                                     .radius = ui::Corners::all(11.0F)});
+        }
+        ui::Color color = palette.on_surface_variant;
+        if (active) {
+            color = palette.primary;
+        } else if (hovered) {
+            color = palette.on_surface;
+        }
+        renderer.draw_text(label, rect.x + ((rect.width - label_w) / 2.0F), rect.y + 3.5F, 12.5F,
+                           color.with_alpha(fade));
+    };
+    draw_seg(preview_btn_, preview_label, prev_text_w, !markdown_source_, hovered_toggle_ == 1);
+    draw_seg(source_btn_, source_label, src_text_w, markdown_source_, hovered_toggle_ == 2);
+}
+
+void QuickLook::draw_markdown(ui::Renderer& renderer, const ui::Rect& area,
+                              const theme::Palette& palette, const fs::Entry& entry,
+                              const preview::Text& text, float fade, Clock::time_point now) {
+    if (!text.markdown) {
+        draw_text(renderer, area, palette, entry, text, fade, now);
+        return;
+    }
+    const text::MarkdownDocument& doc = *text.markdown;
+    const bool has_table = std::ranges::any_of(
+        doc.blocks, [](const text::MarkdownBlock& b) { return b.kind == text::BlockKind::table; });
+    const float page_width = std::min(area.width, has_table ? kMdTableMaxWidth : kMdMaxWidth);
+    const float inner_width = std::max(80.0F, page_width - (2.0F * kMdPadX));
+    if (!markdown_view_) {
+        markdown_view_ = std::make_unique<MarkdownView>();
+    }
+    const float content_h = markdown_view_->ensure_layout(renderer, doc, inner_width);
+    const float page_height =
+        std::min(area.height, std::max(content_h, kLineHeight) + (2.0F * kMdPadY));
+    const ui::Rect page{area.x + ((area.width - page_width) / 2.0F),
+                        area.y + ((area.height - page_height) / 2.0F), page_width, page_height};
+    renderer.draw_shadow(shifted_down(page), ui::Corners::all(kPageRadius), 18.0F,
+                         palette.shadow.with_alpha(0.6F * fade));
+    renderer.draw_box(page, {.fill = palette.surface_container.with_alpha(fade),
+                             .radius = ui::Corners::all(kPageRadius)});
+
+    const ui::Rect inner{page.x + kMdPadX, page.y + kMdPadY, page.width - (2.0F * kMdPadX),
+                         page.height - (2.0F * kMdPadY)};
+    text_scroller_.set_extent(content_h, inner.height);
+    text_scroller_.advance(now);
+    layout_ = {.page = page,
+               .lines = inner,
+               .text_x = inner.x,
+               .text_room = inner.width,
+               .char_width = 0.0F,
+               .valid = true};
+
+    renderer.push_clip(inner);
+    markdown_view_->draw(renderer, inner, text_scroller_.offset(), doc, palette, fade);
+    renderer.pop_clip();
+
+    text_bar_.place({page.x, inner.y, page.width, inner.height}, text_scroller_, now);
+    text_bar_.draw(renderer, palette, fade);
+
+    const std::size_t count = text.lines.size();
+    std::string caption = entry.name + "   " + translated(text.language) + "   ";
+    if (text.truncated || doc.truncated) {
+        caption += core::trnf("first {} line", "first {} lines", count, count);
+    } else {
+        caption += core::trnf("{} line", "{} lines", count, count);
+    }
+    caption += "   " + format_size(entry.size);
+    draw_markdown_bar(renderer, area, palette, caption, fade);
 }
 
 void QuickLook::draw_card(ui::Renderer& renderer, const ui::Rect& area,

@@ -210,7 +210,14 @@ README's [What's next](../README.md#whats-next).
   TSV files are shown as aligned monospace tables (auto-detecting `,` vs `;`, RFC 4180 quotes),
   RTF files as extracted text, ODF (`.odt`, `.ods`, `.odp`), OOXML (`.docx`, `.xlsx`, `.pptx`) and
   EPUB (`.epub`) via the caged ZIP reader and a restricted streaming XML parser (capped depth, no
-  DTD/external entity expansion, zip-bomb ratio and size guards).
+  DTD/external entity expansion, zip-bomb ratio and size guards). **Markdown** (`.md`, `.markdown`,
+  `.mkd`, `.mdown`) opens in Quick Look as a rendered preview by default — headings, bold and
+  italic (loaded lazily by the font system), bullet, numbered, nested and task lists, blockquotes,
+  syntax-highlighted fenced code blocks, inline code, horizontal rules, GFM tables, links shown as
+  text without opening, and images shown as alt text only (never fetched from the network or read
+  from disk) — parsed by Nordend's own linear-time parser inside `nordend-preview`, with a
+  **Preview / Source** toggle pill beside the caption and `Ctrl+U` to switch to highlighted source
+  at any time (the info pane keeps its lightweight highlighted first lines).
 - **The info pane** beside every view shows the preview and what the file is: size, pixel size,
   dates (including the birth time), type, and for photos the shot itself (camera, lens,
   exposure, aperture, ISO, focal length, when). "More details" adds permissions, owner and group, link target and item count. In the
