@@ -4,6 +4,20 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-13 — Nordend 0.16.5
+
+**Done**
+- 0.16.5 released: documents and tables (#222), rendered Markdown (#223) and PDF metadata (#225)
+  in Quick Look; copy and open the shown file from Quick Look (#220); Ctrl+Alt+N for an empty
+  file (#221); a split view button with tooltips in the status bar (#219); no Ctrl+F flicker
+  (#224); tests in the Void template (#218); OBS source services from the tag (#226), with the
+  review fixes in #227. Version, spec, Debian changelog, nordend-setup, README, CHANGELOG and
+  features.md updated.
+- Fuzzed before the release only the parsers changed since 0.16.0 (PDF, document, Markdown,
+  text); the others are unchanged since their last run.
+
+---
+
 ## 2026-12-13 — Pre-0.16.5 review fixes
 
 **Done**

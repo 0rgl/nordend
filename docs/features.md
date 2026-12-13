@@ -881,7 +881,9 @@ FileChooser and portals.conf; org.freedesktop.FileManager1.
 
 ## Next
 
-0.16.0 is out (split view; pause and per-job cancel of transfers on the operations card; quitting
+0.16.5 is out (documents, tables, rendered Markdown and PDF metadata in Quick Look; copy and
+open the shown file from Quick Look; Ctrl+Alt+N for an empty file; a split view button in the
+status bar), after 0.16.0 (split view; pause and per-job cancel of transfers on the operations card; quitting
 while a transfer runs asks first; programs start without freezing the window, even from a share
 that stops answering), after 0.15.1 (builds and runs on musl, from Redefa's issue #189; programs and the file picker
 start with nothing of Nordend's but what they are given), after 0.15.0 (a share that stops answering no longer freezes the window; nothing is written
