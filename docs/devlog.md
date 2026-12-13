@@ -4,6 +4,29 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-14 — Quick Look thumbnail at the sharp image's size
+
+**Done**
+- Thumbnail cache (`src/thumbs/include/nordend/thumbs/cache.hpp`, `src/thumbs/src/cache.cpp`):
+  - Store the standard freedesktop `Thumb::Image::Width` and `Thumb::Image::Height` keys on
+    successful thumbnails (skipped on failure markers and when the loader reports 0).
+  - Read and validate those keys (`1..262140`) in the same `png_text()` pass inside `matches()`,
+    including thumbnails written by other apps (GNOME, Tumbler), returning `full_width`/`full_height`
+    on `thumbs::Thumbnail` from both `get()` and `make()`.
+- Quick Look (`src/views/include/nordend/views/quick_look.hpp`, `src/views/src/quick_look.cpp`):
+  - Extracted pure `QuickLook::sharp_image_rect()` and `QuickLook::thumbnail_image_rect()`.
+  - Draw the thumbnail stage at the sharp image's final size (orienting the stored original
+    dimensions to the upright thumbnail and fitting the thumbnail's aspect inside the sharp box,
+    never above `1 / scale`), preventing small images from flashing stretched across the window for
+    one frame before the sharp image lands.
+  - When original dimensions are unknown: draw thumbnails smaller than 256 px on both sides at
+    their own pixels, and let full-sized legacy thumbnails without dimension keys fill the area as
+    before so instant previews remain for large photos.
+- Added unit and integration tests (`tests/thumbs_test.cpp`, `tests/quick_look_test.cpp`) and
+  updated `docs/features.md`.
+
+---
+
 ## 2026-12-13 — The OBS .dsc template beside the services
 
 **Done**

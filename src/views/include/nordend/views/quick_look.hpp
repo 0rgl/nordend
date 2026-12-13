@@ -135,6 +135,21 @@ public:
 
     [[nodiscard]] ui::Scroller& text_sideways() noexcept { return text_sideways_; }
 
+    // Fitted rectangle for a sharp image (never larger than its own pixels).
+    [[nodiscard]] static ui::Rect sharp_image_rect(const ui::Rect& area, std::uint32_t image_width,
+                                                   std::uint32_t image_height,
+                                                   float scale) noexcept;
+
+    // Fitted rectangle for a thumbnail so it lands at the sharp image's size when original
+    // dimensions are known (or the thumbnail itself is smaller than thumb_side); a full-size
+    // thumbnail without original dimensions fills area, as before.
+    [[nodiscard]] static ui::Rect thumbnail_image_rect(const ui::Rect& area,
+                                                       std::uint32_t thumb_width,
+                                                       std::uint32_t thumb_height,
+                                                       std::uint32_t full_width,
+                                                       std::uint32_t full_height, float scale,
+                                                       std::uint32_t thumb_side = 256) noexcept;
+
     // Size of the sharp image of the shown entry once made (tests).
     [[nodiscard]] std::optional<std::pair<std::uint32_t, std::uint32_t>> image_size() const;
 
@@ -154,6 +169,9 @@ private:
         std::optional<core::CancelToken> thumbnail_job;
         std::optional<core::CancelToken> content_job;
         std::shared_ptr<picture::Image> thumbnail_pixels;
+        std::uint32_t thumbnail_full_width{0};
+        std::uint32_t thumbnail_full_height{0};
+        bool thumbnail_done{false};
         std::shared_ptr<preview::Content> content;  // once made (for images, the sharp stage)
         std::unique_ptr<ui::Texture> thumbnail_texture;
         std::unique_ptr<ui::Texture> image_texture;
