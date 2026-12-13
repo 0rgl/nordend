@@ -31,6 +31,7 @@
 #include "nordend/archive/archive.hpp"
 #include "nordend/core/i18n.hpp"
 #include "nordend/formats/archive/archive.hpp"
+#include "nordend/formats/document/document.hpp"
 #include "nordend/formats/formats.hpp"
 #include "nordend/formats/text/read.hpp"
 #include "nordend/formats/text/syntax.hpp"
@@ -135,9 +136,14 @@ void answer_picture(int socket, int file, const protocol::Request& request, int 
 }
 
 void answer_text(int socket, int file, const protocol::TextAsk& ask) {
-    nordend::text::Loaded loaded = nordend::formats::text::read(file, ask.limits);
-    if (loaded.failure == nordend::text::Failure::none) {
-        nordend::formats::text::colour(loaded.text, ask.name, ask.mime);
+    nordend::text::Loaded loaded;
+    if (nordend::formats::document::handles(ask.name, ask.mime)) {
+        loaded = nordend::formats::document::read(file, ask.name, ask.mime, ask.limits);
+    } else {
+        loaded = nordend::formats::text::read(file, ask.limits);
+        if (loaded.failure == nordend::text::Failure::none) {
+            nordend::formats::text::colour(loaded.text, ask.name, ask.mime);
+        }
     }
     protocol::TextResponse response;
     response.failure = static_cast<std::uint8_t>(loaded.failure);
@@ -145,6 +151,7 @@ void answer_text(int socket, int file, const protocol::TextAsk& ask) {
     response.truncated = loaded.text.truncated ? 1 : 0;
     response.crlf = loaded.text.crlf ? 1 : 0;
     response.tail = loaded.text.tail ? 1 : 0;
+    response.extracted = loaded.text.extracted ? 1 : 0;
     std::string_view language;
     int payload = -1;
     if (loaded.failure == nordend::text::Failure::none) {

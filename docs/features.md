@@ -185,7 +185,7 @@ README's [What's next](../README.md#whats-next).
   colours** for C, C++, Rust, Python, JavaScript, TypeScript, Lua, Luau, shell scripts (heredocs
   included), fish, CMake, Makefiles, JSON (with JSONC's and JSON5's comments), TOML, YAML
   (block scalars, anchors and tags included) and INI files (desktop entries, systemd units,
-  `.gitconfig`, `.editorconfig`), keys set apart from their values, and `.gitignore` (and
+  `.conf`, `.cfg`, `.gitconfig`, `.editorconfig`), keys set apart from their values, and `.gitignore` (and
   `.dockerignore`, `.ignore`, `.npmignore`...) and `.gitattributes`, wildcards and negations
   standing out, Markdown (highlighted, not rendered: its code blocks in their own language, a
   YAML or TOML front matter) and diffs and patches (added and removed lines, hunks, headers), the
@@ -205,7 +205,12 @@ README's [What's next](../README.md#whats-next).
   the language, the encoding, CRLF when the file has it, the lines and the size. A minified file
   (lines over 500 bytes on average) is shown plain, its caption saying so. A log (`.log`) larger
   than what is read shows its newest lines: its last 256 KiB, opened at the bottom, "last N lines"
-  in the caption.
+  in the caption. **Documents and tables** also open in Quick Look and the info pane, parsed
+  exclusively inside the caged `nordend-preview` helper (zero external document libraries): CSV and
+  TSV files are shown as aligned monospace tables (auto-detecting `,` vs `;`, RFC 4180 quotes),
+  RTF files as extracted text, ODF (`.odt`, `.ods`, `.odp`), OOXML (`.docx`, `.xlsx`, `.pptx`) and
+  EPUB (`.epub`) via the caged ZIP reader and a restricted streaming XML parser (capped depth, no
+  DTD/external entity expansion, zip-bomb ratio and size guards).
 - **The info pane** beside every view shows the preview and what the file is: size, pixel size,
   dates (including the birth time), type, and for photos the shot itself (camera, lens,
   exposure, aperture, ISO, focal length, when). "More details" adds permissions, owner and group, link target and item count. In the

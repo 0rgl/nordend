@@ -411,8 +411,8 @@ constexpr std::array<std::string_view, 4> kYamlNames{
     ".clang-format", ".clang-tidy", ".clangd", ".yamllint",
 };
 constexpr std::array<std::string_view, 2> kIniMime{"application/x-desktop", "text/x-dbus-service"};
-constexpr std::array<std::string_view, 15> kIniExtensions{
-    ".ini", ".desktop", ".directory", ".flatpakref", ".flatpakrepo",
+constexpr std::array<std::string_view, 17> kIniExtensions{
+    ".ini", ".conf", ".cfg", ".desktop", ".directory", ".flatpakref", ".flatpakrepo",
     // systemd units
     ".service", ".socket", ".timer", ".mount", ".automount", ".path", ".target", ".slice",
     ".network", ".netdev",

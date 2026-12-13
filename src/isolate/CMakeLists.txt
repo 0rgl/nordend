@@ -37,7 +37,8 @@ target_include_directories(nordend-preview PRIVATE src ${PROJECT_SOURCE_DIR}/src
 # Generated, not ours to lint.
 set_source_files_properties("${warm_up_source}" PROPERTIES SKIP_LINTING ON)
 target_link_libraries(nordend-preview
-    PRIVATE nordend::formats nordend::formats::text nordend::formats::archive nordend::archive
-            nordend::picture nordend::text nordend::warnings)
+    PRIVATE nordend::formats nordend::formats::text nordend::formats::archive
+            nordend::formats::document nordend::archive nordend::picture nordend::text
+            nordend::warnings)
 # Next to nordend in the build tree, where default_program() looks first.
 set_target_properties(nordend-preview PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")

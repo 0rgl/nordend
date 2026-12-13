@@ -413,9 +413,8 @@ TEST_CASE("syntax: JSON, TOML, YAML and INI found") {
     CHECK(name_of("sshd.service", "text/x-dbus-service") == "INI");
     CHECK(name_of("a.timer", "text/plain") == "INI");
     CHECK(name_of(".editorconfig", "text/plain") == "INI");
-    // .conf and .cfg hold too many different languages to guess.
-    CHECK(name_of("a.conf", "text/plain").empty());
-    CHECK(name_of("a.cfg", "text/plain").empty());
+    CHECK(name_of("a.conf", "text/plain") == "INI");
+    CHECK(name_of("a.cfg", "text/plain") == "INI");
 }
 
 namespace {
