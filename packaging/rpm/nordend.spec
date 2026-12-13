@@ -19,7 +19,7 @@
 %endif
 
 Name:           nordend
-Version:        0.16.0
+Version:        0.16.5
 Release:        1%{?dist}
 Summary:        Native Wayland file manager
 
@@ -156,6 +156,10 @@ test -x %{_vpath_builddir}/tests/nordend-tests
 %{_datadir}/zsh/site-functions/_nordend
 
 %changelog
+* Sun Dec 13 2026 0rgl <30941756+0rgl@users.noreply.github.com> - 0.16.5-1
+- Documents, Markdown and PDF metadata in Quick Look; copy and open the shown
+  file from Quick Look; Ctrl+Alt+N for an empty file; a split view button
+
 * Thu Dec 10 2026 0rgl <30941756+0rgl@users.noreply.github.com> - 0.16.0-1
 - Split view; pause and per-job cancel of transfers; quitting asks while a
   transfer runs; programs start without blocking the window

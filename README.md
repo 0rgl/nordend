@@ -9,11 +9,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/0rgl/nordend-fm/releases/tag/v0.16.0"><img src="https://img.shields.io/badge/release-v0.16.0-2a6a9e" alt="release v0.16.0"></a>
+  <a href="https://github.com/0rgl/nordend-fm/releases/tag/v0.16.5"><img src="https://img.shields.io/badge/release-v0.16.5-2a6a9e" alt="release v0.16.5"></a>
   <img src="https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus&logoColor=white" alt="C++20">
   <img src="https://img.shields.io/badge/Wayland-native-FFBC00?logo=wayland&logoColor=black" alt="Wayland native">
-  <img src="https://img.shields.io/badge/tests-968%20%C2%B7%20ASan%20%C2%B7%20TSan-4B32C3" alt="968 tests, ASan, TSan">
-  <img src="https://img.shields.io/badge/fuzzed-7%20parsers-c0392b" alt="7 parsers fuzzed">
+  <img src="https://img.shields.io/badge/tests-1002%20%C2%B7%20ASan%20%C2%B7%20TSan-4B32C3" alt="1002 tests, ASan, TSan">
+  <img src="https://img.shields.io/badge/fuzzed-10%20parsers-c0392b" alt="10 parsers fuzzed">
   <a href="https://github.com/0rgl/nordend-fm/actions/workflows/ci.yml"><img src="https://github.com/0rgl/nordend-fm/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <img src="https://img.shields.io/badge/license-MIT-3DA639" alt="MIT license">
 </p>
@@ -25,12 +25,12 @@
 </p>
 
 > [!NOTE]
-> **Latest update · Nordend 0.16.0**
+> **Latest update · Nordend 0.16.5**
 >
-> **Split view and an operations queue.** F3 puts two folders side by side in one tab, to compare
-> them and drag files across. Transfers pause, and each queued one can be cancelled on its own
-> from the operations card. Quitting while a transfer runs asks first. A program on a share that
-> stops answering no longer freezes the window. [Install it](#install).
+> **Documents, Markdown and PDFs in Quick Look.** Space shows the text of Word, Writer, Excel,
+> Calc and PowerPoint files, EPUBs and RTF, CSV files as tables, Markdown rendered, and a PDF's
+> title, author and pages. Ctrl+C copies the file you are looking at and Ctrl+O opens it. The
+> status bar has a split view button. [Install it](#install).
 
 ## Install
 
@@ -52,7 +52,7 @@ openSUSE Tumbleweed. Ubuntu 24.04 and Linux Mint 22 cannot build Nordend (their 
 Download it, read it, run it:
 
 ```sh
-curl -fLO https://raw.githubusercontent.com/0rgl/nordend-fm/v0.16.0/scripts/nordend-setup
+curl -fLO https://raw.githubusercontent.com/0rgl/nordend-fm/v0.16.5/scripts/nordend-setup
 less nordend-setup
 sh nordend-setup           # asks what to do; or: sh nordend-setup install
 ```
@@ -136,7 +136,7 @@ cp -r /tmp/nordend-fm/packaging/void/nordend srcpkgs/
 sudo xbps-install -R hostdir/binpkgs nordend
 ```
 
-The package is the latest release, **0.16.0**. What `main` gains after it comes with the next
+The package is the latest release, **0.16.5**. What `main` gains after it comes with the next
 release; to have it at once, build from source.
 
 </details>
@@ -217,7 +217,7 @@ command and it shows where things stand and asks what to do, or name the command
 A new release, for example:
 
 ```sh
-nordend-setup check     # ✓ Nordend 0.16.0 is out: nordend-setup update
+nordend-setup check     # ✓ Nordend 0.16.5 is out: nordend-setup update
 nordend-setup update    # builds and installs it; your settings stay
 ```
 
@@ -238,7 +238,7 @@ Nix is left to it: nordend-setup stops rather than install a second copy.
 | **26 ms** to the first frame (warm start, headless Weston) | Files from outside are read in a **caged helper**: seccomp and landlock, no files, no network, no programs |
 | A 10 000-file folder: first entries in **0.17 ms**, all in **6.0 ms** | A broken or hostile file costs **at most its preview** |
 | Quick Look on a 3200x2400 photo in **52 ms** (raw ORF ~102 ms on earlier hardware) | **Nothing is ever overwritten** without asking, nothing half-copied under a real name |
-| Copies **twice as fast as `cp`**, on eight threads | **7 parsers and the rename rules fuzzed**; every change tested under ASan and TSan |
+| Copies **twice as fast as `cp`**, on eight threads | **10 parsers and the rename rules fuzzed**; every change tested under ASan and TSan |
 | **5.9 MB**, **21 MB** of memory, **0 CPU** while nothing moves | Never goes online by itself; never runs a program you did not allow |
 
 Nordend talks to the compositor directly, with **no toolkit at all**: text, icons, scrolling and
@@ -268,8 +268,8 @@ method behind it ([Speed](#speed)), and each safety guarantee with how it is kep
   you want them (`[view] per_folder = true`)
 - Tabs (<kbd>Ctrl</kbd>+<kbd>T</kbd>, or a middle click on a folder), each with its folder, view
   and history, all back at the next start
-- Split view (<kbd>F3</kbd>): two folders side by side in a tab, <kbd>Tab</kbd> between them,
-  files dragged from one to the other
+- Split view (<kbd>F3</kbd>, or the button in the status bar): two folders side by side in a
+  tab, <kbd>Tab</kbd> between them, files dragged from one to the other
 - Command palette (<kbd>Ctrl</kbd>+<kbd>K</kbd>): every command, place and tab, fuzzy-matched
   (fzy), the recently used first
 - Find files (<kbd>Ctrl</kbd>+<kbd>F</kbd>): fuzzy search of every file under the folder, first
@@ -291,7 +291,11 @@ method behind it ([Speed](#speed)), and each safety guarantee with how it is kep
 
 **Photos and previews**
 - Quick Look (<kbd>Space</kbd>): photos fill the window, raw files included; text files on a
-  scrollable page with syntax colours, to select and copy; the arrows walk the folder
+  scrollable page with syntax colours, to select and copy; the arrows walk the folder;
+  <kbd>Ctrl</kbd>+<kbd>C</kbd> copies the file shown and <kbd>Ctrl</kbd>+<kbd>O</kbd> opens it
+- Documents in Quick Look: the text of Word, Writer, Excel, Calc, PowerPoint, Impress, EPUB and
+  RTF files, CSV and TSV as tables, Markdown rendered (<kbd>Ctrl</kbd>+<kbd>U</kbd> for the
+  source), and a PDF's title, author, pages and dates, all read by Nordend's own code
 - Raw files: the previews cameras embed in ORF, CR2, NEF, ARW, RAF, RW2, SRW, DNG, 3FR, found by
   Nordend's own reader, upright and cropped to the shot; DNGs with only a small preview (Leica,
   drones) developed by Nordend itself, with the file's own colour; EXIF in the info pane
@@ -306,8 +310,9 @@ method behind it ([Speed](#speed)), and each safety guarantee with how it is kep
 **Files**
 - Copy and move with progress and conflict questions, a folder's files on eight threads
   (nearly twice as fast as `cp`), merging folders asking about each taken file; rename, new
-  folder or file from templates, undo and redo (<kbd>Ctrl</kbd>+<kbd>Z</kbd>), a real
-  freedesktop trash with restore, delete permanently
+  folder, empty file (<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>N</kbd>) or file from templates, undo
+  and redo (<kbd>Ctrl</kbd>+<kbd>Z</kbd>), a real freedesktop trash with restore, delete
+  permanently
 - An operations card: pause and resume transfers, cancel any queued one on its own; quitting
   while one runs asks first
 - Drag and drop within Nordend and with other apps (pictures and text dropped from a browser
@@ -402,13 +407,14 @@ flowchart LR
   portal --> ui
 ```
 
-- **Untrusted files never reach the main program.** Photos, raw files, texts and archives are read
-  by `nordend-preview`, a separate helper caged by Nordend: seccomp lets through only the system
-  calls it needs (opening a file is refused, and no memory can be made executable), landlock
-  closes the file system, rlimits cap its memory. It gets an open file and gives back sealed
+- **Untrusted files never reach the main program.** Photos, raw files, texts, documents and
+  archives are read by `nordend-preview`, a separate helper caged by Nordend: seccomp lets
+  through only the system calls it needs (opening a file is refused, and no memory can be made
+  executable), landlock closes the file system, rlimits cap its memory. It gets an open file and gives back sealed
   memory. If a file breaks it, the helper dies; Nordend shows no preview and goes on.
-- **Our own readers, fuzzed.** TIFF, DNG, the raw containers, lossless JPEG, archives and text are
-  Nordend's own code, run under libFuzzer for 15 minutes per target before every release; real
+- **Our own readers, fuzzed.** TIFF, DNG, the raw containers, lossless JPEG, archives, text,
+  documents, Markdown and PDF are Nordend's own code, run under libFuzzer whenever one of them
+  changes and again before the release that brings the change; real
   findings stay in the tests. PNG, JPEG and GIF go through
   [wuffs](https://github.com/google/wuffs), memory-safe by construction.
 - **Nothing is overwritten.** Renames use `RENAME_NOREPLACE`; copies are written under a hidden
@@ -497,9 +503,9 @@ The latest three; every release is in [CHANGELOG.md](CHANGELOG.md):
 
 | Version | What it brought |
 |---|---|
+| [0.16.5](https://github.com/0rgl/nordend-fm/releases/tag/v0.16.5), 2026-12-13 | Documents, Markdown and PDFs in Quick Look: Word, Writer, Excel, Calc, PowerPoint, EPUB and RTF as text, CSV as tables (#222), Markdown rendered (#223), PDF metadata (#225); Ctrl+C and Ctrl+O on the file Quick Look shows, from kobzar's #217 (#220); Ctrl+Alt+N for an empty file (#221); a split view button in the status bar (#219); no flicker in Ctrl+F while typing (#224) |
 | [0.16.0](https://github.com/0rgl/nordend-fm/releases/tag/v0.16.0), 2026-12-10 | Split view: two folders side by side in a tab, F3 and Tab (#212); pause, resume and per-job cancel of transfers on the operations card (#210); quitting while a transfer runs asks first (#213); programs start off the window's thread, on per-disk threads, so a share that stops answering no longer freezes the window (#209, #211) |
 | [0.15.1](https://github.com/0rgl/nordend-fm/releases/tag/v0.15.1), 2026-12-09 | Builds and runs on musl (Alpine), from Redefa's issue #189, with a CI job there (#205, #206); programs, preview helpers and the file picker start with none of Nordend's other descriptors and default signals (#205); `nordend-setup` tried on Fedora 45 (#204) |
-| [0.15.0](https://github.com/0rgl/nordend-fm/releases/tag/v0.15.0), 2026-12-09 | A share that stops answering no longer freezes the window (#190, #200); nothing is written under an fstab mount point with nothing mounted (#196, #198); Shift+Delete and moves between disks leave disks mounted inside a folder alone (#192, #193, #194); a copy ends when its disk has it (#197, #199); scrollbars fade out (#191); `[syntax]` sets the code colours (#195); no icon flash in Quick Look (#201) |
 
 ## What's next
 
