@@ -3121,6 +3121,11 @@ void Browser::new_folder() {
         });
 }
 
+void Browser::new_empty_file() {
+    // TRANSLATORS: the name a new empty file gets.
+    new_file(fs::default_name(core::trc("file name", "New File"), "New File"), {});
+}
+
 void Browser::new_file(const std::string& name, const std::filesystem::path& from) {
     std::shared_ptr<Folder> folder = current_folder();
     if (!folder || refuse_writing(*folder)) {
@@ -3358,10 +3363,8 @@ std::vector<MenuItem> Browser::folder_menu() {
         MenuItem item;
         item.id = "empty_file";
         item.label = core::tr("Empty File");
-        // TRANSLATORS: the name a new empty file gets.
-        item.action = [this] {
-            new_file(fs::default_name(core::trc("file name", "New File"), "New File"), {});
-        };
+        item.keys = keys_for(Command::new_file);
+        item.action = [this] { new_empty_file(); };
         return item;
     };
     MenuItem make_file;
@@ -6953,6 +6956,7 @@ void Browser::run(Command command, Clock::time_point now) {
             case Command::rename:
             case Command::batch_rename:
             case Command::new_folder:
+            case Command::new_file:
             case Command::copy:
             case Command::cut:
             case Command::paste:
@@ -6970,6 +6974,7 @@ void Browser::run(Command command, Clock::time_point now) {
             case Command::rename:
             case Command::batch_rename:
             case Command::new_folder:
+            case Command::new_file:
             case Command::cut:
             case Command::paste:
             case Command::trash:
@@ -7034,6 +7039,10 @@ void Browser::run(Command command, Clock::time_point now) {
         case Command::new_folder:
             quick_look_.close();
             new_folder();
+            break;
+        case Command::new_file:
+            quick_look_.close();
+            new_empty_file();
             break;
         case Command::copy:
             take_selection(false);

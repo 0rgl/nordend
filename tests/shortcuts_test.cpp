@@ -2,6 +2,7 @@
 
 #include <array>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -10,6 +11,9 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <system_error>
+#include <unistd.h>
+#include <utility>
 #include <vector>
 #include <xkbcommon/xkbcommon-keysyms.h>
 
@@ -17,8 +21,10 @@
 
 #include "nordend/core/event_loop.hpp"
 #include "nordend/core/worker_pool.hpp"
+#include "nordend/fs/archive_folder.hpp"
 #include "nordend/fs/directory_watcher.hpp"
 #include "nordend/fs/mime.hpp"
+#include "nordend/fs/trash.hpp"
 #include "nordend/views/browser.hpp"
 #include "nordend/views/shortcuts_overlay.hpp"
 #include "nordend/views/status_bar.hpp"
@@ -315,9 +321,12 @@ TEST_CASE("shortcuts: nothing else does anything") {
     for (xkb_keysym_t key = XKB_KEY_F1; key <= XKB_KEY_F12; ++key) {
         keys.push_back(key);
     }
-    const std::array<Modifiers, 5> modifiers{Modifiers{}, Modifiers{.ctrl = true},
-                                             Modifiers{.shift = true}, Modifiers{.alt = true},
-                                             Modifiers{.ctrl = true, .shift = true}};
+    const std::array<Modifiers, 6> modifiers{Modifiers{},
+                                             Modifiers{.ctrl = true},
+                                             Modifiers{.shift = true},
+                                             Modifiers{.alt = true},
+                                             Modifiers{.ctrl = true, .shift = true},
+                                             Modifiers{.ctrl = true, .alt = true}};
     Fixture f;
     for (const Browser::Mode mode : kModes) {
         f.reset(mode);
@@ -355,6 +364,135 @@ TEST_CASE("shortcuts: the overlay opens and closes, and takes every key meanwhil
     CHECK(f.browser.shortcuts_overlay().is_open());
     f.browser.key(chord(XKB_KEY_question, {.shift = true}), now);
     CHECK_FALSE(f.browser.shortcuts_overlay().is_open());
+}
+
+TEST_CASE("shortcuts: Ctrl+Alt+N makes a new empty file, Ctrl+N stays free") {
+    const auto list = shortcuts();
+    std::size_t folder_at = list.size();
+    std::size_t file_at = list.size();
+    int found = 0;
+    for (std::size_t i = 0; i < list.size(); ++i) {
+        if (list[i].command == Command::new_folder) {
+            folder_at = i;
+        }
+        if (list[i].command == Command::new_file) {
+            ++found;
+            file_at = i;
+            CHECK(list[i].group == "Files");
+            CHECK(list[i].keys == "Ctrl+Alt+N");
+            CHECK(list[i].action == "New empty file");
+            CHECK(list[i].scope == (scope::kViews | scope::kQuickLook));
+            CHECK(list[i].modifiers == Modifiers{.ctrl = true, .alt = true});
+            CHECK(list[i].keysyms ==
+                  std::array<xkb_keysym_t, 8>{XKB_KEY_n, XKB_KEY_N, 0, 0, 0, 0, 0, 0});
+        }
+    }
+    CHECK(found == 1);
+    CHECK(file_at == folder_at + 1);
+    CHECK(nordend::views::command_for(chord(XKB_KEY_n, Modifiers{.ctrl = true})) == Command::none);
+
+    Fixture f;
+    f.reset(Browser::Mode::columns, "a.txt");
+    CHECK_FALSE(f.browser.key(chord(XKB_KEY_n, Modifiers{.ctrl = true}), Browser::Clock::now()));
+
+    // Works from Quick Look too: closes Quick Look, makes an empty file, opens the name editor,
+    // and Ctrl+Z undoes it.
+    f.browser.key(chord(XKB_KEY_space, {}), Browser::Clock::now());
+    REQUIRE(f.browser.quick_look().is_open());
+    CHECK(f.browser.key(chord(XKB_KEY_n, Modifiers{.ctrl = true, .alt = true}),
+                        Browser::Clock::now()));
+    CHECK_FALSE(f.browser.quick_look().is_open());
+    REQUIRE(run_until(f.loop,
+                      [&] { return !f.browser.loading() && f.browser.name_editor().active(); }));
+    CHECK(fs::is_regular_file(f.root / "New File"));
+    CHECK(fs::file_size(f.root / "New File") == 0);
+    CHECK(f.browser.name_editor().field().text() == "New File");
+
+    f.browser.key(chord(XKB_KEY_Escape, {}), Browser::Clock::now());
+    REQUIRE_FALSE(f.browser.name_editor().active());
+    CHECK(f.browser.key(chord(XKB_KEY_z, Modifiers{.ctrl = true}), Browser::Clock::now()));
+    REQUIRE(run_until(f.loop,
+                      [&] { return !f.browser.loading() && !fs::exists(f.root / "New File"); }));
+
+    // In the trash: refused with the same message as other write commands.
+    struct RestoreTrash {
+        nordend::fs::TrashSources saved;
+
+        explicit RestoreTrash(nordend::fs::TrashSources s) : saved{std::move(s)} {}
+
+        ~RestoreTrash() { nordend::fs::set_trash_sources(saved); }
+
+        RestoreTrash(const RestoreTrash&) = delete;
+        RestoreTrash& operator=(const RestoreTrash&) = delete;
+        RestoreTrash(RestoreTrash&&) = delete;
+        RestoreTrash& operator=(RestoreTrash&&) = delete;
+    } restore_trash{nordend::fs::trash_sources()};
+
+    nordend::fs::set_trash_sources({.home = f.dir.path / "Trash", .tops = {}, .uid = ::geteuid()});
+    f.browser.open(nordend::fs::trash_path());
+    REQUIRE(run_until(f.loop, [&] { return !f.browser.loading(); }));
+    CHECK(f.browser.key(chord(XKB_KEY_n, Modifiers{.ctrl = true, .alt = true}),
+                        Browser::Clock::now()));
+    CHECK_FALSE(f.browser.name_editor().active());
+    CHECK(f.browser.status_bar().message() == "The trash only gives back: right click, Restore");
+
+    // Inside an archive: read-only message.
+    const fs::path archive_path = f.dir.path / "basic.zip";
+    fs::copy_file(fs::path{NORDEND_TEST_DATA} / "archive" / "basic.zip", archive_path);
+    nordend::fs::forget_archive_trees();
+    f.browser.open(archive_path);
+    REQUIRE(run_until(
+        f.loop, [&] { return !f.browser.loading() && f.folder() && f.folder()->is_archive(); }));
+    CHECK(f.browser.key(chord(XKB_KEY_n, Modifiers{.ctrl = true, .alt = true}),
+                        Browser::Clock::now()));
+    CHECK_FALSE(f.browser.name_editor().active());
+    CHECK(f.browser.status_bar().message() == "Nothing inside an archive can be changed");
+
+    // Read-only folder: reports the error in the status bar without creating a file.
+    if (::geteuid() == 0) {
+        MESSAGE("skipping read-only folder check as root");
+    } else {
+        const fs::path ro = f.dir.path / "readonly";
+        fs::create_directory(ro);
+
+        struct RestorePerms {
+            fs::path path;
+
+            explicit RestorePerms(fs::path p) : path{std::move(p)} {}
+
+            ~RestorePerms() {
+                std::error_code ignored;
+                fs::permissions(path, fs::perms::owner_all, fs::perm_options::replace, ignored);
+            }
+
+            RestorePerms(const RestorePerms&) = delete;
+            RestorePerms& operator=(const RestorePerms&) = delete;
+            RestorePerms(RestorePerms&&) = delete;
+            RestorePerms& operator=(RestorePerms&&) = delete;
+        } restore_perms{ro};
+
+        fs::permissions(ro, fs::perms::owner_read | fs::perms::owner_exec,
+                        fs::perm_options::replace);
+        f.browser.open(ro);
+        REQUIRE(run_until(f.loop, [&] { return !f.browser.loading(); }));
+        CHECK(f.browser.key(chord(XKB_KEY_n, Modifiers{.ctrl = true, .alt = true}),
+                            Browser::Clock::now()));
+        REQUIRE(run_until(f.loop, [&] { return !f.browser.loading(); }));
+        CHECK_FALSE(fs::exists(ro / "New File"));
+        CHECK_FALSE(f.browser.name_editor().active());
+        CHECK(f.browser.status_bar().message().starts_with("Cannot make a file in readonly: "));
+    }
+
+    // In --pick: makes the file and opens the name editor, just like New Empty File from Ctrl+K.
+    f.reset(Browser::Mode::columns, "a.txt");
+    f.browser.set_pick(Browser::Pick{}, [](const Browser::Picked&) {}, [] {});
+    CHECK(f.browser.key(chord(XKB_KEY_n, Modifiers{.ctrl = true, .alt = true}),
+                        Browser::Clock::now()));
+    REQUIRE(run_until(f.loop,
+                      [&] { return !f.browser.loading() && f.browser.name_editor().active(); }));
+    CHECK(fs::is_regular_file(f.root / "New File"));
+    CHECK(f.browser.name_editor().field().text() == "New File");
+    f.browser.name_editor().cancel();
 }
 
 TEST_CASE("status bar: the status and the free space") {

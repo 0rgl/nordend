@@ -798,6 +798,7 @@ public:
     // "New File": makes name (from a template when from is set) in the folder shown, puts the
     // cursor on it and edits its name.
     void new_file(const std::string& name, const std::filesystem::path& from);
+    void new_empty_file();
 
     // Shift+Delete, and Delete in the trash folder: asks on a card (how many items, how many MB),
     // then deletes the selection (or the entry under the cursor) for good with its darktable

@@ -41,6 +41,7 @@ enum class Command : std::uint8_t {
     rename,
     batch_rename,
     new_folder,
+    new_file,
     copy,
     copy_path,  // the shown folder's path, as text
     cut,

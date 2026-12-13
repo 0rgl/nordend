@@ -4,6 +4,21 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-13 — New empty file shortcut (Ctrl+Alt+N)
+
+**Done**
+- Added `Command::new_file` bound to `Ctrl+Alt+N` in `shortcuts.cpp` (group "Files", beside
+  `Ctrl+Shift+N`; `Ctrl+N` stays free).
+- Routed `Ctrl+Alt+N`, the command palette's "New Empty File" entry (now displaying `Ctrl+Alt+N`)
+  and the context menu's "Empty File" item (also showing `Ctrl+Alt+N`) through a shared
+  `Browser::new_empty_file()` helper, keeping the exact behaviour of `Browser::new_file`
+  (default name, inline rename, `Ctrl+Z` undo, `--pick`, read-only folder error) and matching
+  `Command::new_folder` in the trash and inside archives.
+- Updated `po/nordend.pot`, all 8 `.po` catalogs, `tests/shortcuts_test.cpp`,
+  `tests/command_palette_test.cpp`, `tests/context_menu_test.cpp` and `docs/features.md`.
+
+---
+
 ## 2026-12-13 — File actions in Quick Look (Ctrl+C, Ctrl+O / Enter)
 
 **Done**
