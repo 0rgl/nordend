@@ -58,6 +58,8 @@ jobs:
           # catalogs are not compared: msgmerge wraps them differently from one version to the
           # next, and the build checks each one (msgfmt --check).
           git diff --exit-code -I '^"POT-Creation-Date:' -I '^#: ' -- po/nordend.pot
+      - name: Debian dsc matches control
+        run: sh scripts/check-debian-dsc.sh
 
   test:
     name: ${{ matrix.name }}

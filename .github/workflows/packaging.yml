@@ -136,3 +136,16 @@ jobs:
             --title "nordend: update to ${VERSION}." \
             --body "#### Testing the changes
           - I tested the changes in this PR: **NO** (automated release bump for Nordend ${VERSION}; relying on CI)."
+
+      - name: Run the source services in the Open Build Service
+        env:
+          OBS_TOKEN: ${{ secrets.OBS_RUNSERVICE_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${OBS_TOKEN}" ]; then
+            echo "OBS_RUNSERVICE_TOKEN not configured; skipping OBS trigger."
+            exit 0
+          fi
+          printf 'header = "Authorization: Token %s"\n' "${OBS_TOKEN}" \
+            | curl -fsS --retry 3 --connect-timeout 15 --max-time 60 -X POST -K - \
+              "https://api.opensuse.org/trigger/runservice?project=home:0rgl:nordend&package=nordend"

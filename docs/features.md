@@ -734,6 +734,9 @@ README's [What's next](../README.md#whats-next).
 - Tried in CI (`.github/workflows/setup.yml`, weekly too) on Debian 13, Ubuntu 26.04, Fedora 45,
   Arch and openSUSE Tumbleweed, from a bare container to installed, updated and removed; by hand
   on Void with GNOME and Plasma.
+- **Open Build Service:** OBS pulls the release tarball and packaging files (RPM spec and Debian
+  files) from the newest `v*` tag through its source services (`packaging/obs/_service`), and the
+  release workflow only triggers a run.
 - **musl** (#189): built and tested on Alpine edge in CI (the `musl` job). Programs, the
   preview helper, `--version` checks and `nordend --pick` start with `clone` (`CLONE_VM`,
   `CLONE_VFORK`) and `close_range` there, glibc's `posix_spawn` with `closefrom` elsewhere:
