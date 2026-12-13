@@ -51,6 +51,7 @@ struct Text {
     std::vector<std::string> lines;  // UTF-8, tabs expanded, no line ends, never a '\n'
     bool truncated{false};           // the file goes on past what was read
     bool tail{false};                // the lines are the file's end: what came before was left out
+    bool extracted{false};           // extracted from a document or formatted as a table
     Encoding encoding{Encoding::utf8};
     bool crlf{false};  // some line ended with "\r\n"
     // The language the lines were coloured as ("C++"); empty, and no spans, when none.

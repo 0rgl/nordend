@@ -16,6 +16,7 @@
 #include "nordend/archive/archive.hpp"
 #include "nordend/engines/engines.hpp"
 #include "nordend/formats/archive/archive.hpp"
+#include "nordend/formats/document/document.hpp"
 #include "nordend/formats/image/load.hpp"
 #include "nordend/formats/image/photo.hpp"
 #include "nordend/formats/text/read.hpp"
@@ -60,6 +61,9 @@ int main(int argc, char** argv) {
         return nordend::formats::image::read_photo_info(path);
     });
     nordend::text::set_loader([](const nordend::text::LoadRequest& request) {
+        if (nordend::formats::document::handles(request.path.filename().string(), request.mime)) {
+            return nordend::formats::document::load(request);
+        }
         return nordend::formats::text::load(request);
     });
     nordend::archive::set_lister(

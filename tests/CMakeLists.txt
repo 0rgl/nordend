@@ -24,6 +24,7 @@ add_executable(nordend-tests
     directory_test.cpp
     disk_usage_test.cpp
     dng_test.cpp
+    document_test.cpp
     event_loop_test.cpp
     file_watcher_test.cpp
     folder_view_test.cpp
@@ -97,12 +98,13 @@ add_executable(nordend-tests
     undo_test.cpp
     worker_pool_test.cpp
     xcursor_test.cpp)
-target_link_libraries(nordend-tests PRIVATE nordend::core nordend::theme nordend::fs nordend::views nordend::picture nordend::formats nordend::formats::image nordend::formats::text nordend::formats::archive nordend::archive nordend::text nordend::thumbs nordend::preview nordend::engines nordend::isolate nordend::platform nordend::portal doctest::doctest nordend::warnings)
+target_link_libraries(nordend-tests PRIVATE nordend::core nordend::theme nordend::fs nordend::views nordend::picture nordend::formats nordend::formats::image nordend::formats::text nordend::formats::archive nordend::formats::document nordend::archive nordend::text nordend::thumbs nordend::preview nordend::engines nordend::isolate nordend::platform nordend::portal doctest::doctest nordend::warnings)
 
 # The helper protocol's private header, for its tests; the image family's private readers (TIFF,
-# DNG, lossless JPEG), for theirs.
+# DNG, lossless JPEG), and the document XML parser, for theirs.
 target_include_directories(nordend-tests PRIVATE ${PROJECT_SOURCE_DIR}/src/isolate/src
-                                                 ${PROJECT_SOURCE_DIR}/src/formats/image/src)
+                                                 ${PROJECT_SOURCE_DIR}/src/formats/image/src
+                                                 ${PROJECT_SOURCE_DIR}/src/formats/document/src)
 # BusLoop's and the portal's tests talk to a private dbus-daemon themselves; the archive tests
 # deflate their own zips with zlib.
 target_link_libraries(nordend-tests PRIVATE PkgConfig::SDBUSCPP PkgConfig::ZLIB)

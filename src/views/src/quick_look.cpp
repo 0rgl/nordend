@@ -781,9 +781,8 @@ void QuickLook::draw_text(ui::Renderer& renderer, const ui::Rect& area,
         renderer.fonts().layout("0", kTextSize, scale, 0.0F, ui::Ellipsis::end, mono).width / scale;
     const std::size_t count = text.lines.size();
     const std::string last_number = std::to_string(std::max<std::size_t>(count, 1));
-    // A log's end has no line numbers: they would count from where the reading started, not
-    // from the file's first line (to count those, the whole file would be read).
-    const bool numbered = !text.tail;
+    // A log's end and extracted documents/tables have no source line numbers.
+    const bool numbered = !text.tail && !text.extracted;
     const float gutter = numbered ? static_cast<float>(last_number.size()) * char_width : 0.0F;
     const float gutter_gap = numbered ? kGutterGap : 0.0F;
     const float content = static_cast<float>(count) * kLineHeight;
@@ -910,16 +909,18 @@ void QuickLook::draw_text(ui::Renderer& renderer, const ui::Rect& area,
     std::string caption = entry.name;
     if (!text.language.empty()) {
         caption += "   " + translated(text.language);
-        if (text::looks_minified(text)) {
+        if (!text.extracted && text::looks_minified(text)) {
             // TRANSLATORS: after a language name in a caption ("JavaScript (minified)"); keep the
             // space in front
             caption += core::tr(" (minified)");
         }
     }
-    caption += "   ";
-    caption += text::encoding_name(text.encoding);
-    if (text.crlf) {
-        caption += "   CRLF";
+    if (!text.extracted) {
+        caption += "   ";
+        caption += text::encoding_name(text.encoding);
+        if (text.crlf) {
+            caption += "   CRLF";
+        }
     }
     caption += "   ";
     if (text.tail) {

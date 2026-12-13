@@ -38,3 +38,10 @@ target_link_options(nordend-fuzz-archive PRIVATE -fsanitize=fuzzer)
 add_executable(nordend-fuzz-rename fuzz_rename.cpp)
 target_link_libraries(nordend-fuzz-rename PRIVATE nordend::fs nordend::warnings)
 target_link_options(nordend-fuzz-rename PRIVATE -fsanitize=fuzzer)
+
+# Documents (0.16.5): XML parser, CSV/TSV, RTF, ODF, OOXML and EPUB.
+add_executable(nordend-fuzz-document fuzz_document.cpp)
+target_include_directories(nordend-fuzz-document
+    PRIVATE ${PROJECT_SOURCE_DIR}/src/formats/document/src)
+target_link_libraries(nordend-fuzz-document PRIVATE nordend::formats::document nordend::warnings)
+target_link_options(nordend-fuzz-document PRIVATE -fsanitize=fuzzer)

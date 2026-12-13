@@ -101,8 +101,12 @@ struct TextResponse {
     std::uint32_t spans{0};          // coloured pieces, all lines together
     std::uint16_t detail_length{0};  // at most kMaxDetail
     std::uint8_t language_length{0};
-    std::uint8_t tail{0};  // 1: the lines are the file's end (text::Text::tail)
+    std::uint8_t tail{0};       // 1: the lines are the file's end (text::Text::tail)
+    std::uint8_t extracted{0};  // 1: extracted from a document (text::Text::extracted)
+    std::array<std::uint8_t, 3> reserved{};
 };
+
+static_assert(sizeof(TextResponse) == 28);
 
 // A text's payload: its lines joined by '\n' (bytes), zeros to a multiple of 4, then each span
 // as three 32-bit numbers: its line, its start, its length << 8 | its style. Spans come in

@@ -4,6 +4,32 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-13 — Document and table previews in Quick Look and the info pane
+
+**Done**
+- Added `src/formats/document/` (linked only into the caged `nordend-preview` helper, tests and
+  fuzzer — never into `nordend`, with zero new libraries):
+  - Restricted iterative streaming XML parser (`xml.cpp`, depth cap 64, element cap 500 000, ignores
+    DOCTYPE/DTD, decodes only the 5 predefined XML entities and numeric character references).
+  - Shared `TextBuilder` (`output.cpp`) enforcing `text::Limits` (`max_bytes`, `max_line_bytes`,
+    `max_lines`), UTF-8 sanitization, paragraph wrapping and aligned monospace table formatting
+    with column/row caps (500 rows × 64 columns).
+  - Parsers for CSV/TSV (table with `,`/`;`/`\t` detection and RFC 4180 quotes), RTF (text
+    extraction with `\uN` and CP1252 `\'hh`, skipping header/destination groups), ODF
+    (`.odt`/`.ods`/`.odp`), OOXML (`.docx`/`.xlsx`/`.pptx`) and EPUB (`.epub`) built on top of the
+    existing caged ZIP reader with zip-bomb caps (4 MiB per member, 8 MiB total, 200:1 ratio cap
+    above 256 KiB, 4 096 entries max).
+- Added `.conf` and `.cfg` to INI syntax highlighting (`src/formats/text/src/languages.cpp`).
+- Added `text::Text::extracted` (hiding source line numbers and encoding/CRLF/minified suffixes in
+  Quick Look captions for extracted documents/tables), raised `engines::kProtocol` to `6`, and
+  registered the `document` family in `data/engines/base.toml`.
+- Added libFuzzer target `nordend-fuzz-document` (`tests/fuzz/fuzz_document.cpp`), unit and caged
+  integration tests (`tests/document_test.cpp`, updated `tests/engines_test.cpp` and
+  `tests/syntax_test.cpp`) and updated `docs/features.md` (all error strings reuse existing
+  translations in `po/`).
+
+---
+
 ## 2026-12-13 — New empty file shortcut (Ctrl+Alt+N)
 
 **Done**
