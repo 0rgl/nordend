@@ -1,0 +1,21 @@
+<services>
+  <service name="obs_scm">
+    <param name="scm">git</param>
+    <param name="url">https://github.com/0rgl/nordend-fm.git</param>
+    <param name="revision">@PARENT_TAG@</param>
+    <param name="match-tag">v*</param>
+    <param name="versionformat">@PARENT_TAG@</param>
+    <param name="versionrewrite-pattern">v(.*)</param>
+    <param name="extract">packaging/rpm/nordend.spec</param>
+    <param name="extract">packaging/debian/nordend.dsc</param>
+    <param name="extract-rename">packaging/debian/control:debian.control</param>
+    <param name="extract-rename">packaging/debian/rules:debian.rules</param>
+    <param name="extract-rename">packaging/debian/changelog:debian.changelog</param>
+    <param name="extract-rename">packaging/debian/copyright:debian.copyright</param>
+  </service>
+  <service name="download_files"/>
+  <service name="set_version">
+    <param name="basename">nordend</param>
+    <param name="file">nordend.dsc</param>
+  </service>
+</services>

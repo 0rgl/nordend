@@ -4,6 +4,22 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-13 — Open Build Service source services from release tags
+
+**Done**
+- Added the `debtransform` template `packaging/debian/nordend.dsc` (`Version: 0.0.0`,
+  `Build-Depends` matching `packaging/debian/control`) and checked in `packaging/obs/_service`
+  (`obs_scm` on `@PARENT_TAG@` / `v*` extracting the RPM spec, `nordend.dsc` and `debian.*`,
+  `download_files`, and `set_version` for `nordend.dsc`).
+- Extended `.github/workflows/packaging.yml` with a step triggering the OBS source services via
+  `OBS_RUNSERVICE_TOKEN` (skipping cleanly when unset, never logging the token).
+- Added `scripts/check-debian-dsc.sh` and wired it into the existing `format` CI job
+  (`.github/workflows/ci.yml`) so `Build-Depends` drift between `packaging/debian/control` and
+  `packaging/debian/nordend.dsc` fails CI.
+- Documented the automated OBS flow in `docs/features.md`.
+
+---
+
 ## 2026-12-13 — PDF metadata in Quick Look and the info pane
 
 **Done**
