@@ -29,6 +29,8 @@ constexpr std::uint64_t kBombRatioFloor = std::uint64_t{256} * 1024;
 constexpr std::size_t kMaxSharedStrings = 100'000;
 constexpr std::size_t kMaxSheets = 16;
 constexpr std::size_t kMaxSlides = 100;
+constexpr std::size_t kMaxParaBytes = 65'536;
+constexpr std::size_t kMaxDeferred = 64;
 constexpr std::size_t kMaxChapters = 32;
 // Enough UTF-8 bytes for kMaxColWidth code points plus surrounding spaces.
 constexpr std::size_t kMaxCellBytes = (kMaxColWidth * 4) + 16;
@@ -300,14 +302,18 @@ void emit_metadata_header(const Metadata& meta, TextBuilder& builder) {
 // ---------------------------------------------------------------------------
 
 void extract_odt_or_odp(std::string_view content_xml, bool presentation, TextBuilder& builder) {
+    struct Para {
+        bool heading{false};
+        std::string text;
+    };
+
     struct Visitor final : xml::Visitor {
         TextBuilder& out;
         bool odp{false};
         bool in_body{false};
-        bool in_para{false};
-        bool is_heading{false};
         std::size_t slide_index{0};
-        std::string para;
+        std::vector<Para> para_stack;
+        std::vector<std::string> deferred;
 
         Visitor(TextBuilder& b, bool p) : out{b}, odp{p} {}
 
@@ -325,20 +331,30 @@ void extract_odt_or_odp(std::string_view content_xml, bool presentation, TextBui
                     return false;
                 }
             } else if (in_body && (local == "p" || local == "h")) {
-                in_para = true;
-                is_heading = (local == "h");
-                para.clear();
-            } else if (in_para && local == "s") {
-                const std::size_t count =
-                    std::min<std::size_t>(parse_uint(xml::attr_value(attrs, "c"), 1), 64);
-                para.append(count, ' ');
-            } else if (in_para && local == "tab") {
-                para.push_back(' ');
-            } else if (in_para && local == "line-break" && !para.empty()) {
-                if (!out.add_paragraph(para)) {
-                    return false;
+                para_stack.push_back({.heading = (local == "h"), .text = {}});
+            } else if (!para_stack.empty() && local == "s") {
+                std::string& cur = para_stack.back().text;
+                if (cur.size() < kMaxParaBytes) {
+                    const auto count =
+                        std::min<std::size_t>({parse_uint(xml::attr_value(attrs, "c"), 1),
+                                               std::size_t{64}, kMaxParaBytes - cur.size()});
+                    cur.append(count, ' ');
                 }
-                para.clear();
+            } else if (!para_stack.empty() && local == "tab") {
+                std::string& cur = para_stack.back().text;
+                if (cur.size() < kMaxParaBytes) {
+                    cur.push_back(' ');
+                }
+            } else if (!para_stack.empty() && local == "line-break" &&
+                       !para_stack.back().text.empty()) {
+                if (para_stack.size() == 1) {
+                    if (!out.add_paragraph(para_stack.back().text)) {
+                        return false;
+                    }
+                } else if (deferred.size() < kMaxDeferred) {
+                    deferred.push_back(std::move(para_stack.back().text));
+                }
+                para_stack.back().text.clear();
             }
             return !out.full();
         }
@@ -347,24 +363,32 @@ void extract_odt_or_odp(std::string_view content_xml, bool presentation, TextBui
             const std::string_view local = xml::local_name(name);
             if (local == "body") {
                 in_body = false;
-            } else if (in_para && (local == "p" || local == "h")) {
-                bool ok = true;
-                if (is_heading) {
-                    ok = out.add_heading(para);
-                } else {
-                    ok = out.add_paragraph(para);
+            } else if (!para_stack.empty() && (local == "p" || local == "h")) {
+                Para finished = std::move(para_stack.back());
+                para_stack.pop_back();
+                if (!para_stack.empty()) {
+                    if (!finished.text.empty() && deferred.size() < kMaxDeferred) {
+                        deferred.push_back(std::move(finished.text));
+                    }
+                    return !out.full();
                 }
-                para.clear();
-                in_para = false;
-                is_heading = false;
+                bool ok = finished.heading ? out.add_heading(finished.text)
+                                           : out.add_paragraph(finished.text);
+                for (const std::string& note : deferred) {
+                    if (!ok) {
+                        break;
+                    }
+                    ok = out.add_paragraph(note);
+                }
+                deferred.clear();
                 return ok;
             }
             return !out.full();
         }
 
         bool on_text(std::string_view text) override {
-            if (in_para) {
-                append_capped(para, text, 65'536);
+            if (!para_stack.empty()) {
+                append_capped(para_stack.back().text, text, kMaxParaBytes);
             }
             return true;
         }
@@ -389,6 +413,7 @@ void extract_ods(std::string_view content_xml, std::size_t row_limit, TextBuilde
         bool in_para{false};
         std::size_t row_repeat{1};
         std::size_t col_repeat{1};
+        std::size_t pending_empty{0};
         std::vector<std::vector<std::string>> rows;
         std::vector<std::string> current_row;
         std::string cell_text;
@@ -416,6 +441,7 @@ void extract_ods(std::string_view content_xml, std::size_t row_limit, TextBuilde
             } else if (in_sheet && !sheet_full && local == "table-row") {
                 in_row = true;
                 current_row.clear();
+                pending_empty = 0;
                 row_repeat = parse_uint(xml::attr_value(attrs, "number-rows-repeated"), 1);
             } else if (in_row && (local == "table-cell" || local == "covered-table-cell")) {
                 in_cell = true;
@@ -436,22 +462,34 @@ void extract_ods(std::string_view content_xml, std::size_t row_limit, TextBuilde
                 in_para = false;
             } else if (in_cell && (local == "table-cell" || local == "covered-table-cell")) {
                 in_cell = false;
-                // Cap trailing empty repeated columns (Calc writes 1024+ empty repeats).
-                const std::size_t room =
-                    current_row.size() < kMaxTableCols ? kMaxTableCols - current_row.size() : 0;
-                const std::size_t copies = cell_text.empty()
-                                               ? std::min({col_repeat, room, std::size_t{8}})
-                                               : std::min(col_repeat, room);
-                if (!cell_text.empty() && col_repeat > room) {
-                    out.mark_truncated();
-                }
-                current_row.reserve(current_row.size() + copies);
-                for (std::size_t k = 0; k < copies; ++k) {
-                    current_row.push_back(cell_text);
+                if (cell_text.empty()) {
+                    const std::size_t used =
+                        std::min(kMaxTableCols, current_row.size() + pending_empty);
+                    pending_empty += std::min(col_repeat, kMaxTableCols - used);
+                } else {
+                    if (pending_empty > 0) {
+                        const std::size_t room_empty = current_row.size() < kMaxTableCols
+                                                           ? kMaxTableCols - current_row.size()
+                                                           : 0;
+                        current_row.resize(current_row.size() +
+                                           std::min(pending_empty, room_empty));
+                        pending_empty = 0;
+                    }
+                    const std::size_t room =
+                        current_row.size() < kMaxTableCols ? kMaxTableCols - current_row.size() : 0;
+                    const std::size_t copies = std::min(col_repeat, room);
+                    if (col_repeat > room) {
+                        out.mark_truncated();
+                    }
+                    current_row.reserve(current_row.size() + copies);
+                    for (std::size_t k = 0; k < copies; ++k) {
+                        current_row.push_back(cell_text);
+                    }
                 }
                 cell_text.clear();
             } else if (in_row && local == "table-row") {
                 in_row = false;
+                pending_empty = 0;
                 while (!current_row.empty() && current_row.back().empty()) {
                     current_row.pop_back();
                 }
@@ -498,61 +536,93 @@ void extract_ods(std::string_view content_xml, std::size_t row_limit, TextBuilde
 // ---------------------------------------------------------------------------
 
 void extract_docx(std::string_view doc_xml, TextBuilder& builder) {
+    struct Para {
+        bool heading{false};
+        std::string text;
+    };
+
     struct Visitor final : xml::Visitor {
         TextBuilder& out;
-        bool in_para{false};
-        bool in_text{false};
-        bool is_heading{false};
-        std::string para;
+        std::size_t skip_depth{0};
+        std::size_t text_depth{0};
+        std::vector<Para> para_stack;
+        std::vector<std::string> deferred;
 
         explicit Visitor(TextBuilder& b) : out{b} {}
 
         bool on_start(std::string_view name, const std::vector<xml::Attribute>& attrs) override {
             const std::string_view local = xml::local_name(name);
+            if (local == "Fallback") {
+                ++skip_depth;
+                return true;
+            }
+            if (skip_depth > 0) {
+                return true;
+            }
             if (local == "p") {
-                in_para = true;
-                is_heading = false;
-                para.clear();
-            } else if (in_para && local == "pStyle") {
+                para_stack.push_back({.heading = false, .text = {}});
+            } else if (!para_stack.empty() && local == "pStyle") {
                 const std::string_view val = xml::attr_value(attrs, "val");
                 if (val.starts_with("Heading") || val.starts_with("heading") || val == "Title") {
-                    is_heading = true;
+                    para_stack.back().heading = true;
                 }
-            } else if (in_para && local == "t") {
-                in_text = true;
-            } else if (in_para && local == "tab") {
-                para.push_back(' ');
-            } else if (in_para && (local == "br" || local == "cr") && !para.empty()) {
-                if (!out.add_paragraph(para)) {
-                    return false;
+            } else if (!para_stack.empty() && local == "t") {
+                ++text_depth;
+            } else if (!para_stack.empty() && local == "tab") {
+                if (para_stack.back().text.size() < kMaxParaBytes) {
+                    para_stack.back().text.push_back(' ');
                 }
-                para.clear();
+            } else if (!para_stack.empty() && (local == "br" || local == "cr") &&
+                       !para_stack.back().text.empty()) {
+                if (para_stack.size() == 1) {
+                    if (!out.add_paragraph(para_stack.back().text)) {
+                        return false;
+                    }
+                } else if (deferred.size() < kMaxDeferred) {
+                    deferred.push_back(std::move(para_stack.back().text));
+                }
+                para_stack.back().text.clear();
             }
             return !out.full();
         }
 
         bool on_end(std::string_view name) override {
             const std::string_view local = xml::local_name(name);
-            if (local == "t") {
-                in_text = false;
-            } else if (local == "p" && in_para) {
-                bool ok = true;
-                if (is_heading) {
-                    ok = out.add_heading(para);
-                } else {
-                    ok = out.add_paragraph(para);
+            if (local == "Fallback" && skip_depth > 0) {
+                --skip_depth;
+                return true;
+            }
+            if (skip_depth > 0) {
+                return true;
+            }
+            if (local == "t" && text_depth > 0) {
+                --text_depth;
+            } else if (local == "p" && !para_stack.empty()) {
+                Para finished = std::move(para_stack.back());
+                para_stack.pop_back();
+                if (!para_stack.empty()) {
+                    if (!finished.text.empty() && deferred.size() < kMaxDeferred) {
+                        deferred.push_back(std::move(finished.text));
+                    }
+                    return !out.full();
                 }
-                para.clear();
-                in_para = false;
-                is_heading = false;
+                bool ok = finished.heading ? out.add_heading(finished.text)
+                                           : out.add_paragraph(finished.text);
+                for (const std::string& extra : deferred) {
+                    if (!ok) {
+                        break;
+                    }
+                    ok = out.add_paragraph(extra);
+                }
+                deferred.clear();
                 return ok;
             }
             return !out.full();
         }
 
         bool on_text(std::string_view text) override {
-            if (in_text) {
-                append_capped(para, text, 65'536);
+            if (skip_depth == 0 && text_depth > 0 && !para_stack.empty()) {
+                append_capped(para_stack.back().text, text, kMaxParaBytes);
             }
             return true;
         }
@@ -611,13 +681,19 @@ std::vector<std::string> parse_shared_strings(std::string_view ss_xml) {
     return visitor.strings;
 }
 
-std::vector<std::string> parse_workbook_sheet_names(std::string_view wb_xml) {
+struct WorkbookSheet {
+    std::string name;
+    std::string rel_id;
+};
+
+std::vector<WorkbookSheet> parse_workbook_sheets(std::string_view wb_xml) {
     struct Visitor final : xml::Visitor {
-        std::vector<std::string> names;
+        std::vector<WorkbookSheet> sheets;
 
         bool on_start(std::string_view name, const std::vector<xml::Attribute>& attrs) override {
-            if (xml::local_name(name) == "sheet" && names.size() < kMaxSheets) {
-                names.emplace_back(xml::attr_value(attrs, "name"));
+            if (xml::local_name(name) == "sheet" && sheets.size() < kMaxSheets * 4) {
+                sheets.push_back({.name = std::string{xml::attr_value(attrs, "name")},
+                                  .rel_id = std::string{xml::attr_value(attrs, "r:id")}});
             }
             return true;
         }
@@ -628,7 +704,49 @@ std::vector<std::string> parse_workbook_sheet_names(std::string_view wb_xml) {
     } visitor;
 
     xml::parse(wb_xml, visitor);
-    return visitor.names;
+    return visitor.sheets;
+}
+
+std::unordered_map<std::string, std::string> parse_workbook_rels(std::string_view rels_xml) {
+    struct Visitor final : xml::Visitor {
+        std::unordered_map<std::string, std::string> targets;
+
+        bool on_start(std::string_view name, const std::vector<xml::Attribute>& attrs) override {
+            if (xml::local_name(name) != "Relationship" || targets.size() >= kMaxZipEntries) {
+                return true;
+            }
+            if (xml::attr_value(attrs, "TargetMode") == "External") {
+                return true;
+            }
+            const std::string_view id = xml::attr_value(attrs, "Id");
+            const std::string_view target = xml::attr_value(attrs, "Target");
+            const std::string_view type = xml::attr_value(attrs, "Type");
+            if (id.empty() || target.empty()) {
+                return true;
+            }
+            if (!type.empty() && !type.ends_with("/worksheet")) {
+                return true;
+            }
+            std::string path;
+            if (target.front() == '/') {
+                path = normalize_zip_path({}, target.substr(1));
+            } else {
+                path = normalize_zip_path("xl", target);
+            }
+            if (path.empty() || (type.empty() && path.starts_with("xl/chartsheets/"))) {
+                return true;
+            }
+            targets.emplace(std::string{id}, std::move(path));
+            return true;
+        }
+
+        bool on_end(std::string_view /*name*/) override { return true; }
+
+        bool on_text(std::string_view /*text*/) override { return true; }
+    } visitor;
+
+    xml::parse(rels_xml, visitor);
+    return visitor.targets;
 }
 
 void extract_xlsx_sheet(std::string_view sheet_xml, const std::vector<std::string>& shared,
@@ -1041,31 +1159,64 @@ nordend::text::Loaded read_zip_document(int fd, std::string_view kind,
         if (const std::optional<std::string> ss_xml = zip.read_path("xl/sharedStrings.xml")) {
             shared = parse_shared_strings(*ss_xml);
         }
-        std::vector<std::string> sheet_names;
+        std::vector<WorkbookSheet> wb_sheets;
         if (const std::optional<std::string> wb_xml = zip.read_path("xl/workbook.xml")) {
-            sheet_names = parse_workbook_sheet_names(*wb_xml);
+            wb_sheets = parse_workbook_sheets(*wb_xml);
         }
-        std::vector<std::pair<std::size_t, const nordend::archive::Entry*>> sheets;
-        for (const nordend::archive::Entry& entry : zip.entries) {
-            if (const std::optional<std::size_t> n =
-                    numbered_member(entry.path, "xl/worksheets/sheet", ".xml")) {
-                sheets.emplace_back(*n, &entry);
+        std::unordered_map<std::string, std::string> rels;
+        if (const std::optional<std::string> rels_xml =
+                zip.read_path("xl/_rels/workbook.xml.rels")) {
+            rels = parse_workbook_rels(*rels_xml);
+        }
+        std::vector<std::pair<std::string, const nordend::archive::Entry*>> resolved;
+        if (!wb_sheets.empty() && !rels.empty()) {
+            for (const WorkbookSheet& sheet : wb_sheets) {
+                const auto it = rels.find(sheet.rel_id);
+                if (it == rels.end()) {
+                    continue;
+                }
+                const nordend::archive::Entry* const entry = zip.find(it->second);
+                if (entry == nullptr) {
+                    continue;
+                }
+                if (resolved.size() >= kMaxSheets) {
+                    builder.mark_truncated();
+                    break;
+                }
+                const std::string title = sheet.name.empty()
+                                              ? ("Sheet " + std::to_string(resolved.size() + 1))
+                                              : sheet.name;
+                resolved.emplace_back(title, entry);
             }
         }
-        std::ranges::sort(sheets, [](const auto& a, const auto& b) { return a.first < b.first; });
-        if (sheets.size() > kMaxSheets) {
-            sheets.resize(kMaxSheets);
-            builder.mark_truncated();
+        if (resolved.empty()) {
+            std::vector<std::pair<std::size_t, const nordend::archive::Entry*>> sheets;
+            for (const nordend::archive::Entry& entry : zip.entries) {
+                if (const std::optional<std::size_t> n =
+                        numbered_member(entry.path, "xl/worksheets/sheet", ".xml")) {
+                    sheets.emplace_back(*n, &entry);
+                }
+            }
+            std::ranges::sort(sheets,
+                              [](const auto& a, const auto& b) { return a.first < b.first; });
+            if (sheets.size() > kMaxSheets) {
+                sheets.resize(kMaxSheets);
+                builder.mark_truncated();
+            }
+            resolved.reserve(sheets.size());
+            for (const auto& [num, entry] : sheets) {
+                resolved.emplace_back("Sheet " + std::to_string(num), entry);
+            }
         }
-        for (std::size_t i = 0; i < sheets.size() && !builder.full(); ++i) {
-            const std::optional<std::string> sheet_xml = zip.read_entry(*sheets[i].second);
+        for (const auto& [title, entry] : resolved) {
+            if (builder.full()) {
+                break;
+            }
+            const std::optional<std::string> sheet_xml = zip.read_entry(*entry);
             if (!sheet_xml) {
                 continue;
             }
             found_content = true;
-            const std::string title = (i < sheet_names.size() && !sheet_names[i].empty())
-                                          ? sheet_names[i]
-                                          : ("Sheet " + std::to_string(sheets[i].first));
             if (!builder.add_heading(title)) {
                 break;
             }

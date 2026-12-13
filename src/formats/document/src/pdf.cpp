@@ -30,9 +30,11 @@ namespace {
 constexpr std::size_t kHeaderReadBytes = 1024;
 constexpr std::size_t kTailReadBytes = std::size_t{64} * 1024;
 constexpr std::size_t kMaxTotalReadBytes = std::size_t{2} * 1024 * 1024;
+constexpr std::size_t kInitialObjReadBytes = 4096;
 constexpr std::size_t kMaxObjReadBytes = std::size_t{64} * 1024;
+constexpr std::size_t kInitialXrefChunkBytes = 4096;
 constexpr std::size_t kMaxXrefChunkBytes = std::size_t{64} * 1024;
-constexpr std::size_t kMaxXrefTables = 16;
+constexpr std::size_t kMaxXrefTables = 32;
 constexpr std::size_t kMaxXrefSubsections = 256;
 constexpr std::size_t kMaxNestingDepth = 16;
 constexpr std::size_t kMaxParsedValues = 4096;
@@ -521,6 +523,8 @@ public:
 
     [[nodiscard]] std::size_t pos() const noexcept { return pos_; }
 
+    [[nodiscard]] bool hit_eof() const noexcept { return hit_eof_; }
+
     void skip_ws_and_comments() noexcept {
         while (pos_ < buf_.size()) {
             if (is_pdf_ws(buf_[pos_])) {
@@ -535,6 +539,9 @@ public:
             }
             break;
         }
+        if (pos_ >= buf_.size()) {
+            hit_eof_ = true;
+        }
     }
 
     bool read_uint64(std::uint64_t& out) noexcept {
@@ -542,6 +549,9 @@ public:
         const std::size_t start = pos_;
         while (pos_ < buf_.size() && is_digit(buf_[pos_])) {
             ++pos_;
+        }
+        if (pos_ >= buf_.size()) {
+            hit_eof_ = true;
         }
         if (pos_ == start || pos_ - start > 18) {
             pos_ = start;
@@ -560,6 +570,7 @@ public:
     bool consume_keyword(std::string_view kw) noexcept {
         skip_ws_and_comments();
         if (buf_.size() - pos_ < kw.size()) {
+            hit_eof_ = true;
             return false;
         }
         if (buf_.substr(pos_, kw.size()) != kw) {
@@ -570,13 +581,20 @@ public:
             return false;
         }
         pos_ = after;
+        if (pos_ >= buf_.size()) {
+            hit_eof_ = true;
+        }
         return true;
     }
 
     // NOLINTNEXTLINE(misc-no-recursion): bounded by kMaxNestingDepth (16)
     PdfValue parse_value(std::size_t depth = 0) {
         skip_ws_and_comments();
-        if (pos_ >= buf_.size() || depth >= kMaxNestingDepth || nodes_ >= kMaxParsedValues) {
+        if (pos_ >= buf_.size()) {
+            hit_eof_ = true;
+            return {};
+        }
+        if (depth >= kMaxNestingDepth || nodes_ >= kMaxParsedValues) {
             return {};
         }
         ++nodes_;
@@ -588,7 +606,11 @@ public:
             return parse_literal_string();
         }
         if (ch == '<') {
-            if (pos_ + 1 < buf_.size() && buf_[pos_ + 1] == '<') {
+            if (pos_ + 1 >= buf_.size()) {
+                hit_eof_ = true;
+                return {};
+            }
+            if (buf_[pos_ + 1] == '<') {
                 return parse_dict(depth + 1);
             }
             return parse_hex_string();
@@ -603,6 +625,9 @@ public:
         const std::size_t start = pos_;
         while (pos_ < buf_.size() && !is_pdf_ws(buf_[pos_]) && !is_pdf_delim(buf_[pos_])) {
             ++pos_;
+        }
+        if (pos_ >= buf_.size()) {
+            hit_eof_ = true;
         }
         const std::string_view token = buf_.substr(start, pos_ - start);
         if (token == "null") {
@@ -632,6 +657,9 @@ private:
             if (val.text.size() < kMaxFieldBytes) {
                 val.text.push_back(ch);
             }
+        }
+        if (pos_ >= buf_.size()) {
+            hit_eof_ = true;
         }
         return val;
     }
@@ -697,6 +725,9 @@ private:
                 val.text.push_back(ch);
             }
         }
+        if (parens > 0) {
+            hit_eof_ = true;
+        }
         return val;
     }
 
@@ -705,9 +736,11 @@ private:
         PdfValue val;
         val.kind = PdfValue::Kind::string;
         int high = -1;
+        bool closed = false;
         while (pos_ < buf_.size()) {
             const char ch = buf_[pos_++];
             if (ch == '>') {
+                closed = true;
                 break;
             }
             if (is_pdf_ws(ch)) {
@@ -727,6 +760,9 @@ private:
                 high = -1;
             }
         }
+        if (!closed) {
+            hit_eof_ = true;
+        }
         if (high >= 0 && val.text.size() < kMaxStringBytes) {
             val.text.push_back(static_cast<char>(static_cast<unsigned>(high) << 4U));
         }
@@ -737,6 +773,9 @@ private:
         const std::size_t start = pos_;
         while (pos_ < buf_.size() && !is_pdf_ws(buf_[pos_]) && !is_pdf_delim(buf_[pos_])) {
             ++pos_;
+        }
+        if (pos_ >= buf_.size()) {
+            hit_eof_ = true;
         }
         const std::string_view token = buf_.substr(start, pos_ - start);
         if (token.find('.') != std::string_view::npos) {
@@ -758,6 +797,9 @@ private:
                 val.gen = static_cast<std::uint32_t>(gen);
                 return val;
             }
+            if (pos_ >= buf_.size()) {
+                hit_eof_ = true;
+            }
             pos_ = saved;
         }
         PdfValue val;
@@ -771,13 +813,16 @@ private:
         ++pos_;  // skip '['
         PdfValue val;
         val.kind = PdfValue::Kind::array;
+        bool closed = false;
         while (pos_ < buf_.size() && nodes_ < kMaxParsedValues) {
             skip_ws_and_comments();
             if (pos_ >= buf_.size()) {
+                hit_eof_ = true;
                 break;
             }
             if (buf_[pos_] == ']') {
                 ++pos_;
+                closed = true;
                 break;
             }
             const std::size_t before = pos_;
@@ -789,6 +834,9 @@ private:
                 ++pos_;
             }
         }
+        if (!closed && pos_ >= buf_.size()) {
+            hit_eof_ = true;
+        }
         return val;
     }
 
@@ -797,14 +845,23 @@ private:
         pos_ += 2;  // skip "<<"
         PdfValue val;
         val.kind = PdfValue::Kind::dict;
+        bool closed = false;
         while (pos_ < buf_.size() && nodes_ < kMaxParsedValues) {
             skip_ws_and_comments();
             if (pos_ >= buf_.size()) {
+                hit_eof_ = true;
                 break;
             }
-            if (buf_[pos_] == '>' && pos_ + 1 < buf_.size() && buf_[pos_ + 1] == '>') {
-                pos_ += 2;
-                break;
+            if (buf_[pos_] == '>') {
+                if (pos_ + 1 < buf_.size() && buf_[pos_ + 1] == '>') {
+                    pos_ += 2;
+                    closed = true;
+                    break;
+                }
+                if (pos_ + 1 >= buf_.size()) {
+                    hit_eof_ = true;
+                    break;
+                }
             }
             const std::size_t before = pos_;
             if (buf_[pos_] != '/') {
@@ -821,12 +878,16 @@ private:
                 ++pos_;
             }
         }
+        if (!closed && pos_ >= buf_.size()) {
+            hit_eof_ = true;
+        }
         return val;
     }
 
     std::string_view buf_;
     std::size_t pos_{0};
     std::size_t nodes_{0};
+    bool hit_eof_{false};
 };
 
 // -----------------------------------------------------------------------------------------------
@@ -917,7 +978,7 @@ public:
     // Parses one xref table or xref stream at offset. Returns true if valid.
     bool parse_xref_at(std::uint64_t offset, TrailerRefs& trailer) {
         std::string head;
-        if (!file_->read_at(offset, kMaxXrefChunkBytes, head)) {
+        if (!file_->read_at(offset, kInitialXrefChunkBytes, head)) {
             return false;
         }
         PdfScanner scanner{head};
@@ -1010,18 +1071,7 @@ public:
             return {};
         }
         if (entry->type == 1) {
-            std::string buf;
-            if (!file_->read_at(entry->field1, kMaxObjReadBytes, buf)) {
-                return {};
-            }
-            PdfScanner sc{buf};
-            std::uint64_t num = 0;
-            std::uint64_t gen = 0;
-            if (!sc.read_uint64(num) || num != obj_num || !sc.read_uint64(gen) ||
-                !sc.consume_keyword("obj")) {
-                return {};
-            }
-            return sc.parse_value();
+            return parse_value_growing(entry->field1, obj_num);
         }
         if (entry->type == 2) {
             return read_from_objstm(entry->field1, obj_num, entry->field2);
@@ -1044,6 +1094,47 @@ private:
         std::size_t index{0};
     };
 
+    bool grow_buffer(std::uint64_t offset, std::string& buf, std::size_t target_size) {
+        if (buf.size() >= target_size || offset >= file_->size() ||
+            buf.size() >= file_->size() - offset) {
+            return false;
+        }
+        std::string more;
+        if (!file_->read_at(offset + buf.size(), target_size - buf.size(), more)) {
+            return false;
+        }
+        buf.append(more);
+        return true;
+    }
+
+    PdfValue parse_value_growing(std::uint64_t offset, std::optional<std::uint64_t> expected_obj) {
+        std::string buf;
+        for (const std::size_t cap :
+             {kInitialObjReadBytes, kInitialObjReadBytes * 4, kMaxObjReadBytes}) {
+            if (!grow_buffer(offset, buf, cap)) {
+                return {};
+            }
+            PdfScanner sc{buf};
+            if (expected_obj) {
+                std::uint64_t num = 0;
+                std::uint64_t gen = 0;
+                if (!sc.read_uint64(num) || num != *expected_obj || !sc.read_uint64(gen) ||
+                    !sc.consume_keyword("obj")) {
+                    if (sc.hit_eof() && cap < kMaxObjReadBytes &&
+                        buf.size() < file_->size() - offset) {
+                        continue;
+                    }
+                    return {};
+                }
+            }
+            PdfValue val = sc.parse_value();
+            if (!sc.hit_eof() || cap == kMaxObjReadBytes || buf.size() >= file_->size() - offset) {
+                return val;
+            }
+        }
+        return {};
+    }
+
     // Resolves an indirect integer object stored directly (type 1) — per ISO 32000-1 §7.5.7,
     // /Length of an XRef stream or ObjStm shall not itself live in an ObjStm.
     std::optional<std::int64_t> read_uncompressed_int(std::uint64_t obj_num) {
@@ -1056,7 +1147,7 @@ private:
             return std::nullopt;
         }
         std::string buf;
-        if (!file_->read_at(entry->field1, kMaxObjReadBytes, buf)) {
+        if (!file_->read_at(entry->field1, 512, buf)) {
             return std::nullopt;
         }
         PdfScanner sc{buf};
@@ -1191,15 +1282,15 @@ private:
             // Refill window if cursor left chunk.
             if (cur_file_off < base_offset || cur_file_off >= base_offset + chunk.size()) {
                 base_offset = cur_file_off;
-                if (!file_->read_at(base_offset, kMaxXrefChunkBytes, chunk)) {
+                if (!file_->read_at(base_offset, kInitialXrefChunkBytes, chunk)) {
                     return rollback();
                 }
             }
             auto local = static_cast<std::size_t>(cur_file_off - base_offset);
-            // Ensure enough bytes left for header or trailer dictionary.
-            if (chunk.size() - local < 4096 && base_offset + chunk.size() < file_->size()) {
+            // Ensure enough bytes left for header or small trailer dictionary.
+            if (chunk.size() - local < 512 && base_offset + chunk.size() < file_->size()) {
                 base_offset = cur_file_off;
-                if (!file_->read_at(base_offset, kMaxXrefChunkBytes, chunk)) {
+                if (!file_->read_at(base_offset, kInitialXrefChunkBytes, chunk)) {
                     return rollback();
                 }
                 local = 0;
@@ -1207,14 +1298,12 @@ private:
             PdfScanner sc{chunk, local};
             sc.skip_ws_and_comments();
             if (sc.consume_keyword("trailer")) {
-                // Reload up to kMaxObjReadBytes if trailer dict might extend past chunk.
                 const std::uint64_t dict_off = base_offset + sc.pos();
-                std::string dict_buf;
-                if (!file_->read_at(dict_off, kMaxObjReadBytes, dict_buf)) {
-                    return rollback();
-                }
-                PdfScanner dsc{dict_buf};
+                PdfScanner dsc{chunk, sc.pos()};
                 PdfValue dict = dsc.parse_value();
+                if (dsc.hit_eof() && base_offset + chunk.size() < file_->size()) {
+                    dict = parse_value_growing(dict_off, std::nullopt);
+                }
                 if (dict.kind != PdfValue::Kind::dict) {
                     return rollback();
                 }
@@ -1269,15 +1358,46 @@ private:
         return rollback();
     }
 
-    bool parse_xref_stream(std::uint64_t offset, std::string_view head, TrailerRefs& trailer) {
-        PdfScanner sc{head};
-        std::uint64_t obj_num = 0;
-        std::uint64_t gen = 0;
-        if (!sc.read_uint64(obj_num) || !sc.read_uint64(gen) || !sc.consume_keyword("obj")) {
-            return false;
+    bool parse_xref_stream(std::uint64_t offset, std::string& head, TrailerRefs& trailer) {
+        PdfValue dict;
+        std::size_t s_pos = 0;
+        bool ready = false;
+        for (const std::size_t cap :
+             {kInitialXrefChunkBytes, kInitialXrefChunkBytes * 4, kMaxXrefChunkBytes}) {
+            if (head.size() < cap && !grow_buffer(offset, head, cap) &&
+                (cap > kInitialXrefChunkBytes || head.empty())) {
+                return false;
+            }
+            PdfScanner sc{head};
+            std::uint64_t obj_num = 0;
+            std::uint64_t gen = 0;
+            if (!sc.read_uint64(obj_num) || !sc.read_uint64(gen) || !sc.consume_keyword("obj")) {
+                if (sc.hit_eof() && cap < kMaxXrefChunkBytes &&
+                    head.size() < file_->size() - offset) {
+                    continue;
+                }
+                return false;
+            }
+            dict = sc.parse_value();
+            if (!sc.hit_eof() && dict.kind == PdfValue::Kind::dict &&
+                sc.consume_keyword("stream")) {
+                s_pos = sc.pos();
+                if (s_pos < head.size() && head[s_pos] == '\r') {
+                    ++s_pos;
+                }
+                if (s_pos < head.size() && head[s_pos] == '\n') {
+                    ++s_pos;
+                }
+                if (s_pos < head.size() || head.size() >= file_->size() - offset) {
+                    ready = true;
+                    break;
+                }
+            }
+            if (cap == kMaxXrefChunkBytes || head.size() >= file_->size() - offset) {
+                return false;
+            }
         }
-        PdfValue dict = sc.parse_value();
-        if (dict.kind != PdfValue::Kind::dict) {
+        if (!ready) {
             return false;
         }
         const PdfValue* type = dict.get("Type");
@@ -1338,16 +1458,6 @@ private:
             return false;
         }
 
-        if (!sc.consume_keyword("stream")) {
-            return false;
-        }
-        std::size_t s_pos = sc.pos();
-        if (s_pos < head.size() && head[s_pos] == '\r') {
-            ++s_pos;
-        }
-        if (s_pos < head.size() && head[s_pos] == '\n') {
-            ++s_pos;
-        }
         std::vector<std::uint8_t> data;
         if (!decode_stream_data(dict, offset + s_pos, data)) {
             return false;
@@ -1373,18 +1483,45 @@ private:
                 return {};
             }
             std::string head;
-            if (!file_->read_at(stm_entry->field1, kMaxObjReadBytes, head)) {
-                return {};
+            PdfValue dict;
+            std::size_t s_pos = 0;
+            bool ready = false;
+            for (const std::size_t cap :
+                 {kInitialObjReadBytes, kInitialObjReadBytes * 4, kMaxObjReadBytes}) {
+                if (!grow_buffer(stm_entry->field1, head, cap)) {
+                    return {};
+                }
+                PdfScanner sc{head};
+                std::uint64_t num = 0;
+                std::uint64_t gen = 0;
+                if (!sc.read_uint64(num) || num != stm_obj_num || !sc.read_uint64(gen) ||
+                    !sc.consume_keyword("obj")) {
+                    if (sc.hit_eof() && cap < kMaxObjReadBytes &&
+                        head.size() < file_->size() - stm_entry->field1) {
+                        continue;
+                    }
+                    return {};
+                }
+                dict = sc.parse_value();
+                if (!sc.hit_eof() && dict.kind == PdfValue::Kind::dict &&
+                    sc.consume_keyword("stream")) {
+                    s_pos = sc.pos();
+                    if (s_pos < head.size() && head[s_pos] == '\r') {
+                        ++s_pos;
+                    }
+                    if (s_pos < head.size() && head[s_pos] == '\n') {
+                        ++s_pos;
+                    }
+                    if (s_pos < head.size() || head.size() >= file_->size() - stm_entry->field1) {
+                        ready = true;
+                        break;
+                    }
+                }
+                if (cap == kMaxObjReadBytes || head.size() >= file_->size() - stm_entry->field1) {
+                    return {};
+                }
             }
-            PdfScanner sc{head};
-            std::uint64_t num = 0;
-            std::uint64_t gen = 0;
-            if (!sc.read_uint64(num) || num != stm_obj_num || !sc.read_uint64(gen) ||
-                !sc.consume_keyword("obj")) {
-                return {};
-            }
-            const PdfValue dict = sc.parse_value();
-            if (dict.kind != PdfValue::Kind::dict) {
+            if (!ready) {
                 return {};
             }
             const PdfValue* type = dict.get("Type");
@@ -1395,16 +1532,6 @@ private:
                 std::cmp_greater(n_val->integer, kMaxObjStmEntries) || first_val == nullptr ||
                 first_val->kind != PdfValue::Kind::integer || first_val->integer < 0) {
                 return {};
-            }
-            if (!sc.consume_keyword("stream")) {
-                return {};
-            }
-            std::size_t s_pos = sc.pos();
-            if (s_pos < head.size() && head[s_pos] == '\r') {
-                ++s_pos;
-            }
-            if (s_pos < head.size() && head[s_pos] == '\n') {
-                ++s_pos;
             }
             std::vector<std::uint8_t> data;
             if (!decode_stream_data(dict, stm_entry->field1 + s_pos, data)) {

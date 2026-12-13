@@ -238,6 +238,64 @@ TEST_CASE("pdf: incremental updates via /Prev and /Prev cycle protection") {
     const nordend::text::PdfInfo cycle_info = read_bytes(cyclic);
     CHECK(cycle_info.version == "1.7");
     CHECK_FALSE(cycle_info.has_pages);
+
+    // 20 incremental updates with substantial padding between them must not exhaust the 2 MiB
+    // total read budget; /Root, /Pages and /Info (including fields from the newest update and
+    // objects only in the initial xref) must all be readable.
+    std::size_t prev_xref = 0;
+    std::string many = make_classic_pdf("1.7",
+                                        {
+                                            "<< /Type /Catalog /Pages 2 0 R >>",
+                                            "<< /Type /Pages /Count 5 /Kids [] >>",
+                                            "<< /Title (Initial) /Author (Original Author) >>",
+                                        },
+                                        "/Root 1 0 R /Info 3 0 R", &prev_xref);
+    const std::string pad(std::size_t{10} * 1024, 'x');
+    for (int step = 1; step <= 20; ++step) {
+        many += '%';
+        many += pad;
+        many += '\n';
+        const std::size_t off_pages = many.size();
+        many += std::format("2 0 obj\n<< /Type /Pages /Count {} /Kids [] >>\nendobj\n", 5 + step);
+        const std::size_t off_info = many.size();
+        many += std::format("3 0 obj\n<< /Title (Update {}) /Author (Original Author) >>\nendobj\n",
+                            step);
+        const std::size_t cur_xref = many.size();
+        many += std::format("xref\n2 2\n{:010} 00000 n \n{:010} 00000 n \n", off_pages, off_info);
+        many += std::format(
+            "trailer\n<< /Size 4 /Prev {} /Root 1 0 R /Info 3 0 R >>\nstartxref\n"
+            "{}\n%%EOF\n",
+            prev_xref, cur_xref);
+        prev_xref = cur_xref;
+    }
+    const nordend::text::PdfInfo many_info = read_bytes(many);
+    CHECK(many_info.problem.empty());
+    CHECK(many_info.has_pages);
+    CHECK(many_info.pages == 25);
+    CHECK(many_info.title == "Update 20");
+    CHECK(many_info.author == "Original Author");
+
+    // Indirect reference (N G R) and integer split across the 4 KiB initial read boundary must
+    // trigger window growth rather than returning a truncated integer.
+    constexpr std::size_t obj_prefix_len = 8;  // "1 0 obj\n" and "4 0 obj\n"
+    const std::string cat_head = "<< /Type /Catalog /Note (";
+    const std::string cat_tail = ") /Pages 2 0 ";
+    const std::string cat_pad(4096 - obj_prefix_len - cat_head.size() - cat_tail.size(), 'a');
+    const std::string cnt_pad(4096 - obj_prefix_len - 3, 'b');  // "%", "\n", "1"
+    const std::string split_ref_pdf =
+        make_classic_pdf("1.7",
+                         {
+                             cat_head + cat_pad + cat_tail + "R >>",
+                             "<< /Type /Pages /Count 4 0 R /Kids [] >>",
+                             "<< /Title (Boundary Ref) >>",
+                             "%" + cnt_pad + "\n19",
+                         },
+                         "/Root 1 0 R /Info 3 0 R");
+    const nordend::text::PdfInfo split_info = read_bytes(split_ref_pdf);
+    CHECK(split_info.problem.empty());
+    CHECK(split_info.has_pages);
+    CHECK(split_info.pages == 19);
+    CHECK(split_info.title == "Boundary Ref");
 }
 
 TEST_CASE("pdf: encrypted file sets encrypted flag and skips /Info strings") {

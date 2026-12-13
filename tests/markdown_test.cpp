@@ -19,6 +19,7 @@
 
 #include <doctest/doctest.h>
 
+#include "markdown_view.hpp"
 #include "nordend/core/event_loop.hpp"
 #include "nordend/core/worker_pool.hpp"
 #include "nordend/formats/text/read.hpp"
@@ -470,6 +471,10 @@ TEST_CASE("quick look: Markdown defaults to rendered preview, toggles to source,
         std::ofstream out{md_path};
         out << "# Heading\n\nSome **bold** text and `code`.\n\n| A | B |\n|---|---|\n| 1 | 2 |\n";
     }
+    {
+        std::ofstream out{dir.path / "z_other.txt"};
+        out << "other\n";
+    }
 
     // Info pane summary keeps plain highlighted first lines (no parsed Markdown).
     const std::shared_ptr<const nordend::fs::MimeDatabase> mime = nordend::fs::MimeDatabase::load();
@@ -511,8 +516,12 @@ TEST_CASE("quick look: Markdown defaults to rendered preview, toggles to source,
     browser.columns().column(0).folder().sniff(0, 10);
     REQUIRE(run_until(loop, [&] {
         const auto& folder = browser.columns().column(0).folder();
-        return !folder.entries().empty() &&
-               folder.mime_of(folder.entries().front()) != nordend::fs::kUnknownMime;
+        if (folder.entries().size() < 2) {
+            return false;
+        }
+        return std::ranges::all_of(folder.entries(), [&](const nordend::fs::Entry& entry) {
+            return folder.mime_of(entry) != nordend::fs::kUnknownMime;
+        });
     }));
 
     const auto press = [&](xkb_keysym_t key, nordend::ui::Modifiers mods = {}) {
@@ -531,6 +540,11 @@ TEST_CASE("quick look: Markdown defaults to rendered preview, toggles to source,
     CHECK(look.has_markdown());
     CHECK(look.showing_markdown_preview());
     CHECK_FALSE(look.shows_text());
+
+    // In rendered Preview mode, Ctrl+A is swallowed and does not select files underneath.
+    REQUIRE(browser.columns().column(0).folder().selected_count() == 1);
+    REQUIRE(press(XKB_KEY_a, {.ctrl = true}));
+    CHECK(browser.columns().column(0).folder().selected_count() == 1);
 
     // In Preview mode, Ctrl+C copies the file and Ctrl+O opens it without closing Quick Look.
     REQUIRE(press(XKB_KEY_c, {.ctrl = true}));
@@ -594,6 +608,58 @@ TEST_CASE("quick look: Markdown defaults to rendered preview, toggles to source,
         CHECK(look.is_open());
         CHECK(look.showing_markdown_preview());
         draw();
+    } catch (const std::runtime_error& error) {
+        MESSAGE("no offscreen OpenGL: " << error.what());
+    }
+}
+
+TEST_CASE("markdown view: word width cache avoids reshaping on resize and clears") {
+    const std::vector<std::string> lines{
+        "# Title",
+        "",
+        "Short words wrap cleanly across widths with **bold**, *italic* and `code` runs.",
+        "Another line with short words and **bold** runs to exercise cache hits.",
+        "",
+        "- First item with short words",
+        "- Second item with short words",
+        "",
+        "| Key | Val |",
+        "|-----|-----|",
+        "| One | Two |",
+    };
+    const text::MarkdownDocument doc = md::parse_markdown(lines);
+
+    try {
+        nordend::ui::Offscreen gl{800, 600};
+        nordend::ui::FontSystem fonts;
+        nordend::ui::Renderer renderer{fonts};
+        nordend::views::MarkdownView view;
+
+        renderer.begin_frame(800, 600, 1.0F, {});
+        const float wide_h = view.ensure_layout(renderer, doc, 600.0F);
+        CHECK(wide_h > 0.0F);
+        const std::size_t cached = view.word_cache_size();
+        CHECK(cached > 0);
+        const std::size_t shaped_after_first = fonts.layouts_shaped();
+
+        // Resizing to narrower and wider widths reuses cached word widths with zero reshaping.
+        const float narrow_h = view.ensure_layout(renderer, doc, 320.0F);
+        CHECK(narrow_h >= wide_h);
+        CHECK(fonts.layouts_shaped() == shaped_after_first);
+        CHECK(view.word_cache_size() == cached);
+
+        static_cast<void>(view.ensure_layout(renderer, doc, 480.0F));
+        CHECK(fonts.layouts_shaped() == shaped_after_first);
+        renderer.end_frame();
+
+        // Changing display scale drops the word cache and reshapes at the new scale.
+        renderer.begin_frame(800, 600, 2.0F, {});
+        static_cast<void>(view.ensure_layout(renderer, doc, 480.0F));
+        CHECK(fonts.layouts_shaped() > shaped_after_first);
+        renderer.end_frame();
+
+        view.clear();
+        CHECK(view.word_cache_size() == 0);
     } catch (const std::runtime_error& error) {
         MESSAGE("no offscreen OpenGL: " << error.what());
     }

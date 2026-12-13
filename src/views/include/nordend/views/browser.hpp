@@ -1101,7 +1101,7 @@ private:
     bool open_selection();
     void take_entries(const Folder& folder, std::vector<std::string> names, bool cut);
     void copy_shown();
-    void open_shown();
+    void open_shown(Clock::time_point now);
     // Hands paths to chosen_ (one only without Pick::multiple).
     void choose(std::vector<std::filesystem::path> paths);
     // Saving: the name typed, into the folder shown (asking before replacing).

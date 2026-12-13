@@ -79,9 +79,12 @@ jobs:
           fi
 
           git add packaging/void/nordend/template packaging/arch/PKGBUILD packaging/arch/.SRCINFO
-          git commit \
-            -m "Build ${VERSION} in the Void template and the PKGBUILD" \
-            -m "Both point to the tag's tarball, with its sha256 for Void and its b2sum for Arch; .SRCINFO matches the PKGBUILD."
+          git commit -F - <<EOF
+          Build ${VERSION} in the Void template and the PKGBUILD
+
+          Both point to the tag's tarball, with its sha256 for Void and its
+          b2sum for Arch; .SRCINFO matches the PKGBUILD.
+          EOF
           git push -u origin "$BRANCH"
 
           gh pr create \
@@ -137,6 +140,10 @@ jobs:
             --body "#### Testing the changes
           - I tested the changes in this PR: **NO** (automated release bump for Nordend ${VERSION}; relying on CI)."
 
+  obs:
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
       - name: Run the source services in the Open Build Service
         env:
           OBS_TOKEN: ${{ secrets.OBS_RUNSERVICE_TOKEN }}

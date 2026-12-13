@@ -4,6 +4,47 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-13 — Pre-0.16.5 review fixes
+
+**Done**
+- Document parsers (`src/formats/document/src/xml.cpp`, `src/formats/document/src/zip_doc.cpp`,
+  `tests/document_test.cpp`):
+  - Capped XML entity semicolon scanning in `decode_entities()` to a 16-byte window so inputs with
+    many unclosed `&` characters stay O(n).
+  - Replaced the single paragraph flag in ODT/ODP and DOCX extraction with a paragraph stack so
+    nested `<text:p>` / `<w:p>` (footnotes, annotations, text boxes) no longer truncate the outer
+    paragraph and instead emit cleanly after it; skipped `mc:Fallback` subtrees in DOCX so
+    `mc:AlternateContent` text boxes are not duplicated; enforced `kMaxParaBytes` on `<text:s>` and
+    `<text:tab>` / `<w:tab>`.
+  - Buffered repeated empty cells in ODS extraction so mid-row repeats (`table:number-columns-repeated`)
+    preserve column alignment up to `kMaxTableCols` while trailing empty cells still drop without
+    allocating.
+  - Mapped XLSX `<sheet r:id="…">` entries through `xl/_rels/workbook.xml.rels` in workbook tab
+    order, skipping chartsheets and external targets, with a sorted `sheetN.xml` fallback when
+    relationships are missing.
+- PDF metadata reader (`src/formats/document/src/pdf.cpp`, `tests/pdf_test.cpp`):
+  - Replaced fixed 64 KiB/128 KiB reads for indirect objects, classic xref sections, trailers and
+    xref streams with a 4 KiB initial window that grows on demand up to existing caps inside the
+    same 2 MiB `pread` budget, and raised `kMaxXrefTables` to 32 so PDFs with ~20 incremental
+    updates still yield `/Pages` and `/Info`.
+- Quick Look and Markdown view (`src/views/include/nordend/views/browser.hpp`,
+  `src/views/src/browser.cpp`, `src/views/src/markdown_view.{hpp,cpp}`, `tests/quick_look_test.cpp`,
+  `tests/markdown_test.cpp`, `tests/CMakeLists.txt`, `docs/features.md`):
+  - Restored `Enter` and `Ctrl+O` in Quick Look on folders, archives opening as folders, and in
+    `--pick` to match `v0.16.0` (stepping into folders/archives or accepting the picker) while
+    keeping plain files, entries inside archives, disc images and Trash unchanged.
+  - Swallowed `Ctrl+A` in Quick Look whenever `shows_text()` is false (rendered Markdown, images,
+    info/archive/PDF cards) so it never selects files in the folder underneath.
+  - Added a bounded per-document word-width cache in `MarkdownView` (keyed by word, typeface and
+    size, capped at 8 192 entries / 512 KiB, cleared on font/scale/document change and preview
+    close) so resizing Quick Look rewraps lines without re-shaping words through HarfBuzz.
+- Packaging workflow (`.github/workflows/packaging.yml`):
+  - Split the OBS source-service trigger into an independent `obs` job (`permissions: {}`, no
+    checkout) so failures in the Void/PKGBUILD update job cannot block OBS runs, and wrapped the
+    bot commit body to ≤ 72 characters per line.
+
+---
+
 ## 2026-12-13 — Open Build Service source services from release tags
 
 **Done**
