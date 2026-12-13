@@ -2,7 +2,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
+#include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include "nordend/text/text.hpp"
@@ -27,7 +30,63 @@ public:
     void draw(ui::Renderer& renderer, const ui::Rect& viewport, float offset,
               const text::MarkdownDocument& doc, const theme::Palette& palette, float fade) const;
 
+    // Number of cached word widths (tests).
+    [[nodiscard]] std::size_t word_cache_size() const noexcept { return word_widths_.size(); }
+
 private:
+    static constexpr std::size_t kMaxWordCacheEntries = 8192;
+    static constexpr std::size_t kMaxWordCacheBytes = std::size_t{512} * 1024;
+
+    struct WordKey {
+        std::string text;
+        ui::Typeface typeface{ui::Typeface::proportional};
+        std::uint16_t size_tenths{0};
+    };
+
+    struct WordKeyView {
+        std::string_view text;
+        ui::Typeface typeface{ui::Typeface::proportional};
+        std::uint16_t size_tenths{0};
+    };
+
+    struct WordKeyHash {
+        using is_transparent = void;  // NOLINT(readability-identifier-naming): the standard's name
+
+        std::size_t operator()(const WordKeyView& k) const noexcept {
+            std::size_t h = std::hash<std::string_view>{}(k.text);
+            h ^= (static_cast<std::size_t>(k.typeface) * std::size_t{0x9E3779B9U}) + (h << 6U) +
+                 (h >> 2U);
+            h ^= (static_cast<std::size_t>(k.size_tenths) * std::size_t{0x9E3779B9U}) + (h << 6U) +
+                 (h >> 2U);
+            return h;
+        }
+
+        std::size_t operator()(const WordKey& k) const noexcept {
+            return (*this)(WordKeyView{k.text, k.typeface, k.size_tenths});
+        }
+    };
+
+    struct WordKeyEq {
+        using is_transparent = void;  // NOLINT(readability-identifier-naming): the standard's name
+
+        bool operator()(const WordKey& a, const WordKey& b) const noexcept {
+            return a.typeface == b.typeface && a.size_tenths == b.size_tenths && a.text == b.text;
+        }
+
+        bool operator()(const WordKey& a, const WordKeyView& b) const noexcept {
+            return a.typeface == b.typeface && a.size_tenths == b.size_tenths && a.text == b.text;
+        }
+
+        bool operator()(const WordKeyView& a, const WordKey& b) const noexcept {
+            return a.typeface == b.typeface && a.size_tenths == b.size_tenths && a.text == b.text;
+        }
+    };
+
+    void clear_layout();
+    void clear_word_cache();
+    float measure_cached(ui::Renderer& renderer, std::string_view piece, float size,
+                         ui::Typeface typeface);
+
     struct PositionedRun {
         std::string text;
         text::InlineStyle style{text::InlineStyle::plain};
@@ -93,9 +152,13 @@ private:
     };
 
     const text::MarkdownDocument* doc_{nullptr};
+    const ui::FontSystem* fonts_{nullptr};
     float width_{0.0F};
     float scale_{0.0F};
     float total_height_{0.0F};
+
+    std::unordered_map<WordKey, float, WordKeyHash, WordKeyEq> word_widths_;
+    std::size_t word_cache_bytes_{0};
 
     std::vector<TextLine> lines_;
     std::vector<Rule> rules_;

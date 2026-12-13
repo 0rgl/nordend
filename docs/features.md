@@ -198,8 +198,9 @@ README's [What's next](../README.md#whats-next).
   file, Ctrl+C copies the selected text. Without a text selection (and on images, archives or info
   cards), **Ctrl+C** copies the shown file and **Ctrl+O** or **Enter** opens it in its default
   application without closing Quick Look, showing a brief confirmation pill at the top (on folders
-  and in `--pick`, Enter and Ctrl+O do nothing; in the trash they explain that the file must be
-  restored first); a click beside the page still closes Quick Look. Long lines scroll sideways
+  and archives they step inside, in `--pick` they accept the shown file, and in the trash they
+  explain that the file must be restored first); a click beside the page still closes Quick Look.
+  Long lines scroll sideways
   (Shift+wheel, or the touchpad), the line numbers staying put; Home and End reach the text's top
   and bottom, Page Up and Page Down a page (the arrows still walk the folder). The caption says
   the language, the encoding, CRLF when the file has it, the lines and the size. A minified file

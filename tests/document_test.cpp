@@ -358,7 +358,14 @@ TEST_CASE("document ooxml: DOCX, XLSX (shared strings + inline) and PPTX slide o
     CHECK(docx_text.find("First paragraph.") != std::string::npos);
 
     const std::string xlsx = make_zip({
-        {"xl/workbook.xml", "<workbook><sheets><sheet name=\"Sales\"/></sheets></workbook>"},
+        {"xl/workbook.xml",
+         R"(<workbook><sheets><sheet name="Sales" r:id="rId1"/></sheets></workbook>)"},
+        {"xl/_rels/workbook.xml.rels",
+         "<Relationships>"
+         "<Relationship Id=\"rId1\" "
+         "Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" "
+         "Target=\"worksheets/sheet1.xml\"/>"
+         "</Relationships>"},
         {"xl/sharedStrings.xml",
          "<sst><si><t>Product</t></si><si><t>Qty</t></si><si><t>Camera</t></si></sst>"},
         {"xl/worksheets/sheet1.xml",
@@ -437,6 +444,164 @@ TEST_CASE("document security: zip bomb ratio rejected and damaged archive fails 
 
     const nordend::text::Loaded junk_res = read_bytes("not a zip", doc::Format::odt);
     CHECK(junk_res.failure == nordend::text::Failure::unreadable);
+}
+
+TEST_CASE("document fixes: nested paragraphs, Fallback, entity window, ODS repeats, XLSX rels") {
+    // 1. ODT nested paragraph inside text:note keeps outer text intact and emits note separately.
+    const std::string odt_nested = make_zip({
+        {"content.xml",
+         "<office:document-content><office:body><office:text>"
+         "<text:p>Sentence<text:note><text:note-body><text:p>Note</text:p></text:note-body>"
+         "</text:note> more</text:p>"
+         "</office:text></office:body></office:document-content>"},
+    });
+    const nordend::text::Loaded odt_nested_res = read_bytes(odt_nested, doc::Format::odt);
+    REQUIRE(odt_nested_res.failure == nordend::text::Failure::none);
+    const std::string odt_nested_text = joined(odt_nested_res.text);
+    CHECK(odt_nested_text.find("Sentence more") != std::string::npos);
+    CHECK(odt_nested_text.find("Note") != std::string::npos);
+
+    // 6. ODT text:s respects the 65536-byte paragraph cap.
+    std::string many_spaces = "<office:document-content><office:body><office:text><text:p>A";
+    for (int i = 0; i < 1200; ++i) {
+        many_spaces += "<text:s text:c=\"64\"/>";
+    }
+    many_spaces += "TAIL</text:p></office:text></office:body></office:document-content>";
+    const std::string odt_spaces = make_zip({{"content.xml", many_spaces}});
+    const nordend::text::Loaded odt_spaces_res = read_bytes(odt_spaces, doc::Format::odt);
+    REQUIRE(odt_spaces_res.failure == nordend::text::Failure::none);
+    CHECK(joined(odt_spaces_res.text).find("TAIL") == std::string::npos);
+
+    // 1. DOCX nested paragraph in text box and mc:AlternateContent skips mc:Fallback.
+    const std::string docx_nested = make_zip({
+        {"word/document.xml",
+         "<w:document><w:body>"
+         "<w:p><w:r><w:t>Before </w:t></w:r>"
+         "<w:r><mc:AlternateContent>"
+         "<mc:Choice><w:drawing><w:txbxContent><w:p><w:r><w:t>BoxText</w:t></w:r></w:p>"
+         "</w:txbxContent></w:drawing></mc:Choice>"
+         "<mc:Fallback><w:pict><w:txbxContent><w:p><w:r><w:t>BoxText</w:t></w:r></w:p>"
+         "</w:txbxContent></w:pict></mc:Fallback>"
+         "</mc:AlternateContent></w:r>"
+         "<w:r><w:t>after</w:t></w:r></w:p>"
+         "</w:body></w:document>"},
+    });
+    const nordend::text::Loaded docx_nested_res = read_bytes(docx_nested, doc::Format::docx);
+    REQUIRE(docx_nested_res.failure == nordend::text::Failure::none);
+    const std::string docx_nested_text = joined(docx_nested_res.text);
+    CHECK(docx_nested_text.find("Before after") != std::string::npos);
+    const std::size_t first_box = docx_nested_text.find("BoxText");
+    REQUIRE(first_box != std::string::npos);
+    CHECK(docx_nested_text.find("BoxText", first_box + 1) == std::string::npos);
+
+    // 2. XML entity decoding stays linear on huge text full of '&' without ';'.
+    std::string amps(50'000, '&');
+    amps += "&amp;ok";
+    const std::string decoded = doc::xml::decode_entities(amps);
+    CHECK(decoded.size() == 50'003);
+    CHECK(decoded.ends_with("&ok"));
+
+    // 3. ODS repeated empty cells in the middle preserve column alignment while trailing are cut.
+    const std::string ods_gap = make_zip({
+        {"content.xml",
+         "<office:document-content><office:body><office:spreadsheet>"
+         "<table:table table:name=\"Gap\">"
+         "<table:table-row>"
+         "<table:table-cell><text:p>C0</text:p></table:table-cell>"
+         "<table:table-cell><text:p>C1</text:p></table:table-cell>"
+         "<table:table-cell><text:p>C2</text:p></table:table-cell>"
+         "<table:table-cell><text:p>C3</text:p></table:table-cell>"
+         "<table:table-cell><text:p>C4</text:p></table:table-cell>"
+         "<table:table-cell><text:p>C5</text:p></table:table-cell>"
+         "<table:table-cell><text:p>C6</text:p></table:table-cell>"
+         "<table:table-cell><text:p>C7</text:p></table:table-cell>"
+         "<table:table-cell><text:p>C8</text:p></table:table-cell>"
+         "<table:table-cell><text:p>C9</text:p></table:table-cell>"
+         "<table:table-cell><text:p>C10</text:p></table:table-cell>"
+         "<table:table-cell><text:p>C11</text:p></table:table-cell>"
+         "</table:table-row>"
+         "<table:table-row>"
+         "<table:table-cell><text:p>X</text:p></table:table-cell>"
+         "<table:table-cell table:number-columns-repeated=\"10\"/>"
+         "<table:table-cell><text:p>Y</text:p></table:table-cell>"
+         "<table:table-cell table:number-columns-repeated=\"1024\"/>"
+         "</table:table-row>"
+         "</table:table></office:spreadsheet></office:body></office:document-content>"},
+    });
+    const nordend::text::Loaded ods_gap_res = read_bytes(ods_gap, doc::Format::ods);
+    REQUIRE(ods_gap_res.failure == nordend::text::Failure::none);
+    CHECK_FALSE(ods_gap_res.text.truncated);
+    std::size_t col_c11 = std::string::npos;
+    std::size_t col_y = std::string::npos;
+    for (const std::string& line : ods_gap_res.text.lines) {
+        if (const std::size_t p = line.find("C11"); p != std::string::npos) {
+            col_c11 = p;
+        }
+        if (const std::size_t p = line.find('Y'); p != std::string::npos) {
+            col_y = p;
+        }
+    }
+    REQUIRE(col_c11 != std::string::npos);
+    REQUIRE(col_y != std::string::npos);
+    CHECK(col_y == col_c11);
+
+    // 4. XLSX maps tabs via workbook.xml.rels in tab order, skips chartsheets, falls back safely.
+    const std::string xlsx_rels = make_zip({
+        {"xl/workbook.xml",
+         "<workbook><sheets>"
+         "<sheet id=\"wrong\" name=\"SecondTab\" r:id=\"rId2\"/>"
+         "<sheet name=\"ChartTab\" r:id=\"rId3\"/>"
+         "<sheet name=\"FirstTab\" r:id=\"rId1\"/>"
+         "</sheets></workbook>"},
+        {"xl/_rels/workbook.xml.rels",
+         "<Relationships>"
+         "<Relationship Id=\"rId1\" "
+         "Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" "
+         "Target=\"worksheets/sheet1.xml\"/>"
+         "<Relationship Id=\"rId2\" "
+         "Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" "
+         "Target=\"/xl/worksheets/sheet2.xml\"/>"
+         "<Relationship Id=\"rId3\" "
+         "Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartsheet\" "
+         "Target=\"chartsheets/chart1.xml\"/>"
+         "</Relationships>"},
+        {"xl/worksheets/sheet1.xml",
+         "<worksheet><sheetData><row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>ValOne</t></is>"
+         "</c></row></sheetData></worksheet>"},
+        {"xl/worksheets/sheet2.xml",
+         "<worksheet><sheetData><row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>ValTwo</t></is>"
+         "</c></row></sheetData></worksheet>"},
+        {"xl/chartsheets/chart1.xml", "<chartsheet/>"},
+    });
+    const nordend::text::Loaded xlsx_rels_res = read_bytes(xlsx_rels, doc::Format::xlsx);
+    REQUIRE(xlsx_rels_res.failure == nordend::text::Failure::none);
+    const std::string rels_text = joined(xlsx_rels_res.text);
+    const std::size_t pos_second = rels_text.find("SecondTab");
+    const std::size_t pos_val_two = rels_text.find("ValTwo");
+    const std::size_t pos_first = rels_text.find("FirstTab");
+    const std::size_t pos_val_one = rels_text.find("ValOne");
+    REQUIRE(pos_second != std::string::npos);
+    REQUIRE(pos_val_two != std::string::npos);
+    REQUIRE(pos_first != std::string::npos);
+    REQUIRE(pos_val_one != std::string::npos);
+    CHECK(pos_second < pos_val_two);
+    CHECK(pos_val_two < pos_first);
+    CHECK(pos_first < pos_val_one);
+    CHECK(rels_text.find("ChartTab") == std::string::npos);
+
+    // Without rels, fallback uses "Sheet N" rather than misaligned workbook names.
+    const std::string xlsx_no_rels = make_zip({
+        {"xl/workbook.xml", "<workbook><sheets><sheet name=\"Unmapped\"/></sheets></workbook>"},
+        {"xl/worksheets/sheet1.xml",
+         "<worksheet><sheetData><row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>Only</t></is>"
+         "</c></row></sheetData></worksheet>"},
+    });
+    const nordend::text::Loaded no_rels_res = read_bytes(xlsx_no_rels, doc::Format::xlsx);
+    REQUIRE(no_rels_res.failure == nordend::text::Failure::none);
+    const std::string no_rels_text = joined(no_rels_res.text);
+    CHECK(no_rels_text.find("Sheet 1") != std::string::npos);
+    CHECK(no_rels_text.find("Unmapped") == std::string::npos);
+    CHECK(no_rels_text.find("Only") != std::string::npos);
 }
 
 TEST_CASE("document integration: provider, info pane summary and caged nordend-preview helper") {

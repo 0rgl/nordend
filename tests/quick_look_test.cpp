@@ -531,18 +531,33 @@ TEST_CASE("quick look: Ctrl+C and Ctrl+O / Enter act on the shown file only and 
     REQUIRE(run_until(f.loop, [&] { return look.notice().empty(); }));
     CHECK_FALSE(look.notice_pending());
 
-    // Enter / Ctrl+O on a folder do nothing and keep Quick Look open on that folder.
+    // Ctrl+A on a non-text Quick Look view is swallowed and does not select files underneath.
     opened.clear();
     f.press(XKB_KEY_Up);
     f.press(XKB_KEY_Up);
     f.press(XKB_KEY_Up);  // sub
     REQUIRE(look.shown() == "sub");
+    REQUIRE(f.browser.columns().column(0).folder().selected_count() == 1);
+    f.press(XKB_KEY_a, {.ctrl = true});
+    CHECK(f.browser.columns().column(0).folder().selected_count() == 1);
+
+    // Enter and Ctrl+O on a folder step into it just like Enter in the view underneath.
     f.press(XKB_KEY_Return);
-    f.press(XKB_KEY_o, {.ctrl = true});
-    CHECK(look.is_open());
-    CHECK(look.shown() == "sub");
     CHECK(opened.empty());
-    CHECK(f.browser.columns().focused_folder()->path() == f.dir.path);
+    CHECK(f.browser.columns().focused_folder()->path() == f.dir.path / "sub");
+    f.press(XKB_KEY_BackSpace);
+    REQUIRE(f.browser.columns().focused_folder()->path() == f.dir.path);
+    f.press(XKB_KEY_space);
+    REQUIRE(look.is_open());
+    REQUIRE(look.shown() == "sub");
+    f.press(XKB_KEY_o, {.ctrl = true});
+    CHECK(opened.empty());
+    CHECK(f.browser.columns().focused_folder()->path() == f.dir.path / "sub");
+    f.press(XKB_KEY_BackSpace);
+    REQUIRE(f.browser.columns().focused_folder()->path() == f.dir.path);
+    f.press(XKB_KEY_space);
+    REQUIRE(look.is_open());
+    REQUIRE(look.shown() == "sub");
 
     // Drawing with an active notice (normal and narrow window) works without error.
     try {
@@ -572,17 +587,27 @@ TEST_CASE("quick look: Ctrl+C and Ctrl+O / Enter act on the shown file only and 
     CHECK(look.notice().empty());
     CHECK_FALSE(look.notice_pending());
 
-    // In --pick mode, Enter and Ctrl+O in Quick Look neither accept the picker nor open programs.
+    // In --pick mode, Enter and Ctrl+O in Quick Look accept the shown file as Enter does.
     int picked = 0;
-    f.browser.set_pick(Browser::Pick{}, [&](const Browser::Picked&) { ++picked; }, [] {});
+    std::vector<fs::path> last_picked;
+    f.browser.set_pick(
+        Browser::Pick{},
+        [&](const Browser::Picked& result) {
+            ++picked;
+            last_picked = result.paths;
+        },
+        [] {});
     f.press(XKB_KEY_Down);  // a.png
     f.press(XKB_KEY_space);
     REQUIRE(look.is_open());
     REQUIRE(look.shown() == "a.png");
+    f.press(XKB_KEY_a, {.ctrl = true});
+    CHECK(f.browser.columns().column(0).folder().selected_count() == 1);
     f.press(XKB_KEY_Return);
+    CHECK(picked == 1);
+    CHECK(last_picked == std::vector<fs::path>{f.dir.path / "a.png"});
     f.press(XKB_KEY_o, {.ctrl = true});
-    CHECK(look.is_open());
-    CHECK(picked == 0);
+    CHECK(picked == 2);
     CHECK(opened.empty());
 }
 
@@ -745,6 +770,20 @@ TEST_CASE("quick look: Ctrl+O and Enter in the trash and inside an archive") {
     CHECK(browser.quick_look().is_open());
     CHECK(browser.quick_look().notice() == "The trash only gives back: right click, Restore");
     press(XKB_KEY_Escape);
+
+    // Enter on an archive outside an archive enters it as a folder rather than launching an app.
+    browser.go_to(work, "basic.zip");
+    REQUIRE(settle());
+    press(XKB_KEY_space);
+    REQUIRE(browser.quick_look().is_open());
+    REQUIRE(browser.quick_look().shown() == "basic.zip");
+    press(XKB_KEY_Return);
+    REQUIRE(settle());
+    CHECK(browser.columns().focused_folder()->is_archive());
+    CHECK(opened.empty());
+    press(XKB_KEY_Escape);
+    browser.go_to(work, "basic.zip");
+    REQUIRE(settle());
 
     // Inside an archive: Ctrl+O / Enter extract and open only the shown file even with multiple
     // entries selected, without closing Quick Look.

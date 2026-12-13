@@ -78,15 +78,7 @@ ui::Typeface typeface_for(text::InlineStyle style, bool heading_bold) noexcept {
     return ui::Typeface::proportional;
 }
 
-float measure_piece(ui::Renderer& renderer, std::string_view piece, float size,
-                    ui::Typeface typeface) {
-    if (piece.empty()) {
-        return 0.0F;
-    }
-    const float scale = renderer.scale();
-    return renderer.fonts().layout(piece, size, scale, 0.0F, ui::Ellipsis::end, typeface).width /
-           scale;
-}
+using MeasureFn = std::function<float(std::string_view, float, ui::Typeface)>;
 
 float run_size_for(text::InlineStyle style, float base_size) noexcept {
     if (style == text::InlineStyle::code) {
@@ -112,7 +104,7 @@ struct WrappedLine {
 
 // Breaks a single overly long word into UTF-8 chunks that each fit within max_width via binary
 // search over UTF-8 codepoint boundaries (O(log n) layout queries).
-std::size_t fit_prefix(ui::Renderer& renderer, std::string_view word, float size,
+std::size_t fit_prefix(const MeasureFn& measure, std::string_view word, float size,
                        ui::Typeface typeface, float max_width) {
     std::vector<std::size_t> stops;
     stops.reserve(word.size());
@@ -128,7 +120,7 @@ std::size_t fit_prefix(ui::Renderer& renderer, std::string_view word, float size
     std::size_t hi = stops.size() - 1;
     while (lo < hi) {
         const std::size_t mid = lo + ((hi - lo + 1) / 2);
-        if (measure_piece(renderer, word.substr(0, stops[mid]), size, typeface) <= max_width) {
+        if (measure(word.substr(0, stops[mid]), size, typeface) <= max_width) {
             lo = mid;
         } else {
             hi = mid - 1;
@@ -137,8 +129,9 @@ std::size_t fit_prefix(ui::Renderer& renderer, std::string_view word, float size
     return stops[lo];
 }
 
-std::vector<WrappedLine> wrap_inlines(ui::Renderer& renderer, std::span<const text::InlineRun> runs,
-                                      float base_size, bool heading_bold, float max_width) {
+std::vector<WrappedLine> wrap_inlines(const MeasureFn& measure,
+                                      std::span<const text::InlineRun> runs, float base_size,
+                                      bool heading_bold, float max_width) {
     const float limit = std::max(24.0F, max_width);
     std::vector<WrappedLine> out;
     out.emplace_back();
@@ -178,7 +171,7 @@ std::vector<WrappedLine> wrap_inlines(ui::Renderer& renderer, std::span<const te
             const float pad = 2.0F * kInlineCodePad;
             std::string_view rest = run.text;
             while (!rest.empty()) {
-                const float text_w = measure_piece(renderer, rest, size, typeface);
+                const float text_w = measure(rest, size, typeface);
                 if (cursor_x > 0.0F && cursor_x + text_w + pad > limit) {
                     start_new_line();
                 }
@@ -187,9 +180,9 @@ std::vector<WrappedLine> wrap_inlines(ui::Renderer& renderer, std::span<const te
                     break;
                 }
                 const std::size_t take =
-                    fit_prefix(renderer, rest, size, typeface, std::max(12.0F, limit - pad));
+                    fit_prefix(measure, rest, size, typeface, std::max(12.0F, limit - pad));
                 const std::string_view part = rest.substr(0, take);
-                const float part_w = measure_piece(renderer, part, size, typeface);
+                const float part_w = measure(part, size, typeface);
                 append_piece(part, run.style, typeface, size, part_w + pad);
                 rest.remove_prefix(take);
                 if (!rest.empty()) {
@@ -212,7 +205,7 @@ std::vector<WrappedLine> wrap_inlines(ui::Renderer& renderer, std::span<const te
                 if (cursor_x == 0.0F) {
                     continue;  // drop leading spaces at line start
                 }
-                const float w = measure_piece(renderer, spaces, size, typeface);
+                const float w = measure(spaces, size, typeface);
                 if (cursor_x + w > limit) {
                     start_new_line();
                     continue;
@@ -225,7 +218,7 @@ std::vector<WrappedLine> wrap_inlines(ui::Renderer& renderer, std::span<const te
             }
             std::string_view word = rest.substr(0, token_end);
             rest.remove_prefix(token_end);
-            const float word_w = measure_piece(renderer, word, size, typeface);
+            const float word_w = measure(word, size, typeface);
             if (cursor_x > 0.0F && cursor_x + word_w > limit) {
                 start_new_line();
             }
@@ -234,9 +227,9 @@ std::vector<WrappedLine> wrap_inlines(ui::Renderer& renderer, std::span<const te
                 continue;
             }
             while (!word.empty()) {
-                const std::size_t take = fit_prefix(renderer, word, size, typeface, limit);
+                const std::size_t take = fit_prefix(measure, word, size, typeface, limit);
                 const std::string_view part = word.substr(0, take);
-                const float part_w = measure_piece(renderer, part, size, typeface);
+                const float part_w = measure(part, size, typeface);
                 append_piece(part, run.style, typeface, size, part_w);
                 word.remove_prefix(take);
                 if (!word.empty()) {
@@ -249,13 +242,13 @@ std::vector<WrappedLine> wrap_inlines(ui::Renderer& renderer, std::span<const te
     return out;
 }
 
-float natural_inlines_width(ui::Renderer& renderer, std::span<const text::InlineRun> runs,
+float natural_inlines_width(const MeasureFn& measure, std::span<const text::InlineRun> runs,
                             float base_size, bool heading_bold) {
     float total = 0.0F;
     for (const text::InlineRun& run : runs) {
         const ui::Typeface typeface = typeface_for(run.style, heading_bold);
         const float size = run_size_for(run.style, base_size);
-        total += measure_piece(renderer, run.text, size, typeface);
+        total += measure(run.text, size, typeface);
         if (run.style == text::InlineStyle::code) {
             total += 2.0F * kInlineCodePad;
         }
@@ -265,10 +258,7 @@ float natural_inlines_width(ui::Renderer& renderer, std::span<const text::Inline
 
 }  // namespace
 
-void MarkdownView::clear() {
-    doc_ = nullptr;
-    width_ = 0.0F;
-    scale_ = 0.0F;
+void MarkdownView::clear_layout() {
     total_height_ = 0.0F;
     lines_.clear();
     rules_.clear();
@@ -279,17 +269,67 @@ void MarkdownView::clear() {
     table_boxes_.clear();
 }
 
+void MarkdownView::clear_word_cache() {
+    word_widths_.clear();
+    word_widths_.rehash(0);
+    word_cache_bytes_ = 0;
+}
+
+void MarkdownView::clear() {
+    doc_ = nullptr;
+    fonts_ = nullptr;
+    width_ = 0.0F;
+    scale_ = 0.0F;
+    clear_layout();
+    clear_word_cache();
+}
+
+float MarkdownView::measure_cached(ui::Renderer& renderer, std::string_view piece, float size,
+                                   ui::Typeface typeface) {
+    if (piece.empty()) {
+        return 0.0F;
+    }
+    const auto size_tenths =
+        static_cast<std::uint16_t>(std::clamp(std::lround(size * 10.0F), 0L, 65535L));
+    const WordKeyView view{.text = piece, .typeface = typeface, .size_tenths = size_tenths};
+    if (const auto it = word_widths_.find(view); it != word_widths_.end()) {
+        return it->second;
+    }
+    const float scale = renderer.scale();
+    const float width =
+        renderer.fonts().layout(piece, size, scale, 0.0F, ui::Ellipsis::end, typeface).width /
+        scale;
+    if (piece.size() <= 512 && word_widths_.size() < kMaxWordCacheEntries &&
+        piece.size() <= kMaxWordCacheBytes - word_cache_bytes_) {
+        word_widths_.emplace(
+            WordKey{.text = std::string{piece}, .typeface = typeface, .size_tenths = size_tenths},
+            width);
+        word_cache_bytes_ += piece.size();
+    }
+    return width;
+}
+
 float MarkdownView::ensure_layout(ui::Renderer& renderer, const text::MarkdownDocument& doc,
                                   float content_width) {
     const float safe_width = std::max(80.0F, content_width);
     const float scale = renderer.scale();
-    if (doc_ == &doc && std::abs(width_ - safe_width) < 0.5F && std::abs(scale_ - scale) < 0.001F) {
+    const ui::FontSystem* const fonts = &renderer.fonts();
+    const bool same_env = doc_ == &doc && fonts_ == fonts && std::abs(scale_ - scale) < 0.001F;
+    if (same_env && std::abs(width_ - safe_width) < 0.5F) {
         return total_height_;
     }
-    clear();
+    clear_layout();
+    if (!same_env) {
+        clear_word_cache();
+    }
     doc_ = &doc;
+    fonts_ = fonts;
     width_ = safe_width;
     scale_ = scale;
+
+    const MeasureFn measure = [&](std::string_view piece, float size, ui::Typeface typeface) {
+        return measure_cached(renderer, piece, size, typeface);
+    };
 
     float y = 0.0F;
     const auto push_wrapped =
@@ -335,7 +375,7 @@ float MarkdownView::ensure_layout(ui::Renderer& renderer, const text::MarkdownDo
                 const float size = kHeadingSizes.at(lvl);
                 const float line_h = kHeadingLineHeights.at(lvl);
                 const std::vector<WrappedLine> wrapped =
-                    wrap_inlines(renderer, block.inlines, size, true, safe_width);
+                    wrap_inlines(measure, block.inlines, size, true, safe_width);
                 push_wrapped(wrapped, 0.0F, line_h, size, lvl == 5);
                 if (lvl <= 1) {
                     y += 4.0F;
@@ -347,7 +387,7 @@ float MarkdownView::ensure_layout(ui::Renderer& renderer, const text::MarkdownDo
             }
             case text::BlockKind::paragraph: {
                 const std::vector<WrappedLine> wrapped =
-                    wrap_inlines(renderer, block.inlines, kBodySize, false, safe_width);
+                    wrap_inlines(measure, block.inlines, kBodySize, false, safe_width);
                 push_wrapped(wrapped, 0.0F, kBodyLineHeight, kBodySize, false);
                 y += kBlockGap;
                 break;
@@ -370,8 +410,7 @@ float MarkdownView::ensure_layout(ui::Renderer& renderer, const text::MarkdownDo
                             bullet = "▪";
                         }
                     } else {
-                        const float mw =
-                            measure_piece(renderer, bullet, kBodySize, ui::Typeface::proportional);
+                        const float mw = measure(bullet, kBodySize, ui::Typeface::proportional);
                         text_left = std::max(text_left, indent + mw + 8.0F);
                     }
                     markers_.push_back({.text = std::move(bullet),
@@ -381,7 +420,7 @@ float MarkdownView::ensure_layout(ui::Renderer& renderer, const text::MarkdownDo
                 }
                 const float room = std::max(40.0F, safe_width - text_left);
                 const std::vector<WrappedLine> wrapped =
-                    wrap_inlines(renderer, block.inlines, kBodySize, false, room);
+                    wrap_inlines(measure, block.inlines, kBodySize, false, room);
                 push_wrapped(wrapped, text_left, kBodyLineHeight, kBodySize, false);
                 const bool next_is_list = bi + 1 < doc.blocks.size() &&
                                           doc.blocks[bi + 1].kind == text::BlockKind::list_item;
@@ -395,7 +434,7 @@ float MarkdownView::ensure_layout(ui::Renderer& renderer, const text::MarkdownDo
                 const float room = std::max(40.0F, safe_width - text_left);
                 const float start_y = y;
                 const std::vector<WrappedLine> wrapped =
-                    wrap_inlines(renderer, block.inlines, kBodySize, false, room);
+                    wrap_inlines(measure, block.inlines, kBodySize, false, room);
                 push_wrapped(wrapped, text_left, kBodyLineHeight, kBodySize, true);
                 const float block_h = std::max(kBodyLineHeight, y - start_y);
                 for (std::size_t d = 0; d < depth; ++d) {
@@ -435,7 +474,7 @@ float MarkdownView::ensure_layout(ui::Renderer& renderer, const text::MarkdownDo
                 for (std::size_t r = 0; r < block.table_rows.size(); ++r) {
                     const bool header = r == 0;
                     for (std::size_t c = 0; c < cols && c < block.table_rows[r].size(); ++c) {
-                        const float nat = natural_inlines_width(renderer, block.table_rows[r][c],
+                        const float nat = natural_inlines_width(measure, block.table_rows[r][c],
                                                                 kBodySize - 1.0F, header) +
                                           (2.0F * kTableCellPadX);
                         col_widths[c] = std::max(col_widths[c], nat);
@@ -494,7 +533,7 @@ float MarkdownView::ensure_layout(ui::Renderer& renderer, const text::MarkdownDo
                             cell_runs = block.table_rows[r][c];
                         }
                         wrapped_cells.push_back(
-                            wrap_inlines(renderer, cell_runs, cell_size, header, inner_w));
+                            wrap_inlines(measure, cell_runs, cell_size, header, inner_w));
                         row_content_h =
                             std::max(row_content_h,
                                      static_cast<float>(wrapped_cells.back().size()) * cell_line_h);
@@ -581,8 +620,11 @@ void MarkdownView::draw(ui::Renderer& renderer, const ui::Rect& viewport, float 
                                 .border_width = px,
                                 .border = palette.outline_variant.with_alpha(0.5F * fade)});
         if (!block.marker.empty()) {
-            const float label_w =
-                measure_piece(renderer, block.marker, 11.0F, ui::Typeface::proportional);
+            const float label_w = renderer.fonts()
+                                      .layout(block.marker, 11.0F, renderer.scale(), 0.0F,
+                                              ui::Ellipsis::end, ui::Typeface::proportional)
+                                      .width /
+                                  renderer.scale();
             renderer.draw_text(block.marker, box.right() - kCodePadX - label_w, box.y + 6.0F, 11.0F,
                                palette.code_muted.with_alpha(0.85F * fade));
         }

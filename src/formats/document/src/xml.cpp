@@ -141,12 +141,16 @@ std::string decode_entities(std::string_view text) {
             break;
         }
         out.append(text.substr(pos, amp - pos));
-        const std::size_t semi = text.find(';', amp + 1);
-        if (semi == std::string_view::npos || semi - amp > 16) {
+        const std::size_t window = std::min<std::size_t>(16, text.size() - (amp + 1));
+        const std::string_view head = text.substr(amp + 1, window);
+        const std::size_t rel_semi = head.find(';');
+        if (rel_semi == std::string_view::npos ||
+            head.substr(0, rel_semi).find('&') != std::string_view::npos) {
             out.push_back('&');
             pos = amp + 1;
             continue;
         }
+        const std::size_t semi = amp + 1 + rel_semi;
         const std::string_view name = text.substr(amp + 1, semi - amp - 1);
         if (name == "amp") {
             out.push_back('&');

@@ -6864,9 +6864,11 @@ bool Browser::take_key(const ui::KeyEvent& event, Clock::time_point now) {
             quick_look_.toggle_markdown_source();
             return true;
         }
-        if (quick_look_.shows_text() && (event.keysym == XKB_KEY_a || event.keysym == XKB_KEY_A) &&
+        if ((event.keysym == XKB_KEY_a || event.keysym == XKB_KEY_A) &&
             event.modifiers == ui::Modifiers{.ctrl = true}) {
-            quick_look_.select_all_text();
+            if (quick_look_.shows_text()) {
+                quick_look_.select_all_text();
+            }
             return true;
         }
         if (command == Command::copy) {
@@ -6885,7 +6887,7 @@ bool Browser::take_key(const ui::KeyEvent& event, Clock::time_point now) {
             ((event.keysym == XKB_KEY_Return || event.keysym == XKB_KEY_KP_Enter) &&
              event.modifiers == ui::Modifiers{});
         if (open_key) {
-            open_shown();
+            open_shown(now);
             return true;
         }
         if (command != Command::none) {
@@ -7240,17 +7242,18 @@ void Browser::copy_shown() {
     take_entries(*folder, {cursor->name}, false);
 }
 
-void Browser::open_shown() {
-    if (pick_) {
-        return;
-    }
+void Browser::open_shown(Clock::time_point now) {
     const std::shared_ptr<Folder> folder = current_folder();
     const fs::Entry* const cursor = folder ? folder->cursor_entry() : nullptr;
     if (cursor == nullptr || cursor->name != quick_look_.shown()) {
         quick_look_.follow(folder);
         return;
     }
-    if (cursor->is_directory()) {
+    if (pick_ || cursor->is_directory()) {
+        ui::KeyEvent enter;
+        enter.keysym = XKB_KEY_Return;
+        view_key(enter, now);
+        quick_look_.follow(current_folder());
         return;
     }
     if (folder->is_trash()) {
@@ -7261,6 +7264,11 @@ void Browser::open_shown() {
     typed.mime = folder->mime_of(*cursor);
     if (folder->is_archive()) {
         open_from_archive(*folder, {std::move(typed)});
+        return;
+    }
+    if (opens_as_folder(typed)) {
+        open(folder->path() / cursor->name);
+        quick_look_.follow(current_folder());
         return;
     }
     if (devices_.mount_image) {

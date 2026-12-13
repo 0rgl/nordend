@@ -219,6 +219,9 @@ TEST_CASE("column view: Ctrl moves the cursor alone, Ctrl+Space toggles, Ctrl+A 
     CHECK(column.selected_names() == std::vector<std::string>{"alpha"});
     f.press(XKB_KEY_space);  // plain Space is not selection
     CHECK(column.selected_count() == 1);
+    f.press(XKB_KEY_a, {.ctrl = true});  // Quick Look is open: the files stay as they were
+    CHECK(column.selected_count() == 1);
+    f.press(XKB_KEY_Escape);
 
     f.press(XKB_KEY_a, {.ctrl = true});
     CHECK(column.selected_count() == 3);
