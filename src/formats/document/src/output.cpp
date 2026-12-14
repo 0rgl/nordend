@@ -376,8 +376,13 @@ bool TextBuilder::add_line(std::string line, const std::vector<nordend::text::Sp
     return !full_;
 }
 
+bool TextBuilder::has_heading_at(std::size_t line) const noexcept {
+    return !text_.headings.empty() && text_.headings.back().line == line;
+}
+
 bool TextBuilder::add_blank() {
-    if (text_.lines.empty() || text_.lines.back().empty()) {
+    if (text_.lines.empty() ||
+        (text_.lines.back().empty() && !has_heading_at(text_.lines.size() - 1))) {
         return !full_;
     }
     return add_line({});
@@ -397,6 +402,31 @@ bool TextBuilder::add_heading(std::string_view title) {
     const auto len = static_cast<std::uint32_t>(trimmed.size());
     return add_line(std::move(trimmed),
                     {{.start = 0, .length = len, .style = nordend::text::Style::function}});
+}
+
+bool TextBuilder::add_placeholder_heading(nordend::text::HeadingKind kind, std::uint32_t number) {
+    if (full_) {
+        return false;
+    }
+    if (number == 0 || number > nordend::text::kMaxHeadingNumber) {
+        text_.truncated = true;
+        return false;
+    }
+    if (text_.headings.size() >= nordend::text::kMaxPlaceholderHeadings) {
+        full_ = true;
+        text_.truncated = true;
+        return false;
+    }
+    if (!add_blank()) {
+        return false;
+    }
+    const std::size_t line_index = text_.lines.size();
+    const bool ok = add_line({});
+    if (text_.lines.size() > line_index) {
+        text_.headings.push_back(
+            {.line = static_cast<std::uint32_t>(line_index), .kind = kind, .number = number});
+    }
+    return ok;
 }
 
 bool TextBuilder::add_paragraph(std::string_view paragraph) {
@@ -557,8 +587,9 @@ bool TextBuilder::add_table(const std::vector<std::vector<std::string>>& rows, b
 }
 
 nordend::text::Text TextBuilder::finish() {
-    // Drop trailing blank lines.
-    while (!text_.lines.empty() && text_.lines.back().empty()) {
+    // Drop trailing blank lines (keeping empty lines that hold placeholder headings).
+    while (!text_.lines.empty() && text_.lines.back().empty() &&
+           !has_heading_at(text_.lines.size() - 1)) {
         text_.lines.pop_back();
         if (!text_.spans.empty()) {
             text_.spans.pop_back();

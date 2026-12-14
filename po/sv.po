@@ -4,7 +4,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Nordend\n"
 "Report-Msgid-Bugs-To: https://github.com/0rgl/nordend-fm/issues\n"
-"POT-Creation-Date: 2026-12-13 17:10+0100\n"
+"POT-Creation-Date: 2026-12-13 19:50+0100\n"
 "PO-Revision-Date: 2026-11-30 12:00+0100\n"
 "Last-Translator: Nordend\n"
 "Language-Team: Nordend\n"
@@ -94,22 +94,22 @@ msgstr "en post är avkortad"
 
 #: src/formats/archive/src/archive.cpp:208
 #: src/formats/archive/src/archive.cpp:287
-#: src/formats/document/src/zip_doc.cpp:1128
+#: src/formats/document/src/zip_doc.cpp:1310
 msgid "too large to read"
 msgstr "för stort för att läsas"
 
 #: src/formats/archive/src/stream.cpp:29
 #: src/formats/document/src/document.cpp:142
-#: src/formats/document/src/pdf.cpp:1359 src/formats/document/src/pdf.cpp:1371
-#: src/formats/document/src/pdf.cpp:1386 src/formats/document/src/pdf.cpp:1473
-#: src/formats/document/src/pdf.cpp:1480 src/formats/document/src/rtf.cpp:98
-#: src/formats/document/src/zip_doc.cpp:988
-#: src/formats/document/src/zip_doc.cpp:1129 src/isolate/src/helpers.cpp:518
+#: src/formats/document/src/pdf.cpp:1615 src/formats/document/src/pdf.cpp:1627
+#: src/formats/document/src/pdf.cpp:1642 src/formats/document/src/pdf.cpp:1733
+#: src/formats/document/src/pdf.cpp:1740 src/formats/document/src/rtf.cpp:98
+#: src/formats/document/src/zip_doc.cpp:1119
+#: src/formats/document/src/zip_doc.cpp:1311 src/isolate/src/helpers.cpp:528
 msgid "the file could not be read"
 msgstr "filen kunde inte läsas"
 
 #: src/formats/archive/src/stream.cpp:162 src/fs/src/compress.cpp:155
-#: src/isolate/src/helper_main.cpp:226 src/views/src/quick_look.cpp:82
+#: src/isolate/src/helper_main.cpp:231 src/views/src/quick_look.cpp:82
 msgid "out of memory"
 msgstr "slut på minne"
 
@@ -246,13 +246,13 @@ msgstr "två poster delar sina bytes"
 msgid "no such entry"
 msgstr "ingen sådan post"
 
-#: src/formats/document/src/pdf.cpp:1364 src/formats/document/src/pdf.cpp:1372
-#: src/formats/document/src/pdf.cpp:1378
+#: src/formats/document/src/pdf.cpp:1620 src/formats/document/src/pdf.cpp:1628
+#: src/formats/document/src/pdf.cpp:1634
 msgid "not a PDF file"
 msgstr "inte en PDF-fil"
 
-#: src/formats/document/src/pdf.cpp:1387 src/formats/document/src/pdf.cpp:1392
-#: src/formats/document/src/pdf.cpp:1412
+#: src/formats/document/src/pdf.cpp:1643 src/formats/document/src/pdf.cpp:1648
+#: src/formats/document/src/pdf.cpp:1668
 msgid "damaged PDF"
 msgstr "skadad PDF"
 
@@ -835,11 +835,11 @@ msgstr "{}: dess papperskorgspost pekar utanför disken: inte återställd"
 msgid "{}: a folder is not replaced; keep both or skip"
 msgstr "{}: en mapp ersätts inte; behåll båda eller hoppa över"
 
-#: src/isolate/src/helper_main.cpp:214
+#: src/isolate/src/helper_main.cpp:219
 msgid "its list is too large"
 msgstr "dess lista är för stor"
 
-#: src/isolate/src/helper_main.cpp:261
+#: src/isolate/src/helper_main.cpp:266
 msgid "not an entry"
 msgstr "inte en post"
 
@@ -852,7 +852,7 @@ msgstr "förhandsvisningshjälpen tog längre tid än {} ms"
 msgid "the preview helper stopped"
 msgstr "förhandsvisningshjälpen stoppades"
 
-#: src/isolate/src/helpers.cpp:345 src/isolate/src/helpers.cpp:779
+#: src/isolate/src/helpers.cpp:345 src/isolate/src/helpers.cpp:794
 msgid "the preview helper could not start"
 msgstr "förhandsvisningshjälpen kunde inte startas"
 
@@ -870,26 +870,26 @@ msgid "the preview helper could not set up its sandbox"
 msgstr "förhandsvisningshjälpen kunde inte ställa in sin sandlåda"
 
 #: src/isolate/src/helpers.cpp:450 src/isolate/src/helpers.cpp:456
-#: src/isolate/src/helpers.cpp:501 src/isolate/src/helpers.cpp:528
-#: src/isolate/src/helpers.cpp:557 src/isolate/src/helpers.cpp:570
-#: src/isolate/src/helpers.cpp:673 src/isolate/src/helpers.cpp:683
-#: src/isolate/src/helpers.cpp:723 src/isolate/src/helpers.cpp:731
+#: src/isolate/src/helpers.cpp:511 src/isolate/src/helpers.cpp:538
+#: src/isolate/src/helpers.cpp:567 src/isolate/src/helpers.cpp:582
+#: src/isolate/src/helpers.cpp:688 src/isolate/src/helpers.cpp:698
+#: src/isolate/src/helpers.cpp:738 src/isolate/src/helpers.cpp:746
 msgid "the preview helper said something else"
 msgstr "förhandsvisningshjälpen svarade något annat"
 
-#: src/isolate/src/helpers.cpp:472
+#: src/isolate/src/helpers.cpp:482
 msgid "the preview helper's pixels are wrong"
 msgstr "förhandsvisningshjälpens pixlar är fel"
 
-#: src/isolate/src/helpers.cpp:602 src/isolate/src/helpers.cpp:609
+#: src/isolate/src/helpers.cpp:617 src/isolate/src/helpers.cpp:624
 msgid "the preview helper's text is wrong"
 msgstr "förhandsvisningshjälpens text är fel"
 
-#: src/isolate/src/helpers.cpp:698
+#: src/isolate/src/helpers.cpp:713
 msgid "the preview helper's list is wrong"
 msgstr "förhandsvisningshjälpens lista är fel"
 
-#: src/isolate/src/helpers.cpp:858
+#: src/isolate/src/helpers.cpp:873
 msgid "not the size the archive says"
 msgstr "inte den storlek arkivet anger"
 
@@ -1062,6 +1062,18 @@ msgstr "{:.0f} GB volym"
 msgid "{:.0f} MB Volume"
 msgstr "{:.0f} MB volym"
 
+#. TRANSLATORS: heading of an unnamed slide; {} is its number
+#: src/preview/src/providers.cpp:136
+#, c++-format
+msgid "Slide {}"
+msgstr "Bild {}"
+
+#. TRANSLATORS: heading of an unnamed sheet; {} is its number
+#: src/preview/src/providers.cpp:140
+#, c++-format
+msgid "Sheet {}"
+msgstr "Blad {}"
+
 #: src/text/src/text.cpp:56
 msgid "no engine reads text"
 msgstr "ingen modul läser text"
@@ -1076,7 +1088,7 @@ msgstr "Inget hamnar i papperskorgen: det går inte att ångra."
 
 #: src/views/include/nordend/views/pick_bar.hpp:111
 #: src/views/src/browser.cpp:3202 src/views/src/browser.cpp:3536
-#: src/views/src/browser.cpp:7307 src/views/src/browser_palette.cpp:82
+#: src/views/src/browser.cpp:7315 src/views/src/browser_palette.cpp:82
 #: src/views/src/pick_bar.cpp:50
 msgid "Open"
 msgstr "Öppna"
@@ -1348,7 +1360,7 @@ msgid "Only files on this computer can be pasted"
 msgstr "Bara filer på den här datorn kan klistras in"
 
 #: src/views/src/browser.cpp:1322 src/views/src/browser.cpp:2578
-#: src/views/src/browser.cpp:5810 src/views/src/file_finder.cpp:203
+#: src/views/src/browser.cpp:5810 src/views/src/file_finder.cpp:249
 #: src/views/src/info_pane.cpp:35 src/views/src/status_bar.cpp:67
 #: src/views/src/undo.cpp:14
 #, c++-format
@@ -1851,8 +1863,8 @@ msgstr "En permanent borttagning kan inte ångras"
 msgid "“{}” has changed since it was made: not undone"
 msgstr "”{}” har ändrats sedan den skapades: inte ångrad"
 
-#: src/views/src/browser.cpp:3025 src/views/src/browser.cpp:6968
-#: src/views/src/browser.cpp:7237
+#: src/views/src/browser.cpp:3025 src/views/src/browser.cpp:6970
+#: src/views/src/browser.cpp:7239
 msgid "The trash only gives back: right click, Restore"
 msgstr "Papperskorgen kan bara ge tillbaka: högerklicka, Återställ"
 
@@ -2039,14 +2051,14 @@ msgstr "Namn"
 #: src/views/src/browser.cpp:4178 src/views/src/details_view.cpp:36
 #: src/views/src/info_pane.cpp:346 src/views/src/info_pane.cpp:349
 #: src/views/src/info_pane.cpp:469 src/views/src/info_pane.cpp:476
-#: src/views/src/quick_look.cpp:1222 src/views/src/quick_look.cpp:1281
-#: src/views/src/quick_look.cpp:1389
+#: src/views/src/quick_look.cpp:1562 src/views/src/quick_look.cpp:1621
+#: src/views/src/quick_look.cpp:1729
 msgid "Size"
 msgstr "Storlek"
 
 #: src/views/src/browser.cpp:4181 src/views/src/details_view.cpp:37
-#: src/views/src/info_pane.cpp:502 src/views/src/quick_look.cpp:1226
-#: src/views/src/quick_look.cpp:1286 src/views/src/quick_look.cpp:1382
+#: src/views/src/info_pane.cpp:502 src/views/src/quick_look.cpp:1566
+#: src/views/src/quick_look.cpp:1626 src/views/src/quick_look.cpp:1722
 msgid "Modified"
 msgstr "Ändrad"
 
@@ -2264,108 +2276,108 @@ msgstr "”{}” kunde inte matas ut: {}"
 msgid "“{}” can be unplugged now"
 msgstr "”{}” kan kopplas ur nu"
 
-#: src/views/src/browser.cpp:6990 src/views/src/browser.cpp:7733
+#: src/views/src/browser.cpp:6992 src/views/src/browser.cpp:7741
 msgid "A terminal cannot open inside an archive"
 msgstr "En terminal kan inte öppnas i ett arkiv"
 
-#: src/views/src/browser.cpp:7081
+#: src/views/src/browser.cpp:7083
 msgid "Nothing is being copied, moved or deleted"
 msgstr "Inget kopieras, flyttas eller tas bort"
 
-#: src/views/src/browser.cpp:7158 src/views/src/browser.cpp:7257
-#: src/views/src/browser.cpp:7729
+#: src/views/src/browser.cpp:7160 src/views/src/browser.cpp:7260
+#: src/views/src/browser.cpp:7737
 msgid "Restore it first to open it"
 msgstr "Återställ den först för att öppna den"
 
-#: src/views/src/browser.cpp:7305
+#: src/views/src/browser.cpp:7313
 msgid "Save"
 msgstr "Spara"
 
-#: src/views/src/browser.cpp:7307
+#: src/views/src/browser.cpp:7315
 msgid "Select"
 msgstr "Välj"
 
-#: src/views/src/browser.cpp:7544
+#: src/views/src/browser.cpp:7552
 msgid "Choose a file"
 msgstr "Välj en fil"
 
-#: src/views/src/browser.cpp:7544
+#: src/views/src/browser.cpp:7552
 msgid "Choose files"
 msgstr "Välj filer"
 
-#: src/views/src/browser.cpp:7546
+#: src/views/src/browser.cpp:7554
 msgid "Folders cannot be chosen here, only files"
 msgstr "Mappar kan inte väljas här, bara filer"
 
-#: src/views/src/browser.cpp:7569
+#: src/views/src/browser.cpp:7577
 msgid "Type a name for the file"
 msgstr "Skriv ett namn för filen"
 
-#: src/views/src/browser.cpp:7574
+#: src/views/src/browser.cpp:7582
 msgid "A name cannot hold “/”"
 msgstr "Ett namn får inte innehålla ”/”"
 
-#: src/views/src/browser.cpp:7579
+#: src/views/src/browser.cpp:7587
 msgid "Nothing can be saved in the trash"
 msgstr "Inget kan sparas i papperskorgen"
 
-#: src/views/src/browser.cpp:7583
+#: src/views/src/browser.cpp:7591
 msgid "Nothing can be saved inside an archive"
 msgstr "Inget kan sparas i ett arkiv"
 
-#: src/views/src/browser.cpp:7617
+#: src/views/src/browser.cpp:7625
 #, c++-format
 msgid "Replace “{}”?"
 msgstr "Ersätta ”{}”?"
 
-#: src/views/src/browser.cpp:7618
+#: src/views/src/browser.cpp:7626
 #, c++-format
 msgid "A file with this name is already in {}."
 msgstr "En fil med det här namnet finns redan i {}."
 
-#: src/views/src/browser.cpp:7620 src/views/src/browser.cpp:7688
+#: src/views/src/browser.cpp:7628 src/views/src/browser.cpp:7696
 msgid "Replace"
 msgstr "Ersätt"
 
-#: src/views/src/browser.cpp:7626
+#: src/views/src/browser.cpp:7634
 msgid "The application writes its file over it."
 msgstr "Programmet skriver sin fil över den."
 
-#: src/views/src/browser.cpp:7633
+#: src/views/src/browser.cpp:7641
 #, c++-format
 msgid "Still waiting for {} to answer"
 msgstr "Väntar fortfarande på svar från {}"
 
-#: src/views/src/browser.cpp:7683
+#: src/views/src/browser.cpp:7691
 #, c++-format
 msgid "“{}” already in {}."
 msgstr "”{}” finns redan i {}."
 
-#: src/views/src/browser.cpp:7684
+#: src/views/src/browser.cpp:7692
 #, c++-format
 msgid "“{}” and {} more already in {}."
 msgstr "”{}” och {} till finns redan i {}."
 
-#: src/views/src/browser.cpp:7687
+#: src/views/src/browser.cpp:7695
 #, c++-format
 msgid "Replace a file?"
 msgid_plural "Replace {} files?"
 msgstr[0] "Ersätta en fil?"
 msgstr[1] "Ersätta {} filer?"
 
-#: src/views/src/browser.cpp:7694
+#: src/views/src/browser.cpp:7702
 msgid "The application writes its files over them."
 msgstr "Programmet skriver sina filer över dem."
 
-#: src/views/src/browser.cpp:7702
+#: src/views/src/browser.cpp:7710
 msgid "Choose one file"
 msgstr "Välj en fil"
 
-#: src/views/src/browser.cpp:7702
+#: src/views/src/browser.cpp:7710
 msgid "Choose one folder"
 msgstr "Välj en mapp"
 
-#: src/views/src/browser.cpp:7707
+#: src/views/src/browser.cpp:7715
 msgid "What is inside an archive cannot be chosen"
 msgstr "Det som finns i ett arkiv kan inte väljas"
 
@@ -2628,45 +2640,45 @@ msgstr "Filer söks inte i ett arkiv"
 msgid "Find in {}"
 msgstr "Sök i {}"
 
-#: src/views/src/browser_palette.cpp:436
+#: src/views/src/browser_palette.cpp:437
 msgid "Nothing is selected by name while saving"
 msgstr "Inget markeras efter namn vid sparande"
 
-#: src/views/src/browser_palette.cpp:444
+#: src/views/src/browser_palette.cpp:445
 msgid "Select by name: *.ORF, IMG_00??.*"
 msgstr "Markera efter namn: *.ORF, IMG_00??.*"
 
-#: src/views/src/browser_palette.cpp:456
+#: src/views/src/browser_palette.cpp:457
 msgid "* any text, ? one character, [abc] one of them"
 msgstr "* valfri text, ? ett tecken, [abc] ett av dem"
 
-#: src/views/src/browser_palette.cpp:462
+#: src/views/src/browser_palette.cpp:463
 #, c++-format
 msgid "None of {} match"
 msgstr "Inget av {} matchar"
 
-#: src/views/src/browser_palette.cpp:477
+#: src/views/src/browser_palette.cpp:478
 #, c++-format
 msgid "Select {} Item"
 msgid_plural "Select {} Items"
 msgstr[0] "Markera {} objekt"
 msgstr[1] "Markera {} objekt"
 
-#: src/views/src/browser_palette.cpp:482
+#: src/views/src/browser_palette.cpp:483
 #, c++-format
 msgid "Add {} to the Selection"
 msgstr "Lägg till {} i markeringen"
 
-#: src/views/src/browser_palette.cpp:484
+#: src/views/src/browser_palette.cpp:485
 #, c++-format
 msgid "{} of {} match"
 msgstr "{} av {} matchar"
 
-#: src/views/src/browser_palette.cpp:492
+#: src/views/src/browser_palette.cpp:493
 msgid "Nothing matches any more"
 msgstr "Inget matchar längre"
 
-#: src/views/src/browser_palette.cpp:512 src/views/src/info_pane.cpp:451
+#: src/views/src/browser_palette.cpp:513 src/views/src/info_pane.cpp:451
 msgid "Folder"
 msgstr "Mapp"
 
@@ -2675,7 +2687,7 @@ msgstr "Mapp"
 msgid "Empty folder"
 msgstr "Tom mapp"
 
-#: src/views/src/command_palette.cpp:586
+#: src/views/src/command_palette.cpp:634
 msgid "No matches"
 msgstr "Inga träffar"
 
@@ -2804,14 +2816,14 @@ msgstr[1] ""
 msgid "partial result"
 msgstr ""
 
-#: src/views/src/file_finder.cpp:198
+#: src/views/src/file_finder.cpp:244
 #, c++-format
 msgid "Searching… {} item"
 msgid_plural "Searching… {} items"
 msgstr[0] "Söker… {} objekt"
 msgstr[1] "Söker… {} objekt"
 
-#: src/views/src/file_finder.cpp:201
+#: src/views/src/file_finder.cpp:247
 #, c++-format
 msgid "Stopped at {} item"
 msgid_plural "Stopped at {} items"
@@ -2842,12 +2854,12 @@ msgid "INFORMATION"
 msgstr "INFORMATION"
 
 #: src/views/src/info_pane.cpp:461 src/views/src/info_pane.cpp:464
-#: src/views/src/quick_look.cpp:1224
+#: src/views/src/quick_look.cpp:1564
 msgid "Items"
 msgstr "Objekt"
 
 #: src/views/src/info_pane.cpp:472 src/views/src/info_pane.cpp:484
-#: src/views/src/quick_look.cpp:1282
+#: src/views/src/quick_look.cpp:1622
 msgid "Contains"
 msgstr "Innehåller"
 
@@ -2855,16 +2867,16 @@ msgstr "Innehåller"
 msgid "Compressed"
 msgstr "Komprimerad"
 
-#: src/views/src/info_pane.cpp:485 src/views/src/quick_look.cpp:1283
+#: src/views/src/info_pane.cpp:485 src/views/src/quick_look.cpp:1623
 msgid "Unpacked"
 msgstr "Uppackad"
 
 #: src/views/src/info_pane.cpp:486 src/views/src/info_pane.cpp:537
-#: src/views/src/quick_look.cpp:1284 src/views/src/quick_look.cpp:1387
+#: src/views/src/quick_look.cpp:1624 src/views/src/quick_look.cpp:1727
 msgid "Encrypted"
 msgstr "Krypterad"
 
-#: src/views/src/info_pane.cpp:487 src/views/src/quick_look.cpp:1285
+#: src/views/src/info_pane.cpp:487 src/views/src/quick_look.cpp:1625
 msgid "Not readable yet"
 msgstr "Ännu inte läsbar"
 
@@ -2872,12 +2884,12 @@ msgstr "Ännu inte läsbar"
 msgid "Runs as program"
 msgstr "Körs som program"
 
-#: src/views/src/info_pane.cpp:492 src/views/src/quick_look.cpp:1387
+#: src/views/src/info_pane.cpp:492 src/views/src/quick_look.cpp:1727
 msgid "No"
 msgstr "Nej"
 
 #: src/views/src/info_pane.cpp:492 src/views/src/info_pane.cpp:537
-#: src/views/src/quick_look.cpp:1387
+#: src/views/src/quick_look.cpp:1727
 msgid "Yes"
 msgstr "Ja"
 
@@ -2885,7 +2897,7 @@ msgstr "Ja"
 msgid "Dimensions"
 msgstr "Mått"
 
-#: src/views/src/info_pane.cpp:499 src/views/src/quick_look.cpp:1381
+#: src/views/src/info_pane.cpp:499 src/views/src/quick_look.cpp:1721
 msgid "Created"
 msgstr "Skapad"
 
@@ -2934,15 +2946,15 @@ msgstr "Betyg"
 msgid "DOCUMENT"
 msgstr "DOKUMENT"
 
-#: src/views/src/info_pane.cpp:532 src/views/src/quick_look.cpp:1374
+#: src/views/src/info_pane.cpp:532 src/views/src/quick_look.cpp:1714
 msgid "Pages"
 msgstr "Sidor"
 
-#: src/views/src/info_pane.cpp:534 src/views/src/quick_look.cpp:1376
+#: src/views/src/info_pane.cpp:534 src/views/src/quick_look.cpp:1716
 msgid "Title"
 msgstr "Titel"
 
-#: src/views/src/info_pane.cpp:535 src/views/src/quick_look.cpp:1377
+#: src/views/src/info_pane.cpp:535 src/views/src/quick_look.cpp:1717
 msgid "Author"
 msgstr "Författare"
 
@@ -2958,11 +2970,11 @@ msgstr "Fler detaljer"
 msgid "MORE"
 msgstr "MER"
 
-#: src/views/src/info_pane.cpp:556 src/views/src/quick_look.cpp:1228
+#: src/views/src/info_pane.cpp:556 src/views/src/quick_look.cpp:1568
 msgid "Permissions"
 msgstr "Rättigheter"
 
-#: src/views/src/info_pane.cpp:558 src/views/src/quick_look.cpp:1231
+#: src/views/src/info_pane.cpp:558 src/views/src/quick_look.cpp:1571
 msgid "Owner"
 msgstr "Ägare"
 
@@ -2970,7 +2982,7 @@ msgstr "Ägare"
 msgid "Location"
 msgstr "Plats"
 
-#: src/views/src/info_pane.cpp:561 src/views/src/quick_look.cpp:1234
+#: src/views/src/info_pane.cpp:561 src/views/src/quick_look.cpp:1574
 msgid "Link to"
 msgstr "Länk till"
 
@@ -2998,19 +3010,19 @@ msgstr "Blixt"
 msgid "Software"
 msgstr "Programvara"
 
-#: src/views/src/info_pane.cpp:571 src/views/src/quick_look.cpp:1378
+#: src/views/src/info_pane.cpp:571 src/views/src/quick_look.cpp:1718
 msgid "Subject"
 msgstr "Ämne"
 
-#: src/views/src/info_pane.cpp:572 src/views/src/quick_look.cpp:1379
+#: src/views/src/info_pane.cpp:572 src/views/src/quick_look.cpp:1719
 msgid "Creator"
 msgstr "Skapare"
 
-#: src/views/src/info_pane.cpp:573 src/views/src/quick_look.cpp:1380
+#: src/views/src/info_pane.cpp:573 src/views/src/quick_look.cpp:1720
 msgid "Producer"
 msgstr "Producent"
 
-#: src/views/src/info_pane.cpp:575 src/views/src/quick_look.cpp:1384
+#: src/views/src/info_pane.cpp:575 src/views/src/quick_look.cpp:1724
 msgid "Version"
 msgstr "Version"
 
@@ -3073,40 +3085,40 @@ msgstr "för stor för att visas inifrån arkivet"
 
 #. TRANSLATORS: after a language name in a caption ("JavaScript (minified)"); keep the
 #. space in front
-#: src/views/src/quick_look.cpp:1060
+#: src/views/src/quick_look.cpp:1400
 msgid " (minified)"
 msgstr " (minifierad)"
 
-#: src/views/src/quick_look.cpp:1072
+#: src/views/src/quick_look.cpp:1412
 #, c++-format
 msgid "last {} line"
 msgid_plural "last {} lines"
 msgstr[0] "sista {} rad"
 msgstr[1] "sista {} rader"
 
-#: src/views/src/quick_look.cpp:1074 src/views/src/quick_look.cpp:1197
+#: src/views/src/quick_look.cpp:1414 src/views/src/quick_look.cpp:1537
 #, c++-format
 msgid "first {} line"
 msgid_plural "first {} lines"
 msgstr[0] "första {} rad"
 msgstr[1] "första {} rader"
 
-#: src/views/src/quick_look.cpp:1076 src/views/src/quick_look.cpp:1199
+#: src/views/src/quick_look.cpp:1416 src/views/src/quick_look.cpp:1539
 #, c++-format
 msgid "{} line"
 msgid_plural "{} lines"
 msgstr[0] "{} rad"
 msgstr[1] "{} rader"
 
-#: src/views/src/quick_look.cpp:1091
+#: src/views/src/quick_look.cpp:1431
 msgid "Preview"
 msgstr "Förhandsvisning"
 
-#: src/views/src/quick_look.cpp:1092
+#: src/views/src/quick_look.cpp:1432
 msgid "Source"
 msgstr "Källa"
 
-#: src/views/src/quick_look.cpp:1353
+#: src/views/src/quick_look.cpp:1693
 #, c++-format
 msgid "and {} more"
 msgstr "och {} till"

@@ -268,12 +268,13 @@ std::optional<text::PdfInfo> decode_pdf_info(std::span<const std::byte> bytes) {
     return info;
 }
 
-std::size_t text_payload_size(std::uint32_t bytes, std::uint32_t spans) {
-    return ((std::size_t{bytes} + 3) / 4 * 4) + (std::size_t{spans} * 3 * sizeof(std::uint32_t));
+std::size_t text_payload_size(std::uint32_t bytes, std::uint32_t spans, std::uint32_t headings) {
+    return ((std::size_t{bytes} + 3) / 4 * 4) + (std::size_t{spans} * 3 * sizeof(std::uint32_t)) +
+           (std::size_t{headings} * 3 * sizeof(std::uint32_t));
 }
 
 std::vector<std::byte> encode_text_payload(const text::Text& text, std::uint32_t& bytes,
-                                           std::uint32_t& spans) {
+                                           std::uint32_t& spans, std::uint32_t& headings) {
     std::size_t text_bytes = 0;
     std::size_t span_count = 0;
     for (const std::string& line : text.lines) {
@@ -285,7 +286,8 @@ std::vector<std::byte> encode_text_payload(const text::Text& text, std::uint32_t
     }
     bytes = static_cast<std::uint32_t>(text_bytes);
     spans = static_cast<std::uint32_t>(span_count);
-    std::vector<std::byte> payload(text_payload_size(bytes, spans));
+    headings = static_cast<std::uint32_t>(text.headings.size());
+    std::vector<std::byte> payload(text_payload_size(bytes, spans, headings));
     std::size_t at = 0;
     for (std::size_t i = 0; i < text.lines.size(); ++i) {
         if (i > 0) {
@@ -306,11 +308,17 @@ std::vector<std::byte> encode_text_payload(const text::Text& text, std::uint32_t
             at += sizeof(numbers);
         }
     }
+    for (const text::PlaceholderHeading& heading : text.headings) {
+        const std::array<std::uint32_t, 3> numbers{
+            heading.line, static_cast<std::uint32_t>(heading.kind), heading.number};
+        std::memcpy(payload.data() + at, numbers.data(), sizeof(numbers));
+        at += sizeof(numbers);
+    }
     return payload;
 }
 
 bool text_payload_fits(std::uint32_t lines, std::uint32_t bytes, std::uint32_t spans,
-                       const text::Limits& limits) {
+                       std::uint32_t headings, const text::Limits& limits) {
     // The limits as the helper was given them (encode_text_request).
     const std::uint64_t max_bytes = std::min(limits.max_bytes, kMaxTextBytes);
     const std::uint64_t max_line_bytes = std::min(limits.max_line_bytes, kMaxTextLineBytes);
@@ -320,14 +328,15 @@ bool text_payload_fits(std::uint32_t lines, std::uint32_t bytes, std::uint32_t s
     const std::uint64_t most_bytes = (max_bytes + 1) * std::max<std::uint64_t>(tab_width, 4);
     return (lines != 0 || bytes == 0) && bytes <= most_bytes &&
            std::uint64_t{bytes} <= std::uint64_t{lines} * (max_line_bytes + 1) &&
-           std::uint64_t{spans} <= std::uint64_t{bytes};
+           std::uint64_t{spans} <= std::uint64_t{bytes} && headings <= lines &&
+           headings <= text::kMaxPlaceholderHeadings;
 }
 
 bool decode_text_payload(std::span<const std::byte> payload, std::uint32_t lines,
-                         std::uint32_t bytes, std::uint32_t spans, bool coloured,
-                         const text::Limits& limits, text::Text& text) {
-    if (!text_payload_fits(lines, bytes, spans, limits) ||
-        payload.size() != text_payload_size(bytes, spans)) {
+                         std::uint32_t bytes, std::uint32_t spans, std::uint32_t headings,
+                         bool coloured, const text::Limits& limits, text::Text& text) {
+    if (!text_payload_fits(lines, bytes, spans, headings, limits) ||
+        payload.size() != text_payload_size(bytes, spans, headings)) {
         return false;
     }
     const std::string_view all{reinterpret_cast<const char*>(payload.data()),  // NOLINT: bytes
@@ -348,30 +357,51 @@ bool decode_text_payload(std::span<const std::byte> payload, std::uint32_t lines
         rest = end == std::string_view::npos ? std::string_view{} : rest.substr(end + 1);
     }
     text.spans.clear();
-    if (spans == 0 && !coloured) {
-        return true;
-    }
-    text.spans.assign(lines, {});
-    std::size_t at = text_payload_size(bytes, 0);
-    std::uint64_t previous_line = 0;
-    std::uint64_t previous_end = 0;
-    for (std::uint32_t i = 0; i < spans; ++i) {
-        std::array<std::uint32_t, 3> numbers{};
-        std::memcpy(numbers.data(), payload.data() + at, sizeof(numbers));
-        at += sizeof(numbers);
-        const std::uint32_t line = numbers[0];
-        const std::uint32_t start = numbers[1];
-        const std::uint32_t length = numbers[2] >> 8U;
-        const std::uint32_t style = numbers[2] & 0xFFU;
-        if (line >= lines || length == 0 || style >= text::kStyleCount ||
-            (line == previous_line && start < previous_end && i > 0) || line < previous_line ||
-            std::uint64_t{start} + length > text.lines[line].size()) {
-            return false;
+    if (spans > 0 || coloured) {
+        text.spans.assign(lines, {});
+        std::size_t at = text_payload_size(bytes, 0, 0);
+        std::uint64_t previous_line = 0;
+        std::uint64_t previous_end = 0;
+        for (std::uint32_t i = 0; i < spans; ++i) {
+            std::array<std::uint32_t, 3> numbers{};
+            std::memcpy(numbers.data(), payload.data() + at, sizeof(numbers));
+            at += sizeof(numbers);
+            const std::uint32_t line = numbers[0];
+            const std::uint32_t start = numbers[1];
+            const std::uint32_t length = numbers[2] >> 8U;
+            const std::uint32_t style = numbers[2] & 0xFFU;
+            if (line >= lines || length == 0 || style >= text::kStyleCount ||
+                (line == previous_line && start < previous_end && i > 0) || line < previous_line ||
+                std::uint64_t{start} + length > text.lines[line].size()) {
+                return false;
+            }
+            text.spans[line].push_back(
+                {.start = start, .length = length, .style = static_cast<text::Style>(style)});
+            previous_line = line;
+            previous_end = std::uint64_t{start} + length;
         }
-        text.spans[line].push_back(
-            {.start = start, .length = length, .style = static_cast<text::Style>(style)});
-        previous_line = line;
-        previous_end = std::uint64_t{start} + length;
+    }
+    text.headings.clear();
+    if (headings > 0) {
+        text.headings.reserve(headings);
+        std::size_t at = text_payload_size(bytes, spans, 0);
+        std::uint32_t previous_line = 0;
+        for (std::uint32_t i = 0; i < headings; ++i) {
+            std::array<std::uint32_t, 3> numbers{};
+            std::memcpy(numbers.data(), payload.data() + at, sizeof(numbers));
+            at += sizeof(numbers);
+            const std::uint32_t line = numbers[0];
+            const std::uint32_t kind = numbers[1];
+            const std::uint32_t number = numbers[2];
+            if (line >= lines || (i > 0 && line <= previous_line) || !text.lines[line].empty() ||
+                kind >= text::kHeadingKindCount || number == 0 ||
+                number > text::kMaxHeadingNumber) {
+                return false;
+            }
+            text.headings.push_back(
+                {.line = line, .kind = static_cast<text::HeadingKind>(kind), .number = number});
+            previous_line = line;
+        }
     }
     return true;
 }

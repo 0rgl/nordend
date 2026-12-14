@@ -217,6 +217,13 @@ std::optional<std::size_t> numbered_member(std::string_view path, std::string_vi
     return value;
 }
 
+// A member's own number when it is in [1, kMaxHeadingNumber], else its 1-based place in the
+// order of the members.
+std::uint32_t heading_number(std::size_t member, std::size_t place) noexcept {
+    return static_cast<std::uint32_t>(
+        member >= 1 && member <= nordend::text::kMaxHeadingNumber ? member : place + 1);
+}
+
 // Parses Excel column letters from a cell reference like "AB12" -> 27 (0-based).
 // Returns nullopt when no column letters are present, and kMaxTableCols when beyond the limit.
 std::optional<std::size_t> excel_column(std::string_view ref) noexcept {
@@ -311,7 +318,7 @@ void extract_odt_or_odp(std::string_view content_xml, bool presentation, TextBui
         TextBuilder& out;
         bool odp{false};
         bool in_body{false};
-        std::size_t slide_index{0};
+        std::uint32_t slide_index{0};
         std::vector<Para> para_stack;
         std::vector<std::string> deferred;
 
@@ -322,12 +329,17 @@ void extract_odt_or_odp(std::string_view content_xml, bool presentation, TextBui
             if (local == "body") {
                 in_body = true;
             } else if (in_body && odp && local == "page") {
+                if (slide_index >= kMaxSlides) {
+                    out.mark_truncated();
+                    return false;
+                }
                 ++slide_index;
                 const std::string_view page_name = xml::attr_value(attrs, "name");
-                const std::string heading = page_name.empty()
-                                                ? ("Slide " + std::to_string(slide_index))
-                                                : std::string{page_name};
-                if (!out.add_heading(heading)) {
+                const bool ok = page_name.empty()
+                                    ? out.add_placeholder_heading(nordend::text::HeadingKind::slide,
+                                                                  slide_index)
+                                    : out.add_heading(page_name);
+                if (!ok) {
                     return false;
                 }
             } else if (in_body && (local == "p" || local == "h")) {
@@ -432,10 +444,11 @@ void extract_ods(std::string_view content_xml, std::size_t row_limit, TextBuilde
                 sheet_full = false;
                 rows.clear();
                 const std::string_view sheet_name = xml::attr_value(attrs, "name");
-                const std::string title = sheet_name.empty()
-                                              ? ("Sheet " + std::to_string(sheet_count))
-                                              : std::string{sheet_name};
-                if (!out.add_heading(title)) {
+                const bool ok = sheet_name.empty() ? out.add_placeholder_heading(
+                                                         nordend::text::HeadingKind::sheet,
+                                                         static_cast<std::uint32_t>(sheet_count))
+                                                   : out.add_heading(sheet_name);
+                if (!ok) {
                     return false;
                 }
             } else if (in_sheet && !sheet_full && local == "table-row") {
@@ -1168,7 +1181,14 @@ nordend::text::Loaded read_zip_document(int fd, std::string_view kind,
                 zip.read_path("xl/_rels/workbook.xml.rels")) {
             rels = parse_workbook_rels(*rels_xml);
         }
-        std::vector<std::pair<std::string, const nordend::archive::Entry*>> resolved;
+
+        struct ResolvedSheet {
+            std::string name;
+            std::uint32_t fallback_number{0};
+            const nordend::archive::Entry* entry{nullptr};
+        };
+
+        std::vector<ResolvedSheet> resolved;
         if (!wb_sheets.empty() && !rels.empty()) {
             for (const WorkbookSheet& sheet : wb_sheets) {
                 const auto it = rels.find(sheet.rel_id);
@@ -1183,10 +1203,14 @@ nordend::text::Loaded read_zip_document(int fd, std::string_view kind,
                     builder.mark_truncated();
                     break;
                 }
-                const std::string title = sheet.name.empty()
-                                              ? ("Sheet " + std::to_string(resolved.size() + 1))
-                                              : sheet.name;
-                resolved.emplace_back(title, entry);
+                if (sheet.name.empty()) {
+                    resolved.push_back(
+                        {.name = {},
+                         .fallback_number = static_cast<std::uint32_t>(resolved.size() + 1),
+                         .entry = entry});
+                } else {
+                    resolved.push_back({.name = sheet.name, .fallback_number = 0, .entry = entry});
+                }
             }
         }
         if (resolved.empty()) {
@@ -1204,20 +1228,26 @@ nordend::text::Loaded read_zip_document(int fd, std::string_view kind,
                 builder.mark_truncated();
             }
             resolved.reserve(sheets.size());
-            for (const auto& [num, entry] : sheets) {
-                resolved.emplace_back("Sheet " + std::to_string(num), entry);
+            for (std::size_t i = 0; i < sheets.size(); ++i) {
+                resolved.push_back({.name = {},
+                                    .fallback_number = heading_number(sheets[i].first, i),
+                                    .entry = sheets[i].second});
             }
         }
-        for (const auto& [title, entry] : resolved) {
+        for (const ResolvedSheet& sheet : resolved) {
             if (builder.full()) {
                 break;
             }
-            const std::optional<std::string> sheet_xml = zip.read_entry(*entry);
+            const std::optional<std::string> sheet_xml = zip.read_entry(*sheet.entry);
             if (!sheet_xml) {
                 continue;
             }
             found_content = true;
-            if (!builder.add_heading(title)) {
+            const bool ok = sheet.name.empty()
+                                ? builder.add_placeholder_heading(nordend::text::HeadingKind::sheet,
+                                                                  sheet.fallback_number)
+                                : builder.add_heading(sheet.name);
+            if (!ok) {
                 break;
             }
             extract_xlsx_sheet(*sheet_xml, shared, row_limit, builder);
@@ -1238,16 +1268,17 @@ nordend::text::Loaded read_zip_document(int fd, std::string_view kind,
             slides.resize(kMaxSlides);
             builder.mark_truncated();
         }
-        for (const auto& [num, entry] : slides) {
+        for (std::size_t i = 0; i < slides.size(); ++i) {
             if (builder.full()) {
                 break;
             }
-            const std::optional<std::string> slide_xml = zip.read_entry(*entry);
+            const std::optional<std::string> slide_xml = zip.read_entry(*slides[i].second);
             if (!slide_xml) {
                 continue;
             }
             found_content = true;
-            if (!builder.add_heading("Slide " + std::to_string(num))) {
+            if (!builder.add_placeholder_heading(nordend::text::HeadingKind::slide,
+                                                 heading_number(slides[i].first, i))) {
                 break;
             }
             extract_pptx_slide(*slide_xml, builder);

@@ -4,6 +4,62 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-14 — Slide and Sheet headings in the language of the interface
+
+**Done**
+- Documents without names for their slides or sheets showed "Slide 2" and "Sheet 1" in English
+  in Quick Look and the info pane, because the caged `nordend-preview` helper worded them and it
+  has no gettext. `TextBuilder::add_placeholder_heading()` (`src/formats/document/src/output.cpp`)
+  now leaves an empty line and records `text::PlaceholderHeading` (line, `HeadingKind`, number);
+  `zip_doc.cpp` uses it for PPTX, ODP, ODS and for XLSX sheets the workbook does not name. A
+  sheet or slide with a name of its own is sent as text, as before. `TextBuilder::finish()` and
+  `add_blank()` keep these empty lines.
+- IPC: `TextResponse` has a `headings` count (36 bytes), the text payload carries the headings
+  after the spans as three 32-bit numbers each, and `engines::kProtocol` is `10`
+  (`data/engines/base.toml`, `protocol.{hpp,cpp}`, `helper_main.cpp`, `helpers.cpp`).
+  `decode_text_payload()` refuses a heading on a line that is not empty or not there, out of
+  order, of an unknown kind, or numbered 0 or above 1 000 000; at most one per line and 1 024 in
+  all, and only for extracted documents.
+- `preview::resolve_headings()` (`src/preview/src/providers.cpp`) turns them into "Slide {}" and
+  "Sheet {}" through `trf`, with the heading colour, in `TextProvider` and in `summarize()`.
+  Both texts are in `po/` in pl, de, fr, es, pt, it, sv and ru.
+- The number comes from the member's name as before, and a member is never dropped for it:
+  `ppt/slides/slide0.xml` or `xl/worksheets/sheet0.xml` still show their content, and a number
+  outside 1 to 1 000 000 gets its place in the numeric order instead (`heading_number()` in
+  `zip_doc.cpp`). `add_placeholder_heading()` itself refuses a number outside that range, marks
+  the text cut and returns false.
+- ODP shows at most `kMaxSlides` (100) pages, named or not, as PPTX does, and marks the text cut;
+  before, only the line limit stopped it. The 1 024 headings of the protocol stay as a guard that
+  the slide limit always meets first.
+- `resolve_headings()` colours a heading only when the text has one list of spans per line, so a
+  text without a language keeps its empty `spans`; documents always have both.
+- Tests: parser (kind and number instead of text, order, out-of-range numbers, named sheets
+  stay text), payload round trip and validation, the caged helper against the in-process reader
+  for a PPTX, the wording in English and through the test catalog.
+
+**Open**
+- Hovering a row damaging the status bar under Hyprland's `debug:damage_blink` (open since
+  0.11.0): no cause in the code, see below. A recording of a hover walk on this branch, with the
+  damage printed, would tell which of the cases below it is.
+- A member numbered outside 1 to 1 000 000 takes its place in the order as its number, which
+  another member may already have: `slide0.xml` beside `slide1.xml` gives two "Slide 1".
+- A placeholder heading counts as an empty line against the text limits; its worded title
+  ("Diapositivo 1000000", about 20 bytes) is added in the main process after them.
+
+**Looked at, not changed**
+- `StatusBar::draw()` (`src/views/src/status_bar.cpp`) reads nothing a hover changes: its text
+  is the folder's count, selection and free space, its buttons' hover is its own (`hovered_`).
+  `DetailsView::update_hover()` (`src/views/src/details_view.cpp`) only redraws when the row
+  under the pointer changes, and the row's box is clipped to the rows. The renderer damages
+  tiles whose hash changed (`Renderer::end_frame()`, `src/ui/src/renderer.cpp`), so a redraw of
+  the same pixels adds nothing. What can still mark the bar: a hovered row in the last tile row
+  above the bar (a 64 px tile shared with the bar's top), the free space changing between two
+  frames, and a glyph atlas start over (`atlas_resets_` is in every glyph's hash). No input of
+  the status bar depends on the pointer, so there is no work to take out. Not seen in
+  `nordend-snapshot` either (0.13.5).
+
+---
+
 ## 2026-12-14 — Nordend 0.16.7
 
 **Done**

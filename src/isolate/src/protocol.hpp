@@ -114,31 +114,38 @@ struct TextResponse {
     std::uint8_t extracted{0};  // 1: extracted from a document (text::Text::extracted)
     std::array<std::uint8_t, 3> reserved{};
     std::uint32_t markdown_bytes{0};  // bytes of MarkdownDocument payload after the text payload
+    std::uint32_t headings{0};        // placeholder headings (Slide N, Sheet N) after the spans
 };
 
-static_assert(sizeof(TextResponse) == 32);
+static_assert(sizeof(TextResponse) == 36);
 
 // A text's payload: its lines joined by '\n' (bytes), zeros to a multiple of 4, then each span
-// as three 32-bit numbers: its line, its start, its length << 8 | its style. Spans come in
-// order of lines, then of starts.
+// as three 32-bit numbers (line, start, length << 8 | style), then each placeholder heading as
+// three 32-bit numbers (line, kind, number). Spans come in order of lines, then of starts;
+// placeholder headings come in strictly increasing line order.
 [[nodiscard]] std::vector<std::byte> encode_text_payload(const text::Text& text,
-                                                         std::uint32_t& bytes,
-                                                         std::uint32_t& spans);
+                                                         std::uint32_t& bytes, std::uint32_t& spans,
+                                                         std::uint32_t& headings);
 
-// The payload's size for bytes and spans.
-[[nodiscard]] std::size_t text_payload_size(std::uint32_t bytes, std::uint32_t spans);
+// The payload's size for bytes, spans and placeholder headings.
+[[nodiscard]] std::size_t text_payload_size(std::uint32_t bytes, std::uint32_t spans,
+                                            std::uint32_t headings = 0);
 
-// Whether lines, bytes and spans can make a payload within limits, before it is read: no more
-// bytes than limits.max_bytes of a file can become, every line at most limits.max_line_bytes
-// and its '\n', every span at least a byte.
+// Whether lines, bytes, spans and placeholder headings can make a payload within limits, before
+// it is read: no more bytes than limits.max_bytes of a file can become, every line at most
+// limits.max_line_bytes and its '\n', every span at least a byte, at most one placeholder heading
+// per line and within kMaxPlaceholderHeadings.
 [[nodiscard]] bool text_payload_fits(std::uint32_t lines, std::uint32_t bytes, std::uint32_t spans,
-                                     const text::Limits& limits);
+                                     std::uint32_t headings, const text::Limits& limits);
 
-// Lines and spans back from a payload (text's lines and spans set; its spans one per line when
-// spans > 0 or coloured is true); false unless every line is within limits.max_line_bytes and
-// every span is inside its line, after the one before, of a known style.
+// Lines, spans and placeholder headings back from a payload (text's lines, spans and headings
+// set; its spans one per line when spans > 0 or coloured is true); false unless every line is
+// within limits.max_line_bytes, every span is inside its line, after the one before, of a known
+// style, and every placeholder heading names a distinct empty line in ascending order with a
+// known kind and number in [1, kMaxHeadingNumber].
 [[nodiscard]] bool decode_text_payload(std::span<const std::byte> payload, std::uint32_t lines,
-                                       std::uint32_t bytes, std::uint32_t spans, bool coloured,
+                                       std::uint32_t bytes, std::uint32_t spans,
+                                       std::uint32_t headings, bool coloured,
                                        const text::Limits& limits, text::Text& text);
 
 // Rendered Markdown payload (appended after the text payload in the same sealed memfd), and back;

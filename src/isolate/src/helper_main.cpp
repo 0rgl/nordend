@@ -165,7 +165,9 @@ void answer_text(int socket, int file, const protocol::TextAsk& ask) {
         language = std::string_view{loaded.text.language}.substr(0, protocol::kMaxField);
         std::uint32_t text_bytes = 0;
         std::uint32_t spans = 0;
-        std::vector<std::byte> all = protocol::encode_text_payload(loaded.text, text_bytes, spans);
+        std::uint32_t headings = 0;
+        std::vector<std::byte> all =
+            protocol::encode_text_payload(loaded.text, text_bytes, spans, headings);
         std::uint32_t markdown_bytes = 0;
         if (loaded.text.markdown) {
             const std::vector<std::byte> md =
@@ -183,6 +185,7 @@ void answer_text(int socket, int file, const protocol::TextAsk& ask) {
             response.lines = static_cast<std::uint32_t>(loaded.text.lines.size());
             response.bytes = text_bytes;
             response.spans = spans;
+            response.headings = headings;
             response.markdown_bytes = markdown_bytes;
         }
     }

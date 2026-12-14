@@ -533,19 +533,24 @@ TEST_CASE("helpers: a text's payload travels whole, and spans out of place are r
                   {{.start = 0, .length = 5, .style = text::Style::comment}}};
     std::uint32_t bytes = 0;
     std::uint32_t spans = 0;
-    const std::vector<std::byte> payload = protocol::encode_text_payload(sent, bytes, spans);
+    std::uint32_t headings = 0;
+    const std::vector<std::byte> payload =
+        protocol::encode_text_payload(sent, bytes, spans, headings);
     CHECK(bytes == 13);
     CHECK(spans == 2);
+    CHECK(headings == 0);
     CHECK(payload.size() == 16 + (2 * 12));
     text::Text back;
-    REQUIRE(protocol::decode_text_payload(payload, 3, bytes, spans, true, {}, back));
+    REQUIRE(protocol::decode_text_payload(payload, 3, bytes, spans, headings, true, {}, back));
     CHECK(back.lines == sent.lines);
     CHECK(back.spans == sent.spans);
+    CHECK(back.headings.empty());
     // Without colours: no spans at all, not one empty list per line.
     text::Text plain;
     plain.lines = sent.lines;
-    const std::vector<std::byte> plain_payload = protocol::encode_text_payload(plain, bytes, spans);
-    REQUIRE(protocol::decode_text_payload(plain_payload, 3, bytes, 0, false, {}, back));
+    const std::vector<std::byte> plain_payload =
+        protocol::encode_text_payload(plain, bytes, spans, headings);
+    REQUIRE(protocol::decode_text_payload(plain_payload, 3, bytes, 0, 0, false, {}, back));
     CHECK(back.spans.empty());
 
     // A span changed in the payload: past its line, overlapping, out of order, an unknown style.
@@ -553,7 +558,7 @@ TEST_CASE("helpers: a text's payload travels whole, and spans out of place are r
         std::vector<std::byte> changed = payload;
         std::memcpy(changed.data() + 16 + (number * 4), &value, sizeof(value));
         text::Text out;
-        return !protocol::decode_text_payload(changed, 3, 13, 2, true, {}, out);
+        return !protocol::decode_text_payload(changed, 3, 13, 2, 0, true, {}, out);
     };
     CHECK(refused(0, 3));                // the first span on a line that is not there
     CHECK(refused(1, 4));                // starts at 4, 3 long: past "int x;"
@@ -564,22 +569,66 @@ TEST_CASE("helpers: a text's payload travels whole, and spans out of place are r
     CHECK_FALSE(refused(1, 0));          // unchanged
     text::Text out;
     CHECK_FALSE(protocol::decode_text_payload(std::span{payload}.first(payload.size() - 1), 3, 13,
-                                              2, true, {}, out));
-    CHECK_FALSE(protocol::decode_text_payload(payload, 2, 13, 2, true, {}, out));  // lines
-    CHECK_FALSE(protocol::decode_text_payload(payload, 3, 13, 2, true, {.max_line_bytes = 5}, out));
+                                              2, 0, true, {}, out));
+    CHECK_FALSE(protocol::decode_text_payload(payload, 2, 13, 2, 0, true, {}, out));  // lines
+    CHECK_FALSE(
+        protocol::decode_text_payload(payload, 3, 13, 2, 0, true, {.max_line_bytes = 5}, out));
     // No more bytes than the file read can become: 16 for each byte read at tab_width 16, and 4
     // at tab_width 2, since a byte can still become a character of 3 bytes in UTF-8.
     const text::Limits tabs{.max_bytes = 4096, .max_line_bytes = 1024, .tab_width = 16};
-    CHECK(protocol::text_payload_fits(4097, 4097 * 16, 0, tabs));
-    CHECK_FALSE(protocol::text_payload_fits(4097, (4097 * 16) + 1, 0, tabs));
+    CHECK(protocol::text_payload_fits(4097, 4097 * 16, 0, 0, tabs));
+    CHECK_FALSE(protocol::text_payload_fits(4097, (4097 * 16) + 1, 0, 0, tabs));
     const text::Limits narrow{.max_bytes = 2048, .max_line_bytes = 1024, .tab_width = 2};
-    CHECK(protocol::text_payload_fits(2049, 2049 * 4, 0, narrow));
-    CHECK_FALSE(protocol::text_payload_fits(2049, (2049 * 4) + 1, 0, narrow));
+    CHECK(protocol::text_payload_fits(2049, 2049 * 4, 0, 0, narrow));
+    CHECK_FALSE(protocol::text_payload_fits(2049, (2049 * 4) + 1, 0, 0, narrow));
     // The limits as the helper is given them: no line is longer than kMaxTextLineBytes.
     const text::Limits wide{.max_line_bytes = std::size_t{1} << 20};
-    CHECK_FALSE(protocol::text_payload_fits(1, protocol::kMaxTextLineBytes + 2, 0, wide));
-    CHECK(protocol::text_payload_fits(1, 2, 0,
+    CHECK_FALSE(protocol::text_payload_fits(1, protocol::kMaxTextLineBytes + 2, 0, 0, wide));
+    CHECK(protocol::text_payload_fits(1, 2, 0, 0,
                                       {.max_line_bytes = std::numeric_limits<std::size_t>::max()}));
+    CHECK_FALSE(protocol::text_payload_fits(2, 2, 0, 3, {}));
+    CHECK_FALSE(protocol::text_payload_fits(text::kMaxPlaceholderHeadings + 2, 0, 0,
+                                            text::kMaxPlaceholderHeadings + 1, {}));
+
+    // Placeholder headings: round-trip and validation of kind, number, line and ordering.
+    text::Text doc;
+    doc.extracted = true;
+    doc.lines = {"", "First body", "", "", "Second body"};
+    doc.spans.assign(doc.lines.size(), {});
+    doc.headings = {{.line = 0, .kind = text::HeadingKind::slide, .number = 1},
+                    {.line = 3, .kind = text::HeadingKind::sheet, .number = 42}};
+    std::uint32_t doc_bytes = 0;
+    std::uint32_t doc_spans = 0;
+    std::uint32_t doc_headings = 0;
+    const std::vector<std::byte> doc_payload =
+        protocol::encode_text_payload(doc, doc_bytes, doc_spans, doc_headings);
+    REQUIRE(doc_headings == 2);
+    text::Text doc_back;
+    REQUIRE(protocol::decode_text_payload(doc_payload, 5, doc_bytes, doc_spans, doc_headings, true,
+                                          {}, doc_back));
+    CHECK(doc_back.lines == doc.lines);
+    CHECK(doc_back.headings == doc.headings);
+
+    const std::size_t headings_offset = protocol::text_payload_size(doc_bytes, doc_spans, 0);
+    const auto bad_heading = [&](std::size_t word_index, std::uint32_t value) {
+        std::vector<std::byte> changed = doc_payload;
+        std::memcpy(changed.data() + headings_offset + (word_index * 4), &value, sizeof(value));
+        text::Text decoded;
+        return !protocol::decode_text_payload(changed, 5, doc_bytes, doc_spans, doc_headings, true,
+                                              {}, decoded);
+    };
+    CHECK(bad_heading(0, 1));                            // non-empty line ("First body")
+    CHECK(bad_heading(0, 5));                            // past end of lines
+    CHECK(bad_heading(1, 2));                            // unknown HeadingKind
+    CHECK(bad_heading(1, 999));                          // unknown HeadingKind
+    CHECK(bad_heading(2, 0));                            // number == 0
+    CHECK(bad_heading(2, text::kMaxHeadingNumber + 1));  // number past cap
+    CHECK(bad_heading(3, 0));                            // duplicate line (not strictly ascending)
+    CHECK(bad_heading(3, 4));                            // non-empty line ("Second body")
+    CHECK_FALSE(bad_heading(2, text::kMaxHeadingNumber));  // cap itself is accepted
+    CHECK_FALSE(protocol::decode_text_payload(std::span{doc_payload}.first(doc_payload.size() - 1),
+                                              5, doc_bytes, doc_spans, doc_headings, true, {},
+                                              doc_back));
 }
 
 TEST_CASE("helpers: the helper lists and reads archives in its cage as this process does") {

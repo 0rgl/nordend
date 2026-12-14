@@ -47,6 +47,24 @@ struct Span {
     bool operator==(const Span&) const = default;
 };
 
+// Placeholder document headings (Slide N, Sheet N) sent as kind + number by the caged helper so
+// the main process formats and translates them.
+enum class HeadingKind : std::uint8_t {
+    slide = 0,
+    sheet = 1,
+};
+inline constexpr std::size_t kHeadingKindCount = 2;
+inline constexpr std::uint32_t kMaxHeadingNumber = 1'000'000;
+inline constexpr std::size_t kMaxPlaceholderHeadings = 1024;
+
+struct PlaceholderHeading {
+    std::uint32_t line{0};
+    HeadingKind kind{HeadingKind::slide};
+    std::uint32_t number{0};
+
+    bool operator==(const PlaceholderHeading&) const = default;
+};
+
 // Rendered Markdown blocks (0.16.5), parsed in the preview helper and sent alongside the source
 // lines so Quick Look can switch between rendered preview and highlighted source without
 // re-reading.
@@ -125,6 +143,8 @@ struct Text {
     std::string language;
     // Each line's coloured pieces, in order, apart; empty (not one per line) without a language.
     std::vector<std::vector<Span>> spans;
+    // Placeholder headings (Slide N, Sheet N) on empty lines, sorted strictly by line index.
+    std::vector<PlaceholderHeading> headings;
     // Rendered blocks for Markdown previews when requested by Limits::markdown.
     std::optional<MarkdownDocument> markdown;
 };

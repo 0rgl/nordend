@@ -224,7 +224,8 @@ README's [What's next](../README.md#whats-next).
   TSV files are shown as aligned monospace tables (auto-detecting `,` vs `;`, RFC 4180 quotes),
   RTF files as extracted text, ODF (`.odt`, `.ods`, `.odp`), OOXML (`.docx`, `.xlsx`, `.pptx`) and
   EPUB (`.epub`) via the caged ZIP reader and a restricted streaming XML parser (capped depth, no
-  DTD/external entity expansion, zip-bomb ratio and size guards). **Markdown** (`.md`, `.markdown`,
+  DTD/external entity expansion, zip-bomb ratio and size guards); an unnamed slide or sheet
+  gets a heading ("Slide 2", "Sheet 1") worded and translated by the main process. **Markdown** (`.md`, `.markdown`,
   `.mkd`, `.mdown`) opens in Quick Look as a rendered preview by default — headings, bold and
   italic (loaded lazily by the font system), bullet, numbered, nested and task lists, blockquotes,
   syntax-highlighted fenced code blocks, inline code, horizontal rules, GFM tables, links shown as

@@ -1,5 +1,6 @@
 #include <utility>
 
+#include "nordend/core/i18n.hpp"
 #include "nordend/core/log.hpp"
 #include "nordend/engines/engines.hpp"
 #include "nordend/picture/load.hpp"
@@ -55,6 +56,7 @@ public:
                              .mime = request.mime,
                              .limits = {.tail = request.mime == "text/x-log", .markdown = true}});
         if (loaded.failure == text::Failure::none) {
+            resolve_headings(loaded.text);
             return std::move(loaded.text);
         }
         if (!loaded.detail.empty()) {
@@ -117,6 +119,39 @@ public:
 };
 
 }  // namespace
+
+void resolve_headings(Text& text) {
+    if (text.headings.empty()) {
+        return;
+    }
+    const bool coloured = text.spans.size() == text.lines.size();
+    for (const text::PlaceholderHeading& heading : text.headings) {
+        if (heading.line >= text.lines.size()) {
+            continue;
+        }
+        std::string title;
+        switch (heading.kind) {
+            case text::HeadingKind::slide:
+                // TRANSLATORS: heading of an unnamed slide; {} is its number
+                title = core::trf("Slide {}", heading.number);
+                break;
+            case text::HeadingKind::sheet:
+                // TRANSLATORS: heading of an unnamed sheet; {} is its number
+                title = core::trf("Sheet {}", heading.number);
+                break;
+        }
+        if (title.empty()) {
+            continue;
+        }
+        if (coloured) {
+            text.spans[heading.line] = {{.start = 0,
+                                         .length = static_cast<std::uint32_t>(title.size()),
+                                         .style = text::Style::function}};
+        }
+        text.lines[heading.line] = std::move(title);
+    }
+    text.headings.clear();
+}
 
 const Provider& provider_for(const fs::MimeDatabase& mime, fs::MimeId type) {
     static const ImageProvider kImage;

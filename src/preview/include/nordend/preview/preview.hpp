@@ -110,6 +110,9 @@ public:
                                    const std::shared_ptr<const fs::MimeDatabase>& types,
                                    std::size_t top);
 
+// Fills in placeholder document headings (Slide N, Sheet N) with translated text and heading spans.
+void resolve_headings(Text& text);
+
 // As ls -l shows mode: "-rw-r--r--", "drwxr-xr-x" (its type bits decide the first letter).
 [[nodiscard]] std::string permissions_text(std::uint32_t mode);
 
