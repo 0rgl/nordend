@@ -1,6 +1,7 @@
 #include "nordend/views/quick_look.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -15,6 +16,7 @@
 #include <string>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -1007,4 +1009,724 @@ TEST_CASE("quick look: cached thumbnails with and without original size are show
     gate_cv.notify_all();
     REQUIRE(run_until(loop, [&] { return !look.loading(); }));
     CHECK(look.image_size() == std::optional<std::pair<std::uint32_t, std::uint32_t>>{{48, 32}});
+}
+
+TEST_CASE("quick look: image_stage chooses own, peek, held, blank or fallback") {
+    using Stage = QuickLook::ImageStage;
+
+    // Own texture always wins, even while the sharp stage is still coming or peek/held exist.
+    CHECK(QuickLook::image_stage(true, true, true, true, 0ms) == Stage::own);
+    CHECK(QuickLook::image_stage(true, false, false, true, 200ms) == Stage::own);
+    CHECK(QuickLook::image_stage(true, false, true, false, 0ms) == Stage::own);
+
+    // Failed or idle slot without its own texture shows the fallback icon at once.
+    CHECK(QuickLook::image_stage(false, true, false, true, 0ms) == Stage::fallback);
+    CHECK(QuickLook::image_stage(false, false, false, true, 50ms) == Stage::fallback);
+    CHECK(QuickLook::image_stage(false, false, false, false, 0ms) == Stage::fallback);
+
+    // While loading without own texture: prepared Thumbnails::peek beats held and blank.
+    CHECK(QuickLook::image_stage(false, true, true, true, 0ms) == Stage::peek);
+    CHECK(QuickLook::image_stage(false, true, true, false, 200ms) == Stage::peek);
+
+    // Without peek, while loading with a held image: hold strictly under kHoldLimit (150 ms).
+    CHECK(QuickLook::image_stage(false, false, true, true, 0ms) == Stage::held);
+    CHECK(QuickLook::image_stage(false, false, true, true, 149ms) == Stage::held);
+    CHECK(QuickLook::image_stage(false, false, true, true, QuickLook::kHoldLimit) == Stage::blank);
+    CHECK(QuickLook::image_stage(false, false, true, true, 200ms) == Stage::blank);
+    CHECK(QuickLook::image_stage(false, false, true, true, -1ms) == Stage::blank);
+
+    // While loading without peek or held image: stay blank so the icon does not flash.
+    CHECK(QuickLook::image_stage(false, false, true, false, 0ms) == Stage::blank);
+}
+
+TEST_CASE("quick look: holds the previous image while the next loads") {
+    constexpr std::int32_t width = 640;
+    constexpr std::int32_t height = 480;
+    std::unique_ptr<nordend::ui::Offscreen> gl;
+    try {
+        gl = std::make_unique<nordend::ui::Offscreen>(width, height);
+    } catch (const std::runtime_error& error) {
+        MESSAGE("no offscreen OpenGL: " << error.what());
+        return;
+    }
+    nordend::ui::FontSystem fonts;
+    nordend::ui::Renderer renderer{fonts};
+    nordend::ui::IconSet icons{fonts};
+
+    struct LoaderGate {
+        std::mutex mutex;
+        std::condition_variable cv;
+        std::unordered_set<std::string> blocked;
+        std::unordered_set<std::string> failed;
+        bool shutting_down{false};
+    } gate;
+
+    const auto block = [&](const std::string& name) {
+        const std::scoped_lock lock{gate.mutex};
+        gate.blocked.insert(name);
+    };
+    const auto unblock = [&](const std::string& name) {
+        {
+            const std::scoped_lock lock{gate.mutex};
+            gate.blocked.erase(name);
+        }
+        gate.cv.notify_all();
+    };
+
+    nordend::test::TempDir dir;
+    const fs::path work = dir.path / "work";
+    fs::create_directories(work);
+    const auto write_solid_png = [](const fs::path& path, std::uint32_t w, std::uint32_t h,
+                                    std::uint8_t r, std::uint8_t g, std::uint8_t b) {
+        nordend::picture::Image image{.width = w, .height = h, .rgba = {}};
+        image.rgba.resize(static_cast<std::size_t>(w) * h * 4);
+        for (std::size_t i = 0; i < image.rgba.size(); i += 4) {
+            image.rgba[i] = r;
+            image.rgba[i + 1] = g;
+            image.rgba[i + 2] = b;
+            image.rgba[i + 3] = 255;
+        }
+        const std::vector<std::uint8_t> png = nordend::picture::encode_png(image, {});
+        std::ofstream{path, std::ios::binary}.write(
+            reinterpret_cast<const char*>(png.data()),  // NOLINT: bytes to chars
+            static_cast<std::streamsize>(png.size()));
+    };
+    write_solid_png(work / "01_red.png", 200, 200, 255, 0, 0);
+    write_solid_png(work / "02_green.png", 200, 200, 0, 255, 0);
+    write_solid_png(work / "03_bad.png", 200, 200, 255, 255, 255);
+    write_solid_png(work / "04_blue.png", 200, 200, 0, 0, 255);
+    write_solid_png(work / "05_yellow.png", 200, 200, 255, 255, 0);
+    std::ofstream{work / "06_notes.txt"} << "notes";
+
+    const auto mime = nordend::fs::MimeDatabase::load();
+    EventLoop loop;
+    WorkerPool pool{loop, 6};
+    nordend::fs::DirectoryWatcher watcher{loop};
+    Browser browser{loop, pool, watcher, mime, [] {}, [](nordend::ui::CursorShape /*shape*/) {}};
+    browser.open(work);
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+    browser.columns().column(0).folder().sniff(0, 10);
+    REQUIRE(run_until(loop, [&] {
+        const auto& folder = browser.columns().column(0).folder();
+        return folder.entries().size() == 6 &&
+               std::ranges::all_of(folder.entries(), [&folder](const nordend::fs::Entry& entry) {
+                   return folder.mime_of(entry) != nordend::fs::kUnknownMime;
+               });
+    }));
+
+    int redraws = 0;
+    QuickLook look{loop, pool, mime, nullptr, [&redraws] { ++redraws; }};
+
+    // Declared last so worker threads wake before QuickLook and WorkerPool tear down.
+    struct RestoreLoader {
+        LoaderGate& gate_ref;
+
+        explicit RestoreLoader(LoaderGate& g) : gate_ref{g} {}
+
+        RestoreLoader(const RestoreLoader&) = delete;
+        RestoreLoader& operator=(const RestoreLoader&) = delete;
+        RestoreLoader(RestoreLoader&&) = delete;
+        RestoreLoader& operator=(RestoreLoader&&) = delete;
+
+        ~RestoreLoader() {
+            {
+                const std::scoped_lock lock{gate_ref.mutex};
+                gate_ref.shutting_down = true;
+                gate_ref.blocked.clear();
+            }
+            gate_ref.cv.notify_all();
+            nordend::picture::set_loader([](const nordend::picture::LoadRequest& request) {
+                return nordend::formats::image::load(request);
+            });
+        }
+    } restore_loader{gate};
+
+    {
+        const std::scoped_lock lock{gate.mutex};
+        gate.blocked = {"02_green.png", "03_bad.png"};
+        gate.failed = {"03_bad.png"};
+    }
+    nordend::picture::set_loader([&gate](const nordend::picture::LoadRequest& request) {
+        const std::string name = request.path.filename().string();
+        bool should_fail = false;
+        {
+            std::unique_lock lock{gate.mutex};
+            gate.cv.wait_for(lock, 5s,
+                             [&] { return gate.shutting_down || !gate.blocked.contains(name); });
+            should_fail = gate.failed.contains(name);
+        }
+        if (should_fail) {
+            nordend::picture::Loaded failed;
+            failed.failure = nordend::picture::Failure::damaged;
+            return failed;
+        }
+        return nordend::formats::image::load(request);
+    });
+
+    const std::shared_ptr<nordend::views::Folder> folder = browser.columns().focused_folder();
+    REQUIRE(folder != nullptr);
+    REQUIRE(folder->entries().size() == 6);
+    REQUIRE(folder->entries()[0].name == "01_red.png");
+    REQUIRE(folder->entries()[1].name == "02_green.png");
+    REQUIRE(folder->entries()[2].name == "03_bad.png");
+    REQUIRE(folder->entries()[3].name == "04_blue.png");
+    REQUIRE(folder->entries()[4].name == "05_yellow.png");
+    REQUIRE(folder->entries()[5].name == "06_notes.txt");
+
+    const nordend::ui::Rect bounds{0.0F, 0.0F, static_cast<float>(width),
+                                   static_cast<float>(height)};
+    const nordend::theme::Palette palette{};
+    const auto draw_and_sample = [&](QuickLook::Clock::time_point now) {
+        renderer.begin_frame(width, height, 1.0F, {0.0F, 0.0F, 0.0F, 1.0F});
+        look.draw(renderer, bounds, palette, icons, now);
+        renderer.end_frame();
+        std::array<std::uint8_t, 4> pixel{};
+        // Centre of the image area (x=320, logical y=218 -> GL y = 480 - 218 = 262).
+        glReadPixels(width / 2, 262, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel.data());
+        return pixel;
+    };
+    const auto is_red = [](const std::array<std::uint8_t, 4>& p) {
+        return p[0] > 240 && p[1] < 15 && p[2] < 15;
+    };
+    const auto is_green = [](const std::array<std::uint8_t, 4>& p) {
+        return p[0] < 15 && p[1] > 240 && p[2] < 15;
+    };
+    const auto is_yellow = [](const std::array<std::uint8_t, 4>& p) {
+        return p[0] > 240 && p[1] > 240 && p[2] < 15;
+    };
+    const auto is_blank = [](const std::array<std::uint8_t, 4>& p) {
+        return p[0] < 15 && p[1] < 15 && p[2] < 15;
+    };
+
+    // Open and draw 01_red.png (past the 140 ms fade-in so animating() reflects holding only).
+    const auto t0 = QuickLook::Clock::now();
+    folder->set_cursor(0);
+    look.open(folder, t0);
+    REQUIRE(run_until(loop, [&] { return !look.loading(); }));
+    const auto t1 = t0 + 200ms;
+    CHECK(is_red(draw_and_sample(t1)));
+    CHECK_FALSE(look.animating(t1));
+    const std::size_t one_texture_bytes = look.usage().texture_bytes;
+    REQUIRE(one_texture_bytes > 0);
+
+    // Step to neighbour 02_green.png while still loading: previous image stays drawn via timer,
+    // without keeping animating() true across frames.
+    folder->set_cursor(1);
+    look.follow(folder, t1);
+    REQUIRE(look.shown() == "02_green.png");
+    REQUIRE(look.loading());
+    CHECK(look.hold_pending());
+    CHECK(is_red(draw_and_sample(t1 + 50ms)));
+    CHECK_FALSE(look.animating(t1 + 50ms));
+
+    // Once 02_green.png finishes, the new image replaces the held one and removes the timer.
+    unblock("02_green.png");
+    REQUIRE(run_until(loop, [&] { return !look.loading(); }));
+    CHECK(is_green(draw_and_sample(t1 + 60ms)));
+    CHECK_FALSE(look.hold_pending());
+    CHECK_FALSE(look.animating(t1 + 60ms));
+
+    // A failing image does not keep holding once its error arrives, nor when entered already
+    // failed.
+    const auto t2 = t1 + 100ms;
+    folder->set_cursor(2);  // 03_bad.png
+    look.follow(folder, t2);
+    REQUIRE(look.loading());
+    CHECK(look.hold_pending());
+    CHECK(is_green(draw_and_sample(t2 + 20ms)));
+    CHECK_FALSE(look.animating(t2 + 20ms));
+    unblock("03_bad.png");
+    REQUIRE(run_until(loop, [&] { return !look.loading(); }));
+    CHECK_FALSE(is_green(draw_and_sample(t2 + 40ms)));
+    CHECK_FALSE(look.hold_pending());
+    CHECK_FALSE(look.animating(t2 + 40ms));
+
+    folder->set_cursor(1);  // back to 02_green.png
+    look.follow(folder, t2 + 60ms);
+    CHECK(is_green(draw_and_sample(t2 + 60ms)));
+    folder->set_cursor(2);  // 03_bad.png already failed as a neighbour
+    look.follow(folder, t2 + 80ms);
+    CHECK_FALSE(look.loading());
+    CHECK_FALSE(look.hold_pending());
+    CHECK_FALSE(look.animating(t2 + 80ms));
+    CHECK_FALSE(is_green(draw_and_sample(t2 + 90ms)));
+
+    // Jump past neighbours (01_red.png -> 05_yellow.png): drop() hands over the texture; the
+    // one-shot 150 ms timer releases it and requests a redraw.
+    block("05_yellow.png");
+    const auto t3 = t2 + 200ms;
+    folder->set_cursor(0);
+    look.follow(folder, t3);
+    REQUIRE(run_until(loop, [&] { return !look.loading(); }));
+    CHECK(is_red(draw_and_sample(t3)));
+
+    folder->set_cursor(4);  // 05_yellow.png
+    look.follow(folder, t3);
+    REQUIRE(look.shown() == "05_yellow.png");
+    REQUIRE(look.loading());
+    CHECK(look.hold_pending());
+    CHECK(look.usage().texture_bytes == one_texture_bytes);
+    CHECK(is_red(draw_and_sample(t3 + 50ms)));
+    CHECK_FALSE(look.animating(t3 + 50ms));
+
+    const int redraws_before = redraws;
+    REQUIRE(run_until(loop, [&] { return !look.hold_pending(); }));
+    CHECK(redraws > redraws_before);
+    CHECK(look.usage().texture_bytes == 0);
+    CHECK(is_blank(draw_and_sample(t3 + 50ms)));
+    CHECK_FALSE(look.animating(t3 + 50ms));
+
+    // Second jump: when 05_yellow.png arrives, it replaces the held texture and frees the old one.
+    const auto t4 = t3 + 300ms;
+    folder->set_cursor(0);
+    look.follow(folder, t4);
+    REQUIRE(run_until(loop, [&] { return !look.loading(); }));
+    CHECK(is_red(draw_and_sample(t4)));
+
+    folder->set_cursor(4);
+    look.follow(folder, t4);
+    REQUIRE(look.loading());
+    CHECK(look.hold_pending());
+    CHECK(is_red(draw_and_sample(t4 + 40ms)));
+    CHECK(look.usage().texture_bytes == one_texture_bytes);
+
+    unblock("05_yellow.png");
+    REQUIRE(run_until(loop, [&] { return !look.loading(); }));
+    CHECK(is_yellow(draw_and_sample(t4 + 60ms)));
+    CHECK_FALSE(look.hold_pending());
+    CHECK_FALSE(look.animating(t4 + 60ms));
+    CHECK(look.usage().texture_bytes == one_texture_bytes);
+
+    // close() drops any held texture and its timer; reopening holds nothing.
+    block("02_green.png");
+    const auto t5 = t4 + 200ms;
+    folder->set_cursor(1);
+    look.follow(folder, t5);
+    REQUIRE(look.loading());
+    CHECK(look.hold_pending());
+    CHECK(is_yellow(draw_and_sample(t5 + 20ms)));
+    CHECK(look.usage().texture_bytes == one_texture_bytes);
+
+    look.close();
+    CHECK(look.usage().texture_bytes == 0);
+    CHECK_FALSE(look.hold_pending());
+    CHECK_FALSE(look.animating(t5 + 20ms));
+
+    look.open(folder, t5 + 30ms);
+    REQUIRE(look.loading());
+    CHECK_FALSE(look.hold_pending());
+    CHECK(is_blank(draw_and_sample(t5 + 80ms)));
+    CHECK(is_blank(draw_and_sample(t5 + 200ms)));
+    CHECK_FALSE(look.animating(t5 + 200ms));
+    CHECK(look.usage().texture_bytes == 0);
+    unblock("02_green.png");
+    REQUIRE(run_until(loop, [&] { return !look.loading(); }));
+
+    // Moving to a non-image clears the held picture so a subsequent image load does not reuse it.
+    const auto t6 = t5 + 300ms;
+    folder->set_cursor(0);
+    look.follow(folder, t6);
+    REQUIRE(run_until(loop, [&] { return !look.loading(); }));
+    CHECK(is_red(draw_and_sample(t6)));
+
+    block("04_blue.png");
+    folder->set_cursor(5);  // 06_notes.txt
+    look.follow(folder, t6);
+    CHECK(look.usage().texture_bytes == 0);
+    CHECK_FALSE(look.hold_pending());
+    CHECK_FALSE(look.animating(t6));
+
+    folder->set_cursor(3);  // 04_blue.png
+    look.follow(folder, t6 + 10ms);
+    REQUIRE(look.loading());
+    CHECK_FALSE(look.hold_pending());
+    CHECK(is_blank(draw_and_sample(t6 + 20ms)));
+    CHECK_FALSE(look.animating(t6 + 20ms));
+    unblock("04_blue.png");
+    REQUIRE(run_until(loop, [&] { return !look.loading(); }));
+
+    // Auto-repeat across multiple slow images does not reset the 150 ms deadline from leaving
+    // 01_red.png.
+    block("02_green.png");
+    const auto t7 = t6 + 300ms;
+    folder->set_cursor(0);  // 01_red.png (neighbour 02_green.png blocks)
+    look.follow(folder, t7);
+    REQUIRE(run_until(loop, [&] { return !look.loading(); }));
+    CHECK(is_red(draw_and_sample(t7)));
+
+    block("04_blue.png");
+    block("05_yellow.png");
+    folder->set_cursor(1);  // 02_green.png at t7
+    look.follow(folder, t7);
+    REQUIRE(look.loading());
+    CHECK(look.hold_pending());
+    CHECK(is_red(draw_and_sample(t7 + 40ms)));
+
+    folder->set_cursor(3);  // 04_blue.png at t7 + 60 ms: keeps holding, does not extend deadline
+    look.follow(folder, t7 + 60ms);
+    REQUIRE(look.loading());
+    CHECK(look.hold_pending());
+    CHECK(is_red(draw_and_sample(t7 + 100ms)));
+
+    folder->set_cursor(4);  // 05_yellow.png at t7 + 120 ms: expires at t7 + 150 ms (30 ms later)
+    look.follow(folder, t7 + 120ms);
+    REQUIRE(look.loading());
+    CHECK(look.hold_pending());
+    CHECK(is_red(draw_and_sample(t7 + 140ms)));
+    CHECK(is_blank(draw_and_sample(t7 + QuickLook::kHoldLimit)));
+    CHECK_FALSE(look.hold_pending());
+    CHECK(look.usage().texture_bytes == 0);
+
+    unblock("02_green.png");
+    unblock("04_blue.png");
+    unblock("05_yellow.png");
+    REQUIRE(run_until(loop, [&] { return !look.loading(); }));
+
+    // Moving to a neighbour whose sharp pixels are already decoded in memory uploads directly on
+    // the next draw without arming the hold timer.
+    const auto t8 = t7 + 400ms;
+    folder->set_cursor(0);  // 01_red.png
+    look.follow(folder, t8);
+    REQUIRE(run_until(loop, [&] { return !look.loading(); }));
+    CHECK(is_red(draw_and_sample(t8)));
+    // Wait for neighbour 02_green.png's pre-decoded pixels (01_red.png already uploaded its RGBA).
+    REQUIRE(run_until(loop, [&] { return look.usage().pixel_bytes > 0; }));
+
+    folder->set_cursor(1);  // 02_green.png (ready pixels, no GPU texture yet)
+    look.follow(folder, t8 + 10ms);
+    CHECK_FALSE(look.loading());
+    CHECK_FALSE(look.hold_pending());
+    CHECK(is_green(draw_and_sample(t8 + 10ms)));
+}
+
+TEST_CASE(
+    "quick look: uses prepared Thumbnails::peek in thumbnail rect and respects source "
+    "priority") {
+    constexpr std::int32_t width = 640;
+    constexpr std::int32_t height = 480;
+    std::unique_ptr<nordend::ui::Offscreen> gl;
+    try {
+        gl = std::make_unique<nordend::ui::Offscreen>(width, height);
+    } catch (const std::runtime_error& error) {
+        MESSAGE("no offscreen OpenGL: " << error.what());
+        return;
+    }
+    nordend::ui::FontSystem fonts;
+    nordend::ui::Renderer renderer{fonts};
+    nordend::ui::IconSet icons{fonts};
+
+    struct LoaderGate {
+        std::mutex mutex;
+        std::condition_variable cv;
+        std::unordered_set<std::string> blocked;
+        bool block_all{false};
+        bool shutting_down{false};
+    } gate;
+
+    const auto block = [&](const std::string& name) {
+        const std::scoped_lock lock{gate.mutex};
+        gate.blocked.insert(name);
+    };
+    const auto unblock = [&](const std::string& name) {
+        {
+            const std::scoped_lock lock{gate.mutex};
+            gate.blocked.erase(name);
+        }
+        gate.cv.notify_all();
+    };
+
+    nordend::test::TempDir dir;
+    const fs::path work = dir.path / "work";
+    fs::create_directories(work);
+    const auto cache =
+        std::make_shared<nordend::thumbs::Cache>(dir.path / "thumbnails", "nordend-test");
+
+    const auto write_solid_png = [](const fs::path& path, std::uint32_t w, std::uint32_t h,
+                                    std::uint8_t r, std::uint8_t g, std::uint8_t b) {
+        nordend::picture::Image image{.width = w, .height = h, .rgba = {}};
+        image.rgba.resize(static_cast<std::size_t>(w) * h * 4);
+        for (std::size_t i = 0; i < image.rgba.size(); i += 4) {
+            image.rgba[i] = r;
+            image.rgba[i + 1] = g;
+            image.rgba[i + 2] = b;
+            image.rgba[i + 3] = 255;
+        }
+        const std::vector<std::uint8_t> png = nordend::picture::encode_png(image, {});
+        std::ofstream{path, std::ios::binary}.write(
+            reinterpret_cast<const char*>(png.data()),  // NOLINT: bytes to chars
+            static_cast<std::streamsize>(png.size()));
+    };
+    const auto write_cached_thumb = [&](const fs::path& file, nordend::thumbs::Size size,
+                                        std::uint32_t tw, std::uint32_t th, std::uint32_t full_w,
+                                        std::uint32_t full_h, std::uint8_t r, std::uint8_t g,
+                                        std::uint8_t b) {
+        struct stat st{};
+        REQUIRE(::stat(file.c_str(), &st) == 0);
+        nordend::picture::PngText text{{"Thumb::URI", nordend::thumbs::file_uri(file)},
+                                       {"Thumb::MTime", std::to_string(st.st_mtime)},
+                                       {"Thumb::Image::Width", std::to_string(full_w)},
+                                       {"Thumb::Image::Height", std::to_string(full_h)}};
+        nordend::picture::Image image{.width = tw, .height = th, .rgba = {}};
+        image.rgba.resize(static_cast<std::size_t>(tw) * th * 4);
+        for (std::size_t i = 0; i < image.rgba.size(); i += 4) {
+            image.rgba[i] = r;
+            image.rgba[i + 1] = g;
+            image.rgba[i + 2] = b;
+            image.rgba[i + 3] = 255;
+        }
+        const std::vector<std::uint8_t> png = nordend::picture::encode_png(image, text);
+        const fs::path target = cache->path_for(file, size);
+        fs::create_directories(target.parent_path());
+        std::ofstream{target, std::ios::binary}.write(
+            reinterpret_cast<const char*>(png.data()),  // NOLINT: bytes to chars
+            static_cast<std::streamsize>(png.size()));
+    };
+
+    const fs::path f_red = work / "01_red.png";
+    const fs::path f_small = work / "02_small.png";
+    const fs::path f_late = work / "03_late.png";
+    const fs::path f_stages = work / "04_stages.png";
+    write_solid_png(f_red, 200, 200, 255, 0, 0);
+    write_solid_png(f_small, 300, 200, 0, 255, 0);
+    write_solid_png(f_late, 200, 200, 0, 255, 0);
+    write_solid_png(f_stages, 200, 200, 0, 255, 0);
+
+    // Distinct thumbnail colours let us tell peek, slot thumbnail and sharp image apart.
+    // 03_late.png's cached thumbnail is written later so Quick Look's thumbnail_job blocks until
+    // Thumbnails uploads it.
+    write_cached_thumb(f_small, nordend::thumbs::Size::large, 256, 171, 300, 200, 0, 0, 255);
+    write_cached_thumb(f_stages, nordend::thumbs::Size::normal, 128, 128, 200, 200, 0, 0, 255);
+    write_cached_thumb(f_stages, nordend::thumbs::Size::large, 200, 200, 200, 200, 255, 255, 0);
+
+    const auto mime = nordend::fs::MimeDatabase::load();
+    EventLoop loop;
+    WorkerPool pool{loop, 6};
+    nordend::fs::DirectoryWatcher watcher{loop};
+    Browser browser{loop, pool, watcher, mime, [] {}, [](nordend::ui::CursorShape /*shape*/) {}};
+    browser.open(work);
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+    browser.columns().column(0).folder().sniff(0, 10);
+    REQUIRE(run_until(loop, [&] {
+        const auto& folder = browser.columns().column(0).folder();
+        return folder.entries().size() == 4 &&
+               std::ranges::all_of(folder.entries(), [&folder](const nordend::fs::Entry& entry) {
+                   return folder.mime_of(entry) != nordend::fs::kUnknownMime;
+               });
+    }));
+
+    int thumb_arrived = 0;
+    nordend::views::Thumbnails prepared{pool, cache, [&thumb_arrived] { ++thumb_arrived; }};
+    QuickLook look{loop, pool, mime, cache, [] {}, &prepared};
+
+    // Declared last so worker threads wake before QuickLook, Thumbnails and WorkerPool tear down.
+    struct RestoreLoader {
+        LoaderGate& gate_ref;
+
+        explicit RestoreLoader(LoaderGate& g) : gate_ref{g} {}
+
+        RestoreLoader(const RestoreLoader&) = delete;
+        RestoreLoader& operator=(const RestoreLoader&) = delete;
+        RestoreLoader(RestoreLoader&&) = delete;
+        RestoreLoader& operator=(RestoreLoader&&) = delete;
+
+        ~RestoreLoader() {
+            {
+                const std::scoped_lock lock{gate_ref.mutex};
+                gate_ref.shutting_down = true;
+                gate_ref.block_all = false;
+                gate_ref.blocked.clear();
+            }
+            gate_ref.cv.notify_all();
+            nordend::picture::set_loader([](const nordend::picture::LoadRequest& request) {
+                return nordend::formats::image::load(request);
+            });
+        }
+    } restore_loader{gate};
+
+    {
+        const std::scoped_lock lock{gate.mutex};
+        gate.blocked = {"02_small.png"};
+    }
+    nordend::picture::set_loader([&gate](const nordend::picture::LoadRequest& request) {
+        const std::string name = request.path.filename().string();
+        {
+            std::unique_lock lock{gate.mutex};
+            gate.cv.wait_for(lock, 5s, [&] {
+                return gate.shutting_down || (!gate.block_all && !gate.blocked.contains(name));
+            });
+        }
+        return nordend::formats::image::load(request);
+    });
+
+    const std::shared_ptr<nordend::views::Folder> folder = browser.columns().focused_folder();
+    REQUIRE(folder != nullptr);
+    REQUIRE(folder->entries().size() == 4);
+
+    const auto upload_prepared = [&](const fs::path& file, std::int64_t mtime,
+                                     nordend::thumbs::Size size) {
+        const int before = thumb_arrived;
+        CHECK(prepared.get(file, mtime, size) == nullptr);
+        prepared.end_frame();
+        REQUIRE(run_until(loop, [&] { return thumb_arrived > before; }));
+        REQUIRE(prepared.get(file, mtime, size) != nullptr);
+        prepared.end_frame();
+    };
+
+    const nordend::ui::Rect bounds{0.0F, 0.0F, static_cast<float>(width),
+                                   static_cast<float>(height)};
+    const nordend::theme::Palette palette{};
+    const auto sample_at = [&](std::int32_t x, std::int32_t gl_y) {
+        std::array<std::uint8_t, 4> pixel{};
+        glReadPixels(x, gl_y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel.data());
+        return pixel;
+    };
+    const auto draw_frame = [&](QuickLook::Clock::time_point now) {
+        renderer.begin_frame(width, height, 1.0F, {0.0F, 0.0F, 0.0F, 1.0F});
+        look.draw(renderer, bounds, palette, icons, now);
+        renderer.end_frame();
+    };
+    const auto is_red = [](const std::array<std::uint8_t, 4>& p) {
+        return p[0] > 240 && p[1] < 15 && p[2] < 15;
+    };
+    const auto is_green = [](const std::array<std::uint8_t, 4>& p) {
+        return p[0] < 15 && p[1] > 240 && p[2] < 15;
+    };
+    const auto is_blue = [](const std::array<std::uint8_t, 4>& p) {
+        return p[0] < 15 && p[1] < 15 && p[2] > 240;
+    };
+    const auto is_yellow = [](const std::array<std::uint8_t, 4>& p) {
+        return p[0] > 240 && p[1] > 240 && p[2] < 15;
+    };
+    const auto is_blank = [](const std::array<std::uint8_t, 4>& p) {
+        return p[0] < 15 && p[1] < 15 && p[2] < 15;
+    };
+
+    // Pre-upload 02_small.png (large, blue, original 300x200) and 04_stages.png (normal, blue).
+    upload_prepared(f_small, folder->entries()[1].modified_ns, nordend::thumbs::Size::large);
+    upload_prepared(f_stages, folder->entries()[3].modified_ns, nordend::thumbs::Size::normal);
+
+    // 1) Opening 02_small.png draws Thumbnails::peek immediately without waiting for any job,
+    // sized to the 300x200 thumbnail_image_rect (x in [170, 470], so x=100 stays blank), and does
+    // not start a redundant thumbnail_job because peek is already Size::large (also on subsequent
+    // follow() frames where moved == false).
+    const auto t0 = QuickLook::Clock::now();
+    folder->set_cursor(1);  // 02_small.png
+    look.open(folder, t0);
+    REQUIRE(look.loading());
+    look.follow(folder, t0 + 10ms);
+    draw_frame(t0 + 200ms);
+    CHECK(is_blue(sample_at(width / 2, 262)));
+    CHECK(is_blank(sample_at(100, 262)));
+    CHECK(look.usage().pixel_bytes == 0);
+    CHECK(look.usage().texture_bytes == 0);
+    CHECK_FALSE(look.hold_pending());
+
+    // 2) Held picture loses to Thumbnails::peek once peek becomes available, retiring the held
+    // texture and removing its timer.
+    unblock("02_small.png");
+    folder->set_cursor(0);  // 01_red.png
+    look.follow(folder, t0 + 200ms);
+    REQUIRE(run_until(loop, [&] { return !look.loading(); }));
+    draw_frame(t0 + 200ms);
+    CHECK(is_red(sample_at(width / 2, 262)));
+    const std::size_t one_texture_bytes = look.usage().texture_bytes;
+    REQUIRE(one_texture_bytes > 0);
+
+    // Jump 01_red.png -> 03_late.png (not in prepared or cache yet): holds 01_red.png.
+    block("03_late.png");
+    block("04_stages.png");
+    folder->set_cursor(2);  // 03_late.png
+    look.follow(folder, t0 + 220ms);
+    REQUIRE(look.loading());
+    CHECK(look.hold_pending());
+    draw_frame(t0 + 240ms);
+    CHECK(is_red(sample_at(width / 2, 262)));
+    CHECK(look.usage().texture_bytes == one_texture_bytes);
+
+    // Grid uploads 03_late.png into Thumbnails: peek now wins over held and releases held.
+    write_cached_thumb(f_late, nordend::thumbs::Size::large, 200, 200, 200, 200, 0, 0, 255);
+    upload_prepared(f_late, folder->entries()[2].modified_ns, nordend::thumbs::Size::large);
+    draw_frame(t0 + 250ms);
+    CHECK(is_blue(sample_at(width / 2, 262)));
+    CHECK_FALSE(look.hold_pending());
+    CHECK(look.usage().texture_bytes == 0);
+    unblock("03_late.png");
+    REQUIRE(run_until(loop, [&] { return !look.loading(); }));
+    draw_frame(t0 + 260ms);
+    CHECK_FALSE(look.hold_pending());
+
+    // 3) Full priority chain on 04_stages.png:
+    //    Thumbnails::peek (normal, blue) -> slot thumbnail (large, yellow) -> sharp (green).
+    folder->set_cursor(3);  // 04_stages.png
+    look.follow(folder, t0 + 300ms);
+    REQUIRE(look.loading());
+    CHECK_FALSE(look.hold_pending());
+    draw_frame(t0 + 300ms);
+    CHECK(is_blue(sample_at(width / 2, 262)));
+
+    // Because peek was only Size::normal, thumbnail_job fetches Size::large (yellow).
+    REQUIRE(run_until(loop, [&] { return look.usage().pixel_bytes > 0; }));
+    draw_frame(t0 + 310ms);
+    CHECK(is_yellow(sample_at(width / 2, 262)));
+
+    // Unblock sharp decode: sharp (green) beats the slot thumbnail.
+    unblock("04_stages.png");
+    REQUIRE(run_until(loop, [&] { return !look.loading(); }));
+    draw_frame(t0 + 320ms);
+    CHECK(is_green(sample_at(width / 2, 262)));
+
+    // 4) Inside an archive, Thumbnails::peek is never used even if a texture exists for the same
+    // synthetic path and mtime.
+    look.close();
+    const fs::path src_zip = fs::path{NORDEND_TEST_DATA} / "archive" / "pictures.zip";
+    const fs::path probe_zip = dir.path / "probe.zip";
+    fs::copy_file(src_zip, probe_zip);
+    nordend::fs::forget_archive_trees();
+    browser.go_to(probe_zip, "blocks.png");
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+    const auto probe_folder = browser.columns().focused_folder();
+    REQUIRE(probe_folder != nullptr);
+    REQUIRE(probe_folder->is_archive());
+    REQUIRE(probe_folder->cursor_entry() != nullptr);
+    const std::int64_t arch_mtime = probe_folder->cursor_entry()->modified_ns;
+
+    // Seed Thumbnails with a ready texture at the exact path work/pictures.zip/blocks.png.
+    const fs::path fake_archive_dir = work / "pictures.zip";
+    fs::create_directories(fake_archive_dir);
+    const fs::path fake_member = fake_archive_dir / "blocks.png";
+    write_solid_png(fake_member, 200, 200, 0, 0, 255);
+    write_cached_thumb(fake_member, nordend::thumbs::Size::large, 200, 200, 200, 200, 0, 0, 255);
+    upload_prepared(fake_member, arch_mtime, nordend::thumbs::Size::large);
+    REQUIRE(prepared.peek(fake_member, arch_mtime).has_value());
+
+    // Replace the directory with the real pictures.zip archive and open it.
+    fs::remove_all(fake_archive_dir);
+    fs::copy_file(src_zip, fake_archive_dir);
+    nordend::fs::forget_archive_trees();
+    browser.go_to(fake_archive_dir, "blocks.png");
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+    const auto archive_folder = browser.columns().focused_folder();
+    REQUIRE(archive_folder != nullptr);
+    REQUIRE(archive_folder->is_archive());
+    REQUIRE(archive_folder->cursor_entry() != nullptr);
+    REQUIRE(archive_folder->path_of(*archive_folder->cursor_entry()) == fake_member);
+    REQUIRE(archive_folder->cursor_entry()->modified_ns == arch_mtime);
+    REQUIRE(prepared.peek(fake_member, arch_mtime).has_value());
+
+    {
+        const std::scoped_lock lock{gate.mutex};
+        gate.block_all = true;
+    }
+    const auto t_arch = QuickLook::Clock::now();
+    look.open(archive_folder, t_arch);
+    REQUIRE(look.loading());
+    draw_frame(t_arch + 200ms);
+    CHECK(is_blank(sample_at(width / 2, 262)));
+
+    {
+        const std::scoped_lock lock{gate.mutex};
+        gate.block_all = false;
+    }
+    gate.cv.notify_all();
+    REQUIRE(run_until(loop, [&] { return !look.loading(); }));
 }

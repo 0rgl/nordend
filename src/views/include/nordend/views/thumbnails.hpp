@@ -38,10 +38,23 @@ public:
     Thumbnails(Thumbnails&&) = delete;
     Thumbnails& operator=(Thumbnails&&) = delete;
 
+    // An already-uploaded GPU texture held by Thumbnails, for read-only reuse (Quick Look).
+    struct Ready {
+        const ui::Texture* texture{nullptr};
+        thumbs::Size size{thumbs::Size::normal};
+        std::uint32_t full_width{0};
+        std::uint32_t full_height{0};
+    };
+
     // The thumbnail of file (absolute) as it was at modified_ns, at size; nullptr while it is
     // being made (now asked for) or when it cannot be made.
     [[nodiscard]] const ui::Texture* get(const std::filesystem::path& file,
                                          std::int64_t modified_ns, thumbs::Size size);
+
+    // The largest already-uploaded texture of file at modified_ns (xx-large down to normal), or
+    // nullopt. Starts no jobs and uploads no pixels; marks the slot used this frame.
+    [[nodiscard]] std::optional<Ready> peek(const std::filesystem::path& file,
+                                            std::int64_t modified_ns);
 
     // After each frame: cancels what this frame did not ask for, keeps to the budget.
     void end_frame();
@@ -66,6 +79,8 @@ private:
         std::optional<core::CancelToken> job;    // being made
         std::shared_ptr<picture::Image> pixels;  // made, not uploaded yet
         std::unique_ptr<ui::Texture> texture;
+        std::uint32_t full_width{0};
+        std::uint32_t full_height{0};
         bool failed{false};
         std::uint64_t used{0};  // the frame that last asked for it
     };
