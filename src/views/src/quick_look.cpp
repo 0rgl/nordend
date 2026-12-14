@@ -1058,7 +1058,7 @@ QuickLook::ImageStage QuickLook::image_stage(bool has_own_texture, bool has_peek
         return ImageStage::own;
     }
     if (!coming) {
-        return ImageStage::fallback;
+        return has_uncertain_own ? ImageStage::own : ImageStage::fallback;
     }
     if (has_peek) {
         return ImageStage::peek;

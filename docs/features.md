@@ -169,9 +169,10 @@ README's [What's next](../README.md#whats-next).
 - **Shared freedesktop thumbnail cache:** thumbnails go where GNOME, KDE and other apps look for
   them, byte-compatible (including `Thumb::Image::Width` and `Thumb::Image::Height`, plus
   `X-Nordend::Image::Width` and `X-Nordend::Image::Height` for raw files whose largest embedded
-  preview is smaller than the sensor, and `X-Nordend::Thumb::Version` so older Nordend thumbnails
-  without dimension keys are refreshed once while leaving other apps' thumbnails untouched), so they
-  are made once for all of them. Files that fail are remembered.
+  preview is smaller than the sensor, and `X-Nordend::Thumb::Version` so pre-0.16.6 Nordend
+  thumbnails without dimension keys are refreshed once at `large` and larger sizes while leaving
+  grid (`normal`), 0.16.6 and other apps' thumbnails untouched), so they are made once for all of
+  them. Files that fail are remembered.
   When a file goes to the trash, is deleted, renamed or moved, its thumbnails at its old place are
   removed from the cache, at every size and whichever app made them (KDE's too), and a folder's
   go with those of everything it held; they are made again when the file is shown.

@@ -36,7 +36,8 @@ constexpr std::string_view kHeightKey = "Thumb::Image::Height";
 constexpr std::string_view kShownWidthKey = "X-Nordend::Image::Width";
 constexpr std::string_view kShownHeightKey = "X-Nordend::Image::Height";
 // Stamped on every successful Nordend thumbnail so pre-0.16.6 Nordend thumbnails without
-// dimension keys are regenerated once; foreign thumbnails are left untouched.
+// dimension keys are regenerated once at large+ sizes; normal, 0.16.6, and foreign thumbnails are
+// left untouched.
 constexpr std::string_view kVersionKey = "X-Nordend::Thumb::Version";
 constexpr std::string_view kVersionValue = "2";
 constexpr std::uint32_t kMaxOriginalSide = std::uint32_t{65535} * 4;
@@ -92,6 +93,7 @@ std::vector<std::uint8_t> read_file(const std::filesystem::path& path) {
 
 struct Match {
     bool ok{false};
+    bool stale{false};
     std::uint32_t full_width{0};
     std::uint32_t full_height{0};
     std::uint32_t shown_width{0};
@@ -146,8 +148,10 @@ Match matches(std::span<const std::uint8_t> png, const std::string& uri, std::in
         shown_width = 0;
         shown_height = 0;
     }
-    const bool version_ok = !needed.empty() || !ours || current_version;
-    return {.ok = uri_ok && mtime_ok && needed_ok && version_ok,
+    const bool has_dimensions = full_width > 0 || shown_width > 0;
+    const bool stale = needed.empty() && ours && !current_version && !has_dimensions;
+    return {.ok = uri_ok && mtime_ok && needed_ok,
+            .stale = stale,
             .full_width = full_width,
             .full_height = full_height,
             .shown_width = shown_width,
@@ -427,7 +431,7 @@ Thumbnail Cache::get(const std::filesystem::path& file, Size size,
     const std::string uri = file_uri(file);
     const std::vector<std::uint8_t> cached = read_file(path_for(file, size));
     if (const Match match = cached.empty() ? Match{} : matches(cached, uri, info.st_mtime);
-        match.ok) {
+        match.ok && (!match.stale || size == Size::normal)) {
         // Our own PNGs (or another app's, the same spec): read here, with wuffs, PNG only.
         std::string error;
         if (std::optional<picture::Image> stored = picture::decode_png(cached, error)) {
