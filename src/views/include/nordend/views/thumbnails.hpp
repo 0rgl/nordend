@@ -44,6 +44,8 @@ public:
         thumbs::Size size{thumbs::Size::normal};
         std::uint32_t full_width{0};
         std::uint32_t full_height{0};
+        std::uint32_t shown_width{0};
+        std::uint32_t shown_height{0};
     };
 
     // The thumbnail of file (absolute) as it was at modified_ns, at size; nullptr while it is
@@ -81,6 +83,8 @@ private:
         std::unique_ptr<ui::Texture> texture;
         std::uint32_t full_width{0};
         std::uint32_t full_height{0};
+        std::uint32_t shown_width{0};
+        std::uint32_t shown_height{0};
         bool failed{false};
         std::uint64_t used{0};  // the frame that last asked for it
     };

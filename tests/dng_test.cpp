@@ -1257,3 +1257,131 @@ TEST_CASE("dng: developed with the file's opcodes") {
         CHECK(loaded.from_preview);
     }
 }
+
+TEST_CASE("dng: developed_size and load shown dimensions for supported and unsupported DNGs") {
+    const auto write_dng = [](const fs::path& path, const std::vector<std::uint8_t>& bytes) {
+        std::ofstream out{path, std::ios::binary};
+        out.write(reinterpret_cast<const char*>(bytes.data()),  // NOLINT: bytes to chars
+                  static_cast<std::streamsize>(bytes.size()));
+    };
+    const auto dev_size_of = [](const std::vector<std::uint8_t>& bytes) {
+        const tiff::Source source{bytes};
+        const std::optional<tiff::Container> container = tiff::Container::open(source);
+        return dng::developed_size(got(container));
+    };
+
+    const nordend::test::TempDir dir;
+
+    // Supported 40x30 Bayer DNG (developed size 20x15 > 16x16 embedded preview).
+    {
+        const std::vector<std::uint8_t> bytes =
+            make_dng({grey_sensor()}, sensor_fields(), false, camera_fields(0.5, 0.25));
+        const dng::Size dev = dev_size_of(bytes);
+        CHECK(dev.width == 20);
+        CHECK(dev.height == 15);
+
+        const fs::path path = dir.path / "supported.dng";
+        write_dng(path, bytes);
+
+        // Thumbnail request uses the 16x16 preview without running develop(), yet reports 20x15.
+        const image::Loaded thumb = image::load({.path = path, .max_width = 16, .max_height = 16});
+        REQUIRE(thumb.failure == image::Failure::none);
+        CHECK(thumb.from_preview);
+        CHECK(thumb.full_width == 40);
+        CHECK(thumb.full_height == 30);
+        CHECK(thumb.shown_width == 20);
+        CHECK(thumb.shown_height == 15);
+
+        // Quick Look request develops the sensor to 20x15 and reports shown == 20x15, not 40x30.
+        const image::Loaded sharp = image::load({.path = path, .max_width = 64, .max_height = 64});
+        REQUIRE(sharp.failure == image::Failure::none);
+        CHECK_FALSE(sharp.from_preview);
+        CHECK(sharp.image.width == 20);
+        CHECK(sharp.image.height == 15);
+        CHECK(sharp.full_width == 40);
+        CHECK(sharp.full_height == 30);
+        CHECK(sharp.shown_width == 20);
+        CHECK(sharp.shown_height == 15);
+    }
+
+    // Supported DNG with orientation 6 swaps both full and shown to upright dimensions.
+    {
+        const std::vector<std::uint8_t> bytes =
+            make_dng({grey_sensor()}, sensor_fields(), false, camera_fields(0.5, 0.25, 6));
+        const fs::path path = dir.path / "supported_rot6.dng";
+        write_dng(path, bytes);
+
+        for (const std::uint32_t side : {std::uint32_t{16}, std::uint32_t{64}}) {
+            const image::Loaded loaded =
+                image::load({.path = path, .max_width = side, .max_height = side});
+            REQUIRE(loaded.failure == image::Failure::none);
+            CHECK(loaded.full_width == 30);
+            CHECK(loaded.full_height == 40);
+            CHECK(loaded.shown_width == 15);
+            CHECK(loaded.shown_height == 20);
+        }
+    }
+
+    // Supported DNG whose default crop (20x20 -> 10x10 developed) is smaller than its 16x16
+    // embedded preview: thumbnail request keeps the larger preview size (16x16) in shown.
+    {
+        const std::vector<std::uint8_t> bytes =
+            make_dng({grey_sensor()},
+                     sensor_fields({W::rationals(tag::kDefaultCropOrigin, {{0, 1}, {0, 1}}),
+                                    W::rationals(tag::kDefaultCropSize, {{20, 1}, {20, 1}})}),
+                     false, camera_fields(0.5, 0.25));
+        const dng::Size dev = dev_size_of(bytes);
+        CHECK(dev.width == 10);
+        CHECK(dev.height == 10);
+
+        const fs::path path = dir.path / "small_crop.dng";
+        write_dng(path, bytes);
+        const image::Loaded thumb = image::load({.path = path, .max_width = 16, .max_height = 16});
+        REQUIRE(thumb.failure == image::Failure::none);
+        CHECK(thumb.from_preview);
+        CHECK(thumb.shown_width == 16);
+        CHECK(thumb.shown_height == 16);
+    }
+
+    // Unsupported DNGs (unsupported opcode, missing ColorMatrix1, non-2x2 CFA): developed_size is
+    // {0, 0} and both thumbnail and Quick Look requests report the 16x16 preview size in shown.
+    {
+        ListWriter fisheye;
+        fisheye.add(2, 0, std::vector<std::uint8_t>(8));  // WarpFisheye
+        const std::vector<std::uint8_t> bad_opcode =
+            make_dng({grey_sensor()}, sensor_fields({opcode_list(tag::kOpcodeList3, fisheye)}),
+                     false, camera_fields(0.5, 0.25));
+        const std::vector<std::uint8_t> no_colour =
+            make_dng({grey_sensor()}, sensor_fields(), false, {});
+        std::vector<W::Field> xtrans = sensor_fields();
+        for (W::Field& field : xtrans) {
+            if (field.tag == tag::kCfaRepeatPatternDim) {
+                field = W::shorts(tag::kCfaRepeatPatternDim, {3, 3});
+            } else if (field.tag == tag::kCfaPattern) {
+                field = W::bytes(tag::kCfaPattern, {0, 1, 2, 1, 0, 1, 2, 1, 0});
+            }
+        }
+        const std::vector<std::uint8_t> non_bayer =
+            make_dng({grey_sensor()}, std::move(xtrans), false, camera_fields(0.5, 0.25));
+
+        int index = 0;
+        for (const std::vector<std::uint8_t>& bytes : {bad_opcode, no_colour, non_bayer}) {
+            const dng::Size dev = dev_size_of(bytes);
+            CHECK(dev.width == 0);
+            CHECK(dev.height == 0);
+
+            const fs::path path = dir.path / ("unsupported_" + std::to_string(index++) + ".dng");
+            write_dng(path, bytes);
+            for (const std::uint32_t side : {std::uint32_t{16}, std::uint32_t{64}}) {
+                const image::Loaded loaded =
+                    image::load({.path = path, .max_width = side, .max_height = side});
+                REQUIRE(loaded.failure == image::Failure::none);
+                CHECK(loaded.from_preview);
+                CHECK(loaded.full_width == 40);
+                CHECK(loaded.full_height == 30);
+                CHECK(loaded.shown_width == 16);
+                CHECK(loaded.shown_height == 16);
+            }
+        }
+    }
+}

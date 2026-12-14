@@ -226,8 +226,17 @@ Thumbnails::Ready QuickLook::peek_thumbnail(const fs::Entry& entry) const {
     if (prepared_ == nullptr || !folder_ || folder_->is_archive()) {
         return {};
     }
-    return prepared_->peek(folder_->path_of(entry), entry.modified_ns)
-        .value_or(Thumbnails::Ready{});
+    const Thumbnails::Ready ready =
+        prepared_->peek(folder_->path_of(entry), entry.modified_ns).value_or(Thumbnails::Ready{});
+    if (ready.texture == nullptr) {
+        return {};
+    }
+    const bool has_dims = (ready.full_width > 0 && ready.full_height > 0) ||
+                          (ready.shown_width > 0 && ready.shown_height > 0);
+    if (ready.size == thumbs::Size::normal && !has_dims) {
+        return {};
+    }
+    return ready;
 }
 
 void QuickLook::arm_hold_timer() {
@@ -412,6 +421,8 @@ QuickLook::Slot& QuickLook::ensure(const fs::Entry& entry, bool current, bool sk
                 std::shared_ptr<picture::Image> pixels;
                 std::uint32_t full_width{0};
                 std::uint32_t full_height{0};
+                std::uint32_t shown_width{0};
+                std::uint32_t shown_height{0};
             };
 
             slot.thumbnail_job = pool_.submit(
@@ -422,7 +433,9 @@ QuickLook::Slot& QuickLook::ensure(const fs::Entry& entry, bool current, bool sk
                     picture::premultiply(*pixels);
                     return ReadyThumb{.pixels = std::move(pixels),
                                       .full_width = thumb.full_width,
-                                      .full_height = thumb.full_height};
+                                      .full_height = thumb.full_height,
+                                      .shown_width = thumb.shown_width,
+                                      .shown_height = thumb.shown_height};
                 },
                 [this, alive = alive_, key](ReadyThumb ready) {
                     if (!*alive) {
@@ -439,6 +452,8 @@ QuickLook::Slot& QuickLook::ensure(const fs::Entry& entry, bool current, bool sk
                         arrived.thumbnail_pixels = std::move(ready.pixels);
                         arrived.thumbnail_full_width = ready.full_width;
                         arrived.thumbnail_full_height = ready.full_height;
+                        arrived.thumbnail_shown_width = ready.shown_width;
+                        arrived.thumbnail_shown_height = ready.shown_height;
                     }
                     redraw_();  // none: the icon, if the image failed meanwhile
                 });
@@ -967,15 +982,18 @@ ui::Rect QuickLook::sharp_image_rect(const ui::Rect& area, std::uint32_t image_w
 ui::Rect QuickLook::thumbnail_image_rect(const ui::Rect& area, std::uint32_t thumb_width,
                                          std::uint32_t thumb_height, std::uint32_t full_width,
                                          std::uint32_t full_height, float scale,
-                                         std::uint32_t thumb_side) noexcept {
+                                         std::uint32_t thumb_side, std::uint32_t shown_width,
+                                         std::uint32_t shown_height) noexcept {
     if (area.empty() || thumb_width == 0 || thumb_height == 0 || scale <= 0.0F) {
         return {};
     }
     const auto tw = static_cast<float>(thumb_width);
     const auto th = static_cast<float>(thumb_height);
-    if (full_width > 0 && full_height > 0) {
-        std::uint32_t orig_w = full_width;
-        std::uint32_t orig_h = full_height;
+    const bool has_shown = shown_width > 0 && shown_height > 0;
+    const bool has_full = full_width > 0 && full_height > 0;
+    if (has_shown || has_full) {
+        std::uint32_t orig_w = has_shown ? shown_width : full_width;
+        std::uint32_t orig_h = has_shown ? shown_height : full_height;
         if ((thumb_height > thumb_width && orig_w > orig_h) ||
             (thumb_width > thumb_height && orig_h > orig_w)) {
             std::swap(orig_w, orig_h);
@@ -986,19 +1004,19 @@ ui::Rect QuickLook::thumbnail_image_rect(const ui::Rect& area, std::uint32_t thu
         const float target_w = ow * orig_fit;
         const float target_h = oh * orig_fit;
         const float thumb_fit = std::min(target_w / tw, target_h / th);
-        const float shown_width = tw * thumb_fit;
-        const float shown_height = th * thumb_fit;
-        return {area.x + ((area.width - shown_width) / 2.0F),
-                area.y + ((area.height - shown_height) / 2.0F), shown_width, shown_height};
+        const float draw_width = tw * thumb_fit;
+        const float draw_height = th * thumb_fit;
+        return {area.x + ((area.width - draw_width) / 2.0F),
+                area.y + ((area.height - draw_height) / 2.0F), draw_width, draw_height};
     }
     if (thumb_width < thumb_side && thumb_height < thumb_side) {
         return sharp_image_rect(area, thumb_width, thumb_height, scale);
     }
     const float fit = std::min(area.width / tw, area.height / th);
-    const float shown_width = tw * fit;
-    const float shown_height = th * fit;
-    return {area.x + ((area.width - shown_width) / 2.0F),
-            area.y + ((area.height - shown_height) / 2.0F), shown_width, shown_height};
+    const float draw_width = tw * fit;
+    const float draw_height = th * fit;
+    return {area.x + ((area.width - draw_width) / 2.0F),
+            area.y + ((area.height - draw_height) / 2.0F), draw_width, draw_height};
 }
 
 QuickLook::ImageStage QuickLook::image_stage(bool has_own_texture, bool has_peek, bool coming,
@@ -1041,6 +1059,8 @@ void QuickLook::draw_image(ui::Renderer& renderer, const ui::Rect& area,
         slot.thumbnail_pixels.reset();
         slot.thumbnail_full_width = 0;
         slot.thumbnail_full_height = 0;
+        slot.thumbnail_shown_width = 0;
+        slot.thumbnail_shown_height = 0;
     }
     if (slot.thumbnail_pixels && !slot.image_texture) {
         slot.thumbnail_texture = std::make_unique<ui::Texture>(slot.thumbnail_pixels->width,
@@ -1073,23 +1093,39 @@ void QuickLook::draw_image(ui::Renderer& renderer, const ui::Rect& area,
     switch (image_stage(texture != nullptr, peek.texture != nullptr, coming, previous != nullptr,
                         held_for)) {
         case ImageStage::own: {
-            release_held();
+            if (held_.holding || held_.texture || hold_timer_ != 0) {
+                release_held();
+            }
             const bool is_thumbnail = texture != slot.image_texture.get();
             const ui::Rect rect =
                 is_thumbnail
                     ? thumbnail_image_rect(area, texture->width(), texture->height(),
                                            slot.thumbnail_full_width, slot.thumbnail_full_height,
-                                           renderer.scale(), thumbs::pixels(thumbs::Size::large))
+                                           renderer.scale(), thumbs::pixels(thumbs::Size::large),
+                                           slot.thumbnail_shown_width, slot.thumbnail_shown_height)
                     : sharp_image_rect(area, texture->width(), texture->height(), renderer.scale());
             if (!rect.empty()) {
                 renderer.draw_shadow(shifted_down(rect), ui::Corners::all(kRadius), 18.0F,
                                      palette.shadow.with_alpha(0.6F * fade));
                 renderer.draw_image(*texture, rect, ui::Corners::all(kRadius), fade);
-                held_.slot_key = shown_key_;
-                held_.thumbnail = is_thumbnail;
-                held_.full_width = is_thumbnail ? slot.thumbnail_full_width : 0;
-                held_.full_height = is_thumbnail ? slot.thumbnail_full_height : 0;
-                held_.holding = false;
+                const std::uint32_t full_w = is_thumbnail ? slot.thumbnail_full_width : 0;
+                const std::uint32_t full_h = is_thumbnail ? slot.thumbnail_full_height : 0;
+                const std::uint32_t shown_w = is_thumbnail ? slot.thumbnail_shown_width : 0;
+                const std::uint32_t shown_h = is_thumbnail ? slot.thumbnail_shown_height : 0;
+                if (held_.slot_key != shown_key_) {
+                    held_.slot_key = shown_key_;
+                }
+                if (held_.thumbnail != is_thumbnail || held_.full_width != full_w ||
+                    held_.full_height != full_h || held_.shown_width != shown_w ||
+                    held_.shown_height != shown_h) {
+                    held_.thumbnail = is_thumbnail;
+                    held_.full_width = full_w;
+                    held_.full_height = full_h;
+                    held_.shown_width = shown_w;
+                    held_.shown_height = shown_h;
+                }
+            } else if (!held_.slot_key.empty()) {
+                release_held();
             }
             break;
         }
@@ -1100,7 +1136,8 @@ void QuickLook::draw_image(ui::Renderer& renderer, const ui::Rect& area,
             }
             const ui::Rect rect = thumbnail_image_rect(
                 area, peek.texture->width(), peek.texture->height(), peek.full_width,
-                peek.full_height, renderer.scale(), thumbs::pixels(peek.size));
+                peek.full_height, renderer.scale(), thumbs::pixels(peek.size), peek.shown_width,
+                peek.shown_height);
             if (!rect.empty()) {
                 renderer.draw_shadow(shifted_down(rect), ui::Corners::all(kRadius), 18.0F,
                                      palette.shadow.with_alpha(0.6F * fade));
@@ -1113,7 +1150,8 @@ void QuickLook::draw_image(ui::Renderer& renderer, const ui::Rect& area,
                 held_.thumbnail
                     ? thumbnail_image_rect(area, previous->width(), previous->height(),
                                            held_.full_width, held_.full_height, renderer.scale(),
-                                           thumbs::pixels(thumbs::Size::large))
+                                           thumbs::pixels(thumbs::Size::large), held_.shown_width,
+                                           held_.shown_height)
                     : sharp_image_rect(area, previous->width(), previous->height(),
                                        renderer.scale());
             if (!rect.empty()) {

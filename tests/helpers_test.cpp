@@ -121,10 +121,42 @@ TEST_CASE("helpers: the helper makes the same pictures as this process") {
         CHECK(there.from_preview == here.from_preview);
         CHECK(there.full_width == here.full_width);
         CHECK(there.full_height == here.full_height);
+        CHECK(there.shown_width == here.shown_width);
+        CHECK(there.shown_height == here.shown_height);
         CHECK(there.image.width == here.image.width);
         CHECK(there.image.rgba == here.image.rgba);
     }
     CHECK(helpers.running() == 1);  // one after the other: one helper did it all
+}
+
+TEST_CASE("helpers: shown dimensions round-trip over IPC and out-of-range values clamp to zero") {
+    {
+        isolate::Helpers helpers{fake("shown-ok")};
+        const picture::Loaded loaded = helpers.load(request(kData / "blocks.png"));
+        REQUIRE(loaded.failure == Failure::none);
+        CHECK(loaded.full_width == 6000);
+        CHECK(loaded.full_height == 4000);
+        CHECK(loaded.shown_width == 1616);
+        CHECK(loaded.shown_height == 1080);
+    }
+    {
+        isolate::Helpers helpers{fake("shown-bad-range")};
+        const picture::Loaded loaded = helpers.load(request(kData / "blocks.png"));
+        REQUIRE(loaded.failure == Failure::none);
+        CHECK(loaded.full_width == 6000);
+        CHECK(loaded.full_height == 4000);
+        CHECK(loaded.shown_width == 0);
+        CHECK(loaded.shown_height == 0);
+    }
+    {
+        isolate::Helpers helpers{fake("shown-half")};
+        const picture::Loaded loaded = helpers.load(request(kData / "blocks.png"));
+        REQUIRE(loaded.failure == Failure::none);
+        CHECK(loaded.full_width == 0);
+        CHECK(loaded.full_height == 0);
+        CHECK(loaded.shown_width == 0);
+        CHECK(loaded.shown_height == 0);
+    }
 }
 
 TEST_CASE("helpers: a photo's information from the helper") {

@@ -67,6 +67,8 @@ struct Response {
     std::uint32_t height{0};
     std::uint32_t full_width{0};
     std::uint32_t full_height{0};
+    std::uint32_t shown_width{0};
+    std::uint32_t shown_height{0};
 };
 
 inline constexpr std::uint32_t kTextMagic = 0x4E505458;  // "NPTX"

@@ -207,9 +207,11 @@ Loaded load(int fd, std::uint32_t max_width, std::uint32_t max_height) {
         result.from_preview = true;
         return true;
     };
+    bool dng_tried = false;
     // A DNG whose previews are too small: developed (Nordend's own code), else the previews.
     if (picture.empty() && kind == Kind::container && sniff(head) == Format::tiff &&
         !enough(preview.width, preview.height, max_width, max_height)) {
+        dng_tried = true;
         const tiff::Source source{*file};
         if (const std::optional<tiff::Container> container = tiff::Container::open(source)) {
             std::string why;
@@ -221,6 +223,8 @@ Loaded load(int fd, std::uint32_t max_width, std::uint32_t max_height) {
                 orientation = developed->orientation;
                 result.full_width = developed->full_width;
                 result.full_height = developed->full_height;
+                result.shown_width = developed->shown_width;
+                result.shown_height = developed->shown_height;
             }
         }
     }
@@ -244,6 +248,9 @@ Loaded load(int fd, std::uint32_t max_width, std::uint32_t max_height) {
             result.full_height = picture.height;
         } else if (preview.data.empty() || !from_preview()) {
             return failed(failure_of(decoded.problem), std::move(decoded.error));
+        } else {
+            result.shown_width = preview.largest_width;
+            result.shown_height = preview.largest_height;
         }
     }
     if (picture.empty()) {
@@ -261,12 +268,38 @@ Loaded load(int fd, std::uint32_t max_width, std::uint32_t max_height) {
                 std::move(detail));
         }
     }
-    if (result.full_width == 0 && preview.full_width > 0) {
-        result.full_width = preview.full_width;
-        result.full_height = preview.full_height;
+    if (result.from_preview && kind != Kind::jpeg && kind != Kind::image) {
+        result.shown_width = preview.largest_width;
+        result.shown_height = preview.largest_height;
+        if (preview.dng && !dng_tried && sniff(head) == Format::tiff) {
+            const tiff::Source source{*file};
+            if (const std::optional<tiff::Container> container = tiff::Container::open(source)) {
+                const dng::Size dev = dng::developed_size(*container);
+                const std::uint64_t preview_area =
+                    std::uint64_t{preview.largest_width} * preview.largest_height;
+                const std::uint64_t dev_area = std::uint64_t{dev.width} * dev.height;
+                if (dev.width > 0 && dev.height > 0 && dev_area > preview_area) {
+                    result.shown_width = dev.width;
+                    result.shown_height = dev.height;
+                }
+            }
+        }
+    }
+    if (result.full_width == 0 || result.full_height == 0) {
+        result.full_width = 0;
+        result.full_height = 0;
+        if (preview.full_width > 0 && preview.full_height > 0) {
+            result.full_width = preview.full_width;
+            result.full_height = preview.full_height;
+        }
+    }
+    if (result.shown_width == 0 || result.shown_height == 0) {
+        result.shown_width = result.full_width;
+        result.shown_height = result.full_height;
     }
     if (orientation >= 5) {
         std::swap(result.full_width, result.full_height);
+        std::swap(result.shown_width, result.shown_height);
     }
     result.detail.clear();
     result.stages.decoded_width = picture.width;

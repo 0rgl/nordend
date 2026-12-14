@@ -167,8 +167,10 @@ README's [What's next](../README.md#whats-next).
   and everywhere else: not a kind Nordend shows, no readable preview in a raw file, too large,
   damaged, or unreadable.
 - **Shared freedesktop thumbnail cache:** thumbnails go where GNOME, KDE and other apps look for
-  them, byte-compatible (including `Thumb::Image::Width` and `Thumb::Image::Height`), so they are
-  made once for all of them. Files that fail are remembered.
+  them, byte-compatible (including `Thumb::Image::Width` and `Thumb::Image::Height`, plus
+  `X-Nordend::Image::Width` and `X-Nordend::Image::Height` for raw files whose largest embedded
+  preview is smaller than the sensor), so they are made once for all of them. Files that fail are
+  remembered.
   When a file goes to the trash, is deleted, renamed or moved, its thumbnails at its old place are
   removed from the cache, at every size and whichever app made them (KDE's too), and a folder's
   go with those of everything it held; they are made again when the file is shown.
@@ -180,12 +182,14 @@ README's [What's next](../README.md#whats-next).
   `skip_removable = false`.
 - **Quick Look** (Space): the photo fills the window, raw files included. An ORF's sharp picture is on
   screen about 100 ms after Space (its thumbnail at once, sized to the sharp picture's final
-  dimensions when known so small images do not flash stretched). The arrows walk the folder without
+  dimensions when known, using the largest embedded preview's size for raw files, so small images
+  and small raw previews do not flash stretched). The arrows walk the folder without
   closing it, and the next photo is already loading: if the grid or info pane already holds its
   thumbnail on the GPU, Quick Look draws that texture on the very first frame (skipping a second
-  cache read when it is already large enough), and otherwise keeps the previous picture on screen
-  for up to 150 ms until a thumbnail or sharp picture arrives, avoiding a blank flash between
-  images. Text files open on a page you can scroll, in your monospace font
+  cache read when it is already large enough, and skipping legacy `normal` thumbnails without
+  dimension keys so small images do not flash stretched), and otherwise keeps the previous picture
+  on screen for up to 150 ms until a thumbnail or sharp picture arrives, avoiding a blank flash
+  between images. Text files open on a page you can scroll, in your monospace font
   (darktable sidecars included), read in UTF-8, UTF-16 (with its byte order mark) or Latin-1
   (Windows-1252, for files from old editors: "caffè 3€" shows as written), with **syntax
   colours** for C, C++, Rust, Python, JavaScript, TypeScript, Lua, Luau, shell scripts (heredocs
@@ -745,7 +749,10 @@ README's [What's next](../README.md#whats-next).
   files) from the newest `v*` tag through its source services (`packaging/obs/_service`), and the
   release workflow only triggers a run. The `.dsc` template (`packaging/debian/nordend.dsc`) is
   kept in the OBS package beside `_service`, since `set_version` does not see files that
-  `obs_scm` extracts; it is uploaded again when `Build-Depends` change.
+  `obs_scm` extracts; it is uploaded again when `Build-Depends` change. Before triggering
+  `runservice`, the release workflow fetches the public `nordend.dsc` from OBS and checks that it
+  matches `packaging/debian/nordend.dsc` (ignoring `Version:`), stopping with an error if the
+  template in OBS is out of date.
 - **musl** (#189): built and tested on Alpine edge in CI (the `musl` job). Programs, the
   preview helper, `--version` checks and `nordend --pick` start with `clone` (`CLONE_VM`,
   `CLONE_VFORK`) and `close_range` there, glibc's `posix_spawn` with `closefrom` elsewhere:

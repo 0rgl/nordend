@@ -47,6 +47,8 @@ const ui::Texture* Thumbnails::get(const std::filesystem::path& file, std::int64
             std::shared_ptr<picture::Image> pixels;
             std::uint32_t full_width{0};
             std::uint32_t full_height{0};
+            std::uint32_t shown_width{0};
+            std::uint32_t shown_height{0};
         };
 
         ++in_flight_;
@@ -61,7 +63,9 @@ const ui::Texture* Thumbnails::get(const std::filesystem::path& file, std::int64
                 picture::premultiply(*pixels);
                 return Made{.pixels = std::move(pixels),
                             .full_width = thumbnail.full_width,
-                            .full_height = thumbnail.full_height};
+                            .full_height = thumbnail.full_height,
+                            .shown_width = thumbnail.shown_width,
+                            .shown_height = thumbnail.shown_height};
             },
             [this, alive = alive_, key](Made made) {
                 if (!*alive) {
@@ -79,6 +83,8 @@ const ui::Texture* Thumbnails::get(const std::filesystem::path& file, std::int64
                     found->second.pixels = std::move(made.pixels);
                     found->second.full_width = made.full_width;
                     found->second.full_height = made.full_height;
+                    found->second.shown_width = made.shown_width;
+                    found->second.shown_height = made.shown_height;
                     ++waiting_;
                 }
                 redraw_();
@@ -112,7 +118,9 @@ std::optional<Thumbnails::Ready> Thumbnails::peek(const std::filesystem::path& f
             return Ready{.texture = it->second.texture.get(),
                          .size = size,
                          .full_width = it->second.full_width,
-                         .full_height = it->second.full_height};
+                         .full_height = it->second.full_height,
+                         .shown_width = it->second.shown_width,
+                         .shown_height = it->second.shown_height};
         }
     }
     return std::nullopt;

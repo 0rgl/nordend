@@ -8,6 +8,8 @@
 #include <functional>
 #include <memory>
 #include <stdexcept>
+#include <string>
+#include <sys/stat.h>
 #include <vector>
 
 #include <doctest/doctest.h>
@@ -127,9 +129,8 @@ TEST_CASE(
     nordend::core::EventLoop loop;
     nordend::core::WorkerPool pool{loop, 2};
     int arrived = 0;
-    nordend::views::Thumbnails thumbnails{
-        pool, std::make_shared<nordend::thumbs::Cache>(dir.path / "cache", "nordend-test"),
-        [&arrived] { ++arrived; }};
+    const auto cache = std::make_shared<nordend::thumbs::Cache>(dir.path / "cache", "nordend-test");
+    nordend::views::Thumbnails thumbnails{pool, cache, [&arrived] { ++arrived; }};
     using nordend::thumbs::Size;
 
     // Nothing before anything is uploaded, and peek starts no jobs or slots.
@@ -197,4 +198,36 @@ TEST_CASE(
     thumbnails.end_frame();
     CHECK_FALSE(thumbnails.loading());
     CHECK_FALSE(thumbnails.peek(file_c, 0).has_value());
+
+    // Shown dimensions from X-Nordend::Image::Width/Height travel through peek() as well.
+    struct stat st{};
+    REQUIRE(::stat(file_c.c_str(), &st) == 0);
+    {
+        nordend::picture::Image img{.width = 128, .height = 85, .rgba = {}};
+        img.rgba.assign(std::size_t{128} * 85 * 4, 180);
+        const nordend::picture::PngText text{{"Thumb::URI", nordend::thumbs::file_uri(file_c)},
+                                             {"Thumb::MTime", std::to_string(st.st_mtime)},
+                                             {"Thumb::Image::Width", "6000"},
+                                             {"Thumb::Image::Height", "4000"},
+                                             {"X-Nordend::Image::Width", "1616"},
+                                             {"X-Nordend::Image::Height", "1080"}};
+        const std::vector<std::uint8_t> png = nordend::picture::encode_png(img, text);
+        const fs::path target = cache->path_for(file_c, Size::normal);
+        fs::create_directories(target.parent_path());
+        std::ofstream{target, std::ios::binary}.write(
+            reinterpret_cast<const char*>(png.data()),  // NOLINT: bytes to chars
+            static_cast<std::streamsize>(png.size()));
+    }
+    CHECK(thumbnails.get(file_c, st.st_mtime, Size::normal) == nullptr);
+    thumbnails.end_frame();
+    REQUIRE(run_until(loop, [&arrived] { return arrived == 5; }));
+    REQUIRE(thumbnails.get(file_c, st.st_mtime, Size::normal) != nullptr);
+    const auto p_raw = thumbnails.peek(file_c, st.st_mtime);
+    REQUIRE(p_raw.has_value());
+    const auto& raw = *p_raw;  // NOLINT(bugprone-unchecked-optional-access): REQUIRE above
+    CHECK(raw.full_width == 6000);
+    CHECK(raw.full_height == 4000);
+    CHECK(raw.shown_width == 1616);
+    CHECK(raw.shown_height == 1080);
+    thumbnails.end_frame();
 }

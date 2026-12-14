@@ -142,8 +142,30 @@ jobs:
 
   obs:
     runs-on: ubuntu-latest
-    permissions: {}
+    permissions:
+      contents: read
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
+          sparse-checkout: packaging/debian
+
+      - name: Check OBS nordend.dsc template matches the repository
+        run: |
+          set -euo pipefail
+          tmp_obs="$(mktemp)"
+          tmp_repo="$(mktemp)"
+          trap 'rm -f "$tmp_obs" "$tmp_repo"' EXIT
+          curl -fsS --retry 3 --connect-timeout 15 --max-time 60 \
+            "https://api.opensuse.org/public/source/home:0rgl:nordend/nordend/nordend.dsc" \
+            | grep -v '^Version:' > "$tmp_obs"
+          grep -v '^Version:' packaging/debian/nordend.dsc > "$tmp_repo"
+          if ! diff -u --label "obs:home:0rgl:nordend/nordend/nordend.dsc" \
+            --label "repo:packaging/debian/nordend.dsc" "$tmp_obs" "$tmp_repo"; then
+            echo "::error::packaging/debian/nordend.dsc changed: upload it to the OBS package home:0rgl:nordend/nordend before the run"
+            exit 1
+          fi
+
       - name: Run the source services in the Open Build Service
         env:
           OBS_TOKEN: ${{ secrets.OBS_RUNSERVICE_TOKEN }}

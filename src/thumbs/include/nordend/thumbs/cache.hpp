@@ -48,6 +48,10 @@ struct Thumbnail {
     // Original image size when known (Thumb::Image::Width / Height); 0 = unknown.
     std::uint32_t full_width{0};
     std::uint32_t full_height{0};
+    // Largest image Quick Look can show when smaller than full (X-Nordend::Image::Width / Height);
+    // 0 = same as full or unknown.
+    std::uint32_t shown_width{0};
+    std::uint32_t shown_height{0};
     Source source{Source::failed};
     std::string error;  // why it failed
 };

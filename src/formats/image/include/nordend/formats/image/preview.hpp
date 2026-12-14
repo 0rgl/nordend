@@ -30,8 +30,13 @@ struct EmbeddedPreview {
     // Its size as shown: after the crop, before the orientation.
     std::uint32_t width{0};
     std::uint32_t height{0};
+    // The largest embedded preview in the file, after the crop and before the orientation; 0 when
+    // none. Tells a thumbnail request what size Quick Look gets for a raw file.
+    std::uint32_t largest_width{0};
+    std::uint32_t largest_height{0};
     std::optional<PreviewCrop> crop;
     std::uint8_t orientation{1};  // the main image's EXIF orientation, which the preview shares
+    bool dng{false};              // a DNG container (may be developed instead of showing a preview)
     // The main image's size as stored (before the orientation), when the file says; else 0.
     std::uint32_t full_width{0};
     std::uint32_t full_height{0};

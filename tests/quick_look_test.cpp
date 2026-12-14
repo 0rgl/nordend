@@ -891,6 +891,29 @@ TEST_CASE(
         CHECK(static_cast<double>(square.height) ==
               doctest::Approx(static_cast<double>(area.height)));
     }
+
+    // Raw with a small embedded preview (e.g. 6000x4000 sensor, 1616x1080 preview): shown wins
+    // over full so the thumbnail matches the sharp preview rectangle instead of filling the area.
+    {
+        const nordend::ui::Rect large_area{32.0F, 32.0F, 3800.0F, 2100.0F};
+        const nordend::ui::Rect sharp = QuickLook::sharp_image_rect(large_area, 1616, 1080, 1.0F);
+        const nordend::ui::Rect thumb = QuickLook::thumbnail_image_rect(
+            large_area, 256, 171, 6000, 4000, 1.0F, 256, 1616, 1080);
+        CHECK(thumb.width <= sharp.width + 0.01F);
+        CHECK(thumb.height <= sharp.height + 0.01F);
+        CHECK(static_cast<double>(thumb.width) ==
+              doctest::Approx(static_cast<double>(sharp.width)).epsilon(0.01));
+
+        // Portrait thumbnail with landscape shown dimensions swaps shown just like full.
+        const nordend::ui::Rect sharp_rot =
+            QuickLook::sharp_image_rect(large_area, 1080, 1616, 1.0F);
+        const nordend::ui::Rect thumb_rot = QuickLook::thumbnail_image_rect(
+            large_area, 171, 256, 6000, 4000, 1.0F, 256, 1616, 1080);
+        CHECK(thumb_rot.width <= sharp_rot.width + 0.01F);
+        CHECK(thumb_rot.height <= sharp_rot.height + 0.01F);
+        CHECK(static_cast<double>(thumb_rot.height) ==
+              doctest::Approx(static_cast<double>(sharp_rot.height)).epsilon(0.01));
+    }
 }
 
 TEST_CASE("quick look: cached thumbnails with and without original size are shown while loading") {
@@ -1726,6 +1749,248 @@ TEST_CASE(
     {
         const std::scoped_lock lock{gate.mutex};
         gate.block_all = false;
+    }
+    gate.cv.notify_all();
+    REQUIRE(run_until(loop, [&] { return !look.loading(); }));
+}
+
+TEST_CASE(
+    "quick look: ignores legacy normal peek without dimensions and sizes raw thumbnails from "
+    "shown") {
+    constexpr std::int32_t width = 640;
+    constexpr std::int32_t height = 480;
+    std::unique_ptr<nordend::ui::Offscreen> gl;
+    try {
+        gl = std::make_unique<nordend::ui::Offscreen>(width, height);
+    } catch (const std::runtime_error& error) {
+        MESSAGE("no offscreen OpenGL: " << error.what());
+        return;
+    }
+    nordend::ui::FontSystem fonts;
+    nordend::ui::Renderer renderer{fonts};
+    nordend::ui::IconSet icons{fonts};
+
+    struct LoaderGate {
+        std::mutex mutex;
+        std::condition_variable cv;
+        std::unordered_set<std::string> blocked;
+        bool shutting_down{false};
+    } gate;
+
+    nordend::test::TempDir dir;
+    const fs::path work = dir.path / "work";
+    fs::create_directories(work);
+    const auto cache =
+        std::make_shared<nordend::thumbs::Cache>(dir.path / "thumbnails", "nordend-test");
+
+    const auto write_solid_png = [](const fs::path& path, std::uint32_t w, std::uint32_t h,
+                                    std::uint8_t r, std::uint8_t g, std::uint8_t b) {
+        nordend::picture::Image image{.width = w, .height = h, .rgba = {}};
+        image.rgba.resize(static_cast<std::size_t>(w) * h * 4);
+        for (std::size_t i = 0; i < image.rgba.size(); i += 4) {
+            image.rgba[i] = r;
+            image.rgba[i + 1] = g;
+            image.rgba[i + 2] = b;
+            image.rgba[i + 3] = 255;
+        }
+        const std::vector<std::uint8_t> png = nordend::picture::encode_png(image, {});
+        std::ofstream{path, std::ios::binary}.write(
+            reinterpret_cast<const char*>(png.data()),  // NOLINT: bytes to chars
+            static_cast<std::streamsize>(png.size()));
+    };
+    const auto write_cached_thumb = [&](const fs::path& file, nordend::thumbs::Size size,
+                                        std::uint32_t tw, std::uint32_t th,
+                                        const nordend::picture::PngText& extra, std::uint8_t r,
+                                        std::uint8_t g, std::uint8_t b) {
+        struct stat st{};
+        REQUIRE(::stat(file.c_str(), &st) == 0);
+        nordend::picture::PngText text{{"Thumb::URI", nordend::thumbs::file_uri(file)},
+                                       {"Thumb::MTime", std::to_string(st.st_mtime)}};
+        text.insert(text.end(), extra.begin(), extra.end());
+        nordend::picture::Image image{.width = tw, .height = th, .rgba = {}};
+        image.rgba.resize(static_cast<std::size_t>(tw) * th * 4);
+        for (std::size_t i = 0; i < image.rgba.size(); i += 4) {
+            image.rgba[i] = r;
+            image.rgba[i + 1] = g;
+            image.rgba[i + 2] = b;
+            image.rgba[i + 3] = 255;
+        }
+        const std::vector<std::uint8_t> png = nordend::picture::encode_png(image, text);
+        const fs::path target = cache->path_for(file, size);
+        fs::create_directories(target.parent_path());
+        std::ofstream{target, std::ios::binary}.write(
+            reinterpret_cast<const char*>(png.data()),  // NOLINT: bytes to chars
+            static_cast<std::streamsize>(png.size()));
+    };
+
+    const fs::path f_red = work / "01_red.png";
+    const fs::path f_legacy_normal = work / "02_legacy_normal.png";
+    const fs::path f_legacy_large = work / "03_legacy_large.png";
+    const fs::path f_raw_shown = work / "04_raw_shown.png";
+    write_solid_png(f_red, 200, 200, 255, 0, 0);
+    write_solid_png(f_legacy_normal, 200, 150, 0, 255, 0);
+    write_solid_png(f_legacy_large, 200, 150, 0, 255, 0);
+    write_solid_png(f_raw_shown, 300, 200, 0, 255, 0);
+
+    // 02: legacy normal (128x96, blue) without dimension keys; large cache entry is yellow.
+    write_cached_thumb(f_legacy_normal, nordend::thumbs::Size::normal, 128, 96, {}, 0, 0, 255);
+    write_cached_thumb(f_legacy_normal, nordend::thumbs::Size::large, 200, 150, {}, 255, 255, 0);
+    // 03: legacy large (256x192, blue) without dimension keys: still usable as peek.
+    write_cached_thumb(f_legacy_large, nordend::thumbs::Size::large, 256, 192, {}, 0, 0, 255);
+    // 04: raw with 6000x4000 full and 300x200 shown (normal, blue): peek uses shown, not full.
+    write_cached_thumb(f_raw_shown, nordend::thumbs::Size::normal, 128, 85,
+                       {{"Thumb::Image::Width", "6000"},
+                        {"Thumb::Image::Height", "4000"},
+                        {"X-Nordend::Image::Width", "300"},
+                        {"X-Nordend::Image::Height", "200"}},
+                       0, 0, 255);
+
+    const auto mime = nordend::fs::MimeDatabase::load();
+    EventLoop loop;
+    WorkerPool pool{loop, 6};
+    nordend::fs::DirectoryWatcher watcher{loop};
+    Browser browser{loop, pool, watcher, mime, [] {}, [](nordend::ui::CursorShape /*shape*/) {}};
+    browser.open(work);
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+    browser.columns().column(0).folder().sniff(0, 10);
+    REQUIRE(run_until(loop, [&] {
+        const auto& folder = browser.columns().column(0).folder();
+        return folder.entries().size() == 4 &&
+               std::ranges::all_of(folder.entries(), [&folder](const nordend::fs::Entry& entry) {
+                   return folder.mime_of(entry) != nordend::fs::kUnknownMime;
+               });
+    }));
+
+    int thumb_arrived = 0;
+    nordend::views::Thumbnails prepared{pool, cache, [&thumb_arrived] { ++thumb_arrived; }};
+    QuickLook look{loop, pool, mime, cache, [] {}, &prepared};
+
+    struct RestoreLoader {
+        LoaderGate& gate_ref;
+
+        explicit RestoreLoader(LoaderGate& g) : gate_ref{g} {}
+
+        RestoreLoader(const RestoreLoader&) = delete;
+        RestoreLoader& operator=(const RestoreLoader&) = delete;
+        RestoreLoader(RestoreLoader&&) = delete;
+        RestoreLoader& operator=(RestoreLoader&&) = delete;
+
+        ~RestoreLoader() {
+            {
+                const std::scoped_lock lock{gate_ref.mutex};
+                gate_ref.shutting_down = true;
+                gate_ref.blocked.clear();
+            }
+            gate_ref.cv.notify_all();
+            nordend::picture::set_loader([](const nordend::picture::LoadRequest& request) {
+                return nordend::formats::image::load(request);
+            });
+        }
+    } restore_loader{gate};
+
+    {
+        const std::scoped_lock lock{gate.mutex};
+        gate.blocked = {"02_legacy_normal.png", "03_legacy_large.png", "04_raw_shown.png"};
+    }
+    nordend::picture::set_loader([&gate](const nordend::picture::LoadRequest& request) {
+        const std::string name = request.path.filename().string();
+        {
+            std::unique_lock lock{gate.mutex};
+            gate.cv.wait_for(lock, 5s,
+                             [&] { return gate.shutting_down || !gate.blocked.contains(name); });
+        }
+        return nordend::formats::image::load(request);
+    });
+
+    const std::shared_ptr<nordend::views::Folder> folder = browser.columns().focused_folder();
+    REQUIRE(folder != nullptr);
+    REQUIRE(folder->entries().size() == 4);
+
+    const auto upload_prepared = [&](const fs::path& file, std::int64_t mtime,
+                                     nordend::thumbs::Size size) {
+        const int before = thumb_arrived;
+        CHECK(prepared.get(file, mtime, size) == nullptr);
+        prepared.end_frame();
+        REQUIRE(run_until(loop, [&] { return thumb_arrived > before; }));
+        REQUIRE(prepared.get(file, mtime, size) != nullptr);
+        prepared.end_frame();
+    };
+    upload_prepared(f_legacy_normal, folder->entries()[1].modified_ns,
+                    nordend::thumbs::Size::normal);
+    upload_prepared(f_legacy_large, folder->entries()[2].modified_ns, nordend::thumbs::Size::large);
+    upload_prepared(f_raw_shown, folder->entries()[3].modified_ns, nordend::thumbs::Size::normal);
+
+    const nordend::ui::Rect bounds{0.0F, 0.0F, static_cast<float>(width),
+                                   static_cast<float>(height)};
+    const nordend::theme::Palette palette{};
+    const auto sample_at = [&](std::int32_t x, std::int32_t gl_y) {
+        std::array<std::uint8_t, 4> pixel{};
+        glReadPixels(x, gl_y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel.data());
+        return pixel;
+    };
+    const auto draw_frame = [&](QuickLook::Clock::time_point now) {
+        renderer.begin_frame(width, height, 1.0F, {0.0F, 0.0F, 0.0F, 1.0F});
+        look.draw(renderer, bounds, palette, icons, now);
+        renderer.end_frame();
+    };
+    const auto is_red = [](const std::array<std::uint8_t, 4>& p) {
+        return p[0] > 240 && p[1] < 15 && p[2] < 15;
+    };
+    const auto is_blue = [](const std::array<std::uint8_t, 4>& p) {
+        return p[0] < 15 && p[1] < 15 && p[2] > 240;
+    };
+    const auto is_yellow = [](const std::array<std::uint8_t, 4>& p) {
+        return p[0] > 240 && p[1] > 240 && p[2] < 15;
+    };
+    const auto is_blank = [](const std::array<std::uint8_t, 4>& p) {
+        return p[0] < 15 && p[1] < 15 && p[2] < 15;
+    };
+
+    // Show 01_red.png first (draw twice in steady state to exercise the own-stage fast path).
+    const auto t0 = QuickLook::Clock::now();
+    folder->set_cursor(0);
+    look.open(folder, t0);
+    REQUIRE(run_until(loop, [&] { return !look.loading(); }));
+    draw_frame(t0 + 200ms);
+    draw_frame(t0 + 210ms);
+    CHECK(is_red(sample_at(width / 2, 262)));
+
+    // Step to 02_legacy_normal.png: normal peek without full/shown is ignored, so the previous
+    // red image is held and Quick Look fetches its own large thumbnail (yellow).
+    folder->set_cursor(1);
+    look.follow(folder, t0 + 220ms);
+    REQUIRE(look.loading());
+    CHECK(look.hold_pending());
+    draw_frame(t0 + 230ms);
+    CHECK(is_red(sample_at(width / 2, 262)));
+
+    REQUIRE(run_until(loop, [&] { return look.usage().pixel_bytes > 0; }));
+    draw_frame(t0 + 240ms);
+    CHECK(is_yellow(sample_at(width / 2, 262)));
+    CHECK_FALSE(look.hold_pending());
+
+    // Step to 03_legacy_large.png: large peek without dimension keys is still used immediately.
+    folder->set_cursor(2);
+    look.follow(folder, t0 + 250ms);
+    REQUIRE(look.loading());
+    CHECK_FALSE(look.hold_pending());
+    draw_frame(t0 + 250ms);
+    CHECK(is_blue(sample_at(width / 2, 262)));
+
+    // Step to 04_raw_shown.png: normal peek with X-Nordend::Image::Width/Height (300x200) is
+    // accepted and sized to 300x200 (x in [170, 470], leaving x=100 blank instead of filling
+    // the area for the 6000x4000 sensor).
+    folder->set_cursor(3);
+    look.follow(folder, t0 + 260ms);
+    REQUIRE(look.loading());
+    CHECK_FALSE(look.hold_pending());
+    draw_frame(t0 + 260ms);
+    CHECK(is_blue(sample_at(width / 2, 262)));
+    CHECK(is_blank(sample_at(100, 262)));
+
+    {
+        const std::scoped_lock lock{gate.mutex};
+        gate.blocked.clear();
     }
     gate.cv.notify_all();
     REQUIRE(run_until(loop, [&] { return !look.loading(); }));

@@ -362,17 +362,33 @@ void apply_warp(picture::Image& picture, const WarpMap& map, double left, double
     picture.rgba = std::move(out);
 }
 
-}  // namespace
+struct Prepared {
+    Raw raw;
+    std::array<std::size_t, 4> site_colour{};  // of the 2x2 block's sites, row by row
+    Colour colour;
+    Opcodes opcodes;
+    std::uint8_t orientation{1};
+    std::uint32_t top{0};
+    std::uint32_t left{0};
+    std::uint32_t x0{0};
+    std::uint32_t y0{0};
+    std::uint32_t crop_width{0};
+    std::uint32_t crop_height{0};
+    std::uint32_t blocks_across{0};
+    std::uint32_t blocks_down{0};
+};
 
-std::optional<Developed> develop(const tiff::Container& container, const DevelopOptions& options,
-                                 std::string& error, Problem& problem) {
-    const std::optional<Raw> found = find_raw(container, error, problem);
+// Validates metadata and computes the half-resolution crop geometry without reading sensor pixels;
+// shared by developed_size() and develop() so both accept and reject the exact same DNG files.
+std::optional<Prepared> prepare(const tiff::Container& container, bool with_opcodes,
+                                std::string& error, Problem& problem) {
+    std::optional<Raw> found = find_raw(container, error, problem);
     if (!found) {
         return std::nullopt;
     }
     const Raw& raw = *found;
     // A 2x2 pattern of red, two greens and blue; or a linear raw of three colours.
-    std::array<std::size_t, 4> site_colour{};  // of the 2x2 block's sites, row by row
+    std::array<std::size_t, 4> site_colour{};
     if (raw.cfa) {
         std::array<int, 3> counts{};
         for (std::size_t i = 0; i < 4; ++i) {
@@ -394,25 +410,47 @@ std::optional<Developed> develop(const tiff::Container& container, const Develop
         return std::nullopt;
     }
     const std::vector<tiff::Ifd> chain = container.chain(1);
-    const std::optional<Colour> colour = colour_of(chain.front(), error);
+    if (chain.empty()) {
+        fail(error, problem, Problem::damaged, "a DNG with no IFD0");
+        return std::nullopt;
+    }
+    std::optional<Colour> colour = colour_of(chain.front(), error);
     if (!colour) {
         problem = Problem::unknown_format;
         return std::nullopt;
     }
     Opcodes opcodes;
-    if (options.opcodes) {
+    if (with_opcodes) {
         std::optional<Opcodes> read = read_opcodes(raw.ifd, error);
         if (!read) {
             problem = Problem::unknown_format;
             return std::nullopt;
         }
         opcodes = std::move(*read);
+        for (const GainMap& map : opcodes.before_demosaic) {
+            if (!raw.cfa) {
+                if (map.row_pitch != 1 || map.column_pitch != 1) {
+                    fail(error, problem, Problem::unknown_format,
+                         "a linear DNG with a GainMap on a pitch");
+                    return std::nullopt;
+                }
+            } else if (map.row_pitch > 2 || map.column_pitch > 2) {
+                fail(error, problem, Problem::unknown_format,
+                     "a DNG with a GainMap on a pitch of more than 2");
+                return std::nullopt;
+            }
+        }
+        for (const GainMap& map : opcodes.after_demosaic) {
+            if (map.row_pitch != 1 || map.column_pitch != 1) {
+                fail(error, problem, Problem::unknown_format,
+                     "a DNG with a GainMap on a pitch after demosaic");
+                return std::nullopt;
+            }
+        }
     }
 
     // The default crop from an even offset in the active area (so that the pattern's phase is
-    // the active area's), in blocks of 2x2 sites (one pixel at half resolution), averaged by area
-    // into the size asked (as picture::scale_to_fit would, but on linear light, and the colour
-    // then worked out for the pixels shown only).
+    // the active area's), in blocks of 2x2 sites (one pixel at half resolution).
     const std::uint32_t top = raw.active[0];
     const std::uint32_t left = raw.active[1];
     const auto crop_x = static_cast<std::uint32_t>(raw.crop[0]);
@@ -427,6 +465,53 @@ std::optional<Developed> develop(const tiff::Container& container, const Develop
         fail(error, problem, Problem::damaged, "a DNG with an empty crop");
         return std::nullopt;
     }
+    const std::uint64_t orientation = chain.front().number(tiff::tag::kOrientation).value_or(1);
+    return Prepared{.raw = std::move(*found),
+                    .site_colour = site_colour,
+                    .colour = std::move(*colour),
+                    .opcodes = std::move(opcodes),
+                    .orientation = static_cast<std::uint8_t>(
+                        orientation >= 1 && orientation <= 8 ? orientation : 1),
+                    .top = top,
+                    .left = left,
+                    .x0 = x0,
+                    .y0 = y0,
+                    .crop_width = crop_width,
+                    .crop_height = crop_height,
+                    .blocks_across = blocks_across,
+                    .blocks_down = blocks_down};
+}
+
+}  // namespace
+
+Size developed_size(const tiff::Container& container, bool opcodes) {
+    std::string error;
+    Problem problem{};
+    const std::optional<Prepared> prepared = prepare(container, opcodes, error, problem);
+    if (!prepared) {
+        return {};
+    }
+    return {.width = prepared->blocks_across, .height = prepared->blocks_down};
+}
+
+std::optional<Developed> develop(const tiff::Container& container, const DevelopOptions& options,
+                                 std::string& error, Problem& problem) {
+    const std::optional<Prepared> prepared = prepare(container, options.opcodes, error, problem);
+    if (!prepared) {
+        return std::nullopt;
+    }
+    const Raw& raw = prepared->raw;
+    const std::array<std::size_t, 4>& site_colour = prepared->site_colour;
+    const Colour& colour = prepared->colour;
+    const Opcodes& opcodes = prepared->opcodes;
+    const std::uint32_t top = prepared->top;
+    const std::uint32_t left = prepared->left;
+    const std::uint32_t x0 = prepared->x0;
+    const std::uint32_t y0 = prepared->y0;
+    const std::uint32_t crop_width = prepared->crop_width;
+    const std::uint32_t crop_height = prepared->crop_height;
+    const std::uint32_t blocks_across = prepared->blocks_across;
+    const std::uint32_t blocks_down = prepared->blocks_down;
     // Fitted into the box as scale_to_fit fits a picture: proportions kept, never enlarged.
     std::uint32_t width = blocks_across;
     std::uint32_t height = blocks_down;
@@ -465,19 +550,19 @@ std::optional<Developed> develop(const tiff::Container& container, const Develop
     // colour matrix with the neutral and the exposure in it.
     std::array<float, 3> balance{};
     for (std::size_t c = 0; c < 3; ++c) {
-        balance.at(c) = static_cast<float>(1.0 / colour->neutral.at(c));
+        balance.at(c) = static_cast<float>(1.0 / colour.neutral.at(c));
     }
-    const double gain = options.look ? colour->exposure : 1.0;
+    const double gain = options.look ? colour.exposure : 1.0;
     std::array<float, 9> matrix{};
     for (std::size_t r = 0; r < 3; ++r) {
         for (std::size_t c = 0; c < 3; ++c) {
-            matrix.at((r * 3) + c) = static_cast<float>(colour->camera_to_srgb.at((r * 3) + c) *
-                                                        colour->neutral.at(c) * gain);
+            matrix.at((r * 3) + c) = static_cast<float>(colour.camera_to_srgb.at((r * 3) + c) *
+                                                        colour.neutral.at(c) * gain);
         }
     }
     const bool toned = options.look;
     const std::vector<float> tone_values =
-        toned ? tone_table(*colour) : std::vector<float>(kCurveSize);
+        toned ? tone_table(colour) : std::vector<float>(kCurveSize);
     const std::vector<std::uint8_t> encode_values = encode_table();
     // Seen through spans of the tables' fixed size: their size is checked once, here, and an
     // index from index_of() is below it by construction, so the per-pixel lookups need no check
@@ -492,9 +577,9 @@ std::optional<Developed> develop(const tiff::Container& container, const Develop
     out.image.rgba.resize(std::size_t{width} * height * 4);
     out.full_width = crop_width;
     out.full_height = crop_height;
-    const std::uint64_t orientation = chain.front().number(tiff::tag::kOrientation).value_or(1);
-    out.orientation =
-        orientation >= 1 && orientation <= 8 ? static_cast<std::uint8_t>(orientation) : 1;
+    out.shown_width = blocks_across;
+    out.shown_height = blocks_down;
+    out.orientation = prepared->orientation;
 
     // For the usual case: each site's repeating black, and where red, the greens and blue are.
     std::array<float, 4> site_black{};
@@ -540,18 +625,8 @@ std::optional<Developed> develop(const tiff::Container& container, const Develop
     };
     for (const GainMap& map : opcodes.before_demosaic) {
         if (!raw.cfa) {
-            if (map.row_pitch != 1 || map.column_pitch != 1) {
-                fail(error, problem, Problem::unknown_format,
-                     "a linear DNG with a GainMap on a pitch");
-                return std::nullopt;
-            }
             shading.add(map, colours_of(map));
             continue;
-        }
-        if (map.row_pitch > 2 || map.column_pitch > 2) {
-            fail(error, problem, Problem::unknown_format,
-                 "a DNG with a GainMap on a pitch of more than 2");
-            return std::nullopt;
         }
         std::vector<std::array<std::uint32_t, 2>> targets;
         for (std::uint32_t site = 0; map.plane == 0 && site < 4; ++site) {
@@ -565,11 +640,6 @@ std::optional<Developed> develop(const tiff::Container& container, const Develop
         shading.add(map, std::move(targets));
     }
     for (const GainMap& map : opcodes.after_demosaic) {
-        if (map.row_pitch != 1 || map.column_pitch != 1) {
-            fail(error, problem, Problem::unknown_format,
-                 "a DNG with a GainMap on a pitch after demosaic");
-            return std::nullopt;
-        }
         shading.add(map, colours_of(map));
     }
     std::vector<float> row_gains(std::size_t{width} * 3, 1.0F);
