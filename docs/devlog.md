@@ -4,6 +4,43 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-14 — Quick Look shows the next picture at once
+
+**Done**
+- Shared thumbnails (`src/views/include/nordend/views/thumbnails.hpp`, `src/views/src/thumbnails.cpp`):
+  - Store each slot's original `full_width`/`full_height` returned by `thumbs::Cache::get()`.
+  - Added read-only `Thumbnails::peek(file, modified_ns)`, which returns the largest already-uploaded
+    GPU texture (`xx-large` → `x-large` → `large` → `normal`) with its `thumbs::Size` and original
+    dimensions without starting jobs, uploading pixels, or disturbing grid requests, marking the
+    slot used in the current frame so `end_frame()` keeps it.
+- Quick Look (`src/views/include/nordend/views/quick_look.hpp`, `src/views/src/quick_look.cpp`,
+  `src/views/src/browser.cpp`):
+  - Pass `Browser::thumbnails_` to `QuickLook`. When the current slot has no sharp or thumbnail
+    texture yet and is not inside an archive, `draw_image()` peeks `Thumbnails` first and draws the
+    shared texture in `thumbnail_image_rect()` without retaining the pointer across frames;
+    `ensure()` skips starting a redundant `thumbnail_job` when `peek` already provides `large` or
+    larger.
+  - When no prepared thumbnail is available yet, keep drawing the last shown picture (sharp or
+    thumbnail texture with its sizing dimensions) for up to `kHoldLimit` (150 ms) from the file
+    change, with the new file's caption. On jumps past neighbours (`Home`/`End`, `PageUp`/`PageDown`,
+    rapid arrows), `drop()` moves the held texture's `std::unique_ptr<ui::Texture>` into `QuickLook`
+    instead of retiring it, avoiding pixel copies or GPU re-uploads.
+  - End holding after 150 ms with a single one-shot `EventLoop` timer (`hold_timer_`) instead of
+    `animating()`, avoiding unnecessary repaints on high-refresh displays. Retire the held texture
+    and cancel the timer as soon as the new slot gets a texture, `peek` provides one, the 150 ms
+    limit expires, the new image fails, the cursor lands on a non-image entry, or Quick Look closes.
+  - Extracted pure `QuickLook::image_stage()` covering the full source order (slot sharp → slot
+    thumbnail → `Thumbnails::peek` → held → blank/fallback), added unit and offscreen OpenGL tests
+    (`tests/thumbnails_test.cpp`, `tests/quick_look_test.cpp`), and updated `docs/features.md`.
+
+**Measured**
+- `nordend-snapshot --record` with 6 ms frames, 1280×720, grid of eight white 2066×3714 PNG pages,
+  Quick Look, four arrows, End, Home: before, End left Quick Look blank for 3 frames (about 18 ms)
+  until the sharp page arrived; now the grid's thumbnail of the last page is on screen in the first
+  frame, at the sharp page's size, and no frame is blank.
+
+---
+
 ## 2026-12-14 — Quick Look thumbnail at the sharp image's size
 
 **Done**

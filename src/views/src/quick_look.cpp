@@ -175,11 +175,13 @@ void draw_caption(ui::Renderer& renderer, const ui::Rect& area, const theme::Pal
 
 QuickLook::QuickLook(core::EventLoop& loop, core::WorkerPool& pool,
                      std::shared_ptr<const fs::MimeDatabase> mime,
-                     std::shared_ptr<const thumbs::Cache> thumbnails, std::function<void()> redraw)
+                     std::shared_ptr<const thumbs::Cache> thumbnails, std::function<void()> redraw,
+                     Thumbnails* prepared)
     : loop_{loop},
       pool_{pool},
       mime_{std::move(mime)},
       thumbnails_{std::move(thumbnails)},
+      prepared_{prepared},
       redraw_{std::move(redraw)} {
     const char* neighbours = std::getenv(  // NOLINT(concurrency-mt-unsafe): at startup
         "NORDEND_QUICK_LOOK_NEIGHBOURS");
@@ -189,8 +191,9 @@ QuickLook::QuickLook(core::EventLoop& loop, core::WorkerPool& pool,
 QuickLook::~QuickLook() {
     *alive_ = false;
     loop_.remove(notice_timer_);
+    release_held();
     for (auto& [key, slot] : slots_) {
-        drop(slot);
+        drop(key, slot);
     }
 }
 
@@ -204,11 +207,69 @@ std::string QuickLook::key_of(const fs::Entry& entry) const {
                        static_cast<int>(provider_of(entry).kind()));
 }
 
-void QuickLook::drop(Slot& slot) {
+const ui::Texture* QuickLook::held_texture() const {
+    if (held_.texture) {
+        return held_.texture.get();
+    }
+    if (held_.slot_key.empty()) {
+        return nullptr;
+    }
+    const auto it = slots_.find(held_.slot_key);
+    if (it == slots_.end()) {
+        return nullptr;
+    }
+    const Slot& slot = it->second;
+    return held_.thumbnail ? slot.thumbnail_texture.get() : slot.image_texture.get();
+}
+
+Thumbnails::Ready QuickLook::peek_thumbnail(const fs::Entry& entry) const {
+    if (prepared_ == nullptr || !folder_ || folder_->is_archive()) {
+        return {};
+    }
+    return prepared_->peek(folder_->path_of(entry), entry.modified_ns)
+        .value_or(Thumbnails::Ready{});
+}
+
+void QuickLook::arm_hold_timer() {
+    if (hold_timer_ != 0) {
+        loop_.remove(hold_timer_);
+    }
+    hold_timer_ = loop_.add_timer(kHoldLimit, std::chrono::milliseconds{0}, [this] {
+        hold_timer_ = 0;
+        release_held();
+        redraw_();
+    });
+}
+
+void QuickLook::release_held() {
+    if (hold_timer_ != 0) {
+        loop_.remove(hold_timer_);
+        hold_timer_ = 0;
+    }
+    if (held_.texture) {
+        retired_.push_back(std::move(held_.texture));
+    }
+    held_ = {};
+}
+
+void QuickLook::drop(std::string_view key, Slot& slot) {
     for (std::optional<core::CancelToken>* job : {&slot.thumbnail_job, &slot.content_job}) {
         if (*job) {
             (*job)->cancel();
             job->reset();
+        }
+    }
+    if (!held_.slot_key.empty() && held_.slot_key == key) {
+        if (held_.holding && !held_.texture) {
+            held_.texture =
+                std::move(held_.thumbnail ? slot.thumbnail_texture : slot.image_texture);
+            if (!held_.texture) {
+                release_held();
+            } else {
+                held_.slot_key.clear();
+            }
+        } else {
+            held_.slot_key.clear();
         }
     }
     for (std::unique_ptr<ui::Texture>* texture : {&slot.thumbnail_texture, &slot.image_texture}) {
@@ -220,16 +281,18 @@ void QuickLook::drop(Slot& slot) {
 
 void QuickLook::open(std::shared_ptr<Folder> folder, Clock::time_point now) {
     clear_notice();
+    release_held();
     opened_ = now;
-    follow(std::move(folder));
+    follow(std::move(folder), now);
 }
 
 void QuickLook::close() {
     clear_notice();
+    release_held();
     text_bar_.reset();
     sideways_bar_.reset();
     for (auto& [key, slot] : slots_) {
-        drop(slot);
+        drop(key, slot);
     }
     slots_.clear();
     folder_.reset();
@@ -274,7 +337,7 @@ void QuickLook::clear_notice() {
     notice_error_ = false;
 }
 
-QuickLook::Slot& QuickLook::ensure(const fs::Entry& entry, bool current) {
+QuickLook::Slot& QuickLook::ensure(const fs::Entry& entry, bool current, bool skip_thumbnail) {
     const preview::Provider& provider = provider_of(entry);
     const std::string key = key_of(entry);
     Slot& slot = slots_[key];
@@ -342,45 +405,49 @@ QuickLook::Slot& QuickLook::ensure(const fs::Entry& entry, bool current) {
     if (current && slot.kind == preview::Kind::image && thumbnails_ && !folder_->is_archive() &&
         !slot.content && !slot.thumbnail_job && !slot.thumbnail_done && !slot.thumbnail_pixels &&
         !slot.thumbnail_texture) {
-        struct ReadyThumb {
-            std::shared_ptr<picture::Image> pixels;
-            std::uint32_t full_width{0};
-            std::uint32_t full_height{0};
-        };
+        if (skip_thumbnail) {
+            slot.thumbnail_done = true;
+        } else {
+            struct ReadyThumb {
+                std::shared_ptr<picture::Image> pixels;
+                std::uint32_t full_width{0};
+                std::uint32_t full_height{0};
+            };
 
-        slot.thumbnail_job = pool_.submit(
-            core::Priority::visible,
-            [cache = thumbnails_, path = slot.path](const core::CancelToken& /*token*/) {
-                thumbs::Thumbnail thumb = cache->get(path, thumbs::Size::large);
-                auto pixels = std::make_shared<picture::Image>(std::move(thumb.image));
-                picture::premultiply(*pixels);
-                return ReadyThumb{.pixels = std::move(pixels),
-                                  .full_width = thumb.full_width,
-                                  .full_height = thumb.full_height};
-            },
-            [this, alive = alive_, key](ReadyThumb ready) {
-                if (!*alive) {
-                    return;
-                }
-                const auto it = slots_.find(key);
-                if (it == slots_.end()) {
-                    return;
-                }
-                Slot& arrived = it->second;
-                arrived.thumbnail_job.reset();
-                arrived.thumbnail_done = true;
-                if (!arrived.content && !ready.pixels->empty()) {
-                    arrived.thumbnail_pixels = std::move(ready.pixels);
-                    arrived.thumbnail_full_width = ready.full_width;
-                    arrived.thumbnail_full_height = ready.full_height;
-                }
-                redraw_();  // none: the icon, if the image failed meanwhile
-            });
+            slot.thumbnail_job = pool_.submit(
+                core::Priority::visible,
+                [cache = thumbnails_, path = slot.path](const core::CancelToken& /*token*/) {
+                    thumbs::Thumbnail thumb = cache->get(path, thumbs::Size::large);
+                    auto pixels = std::make_shared<picture::Image>(std::move(thumb.image));
+                    picture::premultiply(*pixels);
+                    return ReadyThumb{.pixels = std::move(pixels),
+                                      .full_width = thumb.full_width,
+                                      .full_height = thumb.full_height};
+                },
+                [this, alive = alive_, key](ReadyThumb ready) {
+                    if (!*alive) {
+                        return;
+                    }
+                    const auto it = slots_.find(key);
+                    if (it == slots_.end()) {
+                        return;
+                    }
+                    Slot& arrived = it->second;
+                    arrived.thumbnail_job.reset();
+                    arrived.thumbnail_done = true;
+                    if (!arrived.content && !ready.pixels->empty()) {
+                        arrived.thumbnail_pixels = std::move(ready.pixels);
+                        arrived.thumbnail_full_width = ready.full_width;
+                        arrived.thumbnail_full_height = ready.full_height;
+                    }
+                    redraw_();  // none: the icon, if the image failed meanwhile
+                });
+        }
     }
     return slot;
 }
 
-void QuickLook::follow(std::shared_ptr<Folder> folder) {
+void QuickLook::follow(std::shared_ptr<Folder> folder, Clock::time_point now) {
     if (!folder) {
         close();
         return;
@@ -416,7 +483,35 @@ void QuickLook::follow(std::shared_ptr<Folder> folder) {
         }
     }
     std::unordered_set<std::string> keep{key};
-    ensure(*entry, true);
+    const Thumbnails::Ready peek = moved && provider_of(*entry).kind() == preview::Kind::image
+                                       ? peek_thumbnail(*entry)
+                                       : Thumbnails::Ready{};
+    const bool has_large_peek =
+        peek.texture != nullptr && thumbs::pixels(peek.size) >= thumbs::pixels(thumbs::Size::large);
+    const Slot& current = ensure(*entry, true, has_large_peek);
+    if (moved) {
+        if (held_.holding && now - held_.since >= kHoldLimit) {
+            release_held();
+        }
+        const bool has_own =
+            current.image_texture != nullptr || current.thumbnail_texture != nullptr;
+        const bool coming = current.content_job.has_value() ||
+                            (current.thumbnail_job.has_value() && !current.content);
+        const auto* const loaded =
+            current.content ? std::get_if<picture::Loaded>(current.content.get()) : nullptr;
+        const bool has_pixels =
+            current.thumbnail_pixels != nullptr || (loaded != nullptr && !loaded->image.empty());
+        if (current.kind == preview::Kind::image && !has_own && peek.texture == nullptr && coming &&
+            !has_pixels && held_texture() != nullptr) {
+            if (!held_.holding) {
+                held_.holding = true;
+                held_.since = now;
+                arm_hold_timer();
+            }
+        } else {
+            release_held();
+        }
+    }
     // The neighbours, so that the next arrow finds them ready.
     for (const std::size_t neighbour : {index - 1, index + 1}) {
         if (neighbours_ && neighbour < entries.size()) {
@@ -428,7 +523,7 @@ void QuickLook::follow(std::shared_ptr<Folder> folder) {
         if (keep.contains(it->first)) {
             ++it;
         } else {
-            drop(it->second);
+            drop(it->first, it->second);
             it = slots_.erase(it);
         }
     }
@@ -785,6 +880,8 @@ void QuickLook::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme
     const fs::Entry* const entry = folder_->cursor_entry();
     const auto it = slots_.find(shown_key_);
     if (entry == nullptr || it == slots_.end()) {
+        release_held();
+        retired_.clear();
         return;
     }
     Slot& slot = it->second;
@@ -798,8 +895,9 @@ void QuickLook::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme
     if (slot.kind == preview::Kind::image) {
         preview_btn_ = {};
         source_btn_ = {};
-        draw_image(renderer, area, palette, icons, *entry, slot, fade);
+        draw_image(renderer, area, palette, icons, *entry, slot, fade, now);
     } else {
+        release_held();
         const preview::Content* const shown = slot.content.get();
         if (const auto* text = shown == nullptr ? nullptr : std::get_if<preview::Text>(shown)) {
             if (text->markdown && !markdown_source_) {
@@ -829,6 +927,7 @@ void QuickLook::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme
     if (!notice_.empty()) {
         draw_notice(renderer, bounds, palette, fade);
     }
+    retired_.clear();
 }
 
 void QuickLook::draw_notice(ui::Renderer& renderer, const ui::Rect& bounds,
@@ -902,9 +1001,26 @@ ui::Rect QuickLook::thumbnail_image_rect(const ui::Rect& area, std::uint32_t thu
             area.y + ((area.height - shown_height) / 2.0F), shown_width, shown_height};
 }
 
+QuickLook::ImageStage QuickLook::image_stage(bool has_own_texture, bool has_peek, bool coming,
+                                             bool has_held, Clock::duration held_for) noexcept {
+    if (has_own_texture) {
+        return ImageStage::own;
+    }
+    if (!coming) {
+        return ImageStage::fallback;
+    }
+    if (has_peek) {
+        return ImageStage::peek;
+    }
+    if (has_held && held_for >= Clock::duration::zero() && held_for < kHoldLimit) {
+        return ImageStage::held;
+    }
+    return ImageStage::blank;
+}
+
 void QuickLook::draw_image(ui::Renderer& renderer, const ui::Rect& area,
                            const theme::Palette& palette, ui::IconSet& icons,
-                           const fs::Entry& entry, Slot& slot, float fade) {
+                           const fs::Entry& entry, Slot& slot, float fade, Clock::time_point now) {
     auto* const loaded = slot.content ? std::get_if<picture::Loaded>(slot.content.get()) : nullptr;
     // Upload what arrived: the sharp image replaces the thumbnail. The pixels are on the GPU now:
     // they go (the size stays, for the caption).
@@ -945,33 +1061,85 @@ void QuickLook::draw_image(ui::Renderer& renderer, const ui::Rect& area,
         caption += std::format("   {} × {}", loaded->full_width, loaded->full_height);
     }
     caption += "   " + format_size(entry.size);
-    // While one is on its way, nothing: the icon would flash before the thumbnail or the image.
-    // An image that failed shows its reason at once, not after the thumbnail.
+    // While one is on its way, keep the last picture for up to kHoldLimit: neither the icon nor
+    // a blank frame flashes before the thumbnail or sharp image arrives. An image that failed
+    // shows its reason at once, without holding.
     const bool coming =
         slot.content_job.has_value() || (slot.thumbnail_job.has_value() && !slot.content);
-    if (texture == nullptr && !coming) {
-        // Nothing came (or it failed): the file's icon, and why when there is a reason.
-        fs::Entry typed = entry;
-        typed.mime = folder_->mime_of(entry);
-        const float x = area.x + ((area.width - kCardIcon) / 2.0F);
-        const float y = area.y + ((area.height - kCardIcon) / 2.0F);
-        icons.draw(renderer, fs::icon_name(*mime_, typed), x, y, kCardIcon,
-                   palette.on_surface_variant.with_alpha(fade));
-        if (loaded != nullptr && !loaded->error().empty()) {
-            draw_centered(renderer, translated(loaded->error()), area, y + kCardIcon + 16.0F, 13.0F,
-                          palette.error.with_alpha(fade));
+    const Thumbnails::Ready peek =
+        texture == nullptr && coming ? peek_thumbnail(entry) : Thumbnails::Ready{};
+    const ui::Texture* const previous = held_.holding ? held_texture() : nullptr;
+    const Clock::duration held_for = held_.holding ? (now - held_.since) : Clock::duration::zero();
+    switch (image_stage(texture != nullptr, peek.texture != nullptr, coming, previous != nullptr,
+                        held_for)) {
+        case ImageStage::own: {
+            release_held();
+            const bool is_thumbnail = texture != slot.image_texture.get();
+            const ui::Rect rect =
+                is_thumbnail
+                    ? thumbnail_image_rect(area, texture->width(), texture->height(),
+                                           slot.thumbnail_full_width, slot.thumbnail_full_height,
+                                           renderer.scale(), thumbs::pixels(thumbs::Size::large))
+                    : sharp_image_rect(area, texture->width(), texture->height(), renderer.scale());
+            if (!rect.empty()) {
+                renderer.draw_shadow(shifted_down(rect), ui::Corners::all(kRadius), 18.0F,
+                                     palette.shadow.with_alpha(0.6F * fade));
+                renderer.draw_image(*texture, rect, ui::Corners::all(kRadius), fade);
+                held_.slot_key = shown_key_;
+                held_.thumbnail = is_thumbnail;
+                held_.full_width = is_thumbnail ? slot.thumbnail_full_width : 0;
+                held_.full_height = is_thumbnail ? slot.thumbnail_full_height : 0;
+                held_.holding = false;
+            }
+            break;
         }
-    } else if (texture != nullptr) {
-        const ui::Rect rect =
-            texture == slot.image_texture.get()
-                ? sharp_image_rect(area, texture->width(), texture->height(), renderer.scale())
-                : thumbnail_image_rect(area, texture->width(), texture->height(),
-                                       slot.thumbnail_full_width, slot.thumbnail_full_height,
-                                       renderer.scale(), thumbs::pixels(thumbs::Size::large));
-        if (!rect.empty()) {
-            renderer.draw_shadow(shifted_down(rect), ui::Corners::all(kRadius), 18.0F,
-                                 palette.shadow.with_alpha(0.6F * fade));
-            renderer.draw_image(*texture, rect, ui::Corners::all(kRadius), fade);
+        case ImageStage::peek: {
+            release_held();
+            if (peek.texture == nullptr) {
+                break;
+            }
+            const ui::Rect rect = thumbnail_image_rect(
+                area, peek.texture->width(), peek.texture->height(), peek.full_width,
+                peek.full_height, renderer.scale(), thumbs::pixels(peek.size));
+            if (!rect.empty()) {
+                renderer.draw_shadow(shifted_down(rect), ui::Corners::all(kRadius), 18.0F,
+                                     palette.shadow.with_alpha(0.6F * fade));
+                renderer.draw_image(*peek.texture, rect, ui::Corners::all(kRadius), fade);
+            }
+            break;
+        }
+        case ImageStage::held: {
+            const ui::Rect rect =
+                held_.thumbnail
+                    ? thumbnail_image_rect(area, previous->width(), previous->height(),
+                                           held_.full_width, held_.full_height, renderer.scale(),
+                                           thumbs::pixels(thumbs::Size::large))
+                    : sharp_image_rect(area, previous->width(), previous->height(),
+                                       renderer.scale());
+            if (!rect.empty()) {
+                renderer.draw_shadow(shifted_down(rect), ui::Corners::all(kRadius), 18.0F,
+                                     palette.shadow.with_alpha(0.6F * fade));
+                renderer.draw_image(*previous, rect, ui::Corners::all(kRadius), fade);
+            }
+            break;
+        }
+        case ImageStage::blank:
+            release_held();
+            break;
+        case ImageStage::fallback: {
+            release_held();
+            // Nothing came (or it failed): the file's icon, and why when there is a reason.
+            fs::Entry typed = entry;
+            typed.mime = folder_->mime_of(entry);
+            const float x = area.x + ((area.width - kCardIcon) / 2.0F);
+            const float y = area.y + ((area.height - kCardIcon) / 2.0F);
+            icons.draw(renderer, fs::icon_name(*mime_, typed), x, y, kCardIcon,
+                       palette.on_surface_variant.with_alpha(fade));
+            if (loaded != nullptr && !loaded->error().empty()) {
+                draw_centered(renderer, translated(loaded->error()), area, y + kCardIcon + 16.0F,
+                              13.0F, palette.error.with_alpha(fade));
+            }
+            break;
         }
     }
     draw_caption(renderer, area, palette, caption, fade);
@@ -1494,6 +1662,9 @@ QuickLook::Usage QuickLook::usage() const {
                 usage.pixel_bytes += loaded->image.rgba.size();
             }
         }
+    }
+    if (held_.texture) {
+        usage.texture_bytes += held_.texture->bytes();
     }
     return usage;
 }

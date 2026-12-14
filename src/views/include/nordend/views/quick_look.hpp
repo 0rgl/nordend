@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -27,6 +28,7 @@
 #include "nordend/views/folder.hpp"
 #include "nordend/views/scroll_bar.hpp"
 #include "nordend/views/text_selection.hpp"
+#include "nordend/views/thumbnails.hpp"
 
 namespace nordend::views {
 
@@ -46,11 +48,21 @@ public:
 
     static constexpr float kTextLineHeight = 20.0F;  // a text page's line, logical pixels
     static constexpr std::chrono::milliseconds kNoticeTime{2500};
+    static constexpr std::chrono::milliseconds kHoldLimit{150};
 
-    // thumbnails may be nullptr (no first, blurry stage).
+    enum class ImageStage : std::uint8_t {
+        own,
+        peek,
+        held,
+        blank,
+        fallback,
+    };
+
+    // thumbnails and prepared may be nullptr (no blurry stage / no shared GPU thumbnails).
     QuickLook(core::EventLoop& loop, core::WorkerPool& pool,
               std::shared_ptr<const fs::MimeDatabase> mime,
-              std::shared_ptr<const thumbs::Cache> thumbnails, std::function<void()> redraw);
+              std::shared_ptr<const thumbs::Cache> thumbnails, std::function<void()> redraw,
+              Thumbnails* prepared = nullptr);
     ~QuickLook();
 
     QuickLook(const QuickLook&) = delete;
@@ -71,11 +83,13 @@ public:
 
     [[nodiscard]] bool notice_pending() const noexcept { return notice_timer_ != 0; }
 
+    [[nodiscard]] bool hold_pending() const noexcept { return hold_timer_ != 0; }
+
     [[nodiscard]] bool is_open() const noexcept { return folder_ != nullptr; }
 
     // Shows what folder's cursor is on now (it may have moved, or the view may show another
     // folder); closes when it is on nothing.
-    void follow(std::shared_ptr<Folder> folder);
+    void follow(std::shared_ptr<Folder> folder, Clock::time_point now = Clock::now());
 
     // Wheel and touchpad scroll a text page; on it, the left button selects text (drag, double
     // click a word, triple click a line, Shift+click to extend). True when a press was taken
@@ -150,6 +164,9 @@ public:
                                                        std::uint32_t full_height, float scale,
                                                        std::uint32_t thumb_side = 256) noexcept;
 
+    [[nodiscard]] static ImageStage image_stage(bool has_own_texture, bool has_peek, bool coming,
+                                                bool has_held, Clock::duration held_for) noexcept;
+
     // Size of the sharp image of the shown entry once made (tests).
     [[nodiscard]] std::optional<std::pair<std::uint32_t, std::uint32_t>> image_size() const;
 
@@ -191,13 +208,28 @@ private:
         bool shown_logged{true};  // false between the image's first draw and its frame shown
     };
 
+    struct HeldImage {
+        std::string slot_key;
+        std::unique_ptr<ui::Texture> texture;
+        bool thumbnail{false};
+        std::uint32_t full_width{0};
+        std::uint32_t full_height{0};
+        Clock::time_point since;
+        bool holding{false};
+    };
+
     [[nodiscard]] const preview::Provider& provider_of(const fs::Entry& entry) const;
     [[nodiscard]] std::string key_of(const fs::Entry& entry) const;
     [[nodiscard]] const preview::Text* shown_text() const;
-    Slot& ensure(const fs::Entry& entry, bool current);
-    void drop(Slot& slot);
+    [[nodiscard]] const ui::Texture* held_texture() const;
+    [[nodiscard]] Thumbnails::Ready peek_thumbnail(const fs::Entry& entry) const;
+    void arm_hold_timer();
+    void release_held();
+    Slot& ensure(const fs::Entry& entry, bool current, bool skip_thumbnail = false);
+    void drop(std::string_view key, Slot& slot);
     void draw_image(ui::Renderer& renderer, const ui::Rect& area, const theme::Palette& palette,
-                    ui::IconSet& icons, const fs::Entry& entry, Slot& slot, float fade);
+                    ui::IconSet& icons, const fs::Entry& entry, Slot& slot, float fade,
+                    Clock::time_point now);
     // The scrollbars widen under the pointer.
     void hover_bars(float x, float y);
     void draw_text(ui::Renderer& renderer, const ui::Rect& area, const theme::Palette& palette,
@@ -227,6 +259,7 @@ private:
     core::WorkerPool& pool_;
     std::shared_ptr<const fs::MimeDatabase> mime_;
     std::shared_ptr<const thumbs::Cache> thumbnails_;
+    Thumbnails* prepared_{nullptr};
     std::function<void()> redraw_;
     // NORDEND_QUICK_LOOK_NEIGHBOURS=0: neighbours are not made in advance (for measurements).
     bool neighbours_{true};
@@ -266,6 +299,8 @@ private:
     [[nodiscard]] bool autoscrolling() const;
     // Textures of slots dropped outside a draw: deleted at the next draw, with GL current.
     std::vector<std::unique_ptr<ui::Texture>> retired_;
+    HeldImage held_;
+    core::EventLoop::SourceId hold_timer_{0};
     // The size images are made for: the last drawn image area, in physical pixels.
     std::uint32_t target_width_{2560};
     std::uint32_t target_height_{1440};

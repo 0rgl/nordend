@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <memory>
 #include <stdexcept>
@@ -14,6 +15,7 @@
 #include "nordend/core/event_loop.hpp"
 #include "nordend/core/worker_pool.hpp"
 #include "nordend/picture/image.hpp"
+#include "nordend/picture/png.hpp"
 #include "nordend/thumbs/cache.hpp"
 #include "nordend/ui/offscreen.hpp"
 #include "temp_dir.hpp"
@@ -95,4 +97,104 @@ TEST_CASE("thumbnails: a frame uploads up to its budget, the rest comes in the n
     CHECK_FALSE(thumbnails.loading());
     CHECK(thumbnails.usage().textures == 2);
     CHECK(thumbnails.usage().pixel_bytes == 0);
+}
+
+TEST_CASE(
+    "thumbnails: peek returns the largest uploaded texture without starting or cancelling "
+    "jobs") {
+    std::unique_ptr<nordend::ui::Offscreen> gl;
+    try {
+        gl = std::make_unique<nordend::ui::Offscreen>(16, 16);
+    } catch (const std::runtime_error& error) {
+        MESSAGE("no offscreen OpenGL: " << error.what());
+        return;
+    }
+    nordend::test::TempDir dir;
+    const fs::path file_a = dir.path / "a.png";
+    const fs::path file_b = dir.path / "b.png";
+    const fs::path file_c = dir.path / "c.png";
+    {
+        nordend::picture::Image img{.width = 200, .height = 120, .rgba = {}};
+        img.rgba.assign(std::size_t{200} * 120 * 4, 180);
+        const std::vector<std::uint8_t> png = nordend::picture::encode_png(img, {});
+        for (const fs::path& file : {file_a, file_b, file_c}) {
+            std::ofstream{file, std::ios::binary}.write(
+                reinterpret_cast<const char*>(png.data()),  // NOLINT: bytes to chars
+                static_cast<std::streamsize>(png.size()));
+        }
+    }
+
+    nordend::core::EventLoop loop;
+    nordend::core::WorkerPool pool{loop, 2};
+    int arrived = 0;
+    nordend::views::Thumbnails thumbnails{
+        pool, std::make_shared<nordend::thumbs::Cache>(dir.path / "cache", "nordend-test"),
+        [&arrived] { ++arrived; }};
+    using nordend::thumbs::Size;
+
+    // Nothing before anything is uploaded, and peek starts no jobs or slots.
+    CHECK_FALSE(thumbnails.peek(file_a, 0).has_value());
+    CHECK_FALSE(thumbnails.loading());
+    CHECK(thumbnails.usage().slots == 0);
+
+    // Ask for normal: while pixels are still waiting to upload, peek returns nothing and does not
+    // upload them.
+    CHECK(thumbnails.get(file_a, 0, Size::normal) == nullptr);
+    thumbnails.end_frame();
+    REQUIRE(run_until(loop, [&arrived] { return arrived == 1; }));
+    CHECK_FALSE(thumbnails.peek(file_a, 0).has_value());
+    CHECK(thumbnails.usage().textures == 0);
+
+    // Once uploaded by get(), peek returns normal with the original image dimensions.
+    const nordend::ui::Texture* const normal_tex = thumbnails.get(file_a, 0, Size::normal);
+    REQUIRE(normal_tex != nullptr);
+    const auto p_normal = thumbnails.peek(file_a, 0);
+    REQUIRE(p_normal.has_value());
+    const auto& normal = *p_normal;  // NOLINT(bugprone-unchecked-optional-access): REQUIRE above
+    CHECK(normal.texture == normal_tex);
+    CHECK(normal.size == Size::normal);
+    CHECK(normal.full_width == 200);
+    CHECK(normal.full_height == 120);
+    CHECK_FALSE(thumbnails.peek(file_a, 999).has_value());  // different mtime
+    thumbnails.end_frame();
+
+    // Upload large and x_large: peek always prefers the largest uploaded size.
+    CHECK(thumbnails.get(file_a, 0, Size::large) == nullptr);
+    thumbnails.end_frame();
+    REQUIRE(run_until(loop, [&arrived] { return arrived == 2; }));
+    const nordend::ui::Texture* const large_tex = thumbnails.get(file_a, 0, Size::large);
+    REQUIRE(large_tex != nullptr);
+    const auto p_large = thumbnails.peek(file_a, 0);
+    REQUIRE(p_large.has_value());
+    const auto& large = *p_large;  // NOLINT(bugprone-unchecked-optional-access): REQUIRE above
+    CHECK(large.texture == large_tex);
+    CHECK(large.size == Size::large);
+    CHECK(large.full_width == 200);
+    CHECK(large.full_height == 120);
+    thumbnails.end_frame();
+
+    CHECK(thumbnails.get(file_a, 0, Size::x_large) == nullptr);
+    thumbnails.end_frame();
+    REQUIRE(run_until(loop, [&arrived] { return arrived == 3; }));
+    const nordend::ui::Texture* const xl_tex = thumbnails.get(file_a, 0, Size::x_large);
+    REQUIRE(xl_tex != nullptr);
+    const auto p_xl = thumbnails.peek(file_a, 0);
+    REQUIRE(p_xl.has_value());
+    const auto& xl = *p_xl;  // NOLINT(bugprone-unchecked-optional-access): REQUIRE above
+    CHECK(xl.texture == xl_tex);
+    CHECK(xl.size == Size::x_large);
+    thumbnails.end_frame();
+
+    // Peeking other files neither starts new jobs nor cancels an in-flight grid request.
+    CHECK(thumbnails.get(file_b, 0, Size::normal) == nullptr);
+    CHECK(thumbnails.peek(file_a, 0).has_value());
+    CHECK_FALSE(thumbnails.peek(file_b, 0).has_value());
+    CHECK_FALSE(thumbnails.peek(file_c, 0).has_value());
+    thumbnails.end_frame();
+    CHECK(thumbnails.loading());
+    REQUIRE(run_until(loop, [&arrived] { return arrived == 4; }));
+    CHECK(thumbnails.get(file_b, 0, Size::normal) != nullptr);
+    thumbnails.end_frame();
+    CHECK_FALSE(thumbnails.loading());
+    CHECK_FALSE(thumbnails.peek(file_c, 0).has_value());
 }

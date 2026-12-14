@@ -180,8 +180,12 @@ README's [What's next](../README.md#whats-next).
   `skip_removable = false`.
 - **Quick Look** (Space): the photo fills the window, raw files included. An ORF's sharp picture is on
   screen about 100 ms after Space (its thumbnail at once, sized to the sharp picture's final
-  dimensions when known so small images do not flash stretched). The arrows walk the folder without closing it, and the next
-  photo is already loading. Text files open on a page you can scroll, in your monospace font
+  dimensions when known so small images do not flash stretched). The arrows walk the folder without
+  closing it, and the next photo is already loading: if the grid or info pane already holds its
+  thumbnail on the GPU, Quick Look draws that texture on the very first frame (skipping a second
+  cache read when it is already large enough), and otherwise keeps the previous picture on screen
+  for up to 150 ms until a thumbnail or sharp picture arrives, avoiding a blank flash between
+  images. Text files open on a page you can scroll, in your monospace font
   (darktable sidecars included), read in UTF-8, UTF-16 (with its byte order mark) or Latin-1
   (Windows-1252, for files from old editors: "caffè 3€" shows as written), with **syntax
   colours** for C, C++, Rust, Python, JavaScript, TypeScript, Lua, Luau, shell scripts (heredocs

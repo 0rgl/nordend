@@ -175,7 +175,7 @@ Browser::Browser(core::EventLoop& loop, core::WorkerPool& pool, fs::DirectoryWat
       info_pane_{loop, pool, thumbnails_.get(), redraw},
       watcher_{watcher},
       mime_{mime},
-      quick_look_{loop, pool, mime, std::move(thumbnails), redraw},
+      quick_look_{loop, pool, mime, std::move(thumbnails), redraw, thumbnails_.get()},
       sidebar_{redraw, resize_cursor(), [this](const fs::Place& place) { open_place(place); }},
       breadcrumb_{redraw,
                   [this](const std::filesystem::path& folder, const std::string& child) {
@@ -4704,7 +4704,7 @@ void Browser::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme::
         status_bar_.draw_tooltip(renderer, bounds, palette);
     }
     if (quick_look_.is_open()) {
-        quick_look_.follow(current_folder());  // entries may have moved or gone meanwhile
+        quick_look_.follow(current_folder(), now);  // entries may have moved or gone meanwhile
     }
     quick_look_.draw(renderer, bounds, palette, icons, now);
     shortcuts_.draw(renderer, bounds, palette, now);
@@ -6899,7 +6899,7 @@ bool Browser::take_key(const ui::KeyEvent& event, Clock::time_point now) {
         }
         // The rest moves the view underneath; Quick Look shows where it lands.
         const bool handled = view_key(event, now);
-        quick_look_.follow(current_folder());
+        quick_look_.follow(current_folder(), now);
         return handled;
     }
     if (pick_ && pick_bar_.saving() && event.keysym == XKB_KEY_Tab &&
@@ -7246,14 +7246,14 @@ void Browser::open_shown(Clock::time_point now) {
     const std::shared_ptr<Folder> folder = current_folder();
     const fs::Entry* const cursor = folder ? folder->cursor_entry() : nullptr;
     if (cursor == nullptr || cursor->name != quick_look_.shown()) {
-        quick_look_.follow(folder);
+        quick_look_.follow(folder, now);
         return;
     }
     if (pick_ || cursor->is_directory()) {
         ui::KeyEvent enter;
         enter.keysym = XKB_KEY_Return;
         view_key(enter, now);
-        quick_look_.follow(current_folder());
+        quick_look_.follow(current_folder(), now);
         return;
     }
     if (folder->is_trash()) {
@@ -7268,7 +7268,7 @@ void Browser::open_shown(Clock::time_point now) {
     }
     if (opens_as_folder(typed)) {
         open(folder->path() / cursor->name);
-        quick_look_.follow(current_folder());
+        quick_look_.follow(current_folder(), now);
         return;
     }
     if (devices_.mount_image) {
