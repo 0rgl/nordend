@@ -9,10 +9,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/0rgl/nordend-fm/releases/tag/v0.16.6"><img src="https://img.shields.io/badge/release-v0.16.6-2a6a9e" alt="release v0.16.6"></a>
+  <a href="https://github.com/0rgl/nordend-fm/releases/tag/v0.16.7"><img src="https://img.shields.io/badge/release-v0.16.7-2a6a9e" alt="release v0.16.7"></a>
   <img src="https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus&logoColor=white" alt="C++20">
   <img src="https://img.shields.io/badge/Wayland-native-FFBC00?logo=wayland&logoColor=black" alt="Wayland native">
-  <img src="https://img.shields.io/badge/tests-1013%20%C2%B7%20ASan%20%C2%B7%20TSan-4B32C3" alt="1013 tests, ASan, TSan">
+  <img src="https://img.shields.io/badge/tests-1015%20%C2%B7%20ASan%20%C2%B7%20TSan-4B32C3" alt="1015 tests, ASan, TSan">
   <img src="https://img.shields.io/badge/fuzzed-10%20parsers-c0392b" alt="10 parsers fuzzed">
   <a href="https://github.com/0rgl/nordend-fm/actions/workflows/ci.yml"><img src="https://github.com/0rgl/nordend-fm/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <img src="https://img.shields.io/badge/license-MIT-3DA639" alt="MIT license">
@@ -25,11 +25,11 @@
 </p>
 
 > [!NOTE]
-> **Latest update · Nordend 0.16.6**
+> **Latest update · Nordend 0.16.7**
 >
-> **Quick Look switches pictures without flashing.** The arrows go from one picture to the next
-> with no stretched thumbnail and no blank frame in between. 0.16.5 brought documents, Markdown
-> and PDFs to Quick Look. [Install it](#install).
+> **Quick Look switches pictures without flashing, old thumbnails too.** Thumbnails Nordend made
+> before 0.16.6 no longer flash stretched; Nordend remakes the ones Quick Look uses once, with the
+> picture's size. 0.16.5 brought documents, Markdown and PDFs to Quick Look. [Install it](#install).
 
 ## Install
 
@@ -51,7 +51,7 @@ openSUSE Tumbleweed. Ubuntu 24.04 and Linux Mint 22 cannot build Nordend (their 
 Download it, read it, run it:
 
 ```sh
-curl -fLO https://raw.githubusercontent.com/0rgl/nordend-fm/v0.16.6/scripts/nordend-setup
+curl -fLO https://raw.githubusercontent.com/0rgl/nordend-fm/v0.16.7/scripts/nordend-setup
 less nordend-setup
 sh nordend-setup           # asks what to do; or: sh nordend-setup install
 ```
@@ -135,7 +135,7 @@ cp -r /tmp/nordend-fm/packaging/void/nordend srcpkgs/
 sudo xbps-install -R hostdir/binpkgs nordend
 ```
 
-The package is the latest release, **0.16.6**. What `main` gains after it comes with the next
+The package is the latest release, **0.16.7**. What `main` gains after it comes with the next
 release; to have it at once, build from source.
 
 </details>
@@ -216,7 +216,7 @@ command and it shows where things stand and asks what to do, or name the command
 A new release, for example:
 
 ```sh
-nordend-setup check     # ✓ Nordend 0.16.6 is out: nordend-setup update
+nordend-setup check     # ✓ Nordend 0.16.7 is out: nordend-setup update
 nordend-setup update    # builds and installs it; your settings stay
 ```
 
@@ -502,9 +502,9 @@ The latest three; every release is in [CHANGELOG.md](CHANGELOG.md):
 
 | Version | What it brought |
 |---|---|
+| [0.16.7](https://github.com/0rgl/nordend-fm/releases/tag/v0.16.7), 2026-12-14 | Thumbnails Nordend made before 0.16.6 no longer flash stretched in Quick Look: one of unknown size waits 150 ms behind the previous picture, and Nordend remakes each old large one once, with the picture's size (#236, #238) |
 | [0.16.6](https://github.com/0rgl/nordend-fm/releases/tag/v0.16.6), 2026-12-14 | Quick Look switches pictures without a stretched thumbnail (#231) or a blank frame: it draws the thumbnail the grid already holds at once and keeps the previous picture until the next one arrives (#232); thumbnails of raw files and DNGs sized by the picture Quick Look shows (#234); the Open Build Service keeps its `.dsc` template beside the services, checked before each run (#230, #234) |
 | [0.16.5](https://github.com/0rgl/nordend-fm/releases/tag/v0.16.5), 2026-12-13 | Documents, Markdown and PDFs in Quick Look: Word, Writer, Excel, Calc, PowerPoint, EPUB and RTF as text, CSV as tables (#222), Markdown rendered (#223), PDF metadata (#225); Ctrl+C and Ctrl+O on the file Quick Look shows, from kobzar's #217 (#220); Ctrl+Alt+N for an empty file (#221); a split view button in the status bar (#219); no flicker in Ctrl+F while typing (#224) |
-| [0.16.0](https://github.com/0rgl/nordend-fm/releases/tag/v0.16.0), 2026-12-10 | Split view: two folders side by side in a tab, F3 and Tab (#212); pause, resume and per-job cancel of transfers on the operations card (#210); quitting while a transfer runs asks first (#213); programs start off the window's thread, on per-disk threads, so a share that stops answering no longer freezes the window (#209, #211) |
 
 ## What's next
 

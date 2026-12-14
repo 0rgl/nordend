@@ -19,7 +19,7 @@
 %endif
 
 Name:           nordend
-Version:        0.16.6
+Version:        0.16.7
 Release:        1%{?dist}
 Summary:        Native Wayland file manager
 
@@ -156,6 +156,9 @@ test -x %{_vpath_builddir}/tests/nordend-tests
 %{_datadir}/zsh/site-functions/_nordend
 
 %changelog
+* Mon Dec 14 2026 0rgl <30941756+0rgl@users.noreply.github.com> - 0.16.7-1
+- Thumbnails made before 0.16.6 no longer flash stretched in Quick Look
+
 * Mon Dec 14 2026 0rgl <30941756+0rgl@users.noreply.github.com> - 0.16.6-1
 - Quick Look switches pictures without a stretched thumbnail or a blank
   frame

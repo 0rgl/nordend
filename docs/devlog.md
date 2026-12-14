@@ -4,6 +4,17 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-14 — Nordend 0.16.7
+
+**Done**
+- 0.16.7 released: thumbnails Nordend made before 0.16.6 no longer flash stretched in Quick
+  Look; one of unknown size waits 150 ms behind the previous picture, and Nordend remakes once
+  its old large thumbnails without size keys (#236, #238). Version, spec, Debian changelog,
+  nordend-setup, README, CHANGELOG and features.md updated.
+- No parser changed since 0.16.6, so no fuzzing before this release.
+
+---
+
 ## 2026-12-14 — Old thumbnails no longer stretch in Quick Look
 
 **Done**
