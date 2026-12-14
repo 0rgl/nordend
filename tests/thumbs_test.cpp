@@ -602,7 +602,7 @@ TEST_CASE("thumbs: original dimensions are stored, read, and validated") {
     }
 }
 
-TEST_CASE("thumbs: Nordend version stamp regenerates pre-0.16.6 own thumbnails once") {
+TEST_CASE("thumbs: Nordend version stamp regenerates pre-0.16.6 dimensionless large+ thumbnails") {
     TempDir dir;
     const fs::path root = dir.path / "thumbnails";
     const thumbs::Cache cache{root, "nordend-test"};
@@ -622,7 +622,8 @@ TEST_CASE("thumbs: Nordend version stamp regenerates pre-0.16.6 own thumbnails o
         }
         return {};
     };
-    const auto write_raw_thumb = [&](const fs::path& file, const nordend::picture::PngText& extra) {
+    const auto write_raw_thumb = [&](const fs::path& file, const nordend::picture::PngText& extra,
+                                     thumbs::Size size = thumbs::Size::large) {
         struct stat info{};
         REQUIRE(::stat(file.c_str(), &info) == 0);
         nordend::picture::PngText text{{"Thumb::URI", thumbs::file_uri(file)},
@@ -631,7 +632,7 @@ TEST_CASE("thumbs: Nordend version stamp regenerates pre-0.16.6 own thumbnails o
         const nordend::picture::Image stub{
             .width = 4, .height = 4, .rgba = std::vector<std::uint8_t>(64, 255)};
         const std::vector<std::uint8_t> png = nordend::picture::encode_png(stub, text);
-        const fs::path target = cache.path_for(file, thumbs::Size::large);
+        const fs::path target = cache.path_for(file, size);
         fs::create_directories(target.parent_path());
         std::ofstream{target, std::ios::binary}.write(
             reinterpret_cast<const char*>(png.data()),  // NOLINT: bytes to chars
@@ -654,11 +655,18 @@ TEST_CASE("thumbs: Nordend version stamp regenerates pre-0.16.6 own thumbnails o
     REQUIRE(cache.get(broken, thumbs::Size::large).source == thumbs::Source::failed);
     CHECK(chunk_value(read_text(fail_marker(root, broken)), "X-Nordend::Thumb::Version").empty());
 
-    // Legacy Nordend thumbnail (Software=Nordend, valid URI+MTime, no version key, no dimensions)
-    // is regenerated once and atomically replaced with version + dimension keys.
+    // Pre-0.16.6 Nordend thumbnail (Software=Nordend, no version, no dimensions): regenerated once
+    // at large+, while the same dimensionless thumbnail in normal is reused from cache as-is.
     const fs::path legacy_ours = dir.path / "legacy_ours.jpg";
     fs::copy_file(kData / "with-thumbnail.jpg", legacy_ours);
-    write_raw_thumb(legacy_ours, {{"Software", "Nordend"}});
+    write_raw_thumb(legacy_ours, {{"Software", "Nordend"}}, thumbs::Size::large);
+    write_raw_thumb(legacy_ours, {{"Software", "Nordend"}}, thumbs::Size::normal);
+
+    const thumbs::Thumbnail normal_cached = cache.get(legacy_ours, thumbs::Size::normal);
+    CHECK(normal_cached.source == thumbs::Source::cache);
+    CHECK(normal_cached.image.width == 4);
+    CHECK(normal_cached.full_width == 0);
+    CHECK(normal_cached.full_height == 0);
 
     const thumbs::Thumbnail rebuilt = cache.get(legacy_ours, thumbs::Size::large);
     CHECK(rebuilt.source == thumbs::Source::decoded);
@@ -674,6 +682,24 @@ TEST_CASE("thumbs: Nordend version stamp regenerates pre-0.16.6 own thumbnails o
     CHECK(second.source == thumbs::Source::cache);
     CHECK(second.full_width == 320);
     CHECK(second.full_height == 480);
+
+    // 0.16.6 Nordend thumbnail with dimension keys (full or shown) and without version stamp is
+    // reused from cache without regeneration.
+    for (const nordend::picture::PngText& with_dims : {
+             nordend::picture::PngText{{"Software", "Nordend"},
+                                       {"Thumb::Image::Width", "320"},
+                                       {"Thumb::Image::Height", "480"}},
+             nordend::picture::PngText{{"Software", "Nordend"},
+                                       {"X-Nordend::Image::Width", "300"},
+                                       {"X-Nordend::Image::Height", "200"}},
+         }) {
+        const fs::path v0166 = dir.path / "from_0166.jpg";
+        fs::copy_file(kData / "with-thumbnail.jpg", v0166, fs::copy_options::overwrite_existing);
+        write_raw_thumb(v0166, with_dims, thumbs::Size::large);
+        const thumbs::Thumbnail kept = cache.get(v0166, thumbs::Size::large);
+        CHECK(kept.source == thumbs::Source::cache);
+        CHECK(kept.image.width == 4);
+    }
 
     // Foreign thumbnails (other Software or no Software) without version or dimension keys are
     // kept as cached and never regenerated.

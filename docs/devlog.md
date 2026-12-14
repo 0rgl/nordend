@@ -33,6 +33,16 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
   frame scaled to 640 px); with this change no frame differs in size from the final picture by
   more than the thumbnail's blur.
 
+**Follow-up**
+- `src/thumbs/src/cache.cpp`: split `Match::stale` out of `Match::ok` so pre-0.16.6 Nordend
+  thumbnails without dimension keys are regenerated once only at `large+` sizes; `normal` grid
+  thumbnails and 0.16.6 thumbnails that already carry dimension keys are reused from cache as-is.
+- `src/views/src/quick_look.cpp`: when loading finishes without a sharp picture (`!coming`), show
+  an available uncertain slot thumbnail (`ImageStage::own`) instead of falling back to an icon,
+  restoring 0.16.6 behaviour for undecodable files with a cached thumbnail.
+- `tests/quick_look_test.cpp`: wake and drain cancelled loader gate workers between steps so the
+  uncertain-thumbnail test does not stall on the 5 s gate timeout.
+
 ---
 
 ## 2026-12-14 — Nordend 0.16.6

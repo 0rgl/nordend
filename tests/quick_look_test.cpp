@@ -1070,8 +1070,9 @@ TEST_CASE("quick look: image_stage chooses own, peek, held, blank or fallback") 
     CHECK_FALSE(QuickLook::thumbnail_size_known(81, 256, 0, 0, 0, 0, 256));
     CHECK_FALSE(QuickLook::thumbnail_size_known(512, 300, 0, 0, 0, 0, 512));
 
-    // Uncertain thumbnails (slot or peek) wait for kHoldLimit: held or blank before 150 ms,
-    // own/peek at >= 150 ms (slot beats peek), and fallback still wins when nothing is coming.
+    // Uncertain thumbnails (slot or peek) wait for kHoldLimit while loading: held or blank before
+    // 150 ms, own/peek at >= 150 ms (slot beats peek). Once nothing is coming, an uncertain slot
+    // thumbnail is shown immediately instead of falling back to the icon; without one, fallback.
     CHECK(QuickLook::image_stage(false, false, true, true, 50ms, true, true, 50ms) == Stage::held);
     CHECK(QuickLook::image_stage(false, false, true, false, 0ms, true, true, 149ms) ==
           Stage::blank);
@@ -1084,7 +1085,9 @@ TEST_CASE("quick look: image_stage chooses own, peek, held, blank or fallback") 
     CHECK(QuickLook::image_stage(false, false, true, true, 150ms, false, true, 149ms) ==
           Stage::blank);
     CHECK(QuickLook::image_stage(false, true, true, true, 0ms, true, false, 0ms) == Stage::peek);
-    CHECK(QuickLook::image_stage(false, false, false, false, 0ms, true, true, 200ms) ==
+    CHECK(QuickLook::image_stage(false, false, false, false, 0ms, true, true, 0ms) == Stage::own);
+    CHECK(QuickLook::image_stage(false, false, false, true, 50ms, true, false, 50ms) == Stage::own);
+    CHECK(QuickLook::image_stage(false, false, false, false, 0ms, false, true, 200ms) ==
           Stage::fallback);
 }
 
@@ -2044,6 +2047,8 @@ TEST_CASE("quick look: delays uncertain thumbnails until kHoldLimit") {
         std::mutex mutex;
         std::condition_variable cv;
         std::unordered_set<std::string> blocked;
+        std::unordered_set<std::string> fail_too_large;
+        int waiting{0};
         bool shutting_down{false};
     } gate;
 
@@ -2175,13 +2180,35 @@ TEST_CASE("quick look: delays uncertain thumbnails until kHoldLimit") {
     }
     nordend::picture::set_loader([&gate](const nordend::picture::LoadRequest& request) {
         const std::string name = request.path.filename().string();
+        bool should_fail = false;
         {
             std::unique_lock lock{gate.mutex};
-            gate.cv.wait_for(lock, 5s,
-                             [&] { return gate.shutting_down || !gate.blocked.contains(name); });
+            ++gate.waiting;
+            gate.cv.wait_for(lock, 5s, [&] {
+                return gate.shutting_down || (request.stopped && request.stopped()) ||
+                       !gate.blocked.contains(name);
+            });
+            --gate.waiting;
+            should_fail = gate.fail_too_large.contains(name);
+        }
+        gate.cv.notify_all();
+        if (request.stopped && request.stopped()) {
+            return nordend::picture::Loaded{};
+        }
+        if (should_fail) {
+            nordend::picture::Loaded failed;
+            failed.failure = nordend::picture::Failure::too_large;
+            failed.detail = "too large";
+            return failed;
         }
         return nordend::formats::image::load(request);
     });
+    const auto close_and_drain = [&] {
+        look.close();
+        std::unique_lock lock{gate.mutex};
+        gate.cv.notify_all();
+        gate.cv.wait_for(lock, 5s, [&] { return gate.waiting == 0; });
+    };
 
     const std::shared_ptr<nordend::views::Folder> folder = browser.columns().focused_folder();
     REQUIRE(folder != nullptr);
@@ -2249,7 +2276,7 @@ TEST_CASE("quick look: delays uncertain thumbnails until kHoldLimit") {
 
     // 2) Opening on a file with an uncertain peek stays blank until kHoldLimit, then draws peek;
     // closing while waiting cancels the timer.
-    look.close();
+    close_and_drain();
     folder->set_cursor(2);  // 03_uncertain_peek.png
     const auto t_open_peek = QuickLook::Clock::now();
     look.open(folder, t_open_peek);
@@ -2257,7 +2284,7 @@ TEST_CASE("quick look: delays uncertain thumbnails until kHoldLimit") {
     draw_frame(t_open_peek);
     CHECK(is_blank(sample_at(width / 2, 262)));
     CHECK(look.hold_pending());
-    look.close();
+    close_and_drain();
     CHECK_FALSE(look.hold_pending());
 
     const auto t_open_peek2 = QuickLook::Clock::now();
@@ -2276,7 +2303,7 @@ TEST_CASE("quick look: delays uncertain thumbnails until kHoldLimit") {
     // 3a) Stepping from a sharp image (red) to a neighbour slot whose uncertain thumbnail is
     // already uploaded holds red without drawing the yellow uncertain thumbnail, and cancels the
     // timer once sharp (green) arrives.
-    look.close();
+    close_and_drain();
     folder->set_cursor(1);  // 02_uncertain_slot.png: pre-load its uncertain slot thumbnail
     look.open(folder, QuickLook::Clock::now() - 200ms);
     REQUIRE(look.loading());
@@ -2309,7 +2336,7 @@ TEST_CASE("quick look: delays uncertain thumbnails until kHoldLimit") {
     // follow(): track real elapsed time with Clock::now() so the assertion matches the real
     // hold_timer_ even under heavy load.
     block("02_uncertain_slot.png");
-    look.close();
+    close_and_drain();
     folder->set_cursor(0);  // 01_red.png
     look.open(folder, QuickLook::Clock::now() - 200ms);
     REQUIRE(run_until(loop, [&] { return !look.loading(); }));
@@ -2353,8 +2380,51 @@ TEST_CASE("quick look: delays uncertain thumbnails until kHoldLimit") {
     CHECK(is_blue(sample_at(width / 2, 262)));
     CHECK(is_blank(sample_at(100, 262)));
 
+    // 5) Load failure with an uncertain slot thumbnail shows that thumbnail immediately without
+    // leaving hold_pending armed, both when the failure arrives and when revisiting the slot.
+    close_and_drain();
+    {
+        const std::scoped_lock lock{gate.mutex};
+        gate.fail_too_large.insert("02_uncertain_slot.png");
+    }
+    folder->set_cursor(0);  // 01_red.png
+    look.open(folder, QuickLook::Clock::now() - 200ms);
+    REQUIRE(run_until(loop, [&] { return !look.loading(); }));
+    draw_frame(QuickLook::Clock::now());
+    CHECK(is_red(sample_at(width / 2, 262)));
+
+    folder->set_cursor(1);  // 02_uncertain_slot.png (fails with too_large, has yellow thumb)
+    const auto t_fail = QuickLook::Clock::now();
+    look.follow(folder, t_fail);
+    REQUIRE(look.loading());
+    CHECK(look.hold_pending());
+    REQUIRE(run_until(loop, [&] { return look.usage().pixel_bytes > 0; }));
+    unblock("02_uncertain_slot.png");
+    REQUIRE(run_until(loop, [&] { return !look.loading(); }));
+    draw_frame(t_fail);
+    CHECK(is_yellow(sample_at(width / 2, 262)));
+    CHECK_FALSE(look.hold_pending());
+
+    folder->set_cursor(0);  // back to 01_red.png, then revisit the failed slot
+    look.follow(folder, QuickLook::Clock::now());
+    draw_frame(QuickLook::Clock::now());
+    CHECK(is_red(sample_at(width / 2, 262)));
+
+    folder->set_cursor(1);
+    const auto t_revisit = QuickLook::Clock::now();
+    look.follow(folder, t_revisit);
+    CHECK_FALSE(look.loading());
+    CHECK_FALSE(look.hold_pending());
+    draw_frame(t_revisit);
+    CHECK(is_yellow(sample_at(width / 2, 262)));
+    CHECK_FALSE(look.hold_pending());
+
+    close_and_drain();
+    {
+        const std::scoped_lock lock{gate.mutex};
+        gate.fail_too_large.clear();
+    }
     unblock("02_uncertain_slot.png");
     unblock("03_uncertain_peek.png");
     unblock("04_certain.png");
-    REQUIRE(run_until(loop, [&] { return !look.loading(); }));
 }
