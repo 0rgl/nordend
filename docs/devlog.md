@@ -4,6 +4,19 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-14 — Nordend 0.16.6
+
+**Done**
+- 0.16.6 released: Quick Look switches pictures without a stretched thumbnail (#231) or a blank
+  frame (#232), and sizes the thumbnails of raw files and DNGs by the picture it shows (#234);
+  the OBS `.dsc` template beside the services (#230), checked before each run (#234). Version,
+  spec, Debian changelog, nordend-setup, README, CHANGELOG and features.md updated.
+- Fuzzed before the release only what #234 changed (the raw preview reader and DNG development):
+  `camera`, `dng` (with `dng::developed_size()` added to its target) and `picture`, 5 minutes
+  each: 1.4 M, 7.8 M and 74 k runs, no crashes.
+
+---
+
 ## 2026-12-14 — Review fixes before 0.16.6
 
 **Done**

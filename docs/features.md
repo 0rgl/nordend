@@ -896,7 +896,9 @@ FileChooser and portals.conf; org.freedesktop.FileManager1.
 
 ## Next
 
-0.16.5 is out (documents, tables, rendered Markdown and PDF metadata in Quick Look; copy and
+0.16.6 is out (Quick Look switches pictures without a stretched thumbnail or a blank frame,
+raw files included),
+after 0.16.5 (documents, tables, rendered Markdown and PDF metadata in Quick Look; copy and
 open the shown file from Quick Look; Ctrl+Alt+N for an empty file; a split view button in the
 status bar), after 0.16.0 (split view; pause and per-job cancel of transfers on the operations card; quitting
 while a transfer runs asks first; programs start without freezing the window, even from a share
