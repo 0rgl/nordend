@@ -1060,6 +1060,32 @@ TEST_CASE("quick look: image_stage chooses own, peek, held, blank or fallback") 
 
     // While loading without peek or held image: stay blank so the icon does not flash.
     CHECK(QuickLook::image_stage(false, false, true, false, 0ms) == Stage::blank);
+
+    // thumbnail_size_known: known when full or shown exists, or when smaller than thumb_side in
+    // both dimensions; full-size without dimension keys is uncertain.
+    CHECK(QuickLook::thumbnail_size_known(256, 171, 695, 221, 0, 0, 256));
+    CHECK(QuickLook::thumbnail_size_known(256, 171, 0, 0, 1616, 1080, 256));
+    CHECK(QuickLook::thumbnail_size_known(200, 150, 0, 0, 0, 0, 256));
+    CHECK_FALSE(QuickLook::thumbnail_size_known(256, 81, 0, 0, 0, 0, 256));
+    CHECK_FALSE(QuickLook::thumbnail_size_known(81, 256, 0, 0, 0, 0, 256));
+    CHECK_FALSE(QuickLook::thumbnail_size_known(512, 300, 0, 0, 0, 0, 512));
+
+    // Uncertain thumbnails (slot or peek) wait for kHoldLimit: held or blank before 150 ms,
+    // own/peek at >= 150 ms (slot beats peek), and fallback still wins when nothing is coming.
+    CHECK(QuickLook::image_stage(false, false, true, true, 50ms, true, true, 50ms) == Stage::held);
+    CHECK(QuickLook::image_stage(false, false, true, false, 0ms, true, true, 149ms) ==
+          Stage::blank);
+    CHECK(QuickLook::image_stage(false, false, true, false, 0ms, false, true, 149ms) ==
+          Stage::blank);
+    CHECK(QuickLook::image_stage(false, false, true, true, 150ms, true, true, 150ms) == Stage::own);
+    CHECK(QuickLook::image_stage(false, false, true, false, 0ms, true, false, 150ms) == Stage::own);
+    CHECK(QuickLook::image_stage(false, false, true, false, 0ms, false, true, 150ms) ==
+          Stage::peek);
+    CHECK(QuickLook::image_stage(false, false, true, true, 150ms, false, true, 149ms) ==
+          Stage::blank);
+    CHECK(QuickLook::image_stage(false, true, true, true, 0ms, true, false, 0ms) == Stage::peek);
+    CHECK(QuickLook::image_stage(false, false, false, false, 0ms, true, true, 200ms) ==
+          Stage::fallback);
 }
 
 TEST_CASE("quick look: holds the previous image while the next loads") {
@@ -1969,22 +1995,26 @@ TEST_CASE(
     CHECK(is_yellow(sample_at(width / 2, 262)));
     CHECK_FALSE(look.hold_pending());
 
-    // Step to 03_legacy_large.png: large peek without dimension keys is still used immediately.
+    // Step to 03_legacy_large.png: full-size large peek without dimension keys is uncertain, so
+    // it holds the previous image (yellow) for kHoldLimit before falling back to the blue peek.
     folder->set_cursor(2);
     look.follow(folder, t0 + 250ms);
     REQUIRE(look.loading());
-    CHECK_FALSE(look.hold_pending());
+    CHECK(look.hold_pending());
     draw_frame(t0 + 250ms);
+    CHECK(is_yellow(sample_at(width / 2, 262)));
+    draw_frame(t0 + 250ms + QuickLook::kHoldLimit);
     CHECK(is_blue(sample_at(width / 2, 262)));
+    CHECK_FALSE(look.hold_pending());
 
     // Step to 04_raw_shown.png: normal peek with X-Nordend::Image::Width/Height (300x200) is
     // accepted and sized to 300x200 (x in [170, 470], leaving x=100 blank instead of filling
     // the area for the 6000x4000 sensor).
     folder->set_cursor(3);
-    look.follow(folder, t0 + 260ms);
+    look.follow(folder, t0 + 450ms);
     REQUIRE(look.loading());
     CHECK_FALSE(look.hold_pending());
-    draw_frame(t0 + 260ms);
+    draw_frame(t0 + 450ms);
     CHECK(is_blue(sample_at(width / 2, 262)));
     CHECK(is_blank(sample_at(100, 262)));
 
@@ -1993,5 +2023,338 @@ TEST_CASE(
         gate.blocked.clear();
     }
     gate.cv.notify_all();
+    REQUIRE(run_until(loop, [&] { return !look.loading(); }));
+}
+
+TEST_CASE("quick look: delays uncertain thumbnails until kHoldLimit") {
+    constexpr std::int32_t width = 640;
+    constexpr std::int32_t height = 480;
+    std::unique_ptr<nordend::ui::Offscreen> gl;
+    try {
+        gl = std::make_unique<nordend::ui::Offscreen>(width, height);
+    } catch (const std::runtime_error& error) {
+        MESSAGE("no offscreen OpenGL: " << error.what());
+        return;
+    }
+    nordend::ui::FontSystem fonts;
+    nordend::ui::Renderer renderer{fonts};
+    nordend::ui::IconSet icons{fonts};
+
+    struct LoaderGate {
+        std::mutex mutex;
+        std::condition_variable cv;
+        std::unordered_set<std::string> blocked;
+        bool shutting_down{false};
+    } gate;
+
+    const auto block = [&](const std::string& name) {
+        const std::scoped_lock lock{gate.mutex};
+        gate.blocked.insert(name);
+    };
+    const auto unblock = [&](const std::string& name) {
+        {
+            const std::scoped_lock lock{gate.mutex};
+            gate.blocked.erase(name);
+        }
+        gate.cv.notify_all();
+    };
+
+    nordend::test::TempDir dir;
+    const fs::path work = dir.path / "work";
+    fs::create_directories(work);
+    const auto cache =
+        std::make_shared<nordend::thumbs::Cache>(dir.path / "thumbnails", "nordend-test");
+
+    const auto write_solid_png = [](const fs::path& path, std::uint32_t w, std::uint32_t h,
+                                    std::uint8_t r, std::uint8_t g, std::uint8_t b) {
+        nordend::picture::Image image{.width = w, .height = h, .rgba = {}};
+        image.rgba.resize(static_cast<std::size_t>(w) * h * 4);
+        for (std::size_t i = 0; i < image.rgba.size(); i += 4) {
+            image.rgba[i] = r;
+            image.rgba[i + 1] = g;
+            image.rgba[i + 2] = b;
+            image.rgba[i + 3] = 255;
+        }
+        const std::vector<std::uint8_t> png = nordend::picture::encode_png(image, {});
+        std::ofstream{path, std::ios::binary}.write(
+            reinterpret_cast<const char*>(png.data()),  // NOLINT: bytes to chars
+            static_cast<std::streamsize>(png.size()));
+    };
+    const auto write_foreign_thumb = [&](const fs::path& file, nordend::thumbs::Size size,
+                                         std::uint32_t tw, std::uint32_t th,
+                                         const nordend::picture::PngText& extra, std::uint8_t r,
+                                         std::uint8_t g, std::uint8_t b) {
+        struct stat st{};
+        REQUIRE(::stat(file.c_str(), &st) == 0);
+        nordend::picture::PngText text{{"Thumb::URI", nordend::thumbs::file_uri(file)},
+                                       {"Thumb::MTime", std::to_string(st.st_mtime)},
+                                       {"Software", "GNOME::ThumbnailFactory"}};
+        text.insert(text.end(), extra.begin(), extra.end());
+        nordend::picture::Image image{.width = tw, .height = th, .rgba = {}};
+        image.rgba.resize(static_cast<std::size_t>(tw) * th * 4);
+        for (std::size_t i = 0; i < image.rgba.size(); i += 4) {
+            image.rgba[i] = r;
+            image.rgba[i + 1] = g;
+            image.rgba[i + 2] = b;
+            image.rgba[i + 3] = 255;
+        }
+        const std::vector<std::uint8_t> png = nordend::picture::encode_png(image, text);
+        const fs::path target = cache->path_for(file, size);
+        fs::create_directories(target.parent_path());
+        std::ofstream{target, std::ios::binary}.write(
+            reinterpret_cast<const char*>(png.data()),  // NOLINT: bytes to chars
+            static_cast<std::streamsize>(png.size()));
+    };
+
+    const fs::path f_red = work / "01_red.png";
+    const fs::path f_uncertain_slot = work / "02_uncertain_slot.png";
+    const fs::path f_uncertain_peek = work / "03_uncertain_peek.png";
+    const fs::path f_certain = work / "04_certain.png";
+    write_solid_png(f_red, 200, 200, 255, 0, 0);
+    write_solid_png(f_uncertain_slot, 300, 100, 0, 255, 0);
+    write_solid_png(f_uncertain_peek, 300, 100, 0, 255, 0);
+    write_solid_png(f_certain, 300, 100, 0, 255, 0);
+
+    // 02: foreign full-size large thumbnail (256x85, yellow) without dimensions -> uncertain slot.
+    write_foreign_thumb(f_uncertain_slot, nordend::thumbs::Size::large, 256, 85, {}, 255, 255, 0);
+    // 03: foreign full-size large thumbnail (256x85, blue) without dimensions -> uncertain peek.
+    write_foreign_thumb(f_uncertain_peek, nordend::thumbs::Size::large, 256, 85, {}, 0, 0, 255);
+    // 04: foreign full-size large thumbnail (256x85, blue) WITH dimensions -> certain peek.
+    write_foreign_thumb(f_certain, nordend::thumbs::Size::large, 256, 85,
+                        {{"Thumb::Image::Width", "300"}, {"Thumb::Image::Height", "100"}}, 0, 0,
+                        255);
+
+    const auto mime = nordend::fs::MimeDatabase::load();
+    EventLoop loop;
+    WorkerPool pool{loop, 6};
+    nordend::fs::DirectoryWatcher watcher{loop};
+    Browser browser{loop, pool, watcher, mime, [] {}, [](nordend::ui::CursorShape /*shape*/) {}};
+    browser.open(work);
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+    browser.columns().column(0).folder().sniff(0, 10);
+    REQUIRE(run_until(loop, [&] {
+        const auto& folder = browser.columns().column(0).folder();
+        return folder.entries().size() == 4 &&
+               std::ranges::all_of(folder.entries(), [&folder](const nordend::fs::Entry& entry) {
+                   return folder.mime_of(entry) != nordend::fs::kUnknownMime;
+               });
+    }));
+
+    int thumb_arrived = 0;
+    nordend::views::Thumbnails prepared{pool, cache, [&thumb_arrived] { ++thumb_arrived; }};
+    int redraws = 0;
+    QuickLook look{loop, pool, mime, cache, [&redraws] { ++redraws; }, &prepared};
+
+    struct RestoreLoader {
+        LoaderGate& gate_ref;
+
+        explicit RestoreLoader(LoaderGate& g) : gate_ref{g} {}
+
+        RestoreLoader(const RestoreLoader&) = delete;
+        RestoreLoader& operator=(const RestoreLoader&) = delete;
+        RestoreLoader(RestoreLoader&&) = delete;
+        RestoreLoader& operator=(RestoreLoader&&) = delete;
+
+        ~RestoreLoader() {
+            {
+                const std::scoped_lock lock{gate_ref.mutex};
+                gate_ref.shutting_down = true;
+                gate_ref.blocked.clear();
+            }
+            gate_ref.cv.notify_all();
+            nordend::picture::set_loader([](const nordend::picture::LoadRequest& request) {
+                return nordend::formats::image::load(request);
+            });
+        }
+    } restore_loader{gate};
+
+    {
+        const std::scoped_lock lock{gate.mutex};
+        gate.blocked = {"01_red.png", "02_uncertain_slot.png", "03_uncertain_peek.png",
+                        "04_certain.png"};
+    }
+    nordend::picture::set_loader([&gate](const nordend::picture::LoadRequest& request) {
+        const std::string name = request.path.filename().string();
+        {
+            std::unique_lock lock{gate.mutex};
+            gate.cv.wait_for(lock, 5s,
+                             [&] { return gate.shutting_down || !gate.blocked.contains(name); });
+        }
+        return nordend::formats::image::load(request);
+    });
+
+    const std::shared_ptr<nordend::views::Folder> folder = browser.columns().focused_folder();
+    REQUIRE(folder != nullptr);
+    REQUIRE(folder->entries().size() == 4);
+
+    const auto upload_prepared = [&](const fs::path& file, std::int64_t mtime,
+                                     nordend::thumbs::Size size) {
+        const int before = thumb_arrived;
+        CHECK(prepared.get(file, mtime, size) == nullptr);
+        prepared.end_frame();
+        REQUIRE(run_until(loop, [&] { return thumb_arrived > before; }));
+        REQUIRE(prepared.get(file, mtime, size) != nullptr);
+        prepared.end_frame();
+    };
+    upload_prepared(f_uncertain_peek, folder->entries()[2].modified_ns,
+                    nordend::thumbs::Size::large);
+    upload_prepared(f_certain, folder->entries()[3].modified_ns, nordend::thumbs::Size::large);
+
+    const nordend::ui::Rect bounds{0.0F, 0.0F, static_cast<float>(width),
+                                   static_cast<float>(height)};
+    const nordend::theme::Palette palette{};
+    const auto sample_at = [&](std::int32_t x, std::int32_t gl_y) {
+        std::array<std::uint8_t, 4> pixel{};
+        glReadPixels(x, gl_y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel.data());
+        return pixel;
+    };
+    const auto draw_frame = [&](QuickLook::Clock::time_point now) {
+        renderer.begin_frame(width, height, 1.0F, {0.0F, 0.0F, 0.0F, 1.0F});
+        look.draw(renderer, bounds, palette, icons, now);
+        renderer.end_frame();
+    };
+    const auto is_red = [](const std::array<std::uint8_t, 4>& p) {
+        return p[0] > 240 && p[1] < 15 && p[2] < 15;
+    };
+    const auto is_green = [](const std::array<std::uint8_t, 4>& p) {
+        return p[0] < 15 && p[1] > 240 && p[2] < 15;
+    };
+    const auto is_blue = [](const std::array<std::uint8_t, 4>& p) {
+        return p[0] < 15 && p[1] < 15 && p[2] > 240;
+    };
+    const auto is_yellow = [](const std::array<std::uint8_t, 4>& p) {
+        return p[0] > 240 && p[1] > 240 && p[2] < 15;
+    };
+    const auto is_blank = [](const std::array<std::uint8_t, 4>& p) {
+        return p[0] < 15 && p[1] < 15 && p[2] < 15;
+    };
+
+    // 1) Opening Quick Look on a file with an uncertain slot thumbnail stays blank until
+    // kHoldLimit; the one-shot timer fires redraw_() and then the thumbnail draws.
+    folder->set_cursor(1);  // 02_uncertain_slot.png
+    const auto t_open_slot = QuickLook::Clock::now();
+    look.open(folder, t_open_slot);
+    REQUIRE(look.loading());
+    REQUIRE(run_until(loop, [&] { return look.usage().pixel_bytes > 0; }));
+    draw_frame(t_open_slot);
+    CHECK(is_blank(sample_at(width / 2, 262)));
+    CHECK(look.hold_pending());
+
+    const int redraws_before_slot = redraws;
+    REQUIRE(run_until(loop, [&] { return !look.hold_pending(); }));
+    CHECK(redraws > redraws_before_slot);
+    draw_frame(QuickLook::Clock::now());
+    CHECK(is_yellow(sample_at(width / 2, 262)));
+    CHECK_FALSE(look.hold_pending());
+
+    // 2) Opening on a file with an uncertain peek stays blank until kHoldLimit, then draws peek;
+    // closing while waiting cancels the timer.
+    look.close();
+    folder->set_cursor(2);  // 03_uncertain_peek.png
+    const auto t_open_peek = QuickLook::Clock::now();
+    look.open(folder, t_open_peek);
+    REQUIRE(look.loading());
+    draw_frame(t_open_peek);
+    CHECK(is_blank(sample_at(width / 2, 262)));
+    CHECK(look.hold_pending());
+    look.close();
+    CHECK_FALSE(look.hold_pending());
+
+    const auto t_open_peek2 = QuickLook::Clock::now();
+    look.open(folder, t_open_peek2);
+    REQUIRE(look.loading());
+    draw_frame(t_open_peek2);
+    CHECK(is_blank(sample_at(width / 2, 262)));
+    CHECK(look.hold_pending());
+    const int redraws_before_peek = redraws;
+    REQUIRE(run_until(loop, [&] { return !look.hold_pending(); }));
+    CHECK(redraws > redraws_before_peek);
+    draw_frame(QuickLook::Clock::now());
+    CHECK(is_blue(sample_at(width / 2, 262)));
+    CHECK_FALSE(look.hold_pending());
+
+    // 3a) Stepping from a sharp image (red) to a neighbour slot whose uncertain thumbnail is
+    // already uploaded holds red without drawing the yellow uncertain thumbnail, and cancels the
+    // timer once sharp (green) arrives.
+    look.close();
+    folder->set_cursor(1);  // 02_uncertain_slot.png: pre-load its uncertain slot thumbnail
+    look.open(folder, QuickLook::Clock::now() - 200ms);
+    REQUIRE(look.loading());
+    REQUIRE(run_until(loop, [&] { return look.usage().pixel_bytes > 0; }));
+    draw_frame(QuickLook::Clock::now());
+    CHECK(is_yellow(sample_at(width / 2, 262)));
+
+    unblock("01_red.png");
+    folder->set_cursor(0);  // 01_red.png (keeps 02_uncertain_slot.png as neighbour with its thumb)
+    look.follow(folder, QuickLook::Clock::now());
+    REQUIRE(run_until(loop, [&] { return !look.loading(); }));
+    draw_frame(QuickLook::Clock::now());
+    CHECK(is_red(sample_at(width / 2, 262)));
+
+    folder->set_cursor(1);  // 02_uncertain_slot.png (uncertain thumbnail already in slot)
+    const auto t_step_ready = QuickLook::Clock::now();
+    look.follow(folder, t_step_ready);
+    REQUIRE(look.loading());
+    CHECK(look.hold_pending());
+    draw_frame(t_step_ready);
+    CHECK(is_red(sample_at(width / 2, 262)));  // held red, not yellow uncertain thumbnail
+
+    unblock("02_uncertain_slot.png");
+    REQUIRE(run_until(loop, [&] { return !look.loading(); }));
+    draw_frame(QuickLook::Clock::now());
+    CHECK(is_green(sample_at(width / 2, 262)));
+    CHECK_FALSE(look.hold_pending());
+
+    // 3b) Stepping into a cold slot where the uncertain thumbnail arrives asynchronously after
+    // follow(): track real elapsed time with Clock::now() so the assertion matches the real
+    // hold_timer_ even under heavy load.
+    block("02_uncertain_slot.png");
+    look.close();
+    folder->set_cursor(0);  // 01_red.png
+    look.open(folder, QuickLook::Clock::now() - 200ms);
+    REQUIRE(run_until(loop, [&] { return !look.loading(); }));
+    draw_frame(QuickLook::Clock::now());
+    CHECK(is_red(sample_at(width / 2, 262)));
+
+    folder->set_cursor(1);  // 02_uncertain_slot.png
+    const auto t_step_cold = QuickLook::Clock::now();
+    look.follow(folder, t_step_cold);
+    REQUIRE(look.loading());
+    CHECK(look.hold_pending());
+    draw_frame(t_step_cold);
+    CHECK(is_red(sample_at(width / 2, 262)));
+
+    REQUIRE(run_until(loop, [&] { return look.usage().pixel_bytes > 0; }));
+    const auto t_arrived = QuickLook::Clock::now();
+    draw_frame(t_arrived);
+    if (t_arrived - t_step_cold < QuickLook::kHoldLimit) {
+        CHECK(is_red(sample_at(width / 2, 262)));  // held red, not yellow uncertain thumbnail
+        CHECK(look.hold_pending());
+    } else {
+        CHECK(is_yellow(sample_at(width / 2, 262)));  // hold expired while thumbnail loaded
+        CHECK_FALSE(look.hold_pending());
+    }
+
+    unblock("02_uncertain_slot.png");
+    REQUIRE(run_until(loop, [&] { return !look.loading(); }));
+    draw_frame(QuickLook::Clock::now());
+    CHECK(is_green(sample_at(width / 2, 262)));
+    CHECK_FALSE(look.hold_pending());
+
+    // 4) Stepping to a certain thumbnail (04_certain.png, with dimensions) draws immediately at
+    // 0 ms without holding or arming the timer.
+    block("02_uncertain_slot.png");
+    folder->set_cursor(3);  // 04_certain.png
+    const auto t_certain = QuickLook::Clock::now();
+    look.follow(folder, t_certain);
+    REQUIRE(look.loading());
+    CHECK_FALSE(look.hold_pending());
+    draw_frame(t_certain);
+    CHECK(is_blue(sample_at(width / 2, 262)));
+    CHECK(is_blank(sample_at(100, 262)));
+
+    unblock("02_uncertain_slot.png");
+    unblock("03_uncertain_peek.png");
+    unblock("04_certain.png");
     REQUIRE(run_until(loop, [&] { return !look.loading(); }));
 }

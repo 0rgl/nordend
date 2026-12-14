@@ -4,6 +4,37 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-14 — Old thumbnails no longer stretch in Quick Look
+
+**Done**
+- Quick Look (`src/views/include/nordend/views/quick_look.hpp`, `src/views/src/quick_look.cpp`):
+  - Added `QuickLook::thumbnail_size_known()` to tell certain thumbnails (with `full` or `shown`
+    dimensions, or smaller than `thumb_side` on both sides) apart from uncertain ones (full-size
+    thumbnails without dimension keys that would stretch to fill the area).
+  - Updated `image_stage()` and `draw_image()` source order: `own` (sharp image or certain slot
+    thumbnail) → `fallback` (nothing coming: error/icon) → certain `Thumbnails::peek` → held
+    previous picture (up to `kHoldLimit` / 150 ms) → uncertain thumbnail (slot, then `peek`) only
+    once `kHoldLimit` has passed since the shown file changed (including on `open()`) → `blank`.
+  - Generalized `hold_timer_` (`arm_hold_timer(delay)`) so waiting for an uncertain thumbnail also
+    triggers a single one-shot redraw after the remaining portion of 150 ms without using
+    `animating()`, keeping steady-state frames allocation- and timer-free.
+- Thumbnail cache (`src/thumbs/src/cache.cpp`):
+  - Stamp `X-Nordend::Thumb::Version` = `2` on every successful Nordend thumbnail (including when
+    dimensions are unknown, so they are not regenerated in a loop; failure markers unchanged).
+  - In `matches()`, treat cached thumbnails with `Software` = `Nordend` and without the version
+    stamp as stale so `Cache::get()` regenerates and atomically replaces pre-0.16.6 Nordend
+    thumbnails with dimension keys; thumbnails from other apps are left untouched.
+- Added tests (`tests/quick_look_test.cpp`, `tests/thumbs_test.cpp`) and updated `docs/features.md`.
+
+**Measured**
+- Recording in the test container (6 ms frames, neighbour prefetch off, eight small screenshots
+  with pre-0.16.6 Nordend thumbnails): `main` drew a stretched thumbnail for one frame on three
+  of the six steps (459, 411 and 459 px wide where the picture lands at 390, 284 and 309 px, in a
+  frame scaled to 640 px); with this change no frame differs in size from the final picture by
+  more than the thumbnail's blur.
+
+---
+
 ## 2026-12-14 — Nordend 0.16.6
 
 **Done**

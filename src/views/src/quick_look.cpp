@@ -239,13 +239,15 @@ Thumbnails::Ready QuickLook::peek_thumbnail(const fs::Entry& entry) const {
     return ready;
 }
 
-void QuickLook::arm_hold_timer() {
+void QuickLook::arm_hold_timer(std::chrono::milliseconds delay) {
     if (hold_timer_ != 0) {
         loop_.remove(hold_timer_);
     }
-    hold_timer_ = loop_.add_timer(kHoldLimit, std::chrono::milliseconds{0}, [this] {
+    hold_timer_ = loop_.add_timer(delay, std::chrono::milliseconds{0}, [this] {
         hold_timer_ = 0;
-        release_held();
+        if (held_.holding || held_.texture) {
+            release_held();
+        }
         redraw_();
     });
 }
@@ -292,6 +294,7 @@ void QuickLook::open(std::shared_ptr<Folder> folder, Clock::time_point now) {
     clear_notice();
     release_held();
     opened_ = now;
+    shown_since_ = now;
     follow(std::move(folder), now);
 }
 
@@ -483,6 +486,7 @@ void QuickLook::follow(std::shared_ptr<Folder> folder, Clock::time_point now) {
     const std::vector<fs::Entry>& entries = folder_->entries();
     const std::size_t index = *cursor;
     if (moved) {
+        shown_since_ = now;
         folder_->sniff(index == 0 ? 0 : index - 1, index + 2);
         text_scroller_.jump_to(0.0F);
         text_sideways_.jump_to(0.0F);
@@ -501,6 +505,11 @@ void QuickLook::follow(std::shared_ptr<Folder> folder, Clock::time_point now) {
     const Thumbnails::Ready peek = moved && provider_of(*entry).kind() == preview::Kind::image
                                        ? peek_thumbnail(*entry)
                                        : Thumbnails::Ready{};
+    const bool peek_certain =
+        peek.texture != nullptr &&
+        thumbnail_size_known(peek.texture->width(), peek.texture->height(), peek.full_width,
+                             peek.full_height, peek.shown_width, peek.shown_height,
+                             thumbs::pixels(peek.size));
     const bool has_large_peek =
         peek.texture != nullptr && thumbs::pixels(peek.size) >= thumbs::pixels(thumbs::Size::large);
     const Slot& current = ensure(*entry, true, has_large_peek);
@@ -508,16 +517,28 @@ void QuickLook::follow(std::shared_ptr<Folder> folder, Clock::time_point now) {
         if (held_.holding && now - held_.since >= kHoldLimit) {
             release_held();
         }
-        const bool has_own =
-            current.image_texture != nullptr || current.thumbnail_texture != nullptr;
+        const bool slot_thumb_certain =
+            current.thumbnail_texture != nullptr &&
+            thumbnail_size_known(current.thumbnail_texture->width(),
+                                 current.thumbnail_texture->height(), current.thumbnail_full_width,
+                                 current.thumbnail_full_height, current.thumbnail_shown_width,
+                                 current.thumbnail_shown_height,
+                                 thumbs::pixels(thumbs::Size::large));
+        const bool has_certain_own = current.image_texture != nullptr || slot_thumb_certain;
         const bool coming = current.content_job.has_value() ||
                             (current.thumbnail_job.has_value() && !current.content);
         const auto* const loaded =
             current.content ? std::get_if<picture::Loaded>(current.content.get()) : nullptr;
-        const bool has_pixels =
-            current.thumbnail_pixels != nullptr || (loaded != nullptr && !loaded->image.empty());
-        if (current.kind == preview::Kind::image && !has_own && peek.texture == nullptr && coming &&
-            !has_pixels && held_texture() != nullptr) {
+        const bool thumb_pixels_certain =
+            current.thumbnail_pixels != nullptr &&
+            thumbnail_size_known(current.thumbnail_pixels->width, current.thumbnail_pixels->height,
+                                 current.thumbnail_full_width, current.thumbnail_full_height,
+                                 current.thumbnail_shown_width, current.thumbnail_shown_height,
+                                 thumbs::pixels(thumbs::Size::large));
+        const bool has_certain_pixels =
+            thumb_pixels_certain || (loaded != nullptr && !loaded->image.empty());
+        if (current.kind == preview::Kind::image && !has_certain_own && !peek_certain && coming &&
+            !has_certain_pixels && held_texture() != nullptr) {
             if (!held_.holding) {
                 held_.holding = true;
                 held_.since = now;
@@ -1019,8 +1040,20 @@ ui::Rect QuickLook::thumbnail_image_rect(const ui::Rect& area, std::uint32_t thu
             area.y + ((area.height - draw_height) / 2.0F), draw_width, draw_height};
 }
 
+bool QuickLook::thumbnail_size_known(std::uint32_t thumb_width, std::uint32_t thumb_height,
+                                     std::uint32_t full_width, std::uint32_t full_height,
+                                     std::uint32_t shown_width, std::uint32_t shown_height,
+                                     std::uint32_t thumb_side) noexcept {
+    if ((shown_width > 0 && shown_height > 0) || (full_width > 0 && full_height > 0)) {
+        return true;
+    }
+    return thumb_width < thumb_side && thumb_height < thumb_side;
+}
+
 QuickLook::ImageStage QuickLook::image_stage(bool has_own_texture, bool has_peek, bool coming,
-                                             bool has_held, Clock::duration held_for) noexcept {
+                                             bool has_held, Clock::duration held_for,
+                                             bool has_uncertain_own, bool has_uncertain_peek,
+                                             Clock::duration shown_for) noexcept {
     if (has_own_texture) {
         return ImageStage::own;
     }
@@ -1032,6 +1065,14 @@ QuickLook::ImageStage QuickLook::image_stage(bool has_own_texture, bool has_peek
     }
     if (has_held && held_for >= Clock::duration::zero() && held_for < kHoldLimit) {
         return ImageStage::held;
+    }
+    if (shown_for >= kHoldLimit) {
+        if (has_uncertain_own) {
+            return ImageStage::own;
+        }
+        if (has_uncertain_peek) {
+            return ImageStage::peek;
+        }
     }
     return ImageStage::blank;
 }
@@ -1081,17 +1122,35 @@ void QuickLook::draw_image(ui::Renderer& renderer, const ui::Rect& area,
         caption += std::format("   {} × {}", loaded->full_width, loaded->full_height);
     }
     caption += "   " + format_size(entry.size);
+    const bool has_sharp = slot.image_texture != nullptr;
+    const bool has_slot_thumb = !has_sharp && slot.thumbnail_texture != nullptr;
+    const bool slot_thumb_certain =
+        has_slot_thumb &&
+        thumbnail_size_known(slot.thumbnail_texture->width(), slot.thumbnail_texture->height(),
+                             slot.thumbnail_full_width, slot.thumbnail_full_height,
+                             slot.thumbnail_shown_width, slot.thumbnail_shown_height,
+                             thumbs::pixels(thumbs::Size::large));
+    const bool has_certain_own = has_sharp || slot_thumb_certain;
+    const bool has_uncertain_own = has_slot_thumb && !slot_thumb_certain;
+
     // While one is on its way, keep the last picture for up to kHoldLimit: neither the icon nor
-    // a blank frame flashes before the thumbnail or sharp image arrives. An image that failed
-    // shows its reason at once, without holding.
+    // a blank frame flashes before the thumbnail or sharp image arrives. Uncertain thumbnails
+    // (full-size without dimension keys) wait until kHoldLimit has passed since the file changed.
     const bool coming =
         slot.content_job.has_value() || (slot.thumbnail_job.has_value() && !slot.content);
     const Thumbnails::Ready peek =
-        texture == nullptr && coming ? peek_thumbnail(entry) : Thumbnails::Ready{};
+        !has_certain_own && coming ? peek_thumbnail(entry) : Thumbnails::Ready{};
+    const bool peek_certain =
+        peek.texture != nullptr &&
+        thumbnail_size_known(peek.texture->width(), peek.texture->height(), peek.full_width,
+                             peek.full_height, peek.shown_width, peek.shown_height,
+                             thumbs::pixels(peek.size));
+    const bool has_uncertain_peek = peek.texture != nullptr && !peek_certain;
     const ui::Texture* const previous = held_.holding ? held_texture() : nullptr;
     const Clock::duration held_for = held_.holding ? (now - held_.since) : Clock::duration::zero();
-    switch (image_stage(texture != nullptr, peek.texture != nullptr, coming, previous != nullptr,
-                        held_for)) {
+    const Clock::duration shown_for = now - shown_since_;
+    switch (image_stage(has_certain_own, peek_certain, coming, previous != nullptr, held_for,
+                        has_uncertain_own, has_uncertain_peek, shown_for)) {
         case ImageStage::own: {
             if (held_.holding || held_.texture || hold_timer_ != 0) {
                 release_held();
@@ -1130,7 +1189,9 @@ void QuickLook::draw_image(ui::Renderer& renderer, const ui::Rect& area,
             break;
         }
         case ImageStage::peek: {
-            release_held();
+            if (held_.holding || held_.texture || hold_timer_ != 0 || !held_.slot_key.empty()) {
+                release_held();
+            }
             if (peek.texture == nullptr) {
                 break;
             }
@@ -1162,7 +1223,19 @@ void QuickLook::draw_image(ui::Renderer& renderer, const ui::Rect& area,
             break;
         }
         case ImageStage::blank:
-            release_held();
+            if (held_.holding || held_.texture) {
+                release_held();
+            }
+            if ((has_uncertain_own || has_uncertain_peek) && shown_for < kHoldLimit) {
+                if (hold_timer_ == 0) {
+                    const auto elapsed = std::max(Clock::duration::zero(), shown_for);
+                    const auto wait =
+                        std::chrono::ceil<std::chrono::milliseconds>(kHoldLimit - elapsed);
+                    arm_hold_timer(std::max(std::chrono::milliseconds{1}, wait));
+                }
+            } else if (hold_timer_ != 0) {
+                release_held();
+            }
             break;
         case ImageStage::fallback: {
             release_held();

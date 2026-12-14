@@ -163,8 +163,18 @@ public:
         std::uint32_t thumb_side = 256, std::uint32_t shown_width = 0,
         std::uint32_t shown_height = 0) noexcept;
 
-    [[nodiscard]] static ImageStage image_stage(bool has_own_texture, bool has_peek, bool coming,
-                                                bool has_held, Clock::duration held_for) noexcept;
+    // Whether a thumbnail's final display size is known (from shown/full dimensions, or because
+    // the thumbnail itself is smaller than thumb_side in both dimensions). Uncertain thumbnails
+    // would stretch to fill the area, so Quick Look waits kHoldLimit before showing them.
+    [[nodiscard]] static bool thumbnail_size_known(
+        std::uint32_t thumb_width, std::uint32_t thumb_height, std::uint32_t full_width,
+        std::uint32_t full_height, std::uint32_t shown_width, std::uint32_t shown_height,
+        std::uint32_t thumb_side = 256) noexcept;
+
+    [[nodiscard]] static ImageStage image_stage(
+        bool has_own_texture, bool has_peek, bool coming, bool has_held, Clock::duration held_for,
+        bool has_uncertain_own = false, bool has_uncertain_peek = false,
+        Clock::duration shown_for = Clock::duration::zero()) noexcept;
 
     // Size of the sharp image of the shown entry once made (tests).
     [[nodiscard]] std::optional<std::pair<std::uint32_t, std::uint32_t>> image_size() const;
@@ -226,7 +236,7 @@ private:
     [[nodiscard]] const preview::Text* shown_text() const;
     [[nodiscard]] const ui::Texture* held_texture() const;
     [[nodiscard]] Thumbnails::Ready peek_thumbnail(const fs::Entry& entry) const;
-    void arm_hold_timer();
+    void arm_hold_timer(std::chrono::milliseconds delay = kHoldLimit);
     void release_held();
     Slot& ensure(const fs::Entry& entry, bool current, bool skip_thumbnail = false);
     void drop(std::string_view key, Slot& slot);
@@ -271,6 +281,7 @@ private:
     std::string shown_name_;
     std::string shown_key_;
     Clock::time_point opened_;
+    Clock::time_point shown_since_;
     std::unordered_map<std::string, Slot> slots_;  // the shown entry and its neighbours
     ui::Scroller text_scroller_;                   // the shown text page
     ui::Scroller text_sideways_;                   // its long lines, sideways

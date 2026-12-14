@@ -29,10 +29,16 @@ namespace {
 
 constexpr std::string_view kUriKey = "Thumb::URI";
 constexpr std::string_view kMtimeKey = "Thumb::MTime";
+constexpr std::string_view kSoftwareKey = "Software";
+constexpr std::string_view kSoftwareValue = "Nordend";
 constexpr std::string_view kWidthKey = "Thumb::Image::Width";
 constexpr std::string_view kHeightKey = "Thumb::Image::Height";
 constexpr std::string_view kShownWidthKey = "X-Nordend::Image::Width";
 constexpr std::string_view kShownHeightKey = "X-Nordend::Image::Height";
+// Stamped on every successful Nordend thumbnail so pre-0.16.6 Nordend thumbnails without
+// dimension keys are regenerated once; foreign thumbnails are left untouched.
+constexpr std::string_view kVersionKey = "X-Nordend::Thumb::Version";
+constexpr std::string_view kVersionValue = "2";
 constexpr std::uint32_t kMaxOriginalSide = std::uint32_t{65535} * 4;
 // Why a fail marker was written (the spec's X- extension keys). A marker without it, from an
 // older Nordend, may stand for a failure that passes: the file is tried once more.
@@ -100,6 +106,8 @@ Match matches(std::span<const std::uint8_t> png, const std::string& uri, std::in
     bool uri_ok = false;
     bool mtime_ok = false;
     bool needed_ok = needed.empty();
+    bool ours = false;
+    bool current_version = false;
     std::uint32_t full_width = 0;
     std::uint32_t full_height = 0;
     std::uint32_t shown_width = 0;
@@ -116,6 +124,10 @@ Match matches(std::span<const std::uint8_t> png, const std::string& uri, std::in
                 std::from_chars(value.data(), value.data() + value.size(), stored);
             mtime_ok =
                 error == std::errc{} && end == value.data() + value.size() && stored == mtime;
+        } else if (key == kSoftwareKey) {
+            ours = value == kSoftwareValue;
+        } else if (key == kVersionKey) {
+            current_version = value == kVersionValue;
         } else if (key == kWidthKey) {
             full_width = parse_dimension(value);
         } else if (key == kHeightKey) {
@@ -134,7 +146,8 @@ Match matches(std::span<const std::uint8_t> png, const std::string& uri, std::in
         shown_width = 0;
         shown_height = 0;
     }
-    return {.ok = uri_ok && mtime_ok && needed_ok,
+    const bool version_ok = !needed.empty() || !ours || current_version;
+    return {.ok = uri_ok && mtime_ok && needed_ok && version_ok,
             .full_width = full_width,
             .full_height = full_height,
             .shown_width = shown_width,
@@ -163,8 +176,9 @@ bool store(const std::filesystem::path& target, const picture::Image& image, con
            std::string_view failure = {}) {
     picture::PngText text{{std::string{kUriKey}, uri},
                           {std::string{kMtimeKey}, std::to_string(mtime)},
-                          {"Software", "Nordend"}};
+                          {std::string{kSoftwareKey}, std::string{kSoftwareValue}}};
     if (failure.empty()) {
+        text.emplace_back(std::string{kVersionKey}, std::string{kVersionValue});
         if (full_width > 0 && full_height > 0) {
             text.emplace_back(std::string{kWidthKey}, std::to_string(full_width));
             text.emplace_back(std::string{kHeightKey}, std::to_string(full_height));
