@@ -899,7 +899,8 @@ FileChooser and portals.conf; org.freedesktop.FileManager1.
 
 ## Next
 
-0.16.6 is out (Quick Look switches pictures without a stretched thumbnail or a blank frame,
+0.16.7 is out (thumbnails made before 0.16.6 no longer flash stretched in Quick Look),
+after 0.16.6 (Quick Look switches pictures without a stretched thumbnail or a blank frame,
 raw files included),
 after 0.16.5 (documents, tables, rendered Markdown and PDF metadata in Quick Look; copy and
 open the shown file from Quick Look; Ctrl+Alt+N for an empty file; a split view button in the
