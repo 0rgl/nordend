@@ -601,3 +601,122 @@ TEST_CASE("thumbs: original dimensions are stored, read, and validated") {
         CHECK(got.shown_height == 0);
     }
 }
+
+TEST_CASE("thumbs: Nordend version stamp regenerates pre-0.16.6 own thumbnails once") {
+    TempDir dir;
+    const fs::path root = dir.path / "thumbnails";
+    const thumbs::Cache cache{root, "nordend-test"};
+
+    const auto read_text = [](const fs::path& png_path) {
+        std::ifstream in{png_path, std::ios::binary};
+        const std::vector<std::uint8_t> bytes{std::istreambuf_iterator<char>{in},
+                                              std::istreambuf_iterator<char>{}};
+        return nordend::picture::png_text(bytes);
+    };
+    const auto chunk_value = [](const nordend::picture::PngText& text,
+                                std::string_view wanted) -> std::string {
+        for (const auto& [key, value] : text) {
+            if (key == wanted) {
+                return value;
+            }
+        }
+        return {};
+    };
+    const auto write_raw_thumb = [&](const fs::path& file, const nordend::picture::PngText& extra) {
+        struct stat info{};
+        REQUIRE(::stat(file.c_str(), &info) == 0);
+        nordend::picture::PngText text{{"Thumb::URI", thumbs::file_uri(file)},
+                                       {"Thumb::MTime", std::to_string(info.st_mtime)}};
+        text.insert(text.end(), extra.begin(), extra.end());
+        const nordend::picture::Image stub{
+            .width = 4, .height = 4, .rgba = std::vector<std::uint8_t>(64, 255)};
+        const std::vector<std::uint8_t> png = nordend::picture::encode_png(stub, text);
+        const fs::path target = cache.path_for(file, thumbs::Size::large);
+        fs::create_directories(target.parent_path());
+        std::ofstream{target, std::ios::binary}.write(
+            reinterpret_cast<const char*>(png.data()),  // NOLINT: bytes to chars
+            static_cast<std::streamsize>(png.size()));
+    };
+
+    // New thumbnail gets X-Nordend::Thumb::Version = 2; failure markers do not.
+    const fs::path fresh = dir.path / "fresh.jpg";
+    fs::copy_file(kData / "with-thumbnail.jpg", fresh);
+    const thumbs::Thumbnail made = cache.get(fresh, thumbs::Size::large);
+    REQUIRE(made.source == thumbs::Source::decoded);
+    const nordend::picture::PngText fresh_text =
+        read_text(cache.path_for(fresh, thumbs::Size::large));
+    CHECK(chunk_value(fresh_text, "X-Nordend::Thumb::Version") == "2");
+    CHECK(chunk_value(fresh_text, "Thumb::Image::Width") == "320");
+    CHECK(chunk_value(fresh_text, "Thumb::Image::Height") == "480");
+
+    const fs::path broken = dir.path / "broken.jpg";
+    fs::copy_file(kData / "truncated.jpg", broken);
+    REQUIRE(cache.get(broken, thumbs::Size::large).source == thumbs::Source::failed);
+    CHECK(chunk_value(read_text(fail_marker(root, broken)), "X-Nordend::Thumb::Version").empty());
+
+    // Legacy Nordend thumbnail (Software=Nordend, valid URI+MTime, no version key, no dimensions)
+    // is regenerated once and atomically replaced with version + dimension keys.
+    const fs::path legacy_ours = dir.path / "legacy_ours.jpg";
+    fs::copy_file(kData / "with-thumbnail.jpg", legacy_ours);
+    write_raw_thumb(legacy_ours, {{"Software", "Nordend"}});
+
+    const thumbs::Thumbnail rebuilt = cache.get(legacy_ours, thumbs::Size::large);
+    CHECK(rebuilt.source == thumbs::Source::decoded);
+    CHECK(rebuilt.full_width == 320);
+    CHECK(rebuilt.full_height == 480);
+    const nordend::picture::PngText rebuilt_text =
+        read_text(cache.path_for(legacy_ours, thumbs::Size::large));
+    CHECK(chunk_value(rebuilt_text, "X-Nordend::Thumb::Version") == "2");
+    CHECK(chunk_value(rebuilt_text, "Thumb::Image::Width") == "320");
+    CHECK(chunk_value(rebuilt_text, "Thumb::Image::Height") == "480");
+
+    const thumbs::Thumbnail second = cache.get(legacy_ours, thumbs::Size::large);
+    CHECK(second.source == thumbs::Source::cache);
+    CHECK(second.full_width == 320);
+    CHECK(second.full_height == 480);
+
+    // Foreign thumbnails (other Software or no Software) without version or dimension keys are
+    // kept as cached and never regenerated.
+    for (const nordend::picture::PngText& foreign_meta : {
+             nordend::picture::PngText{{"Software", "GNOME::ThumbnailFactory"}},
+             nordend::picture::PngText{},
+         }) {
+        const fs::path other = dir.path / "other.png";
+        fs::copy_file(kData / "blocks.png", other, fs::copy_options::overwrite_existing);
+        write_raw_thumb(other, foreign_meta);
+        const thumbs::Thumbnail got = cache.get(other, thumbs::Size::large);
+        CHECK(got.source == thumbs::Source::cache);
+        CHECK(got.image.width == 4);
+        CHECK(got.full_width == 0);
+        CHECK(got.full_height == 0);
+    }
+
+    // A Nordend thumbnail whose loader returned 0x0 still carries X-Nordend::Thumb::Version = 2
+    // and is reused from cache on subsequent calls without regenerating in a loop.
+    {
+        const LoaderBack back;
+        std::atomic<int> calls{0};
+        nordend::picture::set_loader([&calls](const nordend::picture::LoadRequest& request) {
+            ++calls;
+            nordend::picture::Loaded loaded = nordend::formats::image::load(request);
+            loaded.full_width = 0;
+            loaded.full_height = 0;
+            loaded.shown_width = 0;
+            loaded.shown_height = 0;
+            return loaded;
+        });
+        const fs::path nodims = dir.path / "nodims_stamped.png";
+        fs::copy_file(kData / "blocks.png", nodims);
+        const thumbs::Thumbnail first = cache.get(nodims, thumbs::Size::large);
+        CHECK(first.source == thumbs::Source::decoded);
+        CHECK(calls == 1);
+        const nordend::picture::PngText stamped_text =
+            read_text(cache.path_for(nodims, thumbs::Size::large));
+        CHECK(chunk_value(stamped_text, "X-Nordend::Thumb::Version") == "2");
+        CHECK(chunk_value(stamped_text, "Thumb::Image::Width").empty());
+
+        const thumbs::Thumbnail cached_again = cache.get(nodims, thumbs::Size::large);
+        CHECK(cached_again.source == thumbs::Source::cache);
+        CHECK(calls == 1);
+    }
+}

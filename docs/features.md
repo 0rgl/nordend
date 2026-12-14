@@ -169,8 +169,9 @@ README's [What's next](../README.md#whats-next).
 - **Shared freedesktop thumbnail cache:** thumbnails go where GNOME, KDE and other apps look for
   them, byte-compatible (including `Thumb::Image::Width` and `Thumb::Image::Height`, plus
   `X-Nordend::Image::Width` and `X-Nordend::Image::Height` for raw files whose largest embedded
-  preview is smaller than the sensor), so they are made once for all of them. Files that fail are
-  remembered.
+  preview is smaller than the sensor, and `X-Nordend::Thumb::Version` so older Nordend thumbnails
+  without dimension keys are refreshed once while leaving other apps' thumbnails untouched), so they
+  are made once for all of them. Files that fail are remembered.
   When a file goes to the trash, is deleted, renamed or moved, its thumbnails at its old place are
   removed from the cache, at every size and whichever app made them (KDE's too), and a folder's
   go with those of everything it held; they are made again when the file is shown.
@@ -183,13 +184,14 @@ README's [What's next](../README.md#whats-next).
 - **Quick Look** (Space): the photo fills the window, raw files included. An ORF's sharp picture is on
   screen about 100 ms after Space (its thumbnail at once, sized to the sharp picture's final
   dimensions when known, using the largest embedded preview's size for raw files, so small images
-  and small raw previews do not flash stretched). The arrows walk the folder without
-  closing it, and the next photo is already loading: if the grid or info pane already holds its
-  thumbnail on the GPU, Quick Look draws that texture on the very first frame (skipping a second
-  cache read when it is already large enough, and skipping legacy `normal` thumbnails without
-  dimension keys so small images do not flash stretched), and otherwise keeps the previous picture
-  on screen for up to 150 ms until a thumbnail or sharp picture arrives, avoiding a blank flash
-  between images. Text files open on a page you can scroll, in your monospace font
+  and small raw previews do not flash stretched; full-size thumbnails without dimension keys wait
+  150 ms before appearing so small images never flash stretched even on legacy foreign caches). The
+  arrows walk the folder without closing it, and the next photo is already loading: if the grid or
+  info pane already holds its thumbnail on the GPU, Quick Look draws that texture on the very first
+  frame when its display size is known (skipping a second cache read when it is already large
+  enough, and skipping legacy `normal` thumbnails without dimension keys), and otherwise keeps the
+  previous picture on screen for up to 150 ms until a thumbnail or sharp picture arrives, avoiding a
+  blank flash between images. Text files open on a page you can scroll, in your monospace font
   (darktable sidecars included), read in UTF-8, UTF-16 (with its byte order mark) or Latin-1
   (Windows-1252, for files from old editors: "caffè 3€" shows as written), with **syntax
   colours** for C, C++, Rust, Python, JavaScript, TypeScript, Lua, Luau, shell scripts (heredocs
