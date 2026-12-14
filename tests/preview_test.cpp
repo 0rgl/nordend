@@ -129,3 +129,37 @@ TEST_CASE("preview: the info pane's summary of a photo, a text file and a folder
         preview::summarize(dir.path, "inode/directory", preview::Kind::info, nullptr, token);
     CHECK(folder.info.items == std::optional<std::uint64_t>{2});  // a.txt, b.txt
 }
+
+TEST_CASE("preview: placeholder headings become worded, coloured lines") {
+    using nordend::text::HeadingKind;
+    preview::Text text;
+    text.lines = {"", "Body", "", "Body", "", "Body"};
+    text.spans.assign(text.lines.size(), {});
+    text.headings = {{.line = 0, .kind = HeadingKind::slide, .number = 3},
+                     {.line = 2, .kind = HeadingKind::sheet, .number = 12},
+                     {.line = 9, .kind = HeadingKind::sheet, .number = 1}};
+    preview::resolve_headings(text);
+    CHECK(text.headings.empty());
+    CHECK(text.lines.at(0) == "Slide 3");
+    CHECK(text.lines.at(1) == "Body");
+    CHECK(text.lines.at(2) == "Sheet 12");
+    CHECK(text.lines.at(4).empty());
+    const std::vector<nordend::text::Span> colour{
+        {.start = 0, .length = 7, .style = nordend::text::Style::function}};
+    CHECK(text.spans.at(0) == colour);
+    CHECK(text.spans.at(1).empty());
+    CHECK(text.spans.at(2).size() == 1);
+
+    // Without colours the lines are worded and nothing else is invented.
+    preview::Text plain;
+    plain.lines = {"", "Body"};
+    plain.headings = {{.line = 0, .kind = HeadingKind::slide, .number = 1}};
+    preview::resolve_headings(plain);
+    CHECK(plain.lines.at(0) == "Slide 1");
+    CHECK(plain.spans.empty());
+
+    preview::Text none;
+    none.lines = {"A"};
+    preview::resolve_headings(none);
+    CHECK(none.spans.empty());
+}

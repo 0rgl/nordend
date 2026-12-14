@@ -61,6 +61,9 @@ public:
     // Appends a highlighted heading line with spacing above when not first.
     bool add_heading(std::string_view title);
 
+    // Appends an empty placeholder line carrying a translatable heading kind + 1-based number.
+    bool add_placeholder_heading(nordend::text::HeadingKind kind, std::uint32_t number);
+
     // Wraps and appends a paragraph on UTF-8 / word boundaries.
     bool add_paragraph(std::string_view paragraph);
 
@@ -70,6 +73,8 @@ public:
     [[nodiscard]] nordend::text::Text finish();
 
 private:
+    [[nodiscard]] bool has_heading_at(std::size_t line) const noexcept;
+
     nordend::text::Limits limits_;
     std::size_t line_limit_{0};
     std::size_t total_bytes_{0};

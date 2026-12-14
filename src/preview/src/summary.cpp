@@ -22,6 +22,7 @@ Summary summarize(const std::filesystem::path& path, std::string_view mime, Kind
                                                           .max_line_bytes = 256,
                                                           .max_lines = kSummaryLines}});
         if (loaded.failure == text::Failure::none) {
+            resolve_headings(loaded.text);
             summary.text = std::move(loaded.text);
         }
     } else if (kind == Kind::archive) {

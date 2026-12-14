@@ -13,6 +13,8 @@
 
 #include <doctest/doctest.h>
 
+#include "nordend/preview/preview.hpp"
+
 using nordend::core::tr;
 using nordend::core::trc;
 using nordend::core::trf;
@@ -109,6 +111,23 @@ TEST_CASE("i18n: texts, contexts and plural forms from the catalog") {
     }
     // The broken translation does not take one argument: English, not an exception.
     CHECK(trf("Copied {}", "a.txt") == "Copied a.txt");
+}
+
+TEST_CASE("i18n: the main process words an unnamed slide and sheet") {
+    const Language language;
+    if (!language.ready) {
+        WARN_MESSAGE(false,
+                     "no catalog, or no en_US, en_GB, pl_PL, de_DE or fr_FR locale: skipped");
+        return;
+    }
+    nordend::text::Text text;
+    text.lines = {"", "", ""};
+    text.headings = {{.line = 0, .kind = nordend::text::HeadingKind::slide, .number = 4},
+                     {.line = 2, .kind = nordend::text::HeadingKind::sheet, .number = 7}};
+    nordend::preview::resolve_headings(text);
+    CHECK(text.lines.at(0) == "Slajd 4");
+    CHECK(text.lines.at(1).empty());
+    CHECK(text.lines.at(2) == "Arkusz 7");
 }
 
 TEST_CASE("i18n: without a language every text stays English") {

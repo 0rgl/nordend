@@ -1,6 +1,7 @@
 #include "nordend/formats/document/document.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -21,6 +22,7 @@
 #include "nordend/fs/mime.hpp"
 #include "nordend/isolate/helpers.hpp"
 #include "nordend/preview/preview.hpp"
+#include "output.hpp"
 #include "temp_dir.hpp"
 #include "xml.hpp"
 
@@ -599,9 +601,142 @@ TEST_CASE("document fixes: nested paragraphs, Fallback, entity window, ODS repea
     const nordend::text::Loaded no_rels_res = read_bytes(xlsx_no_rels, doc::Format::xlsx);
     REQUIRE(no_rels_res.failure == nordend::text::Failure::none);
     const std::string no_rels_text = joined(no_rels_res.text);
-    CHECK(no_rels_text.find("Sheet 1") != std::string::npos);
+    CHECK(no_rels_text.find("Sheet") == std::string::npos);
     CHECK(no_rels_text.find("Unmapped") == std::string::npos);
     CHECK(no_rels_text.find("Only") != std::string::npos);
+    REQUIRE(no_rels_res.text.headings.size() == 1);
+    CHECK(no_rels_res.text.headings.front().kind == nordend::text::HeadingKind::sheet);
+    CHECK(no_rels_res.text.headings.front().number == 1);
+    CHECK(no_rels_res.text.lines.at(no_rels_res.text.headings.front().line).empty());
+}
+
+TEST_CASE("document: unnamed slides and sheets are sent as a kind and a number, not as text") {
+    using nordend::text::HeadingKind;
+    using nordend::text::PlaceholderHeading;
+
+    // PPTX: the member's number, in numeric order; a number out of range takes its place in
+    // the order instead, and its slide is shown all the same.
+    const std::string pptx = make_zip({
+        {"ppt/slides/slide10.xml", "<p:sld><a:p><a:r><a:t>Tenth</a:t></a:r></a:p></p:sld>"},
+        {"ppt/slides/slide2.xml", "<p:sld><a:p><a:r><a:t>Second</a:t></a:r></a:p></p:sld>"},
+        {"ppt/slides/slide0.xml", "<p:sld><a:p><a:r><a:t>Zero</a:t></a:r></a:p></p:sld>"},
+        {"ppt/slides/slide1000001.xml", "<p:sld><a:p><a:r><a:t>Huge</a:t></a:r></a:p></p:sld>"},
+    });
+    const nordend::text::Loaded pptx_res = read_bytes(pptx, doc::Format::pptx);
+    REQUIRE(pptx_res.failure == nordend::text::Failure::none);
+    const std::string pptx_text = joined(pptx_res.text);
+    CHECK(pptx_text.find("Slide") == std::string::npos);
+    REQUIRE(pptx_res.text.headings.size() == 4);
+    constexpr std::array<std::uint32_t, 4> kNumbers{1, 2, 10, 4};
+    constexpr std::array<std::string_view, 4> kBodies{"Zero", "Second", "Tenth", "Huge"};
+    for (std::size_t i = 0; i < kNumbers.size(); ++i) {
+        const PlaceholderHeading heading = pptx_res.text.headings.at(i);
+        CHECK(heading.kind == HeadingKind::slide);
+        CHECK(heading.number == kNumbers.at(i));
+        CHECK(pptx_res.text.lines.at(heading.line).empty());
+        CHECK(pptx_res.text.lines.at(heading.line + 1).find(kBodies.at(i)) != std::string::npos);
+    }
+
+    // ODP: a name stays text, none gives a placeholder numbered by its place.
+    const std::string odp = make_zip({
+        {"content.xml",
+         "<office:document-content><office:body><office:presentation>"
+         "<draw:page draw:name=\"Intro\"><text:p>One</text:p></draw:page>"
+         "<draw:page><text:p>Two</text:p></draw:page>"
+         "</office:presentation></office:body></office:document-content>"},
+    });
+    const nordend::text::Loaded odp_res = read_bytes(odp, doc::Format::odp);
+    REQUIRE(odp_res.failure == nordend::text::Failure::none);
+    const std::string odp_text = joined(odp_res.text);
+    CHECK(odp_text.find("Intro") != std::string::npos);
+    CHECK(odp_text.find("Two") != std::string::npos);
+    CHECK(odp_text.find("Slide") == std::string::npos);
+    REQUIRE(odp_res.text.headings.size() == 1);
+    CHECK(odp_res.text.headings.front().kind == HeadingKind::slide);
+    CHECK(odp_res.text.headings.front().number == 2);
+
+    // ODS: the same for a sheet.
+    const std::string ods = make_zip({
+        {"content.xml",
+         "<office:document-content><office:body><office:spreadsheet>"
+         "<table:table table:name=\"Named\"><table:table-row><table:table-cell>"
+         "<text:p>A</text:p></table:table-cell></table:table-row></table:table>"
+         "<table:table><table:table-row><table:table-cell><text:p>B</text:p></table:table-cell>"
+         "</table:table-row></table:table>"
+         "</office:spreadsheet></office:body></office:document-content>"},
+    });
+    const nordend::text::Loaded ods_res = read_bytes(ods, doc::Format::ods);
+    REQUIRE(ods_res.failure == nordend::text::Failure::none);
+    const std::string ods_text = joined(ods_res.text);
+    CHECK(ods_text.find("Named") != std::string::npos);
+    CHECK(ods_text.find("Sheet") == std::string::npos);
+    REQUIRE(ods_res.text.headings.size() == 1);
+    CHECK(ods_res.text.headings.front().kind == HeadingKind::sheet);
+    CHECK(ods_res.text.headings.front().number == 2);
+
+    // XLSX: a sheet the workbook names stays text.
+    const std::string xlsx = make_zip({
+        {"xl/workbook.xml",
+         "<workbook><sheets><sheet name=\"Sales\" r:id=\"rId1\"/></sheets></workbook>"},
+        {"xl/_rels/workbook.xml.rels",
+         "<Relationships><Relationship Id=\"rId1\" "
+         "Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" "
+         "Target=\"worksheets/sheet1.xml\"/></Relationships>"},
+        {"xl/worksheets/sheet1.xml",
+         "<worksheet><sheetData><row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>Cell</t></is>"
+         "</c></row></sheetData></worksheet>"},
+    });
+    const nordend::text::Loaded xlsx_res = read_bytes(xlsx, doc::Format::xlsx);
+    REQUIRE(xlsx_res.failure == nordend::text::Failure::none);
+    CHECK(joined(xlsx_res.text).find("Sales") != std::string::npos);
+    CHECK(xlsx_res.text.headings.empty());
+
+    // Cut short, every placeholder still names an empty line of the text.
+    const nordend::text::Limits few{
+        .max_bytes = 64, .max_line_bytes = 64, .max_lines = 3, .tab_width = 4, .tail = false};
+    const nordend::text::Loaded cut = read_bytes(pptx, doc::Format::pptx, few);
+    REQUIRE(cut.failure == nordend::text::Failure::none);
+    CHECK(cut.text.headings.size() <= cut.text.lines.size());
+    for (const PlaceholderHeading& heading : cut.text.headings) {
+        REQUIRE(heading.line < cut.text.lines.size());
+        CHECK(cut.text.lines.at(heading.line).empty());
+    }
+
+    // XLSX without relationships and only sheet0.xml: its table is shown, as sheet 1.
+    const std::string sheet0 = make_zip({
+        {"xl/worksheets/sheet0.xml",
+         "<worksheet><sheetData><row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>Zeroth</t></is>"
+         "</c></row></sheetData></worksheet>"},
+    });
+    const nordend::text::Loaded sheet0_res = read_bytes(sheet0, doc::Format::xlsx);
+    REQUIRE(sheet0_res.failure == nordend::text::Failure::none);
+    CHECK(joined(sheet0_res.text).find("Zeroth") != std::string::npos);
+    REQUIRE(sheet0_res.text.headings.size() == 1);
+    CHECK(sheet0_res.text.headings.front().number == 1);
+
+    // ODP: at most as many slides as PPTX shows, named or not, and the text says it is cut.
+    std::string pages = "<office:document-content><office:body><office:presentation>";
+    for (std::size_t i = 0; i < 130; ++i) {
+        pages += i % 2 == 0 ? "<draw:page draw:name=\"P\"><text:p>x</text:p></draw:page>"
+                            : "<draw:page><text:p>y</text:p></draw:page>";
+    }
+    pages += "</office:presentation></office:body></office:document-content>";
+    const nordend::text::Loaded pages_res =
+        read_bytes(make_zip({{"content.xml", pages}}), doc::Format::odp);
+    REQUIRE(pages_res.failure == nordend::text::Failure::none);
+    CHECK(pages_res.text.truncated);
+    CHECK(pages_res.text.headings.size() == 50);
+    CHECK(pages_res.text.headings.back().number == 100);
+
+    // A number the protocol would refuse is not sent: the text is cut there instead.
+    doc::TextBuilder builder{nordend::text::Limits{}, "X"};
+    CHECK_FALSE(builder.add_placeholder_heading(HeadingKind::slide, 0));
+    CHECK_FALSE(
+        builder.add_placeholder_heading(HeadingKind::sheet, nordend::text::kMaxHeadingNumber + 1));
+    CHECK(builder.add_placeholder_heading(HeadingKind::sheet, nordend::text::kMaxHeadingNumber));
+    const nordend::text::Text built = builder.finish();
+    CHECK(built.truncated);
+    CHECK(built.headings.size() == 1);
 }
 
 TEST_CASE("document integration: provider, info pane summary and caged nordend-preview helper") {
@@ -650,7 +785,37 @@ TEST_CASE("document integration: provider, info pane summary and caged nordend-p
     CHECK(from_cage_docx.text.language == "DOCX");
     CHECK(from_cage_docx.text.lines == here_docx.text.lines);
     CHECK(from_cage_docx.text.spans == here_docx.text.spans);
+    CHECK(from_cage_docx.text.headings.empty());
     CHECK(joined(from_cage_docx.text).find("Inside the cage") != std::string::npos);
+
+    // Unnamed slides cross the cage as a kind and a number, and the summary words them here.
+    const fs::path pptx_path = dir.path / "deck.pptx";
+    {
+        const std::string pptx = make_zip({
+            {"ppt/slides/slide1.xml", "<p:sld><a:p><a:r><a:t>Opening</a:t></a:r></a:p></p:sld>"},
+            {"ppt/slides/slide2.xml", "<p:sld><a:p><a:r><a:t>Closing</a:t></a:r></a:p></p:sld>"},
+        });
+        std::ofstream out{pptx_path, std::ios::binary};
+        out.write(pptx.data(), static_cast<std::streamsize>(pptx.size()));
+    }
+    const nordend::fs::MimeId pptx_mime = mime->by_name("deck.pptx").mime;
+    const nordend::text::LoadRequest pptx_req{
+        .path = pptx_path, .mime = std::string{mime->name(pptx_mime)}, .limits = {}};
+    const nordend::text::Loaded from_cage_pptx = helpers.load_text(pptx_req);
+    const nordend::text::Loaded here_pptx = doc::load(pptx_req);
+    REQUIRE_MESSAGE(from_cage_pptx.failure == nordend::text::Failure::none, from_cage_pptx.detail);
+    CHECK(from_cage_pptx.text.lines == here_pptx.text.lines);
+    CHECK(from_cage_pptx.text.headings == here_pptx.text.headings);
+    REQUIRE(from_cage_pptx.text.headings.size() == 2);
+    CHECK(from_cage_pptx.text.headings.back().number == 2);
+    const nordend::preview::Summary deck = nordend::preview::summarize(
+        pptx_path, mime->name(pptx_mime), nordend::preview::Kind::text, mime, cancel);
+    REQUIRE(deck.text.has_value());
+    if (deck.text) {
+        CHECK(deck.text->headings.empty());
+        CHECK(joined(*deck.text).find("Slide 1") != std::string::npos);
+        CHECK(joined(*deck.text).find("Slide 2") != std::string::npos);
+    }
 
     const nordend::text::Loaded from_cage_csv =
         helpers.load_text({.path = csv_path, .mime = "text/csv", .limits = {}});

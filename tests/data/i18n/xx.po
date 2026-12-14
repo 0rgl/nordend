@@ -26,3 +26,9 @@ msgstr "Przeniesiono do {1}: {0}"
 # Broken on purpose: two placeholders where the English text has one.
 msgid "Copied {}"
 msgstr "Skopiowano {} {}"
+
+msgid "Slide {}"
+msgstr "Slajd {}"
+
+msgid "Sheet {}"
+msgstr "Arkusz {}"

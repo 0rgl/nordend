@@ -25,7 +25,7 @@ std::filesystem::path anywhere(std::string_view program) { return std::filesyste
 constexpr std::string_view kEngine = R"([engine]
 name = "test"
 program = "nordend-test-engine"
-protocol = 9
+protocol = 10
 )";
 
 std::string manifest(std::string_view families) {
@@ -219,12 +219,12 @@ TEST_CASE("engines: a manifest Nordend cannot trust is refused, saying where") {
           std::string::npos);
     // Another protocol, a path for a program, a name that is not one.
     CHECK(refused("[engine]\nname = \"x\"\nprogram = \"p\"\nprotocol = 1\n" + family)
-              .find("protocol 1, Nordend speaks 9") != std::string::npos);
-    CHECK(refused("[engine]\nname = \"x\"\nprotocol = 9\nprogram = \"../../bin/sh\"\n" + family)
+              .find("protocol 1, Nordend speaks 10") != std::string::npos);
+    CHECK(refused("[engine]\nname = \"x\"\nprotocol = 10\nprogram = \"../../bin/sh\"\n" + family)
               .find("must be a file name") != std::string::npos);
-    CHECK(refused("[engine]\nname = \"x\"\nprotocol = 9\nprogram = \"..\"\n" + family)
+    CHECK(refused("[engine]\nname = \"x\"\nprotocol = 10\nprogram = \"..\"\n" + family)
               .find("must be a file name") != std::string::npos);
-    CHECK(refused("[engine]\nname = \"Big One\"\nprotocol = 9\nprogram = \"p\"\n" + family)
+    CHECK(refused("[engine]\nname = \"Big One\"\nprotocol = 10\nprogram = \"p\"\n" + family)
               .find("is not [a-z0-9-]") != std::string::npos);
     CHECK(refused("[engine]\nname = \"x\"\nprotocol = \"3\"\nprogram = \"p\"\n" + family)
               .find("whole number") != std::string::npos);
@@ -289,17 +289,17 @@ TEST_CASE("engines: a directory of manifests, the broken ones skipped") {
     const nordend::test::TempDir dir;
     const std::string png =
         "\n[[family]]\nname = \"f\"\nshows = \"picture\"\nmime = [\"image/png\"]\n";
-    dir.write("b-second.toml", "[engine]\nname = \"second\"\nprogram = \"two\"\nprotocol = 9\n" +
+    dir.write("b-second.toml", "[engine]\nname = \"second\"\nprogram = \"two\"\nprotocol = 10\n" +
                                    std::string{"\n[[family]]\nname = \"f\"\nshows = \"picture\"\n"
                                                "mime = [\"image/png\", \"image/gif\"]\n"});
     dir.write("a-first.toml",
-              "[engine]\nname = \"first\"\nprogram = \"one\"\nprotocol = 9\n" + png);
+              "[engine]\nname = \"first\"\nprogram = \"one\"\nprotocol = 10\n" + png);
     dir.write("c-broken.toml", "[engine]\nname = \"broken\"\n");
     dir.write("d-missing.toml",
-              "[engine]\nname = \"missing\"\nprogram = \"absent\"\nprotocol = 9\n" +
+              "[engine]\nname = \"missing\"\nprogram = \"absent\"\nprotocol = 10\n" +
                   std::string{"\n[[family]]\nname = \"f\"\nshows = \"picture\"\nmime = "
                               "[\"image/jxl\"]\n"});
-    dir.write("e-third.toml", "[engine]\nname = \"third\"\nprogram = \"three\"\nprotocol = 9\n" +
+    dir.write("e-third.toml", "[engine]\nname = \"third\"\nprogram = \"three\"\nprotocol = 10\n" +
                                   std::string{"\n[[family]]\nname = \"f\"\nshows = \"picture\"\n"
                                               "mime = [\"image/webp\"]\n"});
     dir.write("notes.txt", "not a manifest");
