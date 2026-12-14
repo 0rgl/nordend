@@ -98,6 +98,8 @@ void answer_picture(int socket, int file, const protocol::Request& request, int 
     response.from_preview = loaded.from_preview ? 1 : 0;
     response.full_width = loaded.full_width;
     response.full_height = loaded.full_height;
+    response.shown_width = loaded.shown_width;
+    response.shown_height = loaded.shown_height;
     int pixels = -1;
     if (loaded.failure == picture::Failure::none) {
         pixels = sealed_memfd("nordend-picture", std::as_bytes(std::span{loaded.image.rgba}));

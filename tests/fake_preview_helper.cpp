@@ -32,7 +32,9 @@ namespace protocol = nordend::isolate::protocol;
 namespace {
 
 // A picture of width x height in a memfd of size bytes with seals: false when it cannot be made.
-bool send_pixels(std::uint32_t width, std::uint32_t height, off_t size, int seals) {
+bool send_pixels(std::uint32_t width, std::uint32_t height, off_t size, int seals,
+                 std::uint32_t full_width = 0, std::uint32_t full_height = 0,
+                 std::uint32_t shown_width = 0, std::uint32_t shown_height = 0) {
     const int memfd = ::memfd_create("lie", MFD_CLOEXEC | MFD_ALLOW_SEALING);
     if (memfd < 0 || ::ftruncate(memfd, size) != 0) {
         return false;
@@ -41,6 +43,10 @@ bool send_pixels(std::uint32_t width, std::uint32_t height, off_t size, int seal
     protocol::Response response;
     response.width = width;
     response.height = height;
+    response.full_width = full_width;
+    response.full_height = full_height;
+    response.shown_width = shown_width;
+    response.shown_height = shown_height;
     const std::array<int, 1> fds{memfd};
     static_cast<void>(
         protocol::send_packet(protocol::kSocketFd, std::as_bytes(std::span{&response, 1}), fds));
@@ -161,6 +167,24 @@ int main(int argc, char** argv) {
         if (mode == "slow") {
             std::this_thread::sleep_for(std::chrono::milliseconds{300});
             if (!send_pixels(1, 1, 4, all_seals)) {
+                return 1;
+            }
+            continue;
+        }
+        if (mode == "shown-ok") {
+            if (!send_pixels(1, 1, 4, all_seals, 6000, 4000, 1616, 1080)) {
+                return 1;
+            }
+            continue;
+        }
+        if (mode == "shown-bad-range") {
+            if (!send_pixels(1, 1, 4, all_seals, 6000, 4000, 300000, 1080)) {
+                return 1;
+            }
+            continue;
+        }
+        if (mode == "shown-half") {
+            if (!send_pixels(1, 1, 4, all_seals, 6000, 0, 1616, 0)) {
                 return 1;
             }
             continue;

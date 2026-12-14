@@ -219,12 +219,11 @@ EmbeddedPreview embedded_preview(int fd, std::uint32_t min_long_side) {
     // Tried in order; one that turns out broken (Samsung EX2F's 640x360 JPEG stops before its
     // end) is passed over for the next.
     order_by_preference(candidates, min_long_side);
-    std::vector<std::uint8_t> data;
-    std::optional<Candidate> picked;
-    for (Candidate chosen : candidates) {
-        data = chosen.ifd
-                   ? tiff::extract(*chosen.ifd)
-                   : file->read_exactly(chosen.offset, static_cast<std::size_t>(chosen.length));
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+        Candidate chosen = candidates[i];
+        std::vector<std::uint8_t> data =
+            chosen.ifd ? tiff::extract(*chosen.ifd)
+                       : file->read_exactly(chosen.offset, static_cast<std::size_t>(chosen.length));
         if (chosen.tiff) {
             // A TIFF preview compressed as JPEG (DNG): the JPEG itself, read like any other.
             if (const auto inner = tiff::jpeg_in_tiff(data)) {
@@ -242,28 +241,41 @@ EmbeddedPreview embedded_preview(int fd, std::uint32_t min_long_side) {
         }
         const bool usable = chosen.tiff ? tiff::Container::open(tiff::Source{data}).has_value()
                                         : detail::whole_jpeg(data);
-        if (usable) {
-            picked = chosen;
-            break;
+        if (!usable) {
+            continue;
         }
-    }
-    if (!picked) {
+        std::uint32_t max_w = (chosen.width > 0 && chosen.height > 0) ? chosen.width : 0;
+        std::uint32_t max_h = max_w > 0 ? chosen.height : 0;
+        std::uint64_t max_area = std::uint64_t{max_w} * max_h;
+        for (std::size_t j = i + 1; j < candidates.size(); ++j) {
+            if (candidates[j].width == 0 || candidates[j].height == 0) {
+                continue;
+            }
+            const std::uint64_t area = std::uint64_t{candidates[j].width} * candidates[j].height;
+            if (area > max_area) {
+                max_area = area;
+                max_w = candidates[j].width;
+                max_h = candidates[j].height;
+            }
+        }
+        result.data = std::move(data);
+        result.tiff = chosen.tiff;
+        result.width = chosen.width;
+        result.height = chosen.height;
+        result.largest_width = max_w;
+        result.largest_height = max_h;
+        result.crop = chosen.crop;
+        result.dng = camera->dng;
+        if (sensor_crop) {
+            result.full_width = sensor_crop->right - sensor_crop->left;
+            result.full_height = sensor_crop->bottom - sensor_crop->top;
+        } else {
+            result.full_width = camera->full_width;
+            result.full_height = camera->full_height;
+        }
+        result.orientation = camera->orientation;
         return result;
     }
-    const Candidate& chosen = *picked;
-    result.data = std::move(data);
-    result.tiff = chosen.tiff;
-    result.width = chosen.width;
-    result.height = chosen.height;
-    result.crop = chosen.crop;
-    if (sensor_crop) {
-        result.full_width = sensor_crop->right - sensor_crop->left;
-        result.full_height = sensor_crop->bottom - sensor_crop->top;
-    } else {
-        result.full_width = camera->full_width;
-        result.full_height = camera->full_height;
-    }
-    result.orientation = camera->orientation;
     return result;
 }
 

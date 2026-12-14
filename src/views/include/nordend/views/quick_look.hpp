@@ -154,15 +154,14 @@ public:
                                                    std::uint32_t image_height,
                                                    float scale) noexcept;
 
-    // Fitted rectangle for a thumbnail so it lands at the sharp image's size when original
-    // dimensions are known (or the thumbnail itself is smaller than thumb_side); a full-size
-    // thumbnail without original dimensions fills area, as before.
-    [[nodiscard]] static ui::Rect thumbnail_image_rect(const ui::Rect& area,
-                                                       std::uint32_t thumb_width,
-                                                       std::uint32_t thumb_height,
-                                                       std::uint32_t full_width,
-                                                       std::uint32_t full_height, float scale,
-                                                       std::uint32_t thumb_side = 256) noexcept;
+    // Fitted rectangle for a thumbnail so it lands at the sharp image's size when shown or
+    // original dimensions are known (or the thumbnail itself is smaller than thumb_side); a
+    // full-size thumbnail without dimensions fills area, as before.
+    [[nodiscard]] static ui::Rect thumbnail_image_rect(
+        const ui::Rect& area, std::uint32_t thumb_width, std::uint32_t thumb_height,
+        std::uint32_t full_width, std::uint32_t full_height, float scale,
+        std::uint32_t thumb_side = 256, std::uint32_t shown_width = 0,
+        std::uint32_t shown_height = 0) noexcept;
 
     [[nodiscard]] static ImageStage image_stage(bool has_own_texture, bool has_peek, bool coming,
                                                 bool has_held, Clock::duration held_for) noexcept;
@@ -188,6 +187,8 @@ private:
         std::shared_ptr<picture::Image> thumbnail_pixels;
         std::uint32_t thumbnail_full_width{0};
         std::uint32_t thumbnail_full_height{0};
+        std::uint32_t thumbnail_shown_width{0};
+        std::uint32_t thumbnail_shown_height{0};
         bool thumbnail_done{false};
         std::shared_ptr<preview::Content> content;  // once made (for images, the sharp stage)
         std::unique_ptr<ui::Texture> thumbnail_texture;
@@ -214,6 +215,8 @@ private:
         bool thumbnail{false};
         std::uint32_t full_width{0};
         std::uint32_t full_height{0};
+        std::uint32_t shown_width{0};
+        std::uint32_t shown_height{0};
         Clock::time_point since;
         bool holding{false};
     };

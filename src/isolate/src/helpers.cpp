@@ -456,10 +456,20 @@ picture::Loaded Helpers::load(const picture::LoadRequest& request) {
             why = core::translatable("the preview helper said something else");
             return false;
         }
+        constexpr std::uint32_t max_original_side = 65535U * 4U;
+        const auto valid_dims = [](std::uint32_t w, std::uint32_t h) {
+            return w >= 1 && w <= max_original_side && h >= 1 && h <= max_original_side;
+        };
         result.failure = static_cast<picture::Failure>(response.failure);
         result.from_preview = response.from_preview != 0;
-        result.full_width = response.full_width;
-        result.full_height = response.full_height;
+        if (valid_dims(response.full_width, response.full_height)) {
+            result.full_width = response.full_width;
+            result.full_height = response.full_height;
+        }
+        if (valid_dims(response.shown_width, response.shown_height)) {
+            result.shown_width = response.shown_width;
+            result.shown_height = response.shown_height;
+        }
         result.detail.assign(reinterpret_cast<const char*>(  // NOLINT: bytes to chars
                                  reply.bytes.data() + sizeof(response)),
                              response.detail_length);

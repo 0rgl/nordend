@@ -34,6 +34,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
             },
             error));
     }
+    static_cast<void>(dng::developed_size(*container));
     static_cast<void>(dng::develop(*container, {.look = true, .max_width = 64, .max_height = 64},
                                    error, problem));
     return 0;

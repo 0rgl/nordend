@@ -377,6 +377,7 @@ std::optional<CameraFile> read_tiff(const detail::FdFile& file, std::span<const 
     }
     Reader reader{file, out};
     const tiff::Ifd& first = chain.front();
+    out.dng = first.has(tiff::tag::kDngVersion);
     // Canon's TIFF previews (CR2's third IFD) are sensor data without white balance or tone
     // curve: green and dark (checked on the 1D Mark II, 1D X and 5DS samples).
     const bool tiffs = out.type != Type::cr2;

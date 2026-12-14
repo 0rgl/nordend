@@ -4,6 +4,52 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-14 — Review fixes before 0.16.6
+
+**Done**
+- Raw files with small embedded previews (`src/picture/include/nordend/picture/load.hpp`,
+  `src/formats/image/include/nordend/formats/image/preview.hpp`,
+  `src/formats/image/src/camera/previews.{hpp,cpp}`, `src/formats/image/src/preview.cpp`,
+  `src/formats/image/src/dng/develop.{hpp,cpp}`, `src/formats/image/src/load.cpp`):
+  - Added upright `shown_width`/`shown_height` to `picture::Loaded`: equal to `full` for ordinary
+    images and camera JPEGs, equal to the largest embedded preview's upright size (from metadata
+    alone, without decoding extra pixels) for raw files shown from a preview (including when a
+    thumbnail request decoded a smaller preview), and for DNGs computed via metadata-only
+    `dng::developed_size()` sharing validation with `dng::develop()` (half-resolution crop when
+    developable and larger than the preview; otherwise the largest preview). Incomplete dimension
+    pairs with one zero side normalize to `0×0`.
+  - Bumped `engines::kProtocol` from 8 to 9 (`src/engines/include/nordend/engines/engines.hpp`,
+    `data/engines/base.toml`, `src/isolate/src/protocol.hpp`, `helper_main.cpp`, `helpers.cpp`),
+    sending `shown_width`/`shown_height` in `protocol::Response` and validating both pairs to
+    `1..262140` (else 0) on receipt.
+  - Thumbnail cache (`src/thumbs/include/nordend/thumbs/cache.hpp`, `src/thumbs/src/cache.cpp`):
+    store `X-Nordend::Image::Width` and `X-Nordend::Image::Height` on successful thumbnails only
+    when `shown` is known and differs from `full`; parse and validate them in the same `png_text()`
+    pass inside `matches()`.
+  - Carry `shown_width`/`shown_height` through `Thumbnails` and `QuickLook` (slot thumbnail,
+    `peek`, `held`), preferring `shown` over `full` in `QuickLook::thumbnail_image_rect()` so raw
+    thumbnails land at the sharp preview's size instead of the sensor's.
+- Legacy `normal` grid thumbnails without dimension keys (`src/views/src/quick_look.cpp`):
+  - `QuickLook::peek_thumbnail()` ignores `Size::normal` entries that have neither `full` nor
+    `shown` dimensions, falling back to Quick Look's own `large` thumbnail and the held picture so
+    129–256 px images with legacy cache entries do not flash stretched. `peek` with dimensions or
+    at `large` and above is unchanged.
+- Steady-state `ImageStage::own` (`src/views/src/quick_look.cpp`):
+  - Only call `release_held()` when holding a picture, owning a transferred texture, or running the
+    hold timer, and update `held_.slot_key` and dimension fields only when they change, avoiding
+    per-frame string copies and allocations at rest.
+- OBS `.dsc` check (`.github/workflows/packaging.yml`):
+  - Before triggering `runservice` in the `obs` job, fetch the public `nordend.dsc` from OBS
+    without any token and diff it against `packaging/debian/nordend.dsc` (ignoring `Version:`),
+    failing the job with an explicit `::error::` message and unified diff if the OBS template was
+    not updated.
+- Updated `docs/features.md` and added unit, IPC, cache and offscreen OpenGL tests
+  (`tests/dng_test.cpp`, `tests/load_test.cpp`, `tests/fake_preview_helper.cpp`,
+  `tests/helpers_test.cpp`, `tests/thumbs_test.cpp`, `tests/thumbnails_test.cpp`,
+  `tests/quick_look_test.cpp`, `tests/engines_test.cpp`).
+
+---
+
 ## 2026-12-14 — Quick Look shows the next picture at once
 
 **Done**
@@ -29,9 +75,10 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
     `animating()`, avoiding unnecessary repaints on high-refresh displays. Retire the held texture
     and cancel the timer as soon as the new slot gets a texture, `peek` provides one, the 150 ms
     limit expires, the new image fails, the cursor lands on a non-image entry, or Quick Look closes.
-  - Extracted pure `QuickLook::image_stage()` covering the full source order (slot sharp → slot
-    thumbnail → `Thumbnails::peek` → held → blank/fallback), added unit and offscreen OpenGL tests
-    (`tests/thumbnails_test.cpp`, `tests/quick_look_test.cpp`), and updated `docs/features.md`.
+  - Extracted pure `QuickLook::image_stage()` covering the full source order (own → fallback when
+    nothing is coming, with error → `Thumbnails::peek` → held → blank), added unit and offscreen
+    OpenGL tests (`tests/thumbnails_test.cpp`, `tests/quick_look_test.cpp`), and updated
+    `docs/features.md`.
 
 **Measured**
 - `nordend-snapshot --record` with 6 ms frames, 1280×720, grid of eight white 2066×3714 PNG pages,

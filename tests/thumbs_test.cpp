@@ -513,4 +513,91 @@ TEST_CASE("thumbs: original dimensions are stored, read, and validated") {
         CHECK(got.full_width == 0);
         CHECK(got.full_height == 0);
     }
+
+    // Raw with small embedded preview: stores X-Nordend::Image::Width/Height only when shown
+    // differs from full, reads them back from cache, and drops invalid values to 0.
+    {
+        const LoaderBack back;
+        nordend::picture::set_loader([](const nordend::picture::LoadRequest& request) {
+            nordend::picture::Loaded loaded = nordend::formats::image::load(request);
+            loaded.full_width = 6000;
+            loaded.full_height = 4000;
+            loaded.shown_width = 1616;
+            loaded.shown_height = 1080;
+            return loaded;
+        });
+        const fs::path raw = dir.path / "raw_small_preview.png";
+        fs::copy_file(kData / "blocks.png", raw);
+
+        const thumbs::Thumbnail made_raw = cache.get(raw, thumbs::Size::large);
+        CHECK(made_raw.source == thumbs::Source::decoded);
+        CHECK(made_raw.full_width == 6000);
+        CHECK(made_raw.full_height == 4000);
+        CHECK(made_raw.shown_width == 1616);
+        CHECK(made_raw.shown_height == 1080);
+
+        {
+            std::ifstream in{cache.path_for(raw, thumbs::Size::large), std::ios::binary};
+            const std::vector<std::uint8_t> bytes{std::istreambuf_iterator<char>{in},
+                                                  std::istreambuf_iterator<char>{}};
+            std::string shown_w;
+            std::string shown_h;
+            for (const auto& [key, value] : nordend::picture::png_text(bytes)) {
+                if (key == "X-Nordend::Image::Width") {
+                    shown_w = value;
+                } else if (key == "X-Nordend::Image::Height") {
+                    shown_h = value;
+                }
+            }
+            CHECK(shown_w == "1616");
+            CHECK(shown_h == "1080");
+        }
+
+        const thumbs::Thumbnail cached_raw = cache.get(raw, thumbs::Size::large);
+        CHECK(cached_raw.source == thumbs::Source::cache);
+        CHECK(cached_raw.full_width == 6000);
+        CHECK(cached_raw.full_height == 4000);
+        CHECK(cached_raw.shown_width == 1616);
+        CHECK(cached_raw.shown_height == 1080);
+    }
+
+    // Ordinary image (shown == full): X-Nordend::Image::Width/Height are omitted.
+    {
+        std::ifstream in{cache.path_for(photo, thumbs::Size::large), std::ios::binary};
+        const std::vector<std::uint8_t> bytes{std::istreambuf_iterator<char>{in},
+                                              std::istreambuf_iterator<char>{}};
+        for (const auto& [key, value] : nordend::picture::png_text(bytes)) {
+            CHECK(key != "X-Nordend::Image::Width");
+            CHECK(key != "X-Nordend::Image::Height");
+        }
+        CHECK(cached.shown_width == 0);
+        CHECK(cached.shown_height == 0);
+    }
+
+    // Invalid X-Nordend::Image values drop to 0 without disturbing valid Thumb::Image keys.
+    for (const nordend::picture::PngText& bad : {
+             nordend::picture::PngText{{"Thumb::Image::Width", "6000"},
+                                       {"Thumb::Image::Height", "4000"},
+                                       {"X-Nordend::Image::Width", "abc"},
+                                       {"X-Nordend::Image::Height", "1080"}},
+             nordend::picture::PngText{{"Thumb::Image::Width", "6000"},
+                                       {"Thumb::Image::Height", "4000"},
+                                       {"X-Nordend::Image::Width", "0"},
+                                       {"X-Nordend::Image::Height", "1080"}},
+             nordend::picture::PngText{{"Thumb::Image::Width", "6000"},
+                                       {"Thumb::Image::Height", "4000"},
+                                       {"X-Nordend::Image::Width", "9999999"},
+                                       {"X-Nordend::Image::Height", "1080"}},
+             nordend::picture::PngText{{"Thumb::Image::Width", "6000"},
+                                       {"Thumb::Image::Height", "4000"},
+                                       {"X-Nordend::Image::Width", "1616"}},
+         }) {
+        write_foreign(foreign, bad);
+        const thumbs::Thumbnail got = cache.get(foreign, thumbs::Size::large);
+        CHECK(got.source == thumbs::Source::cache);
+        CHECK(got.full_width == 6000);
+        CHECK(got.full_height == 4000);
+        CHECK(got.shown_width == 0);
+        CHECK(got.shown_height == 0);
+    }
 }

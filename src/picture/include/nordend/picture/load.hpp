@@ -45,9 +45,13 @@ struct LoadRequest {
 struct Loaded {
     Image image;  // upright, fits in the asked size; empty on failure
     // The size of the whole image, upright, when known (0 when only a preview was read and the
-    // file does not say).
+    // file does not say). shown_width/height are the largest picture Quick Look can show for the
+    // file, upright (smaller than full for a raw shown from a small embedded preview; 0 when
+    // unknown).
     std::uint32_t full_width{0};
     std::uint32_t full_height{0};
+    std::uint32_t shown_width{0};
+    std::uint32_t shown_height{0};
     bool from_preview{false};  // made from a preview stored in the file, not the whole image
     Failure failure{Failure::none};
     std::string detail;  // the technical reason of a failure, for the log

@@ -43,6 +43,7 @@ struct CameraFile {
     std::uint32_t full_width{0};
     std::uint32_t full_height{0};
     std::uint8_t orientation{1};
+    bool dng{false};
 };
 
 // file's previews; nullopt for a file of none of these types. Without previews, only its type,
