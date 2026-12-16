@@ -43,8 +43,8 @@ constexpr std::array<std::uint32_t, 10> kRemote{
     0x564C,      // NCP
 };
 
-// The mount's type in mountinfo's text for the device major:minor ("fuse.sshfs", "fuseblk");
-// empty when it is not there.
+}  // namespace
+
 std::string mount_type_of(std::string_view mountinfo, dev_t device) {
     const std::string wanted = std::format("{}:{}", major(device), minor(device));
     while (!mountinfo.empty()) {
@@ -69,8 +69,6 @@ std::string mount_type_of(std::string_view mountinfo, dev_t device) {
     }
     return {};
 }
-
-}  // namespace
 
 bool is_network_fs_type(std::string_view type) {
     static constexpr std::array<std::string_view, 32> kNetworkTypes{

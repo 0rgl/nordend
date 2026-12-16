@@ -417,7 +417,8 @@ flowchart LR
   findings stay in the tests. PNG, JPEG and GIF go through
   [wuffs](https://github.com/google/wuffs), memory-safe by construction.
 - **Nothing is overwritten.** Renames use `RENAME_NOREPLACE`; copies are written under a hidden
-  name and appear only when complete; extracting an archive can never write outside the folder you
+  name and appear only when complete (on an rclone mount, under their own name, never renamed or
+  replaced); extracting an archive can never write outside the folder you
   chose, and archive bombs are asked about.
 - **Nothing runs by surprise.** Enter on a script opens it as text; a program that may not run yet
   is asked about first.

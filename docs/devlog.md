@@ -4,6 +4,53 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-16 — Copies onto rclone mounts, and no-replace renames without RENAME_NOREPLACE
+
+**Done**
+- rclone mounts (`fuse.rclone`): `rclone mount` and `cmount` reject `renameat2` with flags, and
+  `mount2` accepts and ignores them, so `RENAME_NOREPLACE` protected nothing there; a rename is a
+  move on the server, which remotes without server-side move refuse after the whole upload. The
+  engine now looks the destination's device up in the mount table once per request
+  (`mount_type_of()`, now public in `measure.hpp`) and, onto rclone, writes each file
+  (`O_CREAT | O_EXCL`), link and folder (`mkdir`) under its own name at once, without a hidden
+  temporary or a rename (`Engine::rclone_`, `src/fs/src/transfer.cpp`).
+- Nothing under a public name there is deleted: a failed or cancelled file or folder stays and
+  the error says "incomplete, left on the rclone mount at …". A move into an rclone mount is
+  refused before anything is done ("Cannot move into …, an rclone mount: copy instead"), and so is
+  one that turns into a copy on `EXDEV`; a file whose name is taken is not replaced ("an rclone
+  mount does not replace files: not copied"). Skip, Keep both and Merge work as before.
+- `TransferResult::no_undo`: such a copy is not kept for Ctrl+Z, and the operation before it is
+  forgotten too (`Browser` batch completion), so an undo never trashes uploads on the server. A
+  move off an rclone mount onto another disk gets it too: its undo would be a move into rclone.
+- Symbolic links onto rclone are made directly too: without `--links` rclone refuses them and the
+  error is shown, with `--links` they become `.rclonelink` files.
+- `publish()` puts a finished copy's temporary in place: where `renameat2(RENAME_NOREPLACE)`
+  gives `EINVAL`, `ENOSYS` or `EOPNOTSUPP` (NFS, NTFS-3G, other FUSE), the name is taken through
+  `linkat()` and the temporary unlinked, so a file that appeared meanwhile gives `EEXIST` instead
+  of being replaced. Only where hard links fail too (`EPERM`, `EOPNOTSUPP`, `ENOSYS`, `EMLINK`) is
+  the name checked and then renamed (`rename_new()`, as before). Moves and folders keep
+  `rename_new()`: unlinking a file another program has open would leave `.nfsXXXX` or
+  `.fuse_hiddenXXXX` in its folder. For the same reason the copy's descriptor PacedWriter would
+  keep is closed before the link (`close()` errors still stop it; such a file is not paced, and
+  `close()` sends it on NFS and FUSE), and a disk synced whole at the end is held through the
+  destination folder's descriptor, not the first file's. Semantics after noctalia-dev/luciole
+  #443 and #484; no code taken.
+- Tests: copy onto a mount table that makes the destination rclone (names at once, links,
+  folders, `no_undo`), a cancelled copy staying with its message, move and Replace refused,
+  Merge and Keep both working, a move off rclone with `no_undo`.
+
+**Open**
+- With rclone's VFS cache (`--vfs-cache-mode writes` or `full`) rclone uploads after the copy
+  ends; Nordend cannot see when it is done.
+- Other FUSE file systems that ignore rename flags as `mount2` does are not recognised.
+- A name taken on rclone between the conflict check and `O_EXCL` gives an error for that item,
+  as a race with a local rename does, instead of going back to the conflict card.
+- The `publish()` link path has no test of its own: tmpfs and ext4 support `RENAME_NOREPLACE`, and
+  checking it needs a FUSE mount, which the tests do not use.
+- The undo path is not tested in `Browser`: it reads the real mount table.
+
+---
+
 ## 2026-12-14 — Slide and Sheet headings in the language of the interface
 
 **Done**

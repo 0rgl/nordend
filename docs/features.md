@@ -368,7 +368,15 @@ README's [What's next](../README.md#whats-next).
     finish on their own while the prompt is open Nordend quits automatically;
   - nothing half-copied ever carries a real name: each file is written under a hidden temporary
     name and renamed when complete, and a folder is built whole the same way. Stopping leaves
-    nothing behind;
+    nothing behind. Where the disk refuses a rename that never replaces (NTFS-3G and other FUSE
+    file systems), the finished copy takes its name through a hard link, which fails instead of
+    replacing a file that appeared meanwhile;
+  - onto an rclone mount, where a rename is a move on the server that some remotes refuse, each
+    file and folder is written under its own name at once, never renamed, replaced or deleted:
+    a stopped or failed copy stays there and the message says where ("incomplete, left on the
+    rclone mount at …"). Moving into it and Replace are refused (copy, Skip, Keep both and Merge
+    work), and Ctrl+Z does not undo such a copy. With rclone's VFS cache, rclone may still be
+    uploading after the bar ends;
   - moving off another disk (an SD card, a USB drive) deletes the original only after its copy is
     flushed to disk;
   - a copy is done when its disk has it: files are written out as the copy goes, at most 128 MiB
