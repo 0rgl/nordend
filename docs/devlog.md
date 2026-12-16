@@ -4,6 +4,43 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-16 — D-Bus Unix-socket transport (`platform/dbus`, `DbusLoop`)
+
+**Done**
+- Added the non-blocking D-Bus transport layer on top of `nordend::platform::dbus` (no `nordend::core`
+  dependency inside `src/platform/dbus/`, existing `sdbus-c++` `BusLoop` and clients untouched):
+  - Address parser (`address.hpp`/`address.cpp`): semicolon-separated list taking the first usable
+    `unix:path=` or `unix:abstract=` entry with `%xx` decoding and optional `guid=`; rejects
+    `tcp:`, `nonce-tcp:`, `unixexec:`, `launchd:`, `autolaunch:` and other transports; resolves
+    session fallback to `$XDG_RUNTIME_DIR/bus` (socket check) and system default to
+    `/run/dbus/system_bus_socket`.
+  - SASL state machine (`auth.hpp`/`auth.cpp`): leading NUL byte, `AUTH EXTERNAL <hex-uid>`,
+    `OK <guid>`, `NEGOTIATE_UNIX_FD` (`AGREE_UNIX_FD` or `ERROR` fallback without fd passing),
+    `BEGIN`, 16 KiB line and 8-line limits, returning consumed byte count so trailing bytes from
+    the same `recv()` pass straight into message framing.
+  - Safe match rules (`match.hpp`/`match.cpp`): `format_match_rule()` with D-Bus single-quote
+    escaping (`'\''`) and 1024-byte cap, plus local `matches_signal()` verification.
+  - RAII descriptor wrapper (`unique_fd.hpp`) and non-blocking `dbus::Connection`
+    (`connection.hpp`/`connection.cpp`): `SOCK_CLOEXEC | SOCK_NONBLOCK` + `EINPROGRESS` handling,
+    16-byte prefix size validation via `message_size()` before body allocation, bounded outgoing
+    queue (32 MiB / 256 messages) with partial `sendmsg()` and `SCM_RIGHTS` on the first byte,
+    `recvmsg(MSG_CMSG_CLOEXEC)` with immediate `UniqueFd` capture and stream-offset fd accounting,
+    automatic `Hello`, non-zero serials with sender-checked reply matching, per-call timeouts and
+    cancellation, `AddMatch`/`RemoveMatch`, incoming `METHOD_CALL` hook, and single-shot
+    connection-lost notifications.
+  - `nordend::platform::DbusLoop` (`dbus_loop.hpp`/`dbus_loop.cpp`): `core::EventLoop` glue
+    alongside the existing sdbus `BusLoop`.
+- Added unit and private `dbus-daemon` integration tests in `tests/dbus_transport_test.cpp` and
+  libFuzzer target `nordend-fuzz-dbus-auth` in `tests/fuzz/fuzz_dbus_auth.cpp` with seeds in
+  `tests/data/dbus/auth/`.
+
+**Open**
+- Migrating `udisks.cpp`, `portal.cpp`, and `file_manager_config.cpp` onto `dbus::Connection` and
+  `DbusLoop` (PR 5).
+- Object export for `nordend-portal` and removing `sdbus-c++` (PR 6).
+
+---
+
 ## 2026-12-16 — D-Bus message format (`platform/dbus`)
 
 **Done**

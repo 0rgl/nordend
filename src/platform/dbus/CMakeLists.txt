@@ -1,7 +1,11 @@
-# The D-Bus message format (0.17.0): signatures, names, marshalling and the header, read from and
-# written to bytes. No sockets and no other library, so its tests and nordend-fuzz-dbus link it
-# alone.
+# The D-Bus message format and transport (0.17.0): signatures, names, marshalling, header framing,
+# addresses, SASL authentication, match rules, and the non-blocking Unix-socket Connection. No
+# dependency on nordend::core or any external D-Bus library, so its tests and fuzzers link it alone.
 add_library(nordend_platform_dbus
+    src/address.cpp
+    src/auth.cpp
+    src/connection.cpp
+    src/match.cpp
     src/message.cpp
     src/names.cpp
     src/reader.cpp
