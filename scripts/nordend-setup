@@ -15,7 +15,7 @@ setup_version=0.16.7
 repo_url=${NORDEND_SETUP_REPO:-https://github.com/0rgl/nordend-fm.git}
 
 # What Nordend needs to build (CMakeLists.txt; minimums found building on each distribution).
-min_gcc=13
+min_gcc=14
 min_clang=21 # the clang Nordend is built with; older ones are not tried
 min_cmake=3.20
 min_sdbus=2.1
@@ -256,7 +256,7 @@ detect_system() {
         [ -n "$package_manager" ] && break
     done
 
-    # Releases known to be too old: no GCC 13 or no sdbus-c++ 2.1 in their packages.
+    # Releases known to be too old: no GCC 14 or no sdbus-c++ 2.1 in their packages.
     unsupported=''
     case "$os_id" in
     ubuntu)

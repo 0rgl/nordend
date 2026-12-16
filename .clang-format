@@ -1,9 +1,9 @@
-# clang-format is authoritative (CLAUDE.md). Run scripts/format.sh; do not hand-tune.
+# clang-format is authoritative. Run scripts/format.sh; do not hand-tune.
 # Base: Google, with our indent width, column limit and pointer alignment.
 ---
 Language: Cpp
 BasedOnStyle: Google
-Standard: c++20
+Standard: Latest
 
 ColumnLimit: 100
 IndentWidth: 4

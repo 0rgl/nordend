@@ -4,13 +4,13 @@
 
 <p align="center">
   <b>A native file manager for Wayland: fast, light and safe.</b><br>
-  No GTK, no Qt, no GLib: C++20 straight on Wayland and OpenGL ES.<br>
+  No GTK, no Qt, no GLib: C++23 straight on Wayland and OpenGL ES.<br>
   At home on any Wayland desktop.
 </p>
 
 <p align="center">
   <a href="https://github.com/0rgl/nordend-fm/releases/tag/v0.16.7"><img src="https://img.shields.io/badge/release-v0.16.7-2a6a9e" alt="release v0.16.7"></a>
-  <img src="https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus&logoColor=white" alt="C++20">
+  <img src="https://img.shields.io/badge/C%2B%2B-23-00599C?logo=cplusplus&logoColor=white" alt="C++23">
   <img src="https://img.shields.io/badge/Wayland-native-FFBC00?logo=wayland&logoColor=black" alt="Wayland native">
   <img src="https://img.shields.io/badge/tests-1015%20%C2%B7%20ASan%20%C2%B7%20TSan-4B32C3" alt="1015 tests, ASan, TSan">
   <img src="https://img.shields.io/badge/fuzzed-10%20parsers-c0392b" alt="10 parsers fuzzed">
@@ -354,7 +354,7 @@ Everything it does, area by area: [docs/features.md](docs/features.md).
 |---|---|
 | Binary | **7.50 MB** (6.39 MB stripped), x86-64 (Fedora 45, GCC 16); the decoders and the text and archive readers in `nordend-preview`, 1.37 MB, a separate caged helper; the file chooser's service `nordend-portal`, 0.35 MB, started only when an application asks |
 | Libraries | 17 direct (the helper 8, the service 4); no GTK, no Qt, no GLib |
-| Code | about 80 600 lines of C++20, 35 000 of tests (894 test cases, under ASan and TSan too) |
+| Code | about 80 600 lines of C++, 35 000 of tests (894 test cases, under ASan and TSan too) |
 | Memory | **21 MB** of its own at start (20.5 MB anonymous); pictures are decoded in the helpers, which give their memory back after a quiet second |
 | Idle | **0 CPU**: nothing is drawn while nothing moves |
 

@@ -38,7 +38,7 @@ HeaderFilterRegex: '(src|tests)/.*\.(hpp|h)$'
 WarningsAsErrors: ''
 FormatStyle: file
 
-# Our toolchain is GCC; silence the #warning GCC's <ciso646> emits under C++20
+# Our toolchain is GCC; silence the #warning GCC's <ciso646> emits since C++20
 # when clang-tidy parses the standard library.
 ExtraArgs: ['-Wno-#warnings']
 
