@@ -16,6 +16,7 @@ add_executable(nordend-tests
     content_map_test.cpp
     desktop_palette_test.cpp
     context_menu_test.cpp
+    dbus_message_test.cpp
     details_view_test.cpp
     devices_test.cpp
     engines_test.cpp
@@ -100,7 +101,7 @@ add_executable(nordend-tests
     undo_test.cpp
     worker_pool_test.cpp
     xcursor_test.cpp)
-target_link_libraries(nordend-tests PRIVATE nordend::core nordend::theme nordend::fs nordend::views nordend::picture nordend::formats nordend::formats::image nordend::formats::text nordend::formats::archive nordend::formats::document nordend::archive nordend::text nordend::thumbs nordend::preview nordend::engines nordend::isolate nordend::platform nordend::portal doctest::doctest nordend::warnings)
+target_link_libraries(nordend-tests PRIVATE nordend::core nordend::theme nordend::fs nordend::views nordend::picture nordend::formats nordend::formats::image nordend::formats::text nordend::formats::archive nordend::formats::document nordend::archive nordend::text nordend::thumbs nordend::preview nordend::engines nordend::isolate nordend::platform nordend::platform::dbus nordend::portal doctest::doctest nordend::warnings)
 
 # The helper protocol's private header, for its tests; the image family's private readers (TIFF,
 # DNG, lossless JPEG), the document XML parser, and MarkdownView, for theirs.

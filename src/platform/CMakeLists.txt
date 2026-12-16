@@ -1,3 +1,5 @@
+add_subdirectory(dbus)
+
 add_library(nordend_platform
     src/about.cpp
     src/applications.cpp

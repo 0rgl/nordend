@@ -61,3 +61,8 @@ target_include_directories(nordend-fuzz-pdf
 target_link_libraries(nordend-fuzz-pdf
     PRIVATE nordend::formats::document nordend::isolate nordend::warnings)
 target_link_options(nordend-fuzz-pdf PRIVATE -fsanitize=fuzzer)
+
+# D-Bus message format (0.17.0): signatures, names, header, marshalling and round-trip.
+add_executable(nordend-fuzz-dbus fuzz_dbus.cpp)
+target_link_libraries(nordend-fuzz-dbus PRIVATE nordend::platform::dbus nordend::warnings)
+target_link_options(nordend-fuzz-dbus PRIVATE -fsanitize=fuzzer)
