@@ -66,3 +66,8 @@ target_link_options(nordend-fuzz-pdf PRIVATE -fsanitize=fuzzer)
 add_executable(nordend-fuzz-dbus fuzz_dbus.cpp)
 target_link_libraries(nordend-fuzz-dbus PRIVATE nordend::platform::dbus nordend::warnings)
 target_link_options(nordend-fuzz-dbus PRIVATE -fsanitize=fuzzer)
+
+# D-Bus transport parsers (0.17.0): server addresses, SASL auth state machine, and match rules.
+add_executable(nordend-fuzz-dbus-auth fuzz_dbus_auth.cpp)
+target_link_libraries(nordend-fuzz-dbus-auth PRIVATE nordend::platform::dbus nordend::warnings)
+target_link_options(nordend-fuzz-dbus-auth PRIVATE -fsanitize=fuzzer)

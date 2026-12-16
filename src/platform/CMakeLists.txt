@@ -4,6 +4,7 @@ add_library(nordend_platform
     src/about.cpp
     src/applications.cpp
     src/bus_loop.cpp
+    src/dbus_loop.cpp
     src/desktop_entry.cpp
     src/exec.cpp
     src/file_manager_config.cpp
@@ -22,5 +23,5 @@ target_compile_definitions(nordend_platform PRIVATE
     NORDEND_HELPERS_FROM_BIN="${NORDEND_HELPERS_FROM_BIN}")
 # thumbs: file_uri(), the file:// URIs %u and %U take, escaped as GLib does.
 target_link_libraries(nordend_platform
-    PUBLIC nordend::core nordend::fs
+    PUBLIC nordend::core nordend::fs nordend::platform::dbus
     PRIVATE nordend::thumbs nordend::warnings PkgConfig::SDBUSCPP)

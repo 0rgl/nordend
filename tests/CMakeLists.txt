@@ -17,6 +17,7 @@ add_executable(nordend-tests
     desktop_palette_test.cpp
     context_menu_test.cpp
     dbus_message_test.cpp
+    dbus_transport_test.cpp
     details_view_test.cpp
     devices_test.cpp
     engines_test.cpp
