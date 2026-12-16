@@ -4,6 +4,17 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-16 — README tour and the website
+
+**Done**
+- `docs/images/readme-tour.webp` replaces `readme-demo.webp` at the top of the README: 13
+  screenshots of a dark theme (Noctalia's Kitten) as an animated WebP, 1400x838, 2.5 s each,
+  268 kB against 2.33 MB. The screenshots come from a container with sample files only.
+- The website, https://0rgl.github.io/nordend/ (repo `0rgl/nordend`), shows the same screenshots;
+  the README links to it.
+
+---
+
 ## 2026-12-16 — C++23
 
 **Done**
