@@ -19,9 +19,9 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/readme-demo.webp" alt="Nordend at work in a light theme taken from Noctalia: the columns down a folder of Olympus raw photos with their preview and EXIF in the info pane; the grid of thumbnails; Quick Look on the photos one after the other; the command palette switching to the details; Quick Look on a long C++ file with syntax colours, scrolled a page at a time; the keyboard shortcuts card" width="100%">
+  <img src="docs/images/readme-tour.webp" alt="A tour of Nordend in a dark theme: the details table with the info pane, columns, the thumbnail grid, Quick Look on a photo and on Markdown, split view, the context menu, the command palette, Find Files and Go to Path" width="100%">
   <br>
-  <sub>Fifteen seconds of Nordend: columns, grid, Quick Look on raw photos and on code, the command palette, the shortcuts card, in the colours of the desktop's theme.</sub>
+  <sub>Nordend in thirteen screenshots, in the colours of the desktop's theme. More on the <a href="https://0rgl.github.io/nordend/">website</a>.</sub>
 </p>
 
 > [!NOTE]
