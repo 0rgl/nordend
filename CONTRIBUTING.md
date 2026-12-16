@@ -34,7 +34,7 @@ your time.
 ## A pull request
 
 - One change per pull request, as small as it can be.
-- Code: C++20, the existing style. Run `clang-format -i` on the files you touch.
+- Code: C++23 (what GCC 14 and clang support), the existing style. Run `clang-format -i` on the files you touch.
 - Tests: add or change them with the code (`tests/`, doctest).
 - The CI builds every pull request with GCC and clang (`-Werror`), runs the tests, and runs them
   again under AddressSanitizer and UBSan. A green CI means it builds and passes the tests;

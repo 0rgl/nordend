@@ -7,7 +7,7 @@ README's [What's next](../README.md#whats-next).
 
 ## What it is
 
-- A file manager written from scratch in C++20 for Wayland: its own OpenGL ES renderer for
+- A file manager written from scratch in C++23 for Wayland: its own OpenGL ES renderer for
   boxes, text, icons and images. **No GTK, no Qt, no GLib.**
 - Its own project, at home on any Wayland desktop. It follows the desktop's theme by itself (GTK
   colours, the portal, Noctalia's palette), with Tabler's line icons in its colours. Its window
@@ -739,7 +739,7 @@ README's [What's next](../README.md#whats-next).
   every command is shown before it runs, `--dry-run` only shows them, `--yes` answers for you.
   Colours from the terminal's own palette, none with `NO_COLOR` or off a terminal.
 - **The system:** the distribution from os-release (derivatives by `ID_LIKE`), its package
-  manager (apt, dnf, pacman, zypper, xbps), the compiler (GCC 13+), CMake, Ninja, Git and the 17
+  manager (apt, dnf, pacman, zypper, xbps), the compiler (GCC 14+), CMake, Ninja, Git and the 17
   libraries with sdbus-c++ 2.1+; what is missing is installed with the exact command shown, after
   one question for sudo. Releases known too old (Ubuntu before 26.04 and its derivatives, Debian
   before 13) are told so; NixOS is pointed to the flake.

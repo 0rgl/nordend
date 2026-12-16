@@ -91,7 +91,7 @@ Recommends:     udisks2
 Recommends:     xdg-desktop-portal
 
 %description
-Nordend is a native file manager for Wayland, written in C++20 on Wayland and
+Nordend is a native file manager for Wayland, written in C++23 on Wayland and
 OpenGL ES, without GTK or Qt. Previews are decoded by a sandboxed helper
 process.
 

@@ -4,6 +4,22 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-16 — C++23
+
+**Done**
+- `CMAKE_CXX_STANDARD` 23 (was 20), `.clang-format` `Standard: Latest` (no file changes). No
+  code rewritten: new code may use what GCC 14 and clang have of C++23, first of all
+  `std::expected` and `std::byteswap` for the D-Bus message format of 0.17.0.
+- GCC 14 is the oldest compiler: the oldest release Nordend supports, Debian 13, has it.
+  `nordend-setup` asks for GCC 14 (`min_gcc`), `docs/features.md` and `CONTRIBUTING.md` say so.
+  Not used: what only GCC 15 has (`std::flat_map`, `std::flat_set`).
+- README, `docs/features.md`, the RPM spec and the Debian description say C++23.
+
+**Open**
+- The README's line counts are refreshed with the next release.
+
+---
+
 ## 2026-12-16 — Copies onto rclone mounts, and no-replace renames without RENAME_NOREPLACE
 
 **Done**
