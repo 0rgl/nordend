@@ -33,6 +33,7 @@
 #include <utility>
 
 #include "nordend/core/i18n.hpp"
+#include "nordend/fs/measure.hpp"
 #include "nordend/fs/operations.hpp"
 #include "nordend/fs/origin.hpp"
 #include "nordend/fs/places.hpp"
@@ -250,8 +251,9 @@ public:
         changed_.notify_all();
     }
 
-    // The disk of a file copied (any size): synced whole at the end if it needs it.
-    void copied_to(int fd) {
+    // The disk of a file copied (any size) into folder: synced whole at the end if it needs it,
+    // through the folder (a file held open until then would outlive its temporary name).
+    void copied_to(int fd, const std::filesystem::path& folder) {
         struct stat info{};
         if (fstat(fd, &info) != 0) {
             return;
@@ -267,7 +269,7 @@ public:
             }
         }
         const bool whole = synced_whole(fd, info.st_dev);
-        const int kept = whole ? fcntl(fd, F_DUPFD_CLOEXEC, 0) : -1;
+        const int kept = whole ? open(folder.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC) : -1;
         if (whole && kept < 0) {
             return;  // no descriptor left: the next file tries again
         }
@@ -563,13 +565,41 @@ std::error_code rename_new(const std::filesystem::path& from, const std::filesys
     if (renameat2(AT_FDCWD, from.c_str(), AT_FDCWD, to.c_str(), RENAME_NOREPLACE) == 0) {
         return {};
     }
-    if (errno != EINVAL && errno != ENOSYS) {
+    if (errno != EINVAL && errno != ENOSYS && errno != EOPNOTSUPP) {
         return last_error();
     }
     if (taken(to)) {
         return std::make_error_code(std::errc::file_exists);
     }
     return std::rename(from.c_str(), to.c_str()) == 0 ? std::error_code{} : last_error();
+}
+
+// A finished copy's temporary (part) renamed to target, never replacing it. Where the file system
+// has no RENAME_NOREPLACE (NFS, NTFS-3G, FUSE), a hard link takes the name, failing when it is
+// taken; only without hard links is the name checked first. open: a descriptor still on part,
+// closed before its name goes (NFS and FUSE would keep an open file as .nfsXXXX or
+// .fuse_hiddenXXXX).
+std::error_code publish(const std::filesystem::path& part, const std::filesystem::path& target,
+                        Fd* open = nullptr) {
+    if (renameat2(AT_FDCWD, part.c_str(), AT_FDCWD, target.c_str(), RENAME_NOREPLACE) == 0) {
+        return {};
+    }
+    if (errno != EINVAL && errno != ENOSYS && errno != EOPNOTSUPP) {
+        return last_error();
+    }
+    if (open != nullptr) {
+        if (const std::error_code closed = open->close_now()) {
+            return closed;
+        }
+    }
+    if (linkat(AT_FDCWD, part.c_str(), AT_FDCWD, target.c_str(), 0) == 0) {
+        unlink(part.c_str());  // the copy is in place: a temporary left is only its second name
+        return {};
+    }
+    if (errno != EPERM && errno != EOPNOTSUPP && errno != ENOSYS && errno != EMLINK) {
+        return last_error();
+    }
+    return rename_new(part, target);
 }
 
 std::error_code rename_over(const std::filesystem::path& from, const std::filesystem::path& to) {
@@ -696,6 +726,11 @@ private:
         result_.errors.push_back(std::format("{}: {}", where, what));
     }
 
+    // On an rclone mount nothing under an item's name is deleted: what arrived stays, said so.
+    void incomplete(const std::string& where, const std::filesystem::path& target) {
+        error(where, core::trf("incomplete, left on the rclone mount at {}", target.string()));
+    }
+
     void fail(Building* folder) {
         if (folder != nullptr) {
             const std::scoped_lock lock{state_};
@@ -776,6 +811,9 @@ private:
     std::atomic<bool> cancelled_{false};
     bool copying_{false};  // data is copied (a copy, or a move between file systems)
     bool moving_{false};
+    // The destination is an rclone mount, where a rename is a move on the server: items are
+    // written under their own names at once, never renamed, replaced or removed.
+    bool rclone_{false};
     std::filesystem::path source_dir_;                 // the request's folder, links resolved
     std::vector<std::filesystem::path> mount_points_;  // under it, once a move copies
     std::atomic<unsigned> temporaries_{0};             // copiers ask for temporaries too
@@ -965,13 +1003,20 @@ bool Engine::copy_file(const std::filesystem::path& source, const struct stat& i
         error(where, core::tr("changed while being copied"));
         return false;
     }
-    const std::filesystem::path part = fresh ? target : temporary(target);
+    const bool direct = fresh || rclone_;
+    const std::filesystem::path part = direct ? target : temporary(target);
     Fd to{open(part.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600)};
     if (to.get() < 0) {
         error(where, last_error());
         return false;
     }
-    const auto give_up = [&part] { unlink(part.c_str()); };
+    const auto give_up = [&] {
+        if (rclone_) {
+            incomplete(where, target);
+        } else {
+            unlink(part.c_str());
+        }
+    };
     // A copy's file waits for its disk (PacedWriter); its room is taken before it is written.
     const auto size = static_cast<std::uint64_t>(opened.st_size);
     std::optional<PacedWriter::Room> room;
@@ -1002,7 +1047,7 @@ bool Engine::copy_file(const std::filesystem::path& source, const struct stat& i
         return false;
     }
     if (!moving_) {
-        paced_.copied_to(to.get());
+        paced_.copied_to(to.get(), target.parent_path());
     }
     Fd kept{room ? fcntl(to.get(), F_DUPFD_CLOEXEC, 0) : -1};
     if (const std::error_code closed = to.close_now()) {
@@ -1010,9 +1055,9 @@ bool Engine::copy_file(const std::filesystem::path& source, const struct stat& i
         give_up();
         return false;
     }
-    if (!fresh) {
+    if (!direct) {
         if (const std::error_code placed =
-                replace ? rename_over(part, target) : rename_new(part, target)) {
+                replace ? rename_over(part, target) : publish(part, target, &kept)) {
             error(where, placed);
             give_up();
             return false;
@@ -1041,16 +1086,17 @@ bool Engine::copy_link(const std::filesystem::path& source, const struct stat& i
         return false;
     }
     link.resize(static_cast<std::size_t>(length));
-    const std::filesystem::path part = fresh ? target : temporary(target);
+    const bool direct = fresh || rclone_;
+    const std::filesystem::path part = direct ? target : temporary(target);
     if (symlink(link.c_str(), part.c_str()) != 0) {
         error(where, last_error());
         return false;
     }
     const std::array<timespec, 2> times{info.st_atim, info.st_mtim};
     utimensat(AT_FDCWD, part.c_str(), times.data(), AT_SYMLINK_NOFOLLOW);
-    if (!fresh) {
+    if (!direct) {
         if (const std::error_code placed =
-                replace ? rename_over(part, target) : rename_new(part, target)) {
+                replace ? rename_over(part, target) : publish(part, target)) {
             error(where, placed);
             unlink(part.c_str());
             return false;
@@ -1130,7 +1176,8 @@ bool Engine::copy_folder(const std::filesystem::path& source, const struct stat&
     // Built under a hidden name and renamed when complete: a cancelled copy leaves no half folder.
     // What is inside goes under its own names at once (nobody sees it before the rename), its
     // files copied by several threads; the folders are finished once every file has arrived.
-    const std::filesystem::path part = temporary(target);
+    // On an rclone mount it is made under its own name at once.
+    const std::filesystem::path part = rclone_ ? target : temporary(target);
     if (mkdir(part.c_str(), 0700) != 0) {
         error(where, last_error());
         return false;
@@ -1140,7 +1187,11 @@ bool Engine::copy_folder(const std::filesystem::path& source, const struct stat&
         Building{.source = source, .made = part, .info = info, .where = where, .parent = nullptr});
     fill(top, folders);
     wait_for_copiers();
-    const auto give_up = [&part] {
+    const auto give_up = [&] {
+        if (rclone_) {
+            incomplete(where, target);
+            return;
+        }
         std::error_code ignored;
         std::filesystem::remove_all(part, ignored);
     };
@@ -1149,7 +1200,11 @@ bool Engine::copy_folder(const std::filesystem::path& source, const struct stat&
         return false;
     }
     const bool complete = finish(folders);
-    if (const std::error_code placed = rename_new(part, target)) {
+    if (rclone_) {
+        if (!complete) {
+            incomplete(where, target);
+        }
+    } else if (const std::error_code placed = rename_new(part, target)) {
         error(where, placed);
         give_up();
         return false;
@@ -1347,6 +1402,9 @@ std::vector<Outcome> Engine::place_all(const std::filesystem::path& source,
                         break;
                     }
                 }
+            } else if (rclone_ && !(folder && there_folder)) {
+                error(label, core::tr("an rclone mount does not replace files: not copied"));
+                continue;
             } else {
                 replace = true;
                 merging = folder && there_folder;
@@ -1484,6 +1542,10 @@ bool Engine::place(const std::filesystem::path& source, const std::filesystem::p
             error(where, moved);
             return false;
         }
+        if (rclone_) {
+            error(where, core::tr("an rclone mount takes copies only: not moved"));
+            return false;
+        }
         copying_ = true;  // another mount of the same disk (a bind mount): copy from here on
         read_mounts();    // on this thread: no copier runs while a move renames
     }
@@ -1531,6 +1593,16 @@ TransferResult Engine::run() {
         return finished();
     }
     copying_ = !moving_ || r.force_copy || !from || from->st_dev != to->st_dev;
+    const std::string mounts = read_proc_file(r.mount_table);
+    rclone_ = mount_type_of(mounts, to->st_dev) == "fuse.rclone";
+    if (rclone_ && moving_ && copying_) {
+        result_.refused =
+            core::trf("Cannot move into {}, an rclone mount: copy instead", r.destination.string());
+        return finished();
+    }
+    // Moved off rclone, the items could only go back as a move into it.
+    const bool off_rclone = from && mount_type_of(mounts, from->st_dev) == "fuse.rclone";
+    result_.no_undo = copying_ && (rclone_ || (moving_ && off_rclone));
 
     const std::vector<Group> groups = group(r.source, r.names, names_in(r.source), "");
 

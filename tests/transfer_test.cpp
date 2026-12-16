@@ -17,6 +17,7 @@
 #include <sstream>
 #include <string>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/xattr.h>
 #include <thread>
 #include <unistd.h>
@@ -1122,4 +1123,133 @@ TEST_CASE("transfer: pausing in PacedWriter::reserve does not hold the mutex for
     CHECK(result.errors.empty());
     CHECK_FALSE(result.cancelled);
     CHECK(listing(t.to / "batch").size() == static_cast<std::size_t>(file_count));
+}
+
+namespace {
+
+// A mount table (/proc/self/mountinfo's format) in which folder's disk is an rclone mount.
+fs::path rclone_table(const fs::path& in, const fs::path& folder) {
+    const struct stat info = stat_of(folder);
+    const fs::path table = in / "mountinfo";
+    std::ofstream{table} << std::format("1 0 {}:{} / {} rw - fuse.rclone remote: rw\n",
+                                        major(info.st_dev), minor(info.st_dev),
+                                        fs::canonical(folder).string());
+    return table;
+}
+
+TransferRequest rclone_request(Tree& t, const fs::path& table, TransferKind kind, Names names) {
+    return {.kind = kind,
+            .source = t.from,
+            .names = std::move(names),
+            .destination = t.to,
+            .mount_table = table};
+}
+
+}  // namespace
+
+TEST_CASE("transfer: onto rclone, items go under their own names at once and cannot be undone") {
+    Tree t;
+    const TempDir elsewhere;
+    const fs::path table = rclone_table(elsewhere.path, t.to);
+    const TransferResult result = nordend::fs::run_transfer(
+        rclone_request(t, table, TransferKind::copy, {"P1.ORF", "Trip", "link"}), {}, {});
+    CHECK(result.errors.empty());
+    CHECK(result.no_undo);
+    CHECK(listing(t.to) == Names{"P1.ORF", "P1.ORF.xmp", "P1_01.ORF.xmp", "Trip", "link"});
+    CHECK(read_file(t.to / "Trip" / "deep" / "b.jpg") == "Trip/deep/b.jpg");
+    CHECK(fs::read_symlink(t.to / "link") == "notes.txt");
+
+    // Anywhere else, as always.
+    const TransferResult local = t.run(TransferKind::copy, {"notes.txt"});
+    CHECK_FALSE(local.no_undo);
+}
+
+TEST_CASE("transfer: onto rclone, a cancelled copy stays where it is and is said to") {
+    Tree t;
+    {
+        std::ofstream big{t.from / "big.bin"};
+        const std::string block(1 << 20, 'x');
+        for (int i = 0; i < 40; ++i) {
+            big << block;  // 40 MB: five pieces of 8 MB
+        }
+    }
+    const TempDir elsewhere;
+    const fs::path table = rclone_table(elsewhere.path, t.to);
+    const CancelToken token;
+    const TransferResult result =
+        nordend::fs::run_transfer(rclone_request(t, table, TransferKind::copy, {"big.bin"}), token,
+                                  {.progress =
+                                       [&](const TransferProgress& progress) {
+                                           if (progress.bytes_done > 0) {
+                                               token.cancel();
+                                           }
+                                       },
+                                   .resolve = nullptr});
+    CHECK(result.cancelled);
+    CHECK(listing(t.to) == Names{"big.bin"});  // no temporary, nothing deleted
+    REQUIRE(result.errors.size() == 1);
+    CHECK(result.errors.front() ==
+          std::format("big.bin: incomplete, left on the rclone mount at {}",
+                      (t.to / "big.bin").string()));
+}
+
+TEST_CASE("transfer: onto rclone, no move and no file replaced; folders merge, names are kept") {
+    Tree t;
+    const TempDir elsewhere;
+    const fs::path table = rclone_table(elsewhere.path, t.to);
+
+    TransferRequest move = rclone_request(t, table, TransferKind::move, {"notes.txt"});
+    move.force_copy = true;
+    TransferResult result = nordend::fs::run_transfer(move, {}, {});
+    CHECK(result.refused ==
+          std::format("Cannot move into {}, an rclone mount: copy instead", t.to.string()));
+    CHECK(listing(t.to).empty());
+    CHECK(fs::exists(t.from / "notes.txt"));
+
+    std::ofstream{t.to / "notes.txt"} << "there";
+    fs::create_directories(t.to / "Trip");
+    std::ofstream{t.to / "Trip" / "a.jpg"} << "there";
+    Answer answer{.resolution = Resolution::replace};
+    result = nordend::fs::run_transfer(
+        rclone_request(t, table, TransferKind::copy, {"notes.txt", "Trip"}), {},
+        answer.callbacks());
+    CHECK(read_file(t.to / "notes.txt") == "there");
+    CHECK(read_file(t.to / "Trip" / "a.jpg") == "there");
+    CHECK(read_file(t.to / "Trip" / "deep" / "b.jpg") == "Trip/deep/b.jpg");  // merged
+    CHECK(result.errors == std::vector<std::string>{
+                               "notes.txt: an rclone mount does not replace files: not copied",
+                               "Trip/a.jpg: an rclone mount does not replace files: not copied"});
+
+    answer.resolution = Resolution::keep_both;
+    result = nordend::fs::run_transfer(rclone_request(t, table, TransferKind::copy, {"notes.txt"}),
+                                       {}, answer.callbacks());
+    CHECK(result.errors.empty());
+    CHECK(read_file(t.to / "notes 2.txt") == "notes.txt");
+}
+
+TEST_CASE("transfer: a move off rclone onto another disk cannot be undone") {
+    std::string pattern = "/dev/shm/nordend-test-XXXXXX";
+    if (mkdtemp(pattern.data()) == nullptr) {
+        MESSAGE("no /dev/shm: skipped");
+        return;
+    }
+    const Removed remote{fs::path{pattern}};
+    Tree t;
+    if (stat_of(remote.path).st_dev == stat_of(t.to).st_dev) {
+        MESSAGE("/dev/shm on the same file system as the temporary folder: skipped");
+        return;
+    }
+    std::ofstream{remote.path / "a.txt"} << "a";
+    const TempDir elsewhere;
+    const TransferResult result =
+        nordend::fs::run_transfer({.kind = TransferKind::move,
+                                   .source = remote.path,
+                                   .names = {"a.txt"},
+                                   .destination = t.to,
+                                   .mount_table = rclone_table(elsewhere.path, remote.path)},
+                                  {}, {});
+    CHECK(result.errors.empty());
+    CHECK(read_file(t.to / "a.txt") == "a");
+    CHECK_FALSE(fs::exists(remote.path / "a.txt"));
+    CHECK(result.no_undo);
 }

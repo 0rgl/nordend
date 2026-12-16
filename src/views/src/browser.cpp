@@ -1027,8 +1027,12 @@ void Browser::paste() {
 
 std::uint64_t Browser::open_batch(Purpose purpose, FileOperation::Kind kind) {
     const std::uint64_t id = ++batch_ids_;
-    batches_.emplace(
-        id, Batch{.purpose = purpose, .kind = kind, .pending = 0, .items = {}, .failed = false});
+    batches_.emplace(id, Batch{.purpose = purpose,
+                               .kind = kind,
+                               .pending = 0,
+                               .items = {},
+                               .failed = false,
+                               .no_undo = false});
     return id;
 }
 
@@ -2235,11 +2239,21 @@ void Browser::transfer_done(fs::TransferId id, const fs::TransferRequest& reques
         Batch& done = batch->second;
         done.items.insert(done.items.end(), result.items.begin(), result.items.end());
         done.replaced += result.replaced;
+        done.no_undo = done.no_undo || result.no_undo;
         done.failed =
             done.failed || result.cancelled || !result.errors.empty() || !result.refused.empty();
         if (--done.pending == 0) {
             Batch completed = std::move(done);
             batches_.erase(batch);
+            if (completed.no_undo) {
+                completed.items.clear();
+                completed.replaced = 0;
+                if (completed.purpose == Purpose::user) {
+                    undo_.reset();  // an older operation would not undo this one
+                    redo_.reset();
+                    superseded_ = undoing_;
+                }
+            }
             record({.kind = completed.kind,
                     .items = std::move(completed.items),
                     .modes = {},

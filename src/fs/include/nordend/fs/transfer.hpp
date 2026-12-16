@@ -111,6 +111,9 @@ struct TransferResult {
     std::uint64_t bytes_done{0};
     std::vector<std::string> errors;  // "Trip/P1.ORF: Permission denied"
     bool cancelled{false};
+    // Copied onto an rclone mount (an undo would only move the uploads around the server), or
+    // moved off one between disks (an undo would have to move them into it).
+    bool no_undo{false};
 };
 
 struct TransferCallbacks {
@@ -154,6 +157,13 @@ struct TransferCallbacks {
 // - Refused before anything is done: a folder into itself or below, or a copy bigger than the
 //   free space. A move into the same folder does nothing.
 // - Cancellation (token) is checked between pieces of a file and between files.
+// - Onto an rclone mount (fuse.rclone), where a rename is a move on the server that some remotes
+//   refuse, a copy writes each item under its own name at once (O_EXCL, mkdir): a failed or
+//   cancelled one stays there, incomplete, and is said to. A move into it and a file replacing
+//   another are refused; folders still merge. Nothing of it can be undone (no_undo), nor a move
+//   off an rclone mount between disks.
+// - Where a file system refuses RENAME_NOREPLACE (NTFS-3G, FUSE), a file takes its name through
+//   a hard link, which never replaces either; only without hard links is the name checked first.
 [[nodiscard]] TransferResult run_transfer(const TransferRequest& request,
                                           const core::CancelToken& token,
                                           const TransferCallbacks& callbacks);

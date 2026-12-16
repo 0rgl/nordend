@@ -1457,7 +1457,8 @@ private:
         std::size_t pending{0};
         std::vector<fs::PlacedItem> items;
         std::size_t replaced{0};
-        bool failed{false};  // something could not be done, or it was stopped
+        bool failed{false};   // something could not be done, or it was stopped
+        bool no_undo{false};  // copied onto an rclone mount (TransferResult::no_undo)
     };
 
     std::map<std::uint64_t, Batch> batches_;

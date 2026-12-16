@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <functional>
 #include <set>
+#include <string>
 #include <string_view>
 #include <sys/types.h>
 #include <utility>
@@ -81,6 +82,10 @@ private:
 // The file system path is on is a network or FUSE one (MeasureOptions::skip_remote); for FUSE,
 // /proc/self/mountinfo tells fuseblk apart.
 [[nodiscard]] bool is_remote(const std::filesystem::path& path);
+
+// The mount's type in mountinfo's text for the device major:minor ("fuse.sshfs", "fuseblk");
+// empty when it is not there.
+[[nodiscard]] std::string mount_type_of(std::string_view mountinfo, dev_t device);
 
 // For tests: the decision is_remote makes from statfs's f_type and the mount's type in mountinfo.
 [[nodiscard]] bool is_remote_type(std::int64_t magic, std::string_view mount_type);
