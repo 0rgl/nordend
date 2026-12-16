@@ -12,6 +12,8 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
   268 kB against 2.33 MB. The screenshots come from a container with sample files only.
 - The website, https://0rgl.github.io/nordend/ (repo `0rgl/nordend`), shows the same screenshots;
   the README links to it.
+- The 22 older screenshots in `docs/images` (`guide-*`, `shot-*`, 1.5 MB) are removed: nothing
+  linked to them, and they showed an older Nordend.
 
 ---
 
