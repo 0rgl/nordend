@@ -618,8 +618,12 @@ void read_document(const toml::table& root, Reader& reader, Config& config) {
                   [&](const toml::node& value, const std::string& path) {
                       reader.read_opacity(value, path, config.window.background_opacity);
                   }},
-                 {"corner_radius", [&](const toml::node& value, const std::string& path) {
+                 {"corner_radius",
+                  [&](const toml::node& value, const std::string& path) {
                       reader.read_int(value, path, 0, 24, config.window.corner_radius);
+                  }},
+                 {"activate_existing", [&](const toml::node& value, const std::string& path) {
+                      reader.read_bool(value, path, config.window.activate_existing);
                   }}});
         } else if (key.str() == "terminal") {
             reader.read_section(node, "terminal",

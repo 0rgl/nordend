@@ -2,6 +2,7 @@ add_subdirectory(dbus)
 
 add_library(nordend_platform
     src/about.cpp
+    src/application.cpp
     src/applications.cpp
     src/dbus_loop.cpp
     src/desktop_entry.cpp

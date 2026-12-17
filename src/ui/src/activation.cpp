@@ -15,11 +15,29 @@ Activation::~Activation() {
 }
 
 void Activation::activate(const std::string& token, wl_surface* surface) {
-    if (display_.activation() == nullptr || token.empty() || surface == nullptr) {
+    if (display_.activation() == nullptr || surface == nullptr) {
         return;
     }
-    xdg_activation_v1_activate(display_.activation(), token.c_str(), surface);
-    log::info("activation: asked for focus with the token we were started with");
+    if (!token.empty()) {
+        xdg_activation_v1_activate(display_.activation(), token.c_str(), surface);
+        log::info("activation: asked for focus with an activation token");
+        return;
+    }
+    // Without a caller token, mint an unauthenticated token so the compositor gets a valid
+    // xdg-activation request (focus or demands-attention, per its focus-stealing policy).
+    // Coalesce while one is already in flight so repeated Activate({}) calls cannot flood tokens.
+    if (self_activating_) {
+        return;
+    }
+    self_activating_ = true;
+    request(nullptr, 0, nullptr, [this, surface](const std::string& generated) {
+        self_activating_ = false;
+        if (generated.empty() || display_.activation() == nullptr) {
+            return;
+        }
+        xdg_activation_v1_activate(display_.activation(), generated.c_str(), surface);
+        log::info("activation: asked for focus without a caller token");
+    });
 }
 
 void Activation::request(wl_seat* seat, std::uint32_t serial, wl_surface* surface,

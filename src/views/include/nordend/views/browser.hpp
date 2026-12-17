@@ -400,6 +400,14 @@ public:
     void open_tab(const std::filesystem::path& directory, bool show);
     // "Open in New Tab(s)": folders behind the tab shown, in their order.
     void open_tabs(const std::vector<std::filesystem::path>& folders);
+    // Switches to a tab already showing directory (or alias, e.g. its non-canonical symlink form,
+    // without touching the filesystem), or opens a new tab on directory and shows it.
+    void open_or_select_tab(const std::filesystem::path& directory,
+                            const std::filesystem::path& alias = {});
+    // Probes each folder off the window's thread, logs and skips any that is not a directory, and
+    // switches to an existing tab or opens a new tab for each remaining one (for
+    // org.freedesktop.Application.Open).
+    void open_or_select_tabs(const std::vector<std::filesystem::path>& folders);
     // Ctrl+W, a tab's ×, a middle click on it: the tab closes; the last one stays. The tab closed
     // is kept for reopen_tab(), the last kMaxClosedTabs of them, while the window is open.
     void close_tab(std::size_t index);

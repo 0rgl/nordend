@@ -38,8 +38,10 @@ public:
                  std::function<void(std::string token)> done);
 
     // Asks the compositor to focus surface with a token another program gave us (the
-    // XDG_ACTIVATION_TOKEN Nordend was started with: a launcher, "Show in Folder"). Nothing
-    // without xdg-activation or with an empty token.
+    // XDG_ACTIVATION_TOKEN Nordend was started with or received via org.freedesktop.Application).
+    // With an empty token, asks the compositor for an unauthenticated token and activates with it
+    // (the compositor may focus the window or mark it as demanding attention). Nothing without
+    // xdg-activation. `surface` must outlive Activation.
     void activate(const std::string& token, wl_surface* surface);
 
 private:
@@ -56,6 +58,7 @@ private:
     Display& display_;
     core::EventLoop& loop_;
     std::list<Pending> pending_;  // a list: listeners point at its elements
+    bool self_activating_{false};
 };
 
 }  // namespace nordend::ui

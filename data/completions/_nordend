@@ -9,6 +9,8 @@ options=(
   '(- *)--unset-file-chooser[give the file chooser back and exit]'
   '(- *)--set-file-manager[make "Show in Folder" open Nordend and exit]'
   '(- *)--unset-file-manager[give "Show in Folder" back and exit]'
+  '(--new-window)--activate[focus a running window (or open DIR in a tab); else open a new one]'
+  '(--activate)--new-window[open a new window even when activate_existing is true]'
   '--config[read this file instead of config.toml]:config file:_files'
   '--check-config[report problems in the config file and exit]'
   '--test-scene[show the renderer test scene]'

@@ -5,6 +5,8 @@ complete -c nordend -f
 complete -c nordend -n 'not __fish_contains_opt reveal properties' -a '(__fish_complete_directories)'
 complete -c nordend -n '__fish_contains_opt reveal properties' -F
 
+complete -c nordend -l activate -d 'Focus a running window (or open DIR in a tab); else open a new one'
+complete -c nordend -l new-window -d 'Open a new window even when activate_existing is true'
 complete -c nordend -l config -r -F -d 'Read this file instead of config.toml'
 complete -c nordend -l check-config -d 'Report problems in the config file and exit'
 complete -c nordend -l test-scene -d 'Show the renderer test scene'

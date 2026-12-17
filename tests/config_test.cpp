@@ -33,6 +33,7 @@ void check_defaults(const Config& config) {
     CHECK(config.window.background_opacity == defaults.window.background_opacity);
     CHECK(config.font.family == defaults.font.family);
     CHECK(config.window.corner_radius == defaults.window.corner_radius);
+    CHECK_FALSE(config.window.activate_existing);
     CHECK(config.font.monospace == defaults.font.monospace);
     CHECK(config.font.size == defaults.font.size);
     CHECK(config.pointer.double_click_ms == defaults.pointer.double_click_ms);
@@ -110,6 +111,7 @@ double_click_distance = 0
 [window]
 title_bar = "compositor"
 corner_radius = 0
+activate_existing = true
 
 [icon]
 follow_accent = false
@@ -133,6 +135,7 @@ drives_hidden = ["0F1E-2D3C"]
     CHECK(result.config.pointer.double_click_distance == 0);
     CHECK(result.config.window.title_bar == Config::Window::TitleBar::compositor);
     CHECK(result.config.window.corner_radius == 0);
+    CHECK(result.config.window.activate_existing);
     CHECK_FALSE(result.config.icon.follow_accent);
     CHECK(result.config.terminal.program == "ghostty");
     CHECK(result.config.terminal.args == std::vector<std::string>{"--gtk-single-instance=false"});
@@ -345,6 +348,27 @@ TEST_CASE("window corner radius: 0 to 24, else the default") {
         CAPTURE(value);
         CHECK(result.problems.size() == 1);
         CHECK(result.config.window.corner_radius == 12);
+    }
+}
+
+TEST_CASE("window activate_existing takes true or false, else the default") {
+    CHECK_FALSE(parse("").config.window.activate_existing);
+    {
+        const auto on = parse("[window]\nactivate_existing = true");
+        CHECK(on.problems.empty());
+        CHECK(on.config.window.activate_existing);
+    }
+    {
+        const auto off = parse("[window]\nactivate_existing = false");
+        CHECK(off.problems.empty());
+        CHECK_FALSE(off.config.window.activate_existing);
+    }
+    for (const std::string value : {"1", "0", "\"true\"", "[]"}) {
+        const auto result = parse("[window]\nactivate_existing = " + value);
+        CAPTURE(value);
+        REQUIRE(result.problems.size() == 1);
+        CHECK(contains(result.problems[0], "'window.activate_existing' must be true or false"));
+        CHECK_FALSE(result.config.window.activate_existing);
     }
 }
 
