@@ -22,7 +22,6 @@
   lcms2,
   pcre2,
   zlib,
-  sdbus-cpp_2,
   doctest,
   shared-mime-info,
   hicolor-icon-theme,
@@ -62,7 +61,6 @@ stdenv.mkDerivation {
     lcms2
     pcre2
     zlib
-    sdbus-cpp_2
   ];
 
   # The tests read MIME types from shared-mime-info's database at build time.

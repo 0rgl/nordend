@@ -1,32 +1,219 @@
 #include "nordend/portal/file_chooser.hpp"
 
 #include <algorithm>
-#include <array>
-#include <cerrno>
 #include <charconv>
 #include <csignal>
-#include <cstring>
-#include <optional>
+#include <cstddef>
+#include <map>
+#include <span>
 #include <system_error>
-#include <tuple>
 #include <unistd.h>
 #include <utility>
 
 #include "nordend/core/log.hpp"
+#include "nordend/platform/dbus/names.hpp"
+#include "nordend/platform/dbus/properties.hpp"
+#include "nordend/platform/dbus/reader.hpp"
 
 namespace nordend::portal {
 namespace {
 
-template <typename T>
-std::optional<T> option(const Options& options, const char* name) {
-    const auto it = options.find(name);
-    if (it == options.end()) {
-        return std::nullopt;
+namespace dbus = platform::dbus;
+
+constexpr std::string_view kErrorInvalidArgs = "org.freedesktop.DBus.Error.InvalidArgs";
+constexpr std::string_view kErrorAccessDenied = "org.freedesktop.DBus.Error.AccessDenied";
+
+// A NUL-ended byte string ("ay"), as GLib writes paths; empty when odd (interior NUL).
+// Fails when the wire byte array exceeds kMaxPathBytes.
+std::expected<std::string, dbus::Error> decode_path_bytes(std::span<const std::byte> raw) {
+    if (raw.size() > kMaxPathBytes) {
+        return std::unexpected(dbus::Error{"path option too long"});
     }
-    try {
-        return it->second.get<T>();
-    } catch (const sdbus::Error&) {
-        return std::nullopt;  // another type than the spec's
+    std::string path;
+    path.reserve(raw.size());
+    for (const std::byte byte : raw) {
+        path.push_back(static_cast<char>(byte));
+    }
+    while (!path.empty() && path.back() == '\0') {
+        path.pop_back();
+    }
+    if (path.contains('\0')) {
+        return std::string{};
+    }
+    return path;
+}
+
+// A name to save as: its last part, never "." or "..".
+std::string file_name(std::string_view path) {
+    const std::string_view name = path.substr(path.rfind('/') + 1);
+    if (name == "." || name == "..") {
+        return {};
+    }
+    return std::string{name};
+}
+
+std::expected<Filter, dbus::Error> read_filter(dbus::Reader& reader, std::size_t& total_rules) {
+    if (const auto ok = reader.enter_struct(); !ok) {
+        return std::unexpected(ok.error());
+    }
+    const auto label = reader.string();
+    if (!label) {
+        return std::unexpected(label.error());
+    }
+    if (label->size() > kMaxStringBytes) {
+        return std::unexpected(dbus::Error{"filter label too long"});
+    }
+    Filter filter;
+    filter.label.assign(*label);
+
+    if (const auto ok = reader.enter_array(); !ok) {
+        return std::unexpected(ok.error());
+    }
+    std::size_t rule_count = 0;
+    while (!reader.at_end()) {
+        if (rule_count >= kMaxFilterRules || total_rules >= kMaxTotalFilterRules) {
+            return std::unexpected(dbus::Error{"too many filter rules"});
+        }
+        if (const auto ok = reader.enter_struct(); !ok) {
+            return std::unexpected(ok.error());
+        }
+        const auto kind = reader.uint32();
+        if (!kind) {
+            return std::unexpected(kind.error());
+        }
+        const auto pattern = reader.string();
+        if (!pattern) {
+            return std::unexpected(pattern.error());
+        }
+        if (pattern->size() > kMaxStringBytes) {
+            return std::unexpected(dbus::Error{"filter pattern too long"});
+        }
+        if (const auto ok = reader.leave(); !ok) {
+            return std::unexpected(ok.error());
+        }
+        filter.rules.push_back(FilterRule{.type = *kind, .pattern = std::string{*pattern}});
+        ++rule_count;
+        ++total_rules;
+    }
+    if (const auto ok = reader.leave(); !ok) {
+        return std::unexpected(ok.error());
+    }
+    if (const auto ok = reader.leave(); !ok) {
+        return std::unexpected(ok.error());
+    }
+    return filter;
+}
+
+std::expected<Choice, dbus::Error> read_choice(dbus::Reader& reader, std::size_t& total_options) {
+    if (const auto ok = reader.enter_struct(); !ok) {
+        return std::unexpected(ok.error());
+    }
+    const auto id = reader.string();
+    if (!id) {
+        return std::unexpected(id.error());
+    }
+    if (id->size() > kMaxStringBytes) {
+        return std::unexpected(dbus::Error{"choice id too long"});
+    }
+    const auto label = reader.string();
+    if (!label) {
+        return std::unexpected(label.error());
+    }
+    if (label->size() > kMaxStringBytes) {
+        return std::unexpected(dbus::Error{"choice label too long"});
+    }
+
+    Choice choice;
+    choice.id.assign(*id);
+    choice.label.assign(*label);
+
+    if (const auto ok = reader.enter_array(); !ok) {
+        return std::unexpected(ok.error());
+    }
+    std::size_t option_count = 0;
+    while (!reader.at_end()) {
+        if (option_count >= kMaxChoiceOptions || total_options >= kMaxTotalChoiceOptions) {
+            return std::unexpected(dbus::Error{"too many choice options"});
+        }
+        if (const auto ok = reader.enter_struct(); !ok) {
+            return std::unexpected(ok.error());
+        }
+        const auto opt_id = reader.string();
+        if (!opt_id) {
+            return std::unexpected(opt_id.error());
+        }
+        if (opt_id->size() > kMaxStringBytes) {
+            return std::unexpected(dbus::Error{"choice option id too long"});
+        }
+        const auto opt_label = reader.string();
+        if (!opt_label) {
+            return std::unexpected(opt_label.error());
+        }
+        if (opt_label->size() > kMaxStringBytes) {
+            return std::unexpected(dbus::Error{"choice option label too long"});
+        }
+        if (const auto ok = reader.leave(); !ok) {
+            return std::unexpected(ok.error());
+        }
+        choice.options.push_back(
+            ChoiceOption{.id = std::string{*opt_id}, .label = std::string{*opt_label}});
+        ++option_count;
+        ++total_options;
+    }
+    if (const auto ok = reader.leave(); !ok) {
+        return std::unexpected(ok.error());
+    }
+
+    const auto selected = reader.string();
+    if (!selected) {
+        return std::unexpected(selected.error());
+    }
+    if (selected->size() > kMaxStringBytes) {
+        return std::unexpected(dbus::Error{"choice initial value too long"});
+    }
+    choice.selected.assign(*selected);
+
+    if (const auto ok = reader.leave(); !ok) {
+        return std::unexpected(ok.error());
+    }
+    return choice;
+}
+
+std::expected<void, dbus::Error> write_filter(dbus::Writer& writer, const Filter& filter) {
+    if (const auto ok = writer.open_struct(); !ok) {
+        return ok;
+    }
+    if (const auto ok = writer.string(filter.label); !ok) {
+        return ok;
+    }
+    if (const auto ok = writer.open_array("(us)"); !ok) {
+        return ok;
+    }
+    for (const FilterRule& rule : filter.rules) {
+        if (const auto ok = writer.open_struct(); !ok) {
+            return ok;
+        }
+        if (const auto ok = writer.uint32(rule.type); !ok) {
+            return ok;
+        }
+        if (const auto ok = writer.string(rule.pattern); !ok) {
+            return ok;
+        }
+        if (const auto ok = writer.close(); !ok) {
+            return ok;
+        }
+    }
+    if (const auto ok = writer.close(); !ok) {
+        return ok;
+    }
+    return writer.close();
+}
+
+void send_other_response(dbus::MethodReply& reply) {
+    dbus::Writer body;
+    const PickResult other{};
+    if (write_chooser_reply(body, other, {}, {})) {
+        [[maybe_unused]] const auto sent = reply.reply(body);
     }
 }
 
@@ -34,108 +221,410 @@ std::optional<T> option(const Options& options, const char* name) {
 
 fs::FileFilter file_filter(const Filter& filter) {
     fs::FileFilter out;
-    out.label = filter.get<0>();
-    for (const FilterRule& rule : filter.get<1>()) {
-        if (rule.get<0>() == 0) {
-            out.globs.push_back(rule.get<1>());
-        } else if (rule.get<0>() == 1) {
-            out.types.push_back(rule.get<1>());
+    out.label = filter.label;
+    for (const FilterRule& rule : filter.rules) {
+        if (rule.type == 0) {
+            out.globs.push_back(rule.pattern);
+        } else if (rule.type == 1) {
+            out.types.push_back(rule.pattern);
         }
     }
     return out;
 }
 
-namespace {
+std::expected<ParsedChooserCall, dbus::Error> parse_chooser_call(ChooserMethod method,
+                                                                 const dbus::MessageView& message,
+                                                                 const dbus::Limits& limits) {
+    if (message.header.signature != "osssa{sv}") {
+        return std::unexpected(dbus::Error{"unexpected FileChooser call signature"});
+    }
+    dbus::Reader reader = message.reader(limits);
 
-// A NUL-ended byte string ("ay"), as GLib writes paths; empty when absent or odd.
-std::string path_bytes(const Options& options, const char* name) {
-    const auto bytes = option<std::vector<std::uint8_t>>(options, name);
-    if (!bytes) {
-        return {};
+    const auto handle = reader.object_path();
+    if (!handle) {
+        return std::unexpected(handle.error());
     }
-    std::string path(bytes->begin(), bytes->end());
-    while (!path.empty() && path.back() == '\0') {
-        path.pop_back();
+    if (handle->size() > kMaxPathBytes || !dbus::is_object_path(*handle) ||
+        *handle == kObjectPath || *handle == "/") {
+        return std::unexpected(dbus::Error{"invalid request handle object path"});
     }
-    return path.find('\0') == std::string::npos ? path : std::string{};
-}
 
-// What every method shares: the window, the button's word, filters, choices, the folder.
-PickRequest common_request(std::string title, std::string parent_window, const Options& options) {
-    PickRequest request;
-    request.title = std::move(title);
-    if (parent_window.starts_with("wayland:")) {
-        request.parent_window = std::move(parent_window);
+    const auto app_id = reader.string();
+    if (!app_id) {
+        return std::unexpected(app_id.error());
     }
-    request.accept_label = option<std::string>(options, "accept_label").value_or("");
-    request.filters =
-        option<std::vector<Filter>>(options, "filters").value_or(std::vector<Filter>{});
+    if (app_id->size() > kMaxStringBytes) {
+        return std::unexpected(dbus::Error{"app_id too long"});
+    }
+
+    const auto parent_window = reader.string();
+    if (!parent_window) {
+        return std::unexpected(parent_window.error());
+    }
+    if (parent_window->size() > kMaxStringBytes) {
+        return std::unexpected(dbus::Error{"parent_window too long"});
+    }
+
+    const auto title = reader.string();
+    if (!title) {
+        return std::unexpected(title.error());
+    }
+    if (title->size() > kMaxStringBytes) {
+        return std::unexpected(dbus::Error{"title too long"});
+    }
+
+    ParsedChooserCall parsed;
+    parsed.handle.assign(*handle);
+    parsed.app_id.assign(*app_id);
+    parsed.request.title.assign(*title);
+    if (parent_window->starts_with("wayland:")) {
+        parsed.request.parent_window.assign(*parent_window);
+    }
+
+    bool has_current_filter = false;
+    Filter current_filter;
+    std::string current_name;
+    std::string current_file;
+    std::size_t option_count = 0;
+
+    const auto opts = dbus::read_properties(
+        reader,
+        [&](std::string_view key, dbus::VariantReader& val) -> std::expected<void, dbus::Error> {
+            ++option_count;
+            if (option_count > kMaxOptions) {
+                return std::unexpected(dbus::Error{"too many options"});
+            }
+            if (key.size() > kMaxStringBytes) {
+                return std::unexpected(dbus::Error{"option key too long"});
+            }
+
+            if (key == "accept_label") {
+                std::string label;
+                const auto read = val.read_string(label);
+                if (!read) {
+                    return std::unexpected(read.error());
+                }
+                if (*read) {
+                    if (label.size() > kMaxStringBytes) {
+                        return std::unexpected(dbus::Error{"accept_label too long"});
+                    }
+                    parsed.request.accept_label = std::move(label);
+                }
+                return {};
+            }
+            if (key == "current_folder") {
+                std::span<const std::byte> raw;
+                const auto read = val.read_bytes(raw);
+                if (!read) {
+                    return std::unexpected(read.error());
+                }
+                if (*read) {
+                    const auto folder = decode_path_bytes(raw);
+                    if (!folder) {
+                        return std::unexpected(folder.error());
+                    }
+                    if (folder->starts_with('/')) {
+                        parsed.request.folder = *folder;
+                    }
+                }
+                return {};
+            }
+            if (key == "filters") {
+                const auto read = val.read_as(
+                    "a(sa(us))", [&](dbus::Reader& r) -> std::expected<void, dbus::Error> {
+                        if (const auto ok = r.enter_array(); !ok) {
+                            return ok;
+                        }
+                        parsed.request.filters.clear();
+                        std::size_t total_rules = 0;
+                        while (!r.at_end()) {
+                            if (parsed.request.filters.size() >= kMaxFilters) {
+                                return std::unexpected(dbus::Error{"too many filters"});
+                            }
+                            auto filter = read_filter(r, total_rules);
+                            if (!filter) {
+                                return std::unexpected(filter.error());
+                            }
+                            parsed.request.filters.push_back(std::move(*filter));
+                        }
+                        return r.leave();
+                    });
+                if (!read) {
+                    return std::unexpected(read.error());
+                }
+                return {};
+            }
+            if (key == "current_filter") {
+                const auto read = val.read_as(
+                    "(sa(us))", [&](dbus::Reader& r) -> std::expected<void, dbus::Error> {
+                        std::size_t rules = 0;
+                        auto filter = read_filter(r, rules);
+                        if (!filter) {
+                            return std::unexpected(filter.error());
+                        }
+                        current_filter = std::move(*filter);
+                        has_current_filter = true;
+                        return {};
+                    });
+                if (!read) {
+                    return std::unexpected(read.error());
+                }
+                return {};
+            }
+            if (key == "choices") {
+                const auto read = val.read_as(
+                    "a(ssa(ss)s)", [&](dbus::Reader& r) -> std::expected<void, dbus::Error> {
+                        if (const auto ok = r.enter_array(); !ok) {
+                            return ok;
+                        }
+                        parsed.request.choices.clear();
+                        std::size_t total_options = 0;
+                        while (!r.at_end()) {
+                            if (parsed.request.choices.size() >= kMaxChoices) {
+                                return std::unexpected(dbus::Error{"too many choices"});
+                            }
+                            auto choice = read_choice(r, total_options);
+                            if (!choice) {
+                                return std::unexpected(choice.error());
+                            }
+                            parsed.request.choices.push_back(std::move(*choice));
+                        }
+                        return r.leave();
+                    });
+                if (!read) {
+                    return std::unexpected(read.error());
+                }
+                return {};
+            }
+
+            if (method == ChooserMethod::open_file) {
+                if (key == "multiple") {
+                    const auto read = val.read_bool(parsed.request.multiple);
+                    if (!read) {
+                        return std::unexpected(read.error());
+                    }
+                } else if (key == "directory") {
+                    const auto read = val.read_bool(parsed.request.directory);
+                    if (!read) {
+                        return std::unexpected(read.error());
+                    }
+                }
+                return {};
+            }
+
+            if (method == ChooserMethod::save_file) {
+                if (key == "current_name") {
+                    std::string name;
+                    const auto read = val.read_string(name);
+                    if (!read) {
+                        return std::unexpected(read.error());
+                    }
+                    if (*read) {
+                        if (name.size() > kMaxStringBytes) {
+                            return std::unexpected(dbus::Error{"current_name too long"});
+                        }
+                        current_name = std::move(name);
+                    }
+                } else if (key == "current_file") {
+                    std::span<const std::byte> raw;
+                    const auto read = val.read_bytes(raw);
+                    if (!read) {
+                        return std::unexpected(read.error());
+                    }
+                    if (*read) {
+                        auto path = decode_path_bytes(raw);
+                        if (!path) {
+                            return std::unexpected(path.error());
+                        }
+                        current_file = std::move(*path);
+                    }
+                }
+                return {};
+            }
+
+            if (method == ChooserMethod::save_files && key == "files") {
+                const auto read =
+                    val.read_as("aay", [&](dbus::Reader& r) -> std::expected<void, dbus::Error> {
+                        if (const auto ok = r.enter_array(); !ok) {
+                            return ok;
+                        }
+                        parsed.request.files.clear();
+                        std::size_t file_count = 0;
+                        while (!r.at_end()) {
+                            if (file_count >= kMaxSaveFiles) {
+                                return std::unexpected(dbus::Error{"too many files"});
+                            }
+                            const auto raw = r.bytes();
+                            if (!raw) {
+                                return std::unexpected(raw.error());
+                            }
+                            const auto path = decode_path_bytes(*raw);
+                            if (!path) {
+                                return std::unexpected(path.error());
+                            }
+                            ++file_count;
+                            if (std::string name = file_name(*path); !name.empty()) {
+                                parsed.request.files.push_back(std::move(name));
+                            }
+                        }
+                        return r.leave();
+                    });
+                if (!read) {
+                    return std::unexpected(read.error());
+                }
+            }
+            return {};
+        });
+    if (!opts) {
+        return std::unexpected(opts.error());
+    }
+    if (const auto ok = reader.finish(); !ok) {
+        return std::unexpected(ok.error());
+    }
+
     // The filter to start with: one of the list, or alone when there is no list.
-    if (const auto current = option<Filter>(options, "current_filter")) {
-        const auto same = std::ranges::find(request.filters, *current);
-        if (same != request.filters.end()) {
-            request.filter = static_cast<std::size_t>(same - request.filters.begin());
-        } else if (request.filters.empty()) {
-            request.filters.push_back(*current);
-            request.filter = 0;
+    if (has_current_filter) {
+        const auto same = std::ranges::find(parsed.request.filters, current_filter);
+        if (same != parsed.request.filters.end()) {
+            parsed.request.filter = static_cast<std::size_t>(same - parsed.request.filters.begin());
+        } else if (parsed.request.filters.empty()) {
+            parsed.request.filters.push_back(std::move(current_filter));
+            parsed.request.filter = 0;
         }
     }
-    request.choices =
-        option<std::vector<Choice>>(options, "choices").value_or(std::vector<Choice>{});
-    if (const std::string folder = path_bytes(options, "current_folder"); folder.starts_with('/')) {
-        request.folder = folder;
-    }
-    return request;
-}
 
-// A name to save as: its last part, never "." or "..".
-std::string file_name(std::string_view path) {
-    const std::string_view name = path.substr(path.rfind('/') + 1);
-    return name == "." || name == ".." ? std::string{} : std::string{name};
-}
-
-}  // namespace
-
-PickRequest open_file_request(std::string title, std::string parent_window,
-                              const Options& options) {
-    PickRequest request = common_request(std::move(title), std::move(parent_window), options);
-    request.multiple = option<bool>(options, "multiple").value_or(false);
-    request.directory = option<bool>(options, "directory").value_or(false);
-    return request;
-}
-
-PickRequest save_file_request(std::string title, std::string parent_window,
-                              const Options& options) {
-    PickRequest request = common_request(std::move(title), std::move(parent_window), options);
-    request.save = true;
-    const std::string current = path_bytes(options, "current_file");
-    request.name = file_name(option<std::string>(options, "current_name").value_or(""));
-    if (request.name.empty()) {
-        request.name = file_name(current);
-    }
-    if (request.folder.empty() && current.starts_with('/')) {
-        request.folder = std::filesystem::path{current}.parent_path();
-    }
-    return request;
-}
-
-PickRequest save_files_request(std::string title, std::string parent_window,
-                               const Options& options) {
-    PickRequest request = common_request(std::move(title), std::move(parent_window), options);
-    request.save = true;
-    for (const std::vector<std::uint8_t>& bytes :
-         option<std::vector<std::vector<std::uint8_t>>>(options, "files")
-             .value_or(std::vector<std::vector<std::uint8_t>>{})) {
-        std::string path(bytes.begin(), bytes.end());
-        while (!path.empty() && path.back() == '\0') {
-            path.pop_back();
+    if (method == ChooserMethod::save_file) {
+        parsed.request.save = true;
+        parsed.request.name = file_name(current_name);
+        if (parsed.request.name.empty()) {
+            parsed.request.name = file_name(current_file);
         }
-        if (std::string name = file_name(path);
-            !name.empty() && name.find('\0') == std::string::npos) {
-            request.files.push_back(std::move(name));
+        if (parsed.request.folder.empty() && current_file.starts_with('/')) {
+            parsed.request.folder = std::filesystem::path{current_file}.parent_path();
+        }
+    } else if (method == ChooserMethod::save_files) {
+        parsed.request.save = true;
+    }
+
+    std::size_t total_args_bytes = 0;
+    for (const std::string& arg : picker_arguments(parsed.request)) {
+        const std::size_t needed = arg.size() + 1;
+        if (needed > kMaxTotalArgsBytes || total_args_bytes > kMaxTotalArgsBytes - needed) {
+            return std::unexpected(dbus::Error{"picker arguments exceed size limit"});
+        }
+        total_args_bytes += needed;
+    }
+
+    return parsed;
+}
+
+std::expected<void, dbus::Error> write_chooser_reply(
+    dbus::Writer& writer, const PickResult& result, const std::vector<Filter>& filters,
+    const std::vector<std::string>& allowed_choices) {
+    if (const auto ok = writer.uint32(result.response); !ok) {
+        return ok;
+    }
+    if (const auto ok = writer.open_array("{sv}"); !ok) {
+        return ok;
+    }
+    if (result.response == kResponseOk) {
+        if (const auto ok = writer.open_dict_entry(); !ok) {
+            return ok;
+        }
+        if (const auto ok = writer.string("uris"); !ok) {
+            return ok;
+        }
+        if (const auto ok = writer.open_variant("as"); !ok) {
+            return ok;
+        }
+        if (const auto ok = writer.open_array("s"); !ok) {
+            return ok;
+        }
+        for (const std::string& uri : result.uris) {
+            if (const auto ok = writer.string(uri); !ok) {
+                return ok;
+            }
+        }
+        if (const auto ok = writer.close(); !ok) {
+            return ok;
+        }
+        if (const auto ok = writer.close(); !ok) {
+            return ok;
+        }
+        if (const auto ok = writer.close(); !ok) {
+            return ok;
+        }
+
+        if (result.filter && *result.filter < filters.size()) {
+            if (const auto ok = writer.open_dict_entry(); !ok) {
+                return ok;
+            }
+            if (const auto ok = writer.string("current_filter"); !ok) {
+                return ok;
+            }
+            if (const auto ok = writer.open_variant("(sa(us))"); !ok) {
+                return ok;
+            }
+            if (const auto ok = write_filter(writer, filters.at(*result.filter)); !ok) {
+                return ok;
+            }
+            if (const auto ok = writer.close(); !ok) {
+                return ok;
+            }
+            if (const auto ok = writer.close(); !ok) {
+                return ok;
+            }
+        }
+
+        std::vector<ChoiceOption> choices;
+        choices.reserve(result.choices.size());
+        for (const auto& [id, value] : result.choices) {
+            if (std::ranges::find(allowed_choices, id) != allowed_choices.end()) {
+                choices.push_back(ChoiceOption{.id = id, .label = value});
+            }
+        }
+        if (!choices.empty()) {
+            if (const auto ok = writer.open_dict_entry(); !ok) {
+                return ok;
+            }
+            if (const auto ok = writer.string("choices"); !ok) {
+                return ok;
+            }
+            if (const auto ok = writer.open_variant("a(ss)"); !ok) {
+                return ok;
+            }
+            if (const auto ok = writer.open_array("(ss)"); !ok) {
+                return ok;
+            }
+            for (const ChoiceOption& choice : choices) {
+                if (const auto ok = writer.open_struct(); !ok) {
+                    return ok;
+                }
+                if (const auto ok = writer.string(choice.id); !ok) {
+                    return ok;
+                }
+                if (const auto ok = writer.string(choice.label); !ok) {
+                    return ok;
+                }
+                if (const auto ok = writer.close(); !ok) {
+                    return ok;
+                }
+            }
+            if (const auto ok = writer.close(); !ok) {
+                return ok;
+            }
+            if (const auto ok = writer.close(); !ok) {
+                return ok;
+            }
+            if (const auto ok = writer.close(); !ok) {
+                return ok;
+            }
         }
     }
-    return request;
+    if (const auto ok = writer.close(); !ok) {
+        return ok;
+    }
+    return writer.finish();
 }
 
 std::vector<std::string> picker_arguments(const PickRequest& request) {
@@ -178,10 +667,9 @@ std::vector<std::string> picker_arguments(const PickRequest& request) {
         }
     }
     for (const Choice& choice : request.choices) {
-        arguments.insert(arguments.end(),
-                         {"--choice", choice.get<0>(), choice.get<1>(), choice.get<3>()});
-        for (const ChoiceOption& option : choice.get<2>()) {
-            arguments.insert(arguments.end(), {"--option", option.get<0>(), option.get<1>()});
+        arguments.insert(arguments.end(), {"--choice", choice.id, choice.label, choice.selected});
+        for (const ChoiceOption& option : choice.options) {
+            arguments.insert(arguments.end(), {"--option", option.id, option.label});
         }
     }
     if (!request.folder.empty()) {
@@ -205,7 +693,7 @@ PickResult pick_result(std::string_view output, int wait_status) {
             if (error == std::errc{} && last == number.data() + number.size()) {
                 result.filter = index;
             }
-        } else if (line.starts_with("choice:") && line.find('=') != std::string_view::npos) {
+        } else if (line.starts_with("choice:") && line.contains('=')) {
             const std::string_view pair = line.substr(7);
             const std::size_t equals = pair.find('=');
             result.choices.emplace_back(pair.substr(0, equals), pair.substr(equals + 1));
@@ -252,30 +740,28 @@ void Picker::stop() { program_.stop(); }
 // ---------------------------------------------------------------------------------------------
 // FileChooser
 
-using Reply = sdbus::Result<std::uint32_t, Options>;
-
 struct FileChooser::Impl {
     struct Pending {
-        Reply reply;
-        std::unique_ptr<sdbus::IObject> request;  // Request.Close at the handle
+        dbus::MethodReply reply;
+        std::string sender;  // caller unique name: only the owner may call Request.Close
         std::unique_ptr<Picker> picker;
         std::vector<Filter> filters;       // as asked: current_filter is answered with one of them
         std::vector<std::string> choices;  // their ids: only those are answered
     };
 
     core::EventLoop& loop;
-    sdbus::IConnection& connection;
-    platform::BusLoop& bus;
+    dbus::ObjectServer& server;
     std::filesystem::path picker;
-    std::unique_ptr<sdbus::IObject> object;
     std::map<std::string, std::unique_ptr<Pending>> pending;
+    std::vector<std::unique_ptr<Picker>> retired_pickers;
     std::chrono::milliseconds idle_after{0};
     std::function<void()> idle;
     core::EventLoop::SourceId idle_timer{0};
+    std::shared_ptr<bool> alive{std::make_shared<bool>(true)};
 
-    Impl(core::EventLoop& event_loop, sdbus::IConnection& bus_connection,
-         platform::BusLoop& bus_loop, std::filesystem::path program)
-        : loop{event_loop}, connection{bus_connection}, bus{bus_loop}, picker{std::move(program)} {}
+    Impl(core::EventLoop& event_loop, dbus::ObjectServer& object_server,
+         std::filesystem::path program)
+        : loop{event_loop}, server{object_server}, picker{std::move(program)} {}
 
     Impl(const Impl&) = delete;
     Impl& operator=(const Impl&) = delete;
@@ -283,9 +769,16 @@ struct FileChooser::Impl {
     Impl& operator=(Impl&&) = delete;
 
     ~Impl() {
+        *alive = false;
         loop.remove(idle_timer);
-        // Pickers still open are killed with their Pending; their callers get no answer, which
-        // xdg-desktop-portal reports to the application when this service leaves the bus.
+        for (const auto& [key, entry] : pending) {
+            static_cast<void>(entry);
+            server.remove_interface(key, kRequest);
+        }
+        server.remove_interface(kObjectPath, kFileChooser);
+        // Destroy pickers before EventLoop tears down so ~ProgramOutput() never runs in ~EventLoop.
+        pending.clear();
+        retired_pickers.clear();
     }
 
     void rest() {
@@ -294,7 +787,10 @@ struct FileChooser::Impl {
         if (pending.empty() && idle) {
             idle_timer = loop.add_timer(idle_after, std::chrono::milliseconds{0}, [this] {
                 idle_timer = 0;
-                idle();
+                if (idle) {
+                    const std::function<void()> on_idle = idle;
+                    on_idle();
+                }
             });
         }
     }
@@ -304,42 +800,87 @@ struct FileChooser::Impl {
         idle_timer = 0;
     }
 
-    void start(Reply reply, const sdbus::ObjectPath& handle, const std::string& app_id,
-               const char* method, const PickRequest& request) {
+    void handle_call(ChooserMethod kind, const char* method, const dbus::ReceivedMessage& message,
+                     dbus::MethodReply reply) {
+        auto parsed = parse_chooser_call(kind, message.view);
+        if (!parsed) {
+            log::warn("portal: {} rejected ({})", method, parsed.error().reason);
+            [[maybe_unused]] const auto sent =
+                reply.error(kErrorInvalidArgs, parsed.error().reason);
+            return;
+        }
+        start(std::move(reply), std::string{message.header().sender}, parsed->handle,
+              parsed->app_id, method, parsed->request);
+    }
+
+    void start(dbus::MethodReply reply, std::string sender, const std::string& handle,
+               const std::string& app_id, const char* method, const PickRequest& request) {
         log::info("portal: {} for \"{}\"{}{}, {} filter(s), {} choice(s){}", method,
                   app_id.empty() ? "?" : app_id, request.multiple ? ", several" : "",
                   request.directory ? ", folders" : "", request.filters.size(),
                   request.choices.size(), request.parent_window.empty() ? "" : ", a parent");
         if (pending.contains(handle)) {
-            reply.returnResults(kResponseOther, Options{});
+            send_other_response(reply);
+            return;
+        }
+        if (pending.size() >= kMaxPendingRequests) {
+            log::warn("portal: too many concurrent requests ({})", pending.size());
+            send_other_response(reply);
             return;
         }
         busy();
+
         auto entry = std::make_unique<Pending>();
         entry->reply = std::move(reply);
+        entry->sender = std::move(sender);
         entry->filters = request.filters;
+        entry->choices.reserve(request.choices.size());
         for (const Choice& choice : request.choices) {
-            entry->choices.push_back(choice.get<0>());
+            entry->choices.push_back(choice.id);
         }
+
         const std::string& key = handle;
-        try {
-            entry->request = sdbus::createObject(connection, handle);
-            entry->request
-                ->addVTable(
-                    sdbus::registerMethod("Close").implementedAs([this, key] { close(key); }))
-                .forInterface(std::string{kRequest});
-        } catch (const sdbus::Error& error) {
-            log::warn("portal: request {}: {}", key, error.getMessage());
-            entry->reply.returnResults(kResponseOther, Options{});
+        dbus::InterfaceSpec request_iface{
+            .name = std::string{kRequest},
+            .methods =
+                {
+                    dbus::MethodSpec{
+                        .name = "Close",
+                        .in_args = {},
+                        .out_args = {},
+                        .handler =
+                            [this, key](const dbus::ReceivedMessage& msg,
+                                        dbus::MethodReply close_reply) {
+                                const std::string_view caller = msg.header().sender;
+                                const auto it = pending.find(key);
+                                if (it != pending.end() && !it->second->sender.empty() &&
+                                    !caller.empty() && caller != it->second->sender) {
+                                    log::warn("portal: ignoring Request.Close from {} (owner {})",
+                                              caller, it->second->sender);
+                                    [[maybe_unused]] const auto err = close_reply.error(
+                                        kErrorAccessDenied,
+                                        "only the original caller may close this request");
+                                    return;
+                                }
+                                [[maybe_unused]] const auto sent = close_reply.reply();
+                                close(key);
+                            },
+                    },
+                },
+        };
+        if (const auto added = server.add_interface(key, std::move(request_iface)); !added) {
+            log::warn("portal: request {}: {}", key, added.error().reason);
+            send_other_response(entry->reply);
             rest();
             return;
         }
+
         entry->picker = std::make_unique<Picker>(
-            loop, [this, key](PickResult result) { answer(key, std::move(result)); });
+            loop, [this, key](PickResult result) { answer(key, std::move(result), true); });
         Picker& started = *entry->picker;
         pending.emplace(key, std::move(entry));
         if (!started.start(picker, picker_arguments(request))) {
-            answer(key, {});
+            answer(key, {}, false);
         }
     }
 
@@ -350,7 +891,7 @@ struct FileChooser::Impl {
         }
     }
 
-    void answer(const std::string& key, PickResult result) {
+    void answer(const std::string& key, PickResult result, bool defer_picker_destroy) {
         const auto it = pending.find(key);
         if (it == pending.end()) {
             return;
@@ -358,74 +899,71 @@ struct FileChooser::Impl {
         // Out of the map first: the picker calling this ends with it, after this returns.
         std::unique_ptr<Pending> done = std::move(it->second);
         pending.erase(it);
+        server.remove_interface(key, kRequest);
+
         log::info("portal: {} file(s), response {}", result.uris.size(), result.response);
-        Options results;
-        if (result.response == kResponseOk) {
-            results.emplace("uris", sdbus::Variant{result.uris});
-            if (result.filter && *result.filter < done->filters.size()) {
-                results.emplace("current_filter", sdbus::Variant{done->filters.at(*result.filter)});
-            }
-            std::vector<ChoiceOption> choices;
-            for (const auto& [id, value] : result.choices) {
-                if (std::ranges::find(done->choices, id) != done->choices.end()) {
-                    choices.emplace_back(id, value);
+        dbus::Writer body;
+        if (const auto built = write_chooser_reply(body, result, done->filters, done->choices);
+            !built) {
+            log::warn("portal: cannot marshal answer ({})", built.error().reason);
+            send_other_response(done->reply);
+        } else if (const auto sent = done->reply.reply(body); !sent) {
+            log::warn("portal: answer: {}", sent.error().reason);
+        }
+        if (defer_picker_destroy && done->picker) {
+            // The picker is still on the stack that called this: retire it on the next loop turn,
+            // and own it in Impl so ~Impl() destroys it before EventLoop tears down.
+            retired_pickers.push_back(std::move(done->picker));
+            const std::shared_ptr<bool> guard = alive;
+            loop.post([this, guard] {
+                if (*guard) {
+                    retired_pickers.clear();
                 }
-            }
-            if (!choices.empty()) {
-                results.emplace("choices", sdbus::Variant{choices});
-            }
+            });
         }
-        try {
-            done->reply.returnResults(result.response, results);
-        } catch (const sdbus::Error& error) {
-            log::warn("portal: answer: {}", error.getMessage());
-        }
-        done->request.reset();
-        // The picker is still on the stack that called this: let it go from the loop.
-        loop.post([picker = std::shared_ptr<Picker>(std::move(done->picker))] {});
-        bus.pump();
         rest();
     }
 };
 
-FileChooser::FileChooser(core::EventLoop& loop, sdbus::IConnection& connection,
-                         platform::BusLoop& bus, std::filesystem::path picker)
-    : impl_{std::make_unique<Impl>(loop, connection, bus, std::move(picker))} {
+FileChooser::FileChooser(core::EventLoop& loop, dbus::ObjectServer& server,
+                         std::filesystem::path picker)
+    : impl_{std::make_unique<Impl>(loop, server, std::move(picker))} {
     Impl& impl = *impl_;
-    impl.object = sdbus::createObject(connection, sdbus::ObjectPath{std::string{kObjectPath}});
-    impl.object
-        ->addVTable(
-            sdbus::registerMethod("OpenFile")
-                .withInputParamNames("handle", "app_id", "parent_window", "title", "options")
-                .withOutputParamNames("response", "results")
-                .implementedAs([&impl](Reply&& reply, const sdbus::ObjectPath& handle,
-                                       const std::string& app_id, std::string parent_window,
-                                       std::string title, const Options& options) {
-                    impl.start(
-                        std::move(reply), handle, app_id, "OpenFile",
-                        open_file_request(std::move(title), std::move(parent_window), options));
-                }),
-            sdbus::registerMethod("SaveFile")
-                .withInputParamNames("handle", "app_id", "parent_window", "title", "options")
-                .withOutputParamNames("response", "results")
-                .implementedAs([&impl](Reply&& reply, const sdbus::ObjectPath& handle,
-                                       const std::string& app_id, std::string parent_window,
-                                       std::string title, const Options& options) {
-                    impl.start(
-                        std::move(reply), handle, app_id, "SaveFile",
-                        save_file_request(std::move(title), std::move(parent_window), options));
-                }),
-            sdbus::registerMethod("SaveFiles")
-                .withInputParamNames("handle", "app_id", "parent_window", "title", "options")
-                .withOutputParamNames("response", "results")
-                .implementedAs([&impl](Reply&& reply, const sdbus::ObjectPath& handle,
-                                       const std::string& app_id, std::string parent_window,
-                                       std::string title, const Options& options) {
-                    impl.start(
-                        std::move(reply), handle, app_id, "SaveFiles",
-                        save_files_request(std::move(title), std::move(parent_window), options));
-                }))
-        .forInterface(std::string{kFileChooser});
+    const auto make_method = [&impl](const char* name, ChooserMethod kind) {
+        return dbus::MethodSpec{
+            .name = name,
+            .in_args =
+                {
+                    {.name = "handle", .signature = "o"},
+                    {.name = "app_id", .signature = "s"},
+                    {.name = "parent_window", .signature = "s"},
+                    {.name = "title", .signature = "s"},
+                    {.name = "options", .signature = "a{sv}"},
+                },
+            .out_args =
+                {
+                    {.name = "response", .signature = "u"},
+                    {.name = "results", .signature = "a{sv}"},
+                },
+            .handler =
+                [&impl, name, kind](const dbus::ReceivedMessage& message, dbus::MethodReply reply) {
+                    impl.handle_call(kind, name, message, std::move(reply));
+                },
+        };
+    };
+
+    dbus::InterfaceSpec iface{
+        .name = std::string{kFileChooser},
+        .methods =
+            {
+                make_method("OpenFile", ChooserMethod::open_file),
+                make_method("SaveFile", ChooserMethod::save_file),
+                make_method("SaveFiles", ChooserMethod::save_files),
+            },
+    };
+    if (const auto added = server.add_interface(kObjectPath, std::move(iface)); !added) {
+        log::error("portal: cannot export {}: {}", kFileChooser, added.error().reason);
+    }
 }
 
 FileChooser::~FileChooser() = default;

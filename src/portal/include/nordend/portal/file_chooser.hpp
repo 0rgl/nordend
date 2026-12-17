@@ -3,21 +3,23 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <filesystem>
 #include <functional>
-#include <map>
 #include <memory>
 #include <optional>
-#include <sdbus-c++/sdbus-c++.h>
 #include <string>
 #include <string_view>
-#include <sys/types.h>
 #include <utility>
 #include <vector>
 
 #include "nordend/core/event_loop.hpp"
 #include "nordend/fs/file_filter.hpp"
-#include "nordend/platform/bus_loop.hpp"
+#include "nordend/platform/dbus/error.hpp"
+#include "nordend/platform/dbus/limits.hpp"
+#include "nordend/platform/dbus/message.hpp"
+#include "nordend/platform/dbus/object_server.hpp"
+#include "nordend/platform/dbus/writer.hpp"
 #include "nordend/platform/program_output.hpp"
 
 // Nordend as the desktop's file chooser (ROADMAP 4): the backend xdg-desktop-portal asks when an
@@ -36,14 +38,58 @@ inline constexpr std::uint32_t kResponseOk = 0;
 inline constexpr std::uint32_t kResponseCancelled = 1;
 inline constexpr std::uint32_t kResponseOther = 2;
 
-using Options = std::map<std::string, sdbus::Variant>;
+// Bounds for untrusted callers on the session bus.
+inline constexpr std::size_t kMaxPendingRequests = 8;
+inline constexpr std::size_t kMaxOptions = 128;
+inline constexpr std::size_t kMaxStringBytes = 4096;
+inline constexpr std::size_t kMaxPathBytes = 4096;
+inline constexpr std::size_t kMaxFilters = 64;
+inline constexpr std::size_t kMaxFilterRules = 256;
+inline constexpr std::size_t kMaxTotalFilterRules = 1024;
+inline constexpr std::size_t kMaxChoices = 32;
+inline constexpr std::size_t kMaxChoiceOptions = 64;
+inline constexpr std::size_t kMaxTotalChoiceOptions = 512;
+inline constexpr std::size_t kMaxSaveFiles = 1024;
+inline constexpr std::size_t kMaxTotalArgsBytes = std::size_t{256} << 10U;
+
 // A filter as the portal sends it, (sa(us)): a label and rules, 0 = a glob, 1 = a MIME type.
-using FilterRule = sdbus::Struct<std::uint32_t, std::string>;
-using Filter = sdbus::Struct<std::string, std::vector<FilterRule>>;
+struct FilterRule {
+    std::uint32_t type{0};
+    std::string pattern;
+
+    bool operator==(const FilterRule&) const = default;
+};
+
+struct Filter {
+    std::string label;
+    std::vector<FilterRule> rules;
+
+    bool operator==(const Filter&) const = default;
+};
+
 // An application's choice, (ssa(ss)s): id, label, options (id, label; none: a checkbox),
 // the one selected at first.
-using ChoiceOption = sdbus::Struct<std::string, std::string>;
-using Choice = sdbus::Struct<std::string, std::string, std::vector<ChoiceOption>, std::string>;
+struct ChoiceOption {
+    std::string id;
+    std::string label;
+
+    bool operator==(const ChoiceOption&) const = default;
+};
+
+struct Choice {
+    std::string id;
+    std::string label;
+    std::vector<ChoiceOption> options;
+    std::string selected;
+
+    bool operator==(const Choice&) const = default;
+};
+
+enum class ChooserMethod : std::uint8_t {
+    open_file,
+    save_file,
+    save_files,
+};
 
 // What an application asked for, as far as Nordend follows it.
 struct PickRequest {
@@ -63,22 +109,20 @@ struct PickRequest {
     std::vector<std::string> files;
 };
 
+struct ParsedChooserCall {
+    std::string handle;
+    std::string app_id;
+    PickRequest request;
+};
+
 // A portal filter as Nordend filters files (rules of another kind are left out).
 [[nodiscard]] fs::FileFilter file_filter(const Filter& filter);
 
-// OpenFile's arguments: options of another type than the spec's are left out.
-[[nodiscard]] PickRequest open_file_request(std::string title, std::string parent_window,
-                                            const Options& options);
-
-// SaveFile's: current_name, else current_file's name, proposed; current_file's folder unless
-// current_folder says another.
-[[nodiscard]] PickRequest save_file_request(std::string title, std::string parent_window,
-                                            const Options& options);
-
-// SaveFiles's: the names of `files` (paths are cut to their last part; empty or odd ones left
-// out), saved into the folder chosen.
-[[nodiscard]] PickRequest save_files_request(std::string title, std::string parent_window,
-                                             const Options& options);
+// Parses an OpenFile, SaveFile, or SaveFiles call message ("osssa{sv}"), enforcing untrusted
+// caller limits. Options of another variant type than the spec's are skipped.
+[[nodiscard]] std::expected<ParsedChooserCall, platform::dbus::Error> parse_chooser_call(
+    ChooserMethod method, const platform::dbus::MessageView& message,
+    const platform::dbus::Limits& limits = {});
 
 // The picker's command line after its program: --pick [--multiple] [--folders] [--title TITLE]
 // [--accept-label TEXT] [--filter LABEL [--glob P]... [--mime T]...]... [--current-filter N]
@@ -92,6 +136,11 @@ struct PickResult {
     std::optional<std::size_t> filter;  // "filter:N": the filter in use when it chose
     std::vector<std::pair<std::string, std::string>> choices;  // "choice:ID=VALUE"
 };
+
+// Marshals the ("ua{sv}") reply for OpenFile / SaveFile / SaveFiles.
+[[nodiscard]] std::expected<void, platform::dbus::Error> write_chooser_reply(
+    platform::dbus::Writer& writer, const PickResult& result, const std::vector<Filter>& filters,
+    const std::vector<std::string>& allowed_choices);
 
 // From the picker's output (one file:// URI a line, "filter:N"; other lines are left out) and
 // its waitpid() status: URIs and a clean exit are a choice; a clean exit without URIs, or the
@@ -125,12 +174,12 @@ private:
     platform::ProgramOutput program_;
 };
 
-// org.freedesktop.impl.portal.FileChooser on connection at kObjectPath: OpenFile starts a picker
+// org.freedesktop.impl.portal.FileChooser on server at kObjectPath: OpenFile starts a picker
 // and answers when it ends; Request.Close at the request's handle stops it. SaveFile and
-// SaveFiles the same, the picker saving. Loop thread only; connection and bus outlive it.
+// SaveFiles the same, the picker saving. Loop thread only; loop and server outlive it.
 class FileChooser {
 public:
-    FileChooser(core::EventLoop& loop, sdbus::IConnection& connection, platform::BusLoop& bus,
+    FileChooser(core::EventLoop& loop, platform::dbus::ObjectServer& server,
                 std::filesystem::path picker);
     ~FileChooser();
 

@@ -17,6 +17,7 @@ add_executable(nordend-tests
     desktop_palette_test.cpp
     context_menu_test.cpp
     dbus_clients_test.cpp
+    dbus_export_test.cpp
     dbus_message_test.cpp
     dbus_transport_test.cpp
     details_view_test.cpp
@@ -63,7 +64,6 @@ add_executable(nordend-tests
     text_test.cpp
     text_selection_test.cpp
     platform_test.cpp
-    bus_loop_test.cpp
     portal_service_test.cpp
     portal_config_test.cpp
     preview_test.cpp
@@ -111,9 +111,8 @@ target_include_directories(nordend-tests PRIVATE ${PROJECT_SOURCE_DIR}/src/isola
                                                  ${PROJECT_SOURCE_DIR}/src/formats/image/src
                                                  ${PROJECT_SOURCE_DIR}/src/formats/document/src
                                                  ${PROJECT_SOURCE_DIR}/src/views/src)
-# BusLoop's and the portal's tests talk to a private dbus-daemon themselves; the archive tests
-# deflate their own zips with zlib.
-target_link_libraries(nordend-tests PRIVATE PkgConfig::SDBUSCPP PkgConfig::ZLIB)
+# The archive tests deflate their own zips with zlib.
+target_link_libraries(nordend-tests PRIVATE PkgConfig::ZLIB)
 
 # LibRaw, when installed, as the reference for the DNG reader's values (tests only: never linked
 # into Nordend or its helper).

@@ -18,31 +18,27 @@ repo_url=${NORDEND_SETUP_REPO:-https://github.com/0rgl/nordend-fm.git}
 min_gcc=14
 min_clang=21 # the clang Nordend is built with; older ones are not tried
 min_cmake=3.20
-min_sdbus=2.1
 pkg_modules='wayland-client wayland-egl wayland-cursor wayland-scanner wayland-protocols egl
 glesv2 xkbcommon harfbuzz freetype2 fontconfig tomlplusplus libwebp libwebpdemux libjxl libpcre2-8
-zlib sdbus-c++'
+zlib'
 
 # Each package manager's package names for the tools and libraries above.
 packages_apt='g++ cmake ninja-build pkg-config git ca-certificates gettext libwayland-dev
 wayland-protocols libegl-dev libgles-dev libxkbcommon-dev libharfbuzz-dev libfreetype-dev
-libfontconfig-dev libtomlplusplus-dev libwebp-dev libjxl-dev libpcre2-dev zlib1g-dev
-libsdbus-c++-dev'
+libfontconfig-dev libtomlplusplus-dev libwebp-dev libjxl-dev libpcre2-dev zlib1g-dev'
 packages_dnf='gcc-c++ cmake ninja-build pkgconf-pkg-config git gettext wayland-devel
 wayland-protocols-devel libglvnd-devel libxkbcommon-devel harfbuzz-devel freetype-devel
-fontconfig-devel tomlplusplus-devel libwebp-devel libjxl-devel pcre2-devel zlib-ng-compat-devel
-sdbus-cpp-devel'
+fontconfig-devel tomlplusplus-devel libwebp-devel libjxl-devel pcre2-devel zlib-ng-compat-devel'
 packages_pacman='gcc cmake ninja pkgconf git gettext wayland wayland-protocols libglvnd libxkbcommon
-harfbuzz freetype2 fontconfig tomlplusplus libwebp libjxl pcre2 zlib sdbus-cpp'
+harfbuzz freetype2 fontconfig tomlplusplus libwebp libjxl pcre2 zlib'
 packages_zypper="gcc-c++ cmake ninja pkgconf git gettext-tools pkgconfig(wayland-client)
 pkgconfig(wayland-egl) pkgconfig(wayland-cursor) pkgconfig(wayland-protocols) pkgconfig(egl)
 pkgconfig(glesv2) pkgconfig(xkbcommon) pkgconfig(harfbuzz) pkgconfig(freetype2)
 pkgconfig(fontconfig) pkgconfig(tomlplusplus) pkgconfig(libwebp) pkgconfig(libwebpdemux)
-pkgconfig(libjxl) pkgconfig(libpcre2-8) pkgconfig(zlib) pkgconfig(sdbus-c++)
-Mesa-libGLESv3-devel"
+pkgconfig(libjxl) pkgconfig(libpcre2-8) pkgconfig(zlib) Mesa-libGLESv3-devel"
 packages_xbps='gcc cmake ninja pkgconf git gettext wayland-devel wayland-protocols libglvnd-devel
 libxkbcommon-devel harfbuzz-devel freetype-devel fontconfig-devel tomlplusplus-devel
-libwebp-devel libjxl-devel pcre2-devel zlib-devel sdbus-c++-devel'
+libwebp-devel libjxl-devel pcre2-devel zlib-devel'
 
 # ---------------------------------------------------------------------------------------------
 # Output: colours only on a terminal, never with NO_COLOR (no-color.org) or --no-color; the
@@ -256,12 +252,12 @@ detect_system() {
         [ -n "$package_manager" ] && break
     done
 
-    # Releases known to be too old: no GCC 14 or no sdbus-c++ 2.1 in their packages.
+    # Releases known to be too old: default GCC older than 14.
     unsupported=''
     case "$os_id" in
     ubuntu)
         case "$os_version" in
-        2[0-5].*) unsupported="Ubuntu $os_version has sdbus-c++ 1.x; Nordend needs $min_sdbus or newer." ;;
+        2[0-3].* | 24.04) unsupported="Ubuntu $os_version defaults to GCC older than $min_gcc, the oldest that builds Nordend." ;;
         esac
         ;;
     debian)
@@ -271,7 +267,7 @@ detect_system() {
         ;;
     *)
         case "$ubuntu_codename" in
-        focal | jammy | noble) unsupported="$os_name is built on Ubuntu $ubuntu_codename, whose sdbus-c++ is 1.x; Nordend needs $min_sdbus or newer." ;;
+        focal | jammy | noble) unsupported="$os_name is built on Ubuntu $ubuntu_codename, whose default GCC is older than $min_gcc, the oldest that builds Nordend." ;;
         esac
         ;;
     esac
@@ -396,18 +392,8 @@ check_build_tools() {
         bad "Libraries not found:$absent"
         missing=1
     else
-        ok "Libraries: all $modules found (sdbus-c++ $(pkg-config --modversion sdbus-c++))"
+        ok "Libraries: all $modules found"
     fi
-    case " $absent " in
-    *' sdbus-c++ '*) ;;
-    *)
-        sdbus_version=$(pkg-config --modversion sdbus-c++)
-        if ! version_at_least "$sdbus_version" "$min_sdbus"; then
-            bad "sdbus-c++ $sdbus_version is too old ($min_sdbus or newer)"
-            missing=1
-        fi
-        ;;
-    esac
 }
 
 # ---------------------------------------------------------------------------------------------

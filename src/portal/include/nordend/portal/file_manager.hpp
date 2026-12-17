@@ -3,16 +3,19 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <filesystem>
 #include <functional>
 #include <memory>
-#include <sdbus-c++/sdbus-c++.h>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "nordend/core/event_loop.hpp"
-#include "nordend/platform/bus_loop.hpp"
+#include "nordend/platform/dbus/error.hpp"
+#include "nordend/platform/dbus/limits.hpp"
+#include "nordend/platform/dbus/message.hpp"
+#include "nordend/platform/dbus/object_server.hpp"
 
 // org.freedesktop.FileManager1 (issue #16): what browsers and other applications call for "Show
 // in Folder". nordend-portal --file-manager1 serves it once `nordend --set-file-manager` has put
@@ -24,6 +27,12 @@ inline constexpr std::string_view kFileManagerName = "org.freedesktop.FileManage
 inline constexpr std::string_view kFileManagerPath = "/org/freedesktop/FileManager1";
 inline constexpr std::string_view kFileManagerInterface = "org.freedesktop.FileManager1";
 
+// Bounds for untrusted callers on the session bus.
+inline constexpr std::size_t kMaxPendingLaunches = 16;
+inline constexpr std::size_t kMaxShowUris = 1024;
+inline constexpr std::size_t kMaxUriBytes = 4096;
+inline constexpr std::size_t kMaxStartupIdBytes = 1024;
+
 // The three methods, as nordend shows them.
 enum class Show : std::uint8_t {
     folders,     // ShowFolders: each folder opened
@@ -31,19 +40,28 @@ enum class Show : std::uint8_t {
     properties,  // ShowItemProperties: the same, the info pane shown with "More details"
 };
 
+struct ParsedShowCall {
+    std::vector<std::string> uris;
+    std::string startup_id;
+};
+
+// Parses a ShowFolders / ShowItems / ShowItemProperties call message ("ass"), enforcing bounds.
+[[nodiscard]] std::expected<ParsedShowCall, platform::dbus::Error> parse_show_call(
+    const platform::dbus::MessageView& message, const platform::dbus::Limits& limits = {});
+
 // nordend's arguments for a call: "--reveal" or "--properties" (none for folders), "--", then
 // the local paths of uris in their order (file:// only; others left out). Empty when no URI
 // names a local file: nothing to start.
 [[nodiscard]] std::vector<std::string> show_arguments(Show show,
                                                       const std::vector<std::string>& uris);
 
-// org.freedesktop.FileManager1 on connection at kFileManagerPath: each call answers at once
+// org.freedesktop.FileManager1 on server at kFileManagerPath: each call answers at once
 // (Firefox gives up after a second, and opens the folder itself then) and starts program with
 // show_arguments, the caller's startup_id as XDG_ACTIVATION_TOKEN (and DESKTOP_STARTUP_ID) when
-// it gave one. Loop thread only; connection and bus outlive it.
+// it gave one. Loop thread only; loop and server outlive it.
 class FileManager {
 public:
-    FileManager(core::EventLoop& loop, sdbus::IConnection& connection, platform::BusLoop& bus,
+    FileManager(core::EventLoop& loop, platform::dbus::ObjectServer& server,
                 std::filesystem::path program);
     ~FileManager();
 

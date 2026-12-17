@@ -740,8 +740,8 @@ README's [What's next](../README.md#whats-next).
   Colours from the terminal's own palette, none with `NO_COLOR` or off a terminal.
 - **The system:** the distribution from os-release (derivatives by `ID_LIKE`), its package
   manager (apt, dnf, pacman, zypper, xbps), the compiler (GCC 14+), CMake, Ninja, Git and the 17
-  libraries with sdbus-c++ 2.1+; what is missing is installed with the exact command shown, after
-  one question for sudo. Releases known too old (Ubuntu before 26.04 and its derivatives, Debian
+  libraries; what is missing is installed with the exact command shown, after
+  one question for sudo. Releases known too old (Ubuntu 24.04 and older and their derivatives, Debian
   before 13) are told so; NixOS is pointed to the flake.
 - **Installing:** the newest release's tag, cloned over HTTPS (`git clone --depth 1`), built in
   the cache and installed into `/usr/local` (or `~/.local`, or `--prefix`); `nordend.portal`

@@ -26,7 +26,6 @@ pkgbase = nordend
 	depends = libwebp
 	depends = libxkbcommon
 	depends = pcre2
-	depends = sdbus-cpp
 	depends = shared-mime-info
 	depends = tomlplusplus
 	depends = wayland
