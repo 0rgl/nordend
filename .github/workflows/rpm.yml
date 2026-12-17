@@ -53,7 +53,7 @@ jobs:
           useradd -m builder
           mkdir -p /home/builder/rpmbuild/SOURCES
           # Named and laid out as GitHub's archive of a tag, which Source0 points to.
-          git archive --format=tar.gz --prefix="nordend-fm-$version/" \
+          git archive --format=tar.gz --prefix="nordend-$version/" \
             -o "/home/builder/rpmbuild/SOURCES/nordend-$version.tar.gz" HEAD
           cp packaging/rpm/nordend.spec /home/builder/
           chown -R builder: /home/builder

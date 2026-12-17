@@ -51,7 +51,7 @@ jobs:
           fi
           pacman -S --noconfirm --needed "${depends[@]}" "${makedepends[@]}" "${checkdepends[@]}"
           # Named and laid out as GitHub's archive of a tag, which source points to.
-          git -C "$GITHUB_WORKSPACE" archive --format=tar.gz --prefix="nordend-fm-$pkgver/" \
+          git -C "$GITHUB_WORKSPACE" archive --format=tar.gz --prefix="nordend-$pkgver/" \
             -o "/home/builder/nordend/nordend-$pkgver.tar.gz" HEAD
           chown builder: "nordend-$pkgver.tar.gz"
       - name: .SRCINFO matches the PKGBUILD

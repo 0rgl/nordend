@@ -22,7 +22,7 @@ Build-Depends:
  libpcre2-dev,
  zlib1g-dev
 Standards-Version: 4.7.2
-Homepage: https://github.com/0rgl/nordend-fm
+Homepage: https://github.com/0rgl/nordend
 
 Package: nordend
 Architecture: any

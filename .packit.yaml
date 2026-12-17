@@ -3,8 +3,8 @@
 # .github/workflows/rpm.yml checks on every push.
 specfile_path: packaging/rpm/nordend.spec
 downstream_package_name: nordend
-# The archive Packit makes from the tag unpacks to nordend-fm-VERSION/, as GitHub's does
-upstream_package_name: nordend-fm
+# The archive Packit makes from the tag unpacks to nordend-VERSION/, as GitHub's does
+upstream_package_name: nordend
 upstream_tag_template: "v{version}"
 # Keep Release: 1%{?dist} from the spec, so a release builds as nordend-VERSION-1
 update_release: false

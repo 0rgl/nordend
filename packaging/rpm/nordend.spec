@@ -25,7 +25,7 @@ Summary:        Native Wayland file manager
 
 # MIT: Nordend, fzy, Tabler Icons, Noctalia palette, Luciole adaptations; MIT OR Apache-2.0: wuffs
 License:        MIT AND (MIT OR Apache-2.0)
-URL:            https://github.com/0rgl/nordend-fm
+URL:            https://github.com/0rgl/nordend
 Source0:        %{url}/archive/v%{version}/%{name}-%{version}.tar.gz
 
 # See THIRD_PARTY.md; not packaged in Fedora or openSUSE, no upstream switch for system copies.
@@ -100,7 +100,7 @@ serves org.freedesktop.FileManager1 once a user runs
 nordend --set-file-manager.
 
 %prep
-%autosetup -n nordend-fm-%{version} -p1
+%autosetup -n nordend-%{version} -p1
 cp -p third_party/wuffs/LICENSE-MIT wuffs-LICENSE-MIT
 cp -p third_party/wuffs/LICENSE-APACHE wuffs-LICENSE-APACHE
 cp -p third_party/fzy/LICENSE fzy-LICENSE
