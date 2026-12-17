@@ -18,8 +18,8 @@ checkdepends="doctest-devel shared-mime-info dejavu-fonts-ttf"
 short_desc="Fast, native file manager for Wayland, made for photographers"
 maintainer="0rgl <30941756+0rgl@users.noreply.github.com>"
 license="MIT"
-homepage="https://github.com/0rgl/nordend-fm"
-distfiles="https://github.com/0rgl/nordend-fm/archive/v${version}.tar.gz"
+homepage="https://github.com/0rgl/nordend"
+distfiles="https://github.com/0rgl/nordend/archive/v${version}.tar.gz"
 checksum=343c1ce5b4772d14ad723b3460a8e8087524ff22811d4d0098db45c14753ae03
 
 post_install() {

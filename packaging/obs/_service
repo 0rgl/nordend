@@ -1,7 +1,7 @@
 <services>
   <service name="obs_scm">
     <param name="scm">git</param>
-    <param name="url">https://github.com/0rgl/nordend-fm.git</param>
+    <param name="url">https://github.com/0rgl/nordend.git</param>
     <param name="revision">@PARENT_TAG@</param>
     <param name="match-tag">v*</param>
     <param name="versionformat">@PARENT_TAG@</param>

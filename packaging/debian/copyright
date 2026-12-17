@@ -1,7 +1,7 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: nordend
-Upstream-Contact: https://github.com/0rgl/nordend-fm/issues
-Source: https://github.com/0rgl/nordend-fm
+Upstream-Contact: https://github.com/0rgl/nordend/issues
+Source: https://github.com/0rgl/nordend
 
 Files: *
 Copyright: 2026 pankaspe

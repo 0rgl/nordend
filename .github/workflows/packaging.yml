@@ -69,7 +69,7 @@ jobs:
           sed -i -E \
             -e "s/^(\tpkgver = ).*/\1${VERSION}/" \
             -e "s/^(\tpkgrel = ).*/\11/" \
-            -e "s|^(\tsource = ).*|\1nordend-${VERSION}.tar.gz::https://github.com/0rgl/nordend-fm/archive/v${VERSION}.tar.gz|" \
+            -e "s|^(\tsource = ).*|\1nordend-${VERSION}.tar.gz::https://github.com/0rgl/nordend/archive/v${VERSION}.tar.gz|" \
             -e "s/^(\tb2sums = ).*/\1${B2SUM}/" \
             packaging/arch/.SRCINFO
 
