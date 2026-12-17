@@ -95,9 +95,9 @@ void send_with_fds(int fd, std::span<const std::byte> data, std::span<const int>
     msghdr msg{};
     msg.msg_iov = &part;
     msg.msg_iovlen = 1;
-    alignas(cmsghdr) std::array<char, CMSG_SPACE(sizeof(int) * 8)> control{};
+    alignas(cmsghdr) std::array<char, CMSG_SPACE(sizeof(int) * 32)> control{};
     if (!fds.empty()) {
-        REQUIRE(fds.size() <= 8);
+        REQUIRE(fds.size() <= 32);
         const std::size_t fd_bytes = sizeof(int) * fds.size();
         msg.msg_control = control.data();
         msg.msg_controllen = static_cast<decltype(msg.msg_controllen)>(CMSG_SPACE(fd_bytes));
@@ -649,23 +649,32 @@ TEST_CASE("dbus framing: byte-by-byte delivery, coalesced messages, limit and ex
         CHECK(got[3] == "four");
     }
 
-    SUBCASE("oversized message is rejected right after its 16-byte prefix") {
-        auto [client_fd, server_fd] = make_socketpair();
-        dbus::ConnectionOptions opts;
-        opts.send_hello = false;
-        opts.limits.max_message_bytes = 256;
-        auto conn_res = dbus::Connection::from_fd(std::move(client_fd), opts);
-        REQUIRE(conn_res.has_value());
-        dbus::Connection& conn = **conn_res;
-        complete_fake_auth(conn, server_fd.get(), true);
-
-        // Little-endian METHOD_CALL header claiming a 4096-byte body.
-        const std::array<std::uint8_t, 16> prefix = {
-            'l', 1, 0, 1, 0x00, 0x10, 0x00, 0x00, 1, 0, 0, 0, 16, 0, 0, 0,
+    SUBCASE("framing errors above spec limits or bad byte order fail right after 16-byte prefix") {
+        // Little-endian header claiming 128 MiB body + 32 B header (above kMaxMessageBytes).
+        const std::array<std::uint8_t, 16> above_spec = {
+            'l', 1, 0, 1, 0x00, 0x00, 0x00, 0x08, 1, 0, 0, 0, 16, 0, 0, 0,
         };
-        write_all(server_fd.get(), std::as_bytes(std::span{prefix}));
-        conn.on_readable();
-        CHECK(conn.lost());
+        // Unknown endianness byte.
+        const std::array<std::uint8_t, 16> bad_endian = {
+            'x', 1, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 16, 0, 0, 0,
+        };
+        // Header fields array longer than kMaxArrayBytes (64 MiB + 1).
+        const std::array<std::uint8_t, 16> bad_fields = {
+            'l', 1, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0x01, 0x00, 0x00, 0x04,
+        };
+        for (const auto& prefix : {above_spec, bad_endian, bad_fields}) {
+            auto [client_fd, server_fd] = make_socketpair();
+            dbus::ConnectionOptions opts;
+            opts.send_hello = false;
+            auto conn_res = dbus::Connection::from_fd(std::move(client_fd), opts);
+            REQUIRE(conn_res.has_value());
+            dbus::Connection& conn = **conn_res;
+            complete_fake_auth(conn, server_fd.get(), true);
+
+            write_all(server_fd.get(), std::as_bytes(std::span{prefix}));
+            conn.on_readable();
+            CHECK(conn.lost());
+        }
     }
 
     SUBCASE("extra SCM_RIGHTS beyond header unix_fds fails connection without leaking fds") {
@@ -1526,6 +1535,891 @@ TEST_CASE(
             conn.close();
             CHECK(cb1_hits == 1);
             CHECK(cb2_hits == 0);
+        }
+    }
+}
+
+TEST_CASE("dbus resilience: oversized messages, excess fds, coalesced fds, and malformed headers") {
+    SUBCASE("oversized message between two valid signals is skipped streaming without fd leaks") {
+        auto [client_fd, server_fd] = make_socketpair();
+        dbus::ConnectionOptions opts;
+        opts.send_hello = false;
+        opts.limits.max_message_bytes = 512;
+        auto conn_res = dbus::Connection::from_fd(std::move(client_fd), opts);
+        REQUIRE(conn_res.has_value());
+        dbus::Connection& conn = **conn_res;
+        complete_fake_auth(conn, server_fd.get(), true);
+
+        std::vector<std::string> got;
+        dbus::MatchRule rule;
+        rule.path = "/test";
+        rule.interface = "org.example.Test";
+        rule.member = "Tick";
+        REQUIRE(conn.add_match(rule,
+                               [&](const dbus::ReceivedMessage& msg) {
+                                   auto reader = msg.reader();
+                                   auto text = reader.string();
+                                   REQUIRE(text.has_value());
+                                   got.emplace_back(*text);
+                               })
+                    .has_value());
+
+        const int fds_before = count_open_fds();
+        {
+            const dbus::Message before =
+                make_signal(1, ":1.1", "/test", "org.example.Test", "Tick", "before");
+            write_all(server_fd.get(), before.bytes);
+            conn.on_readable();
+
+            // Oversized 64 KiB signal carrying 1 fd, streamed in 8 KiB chunks.
+            std::array<int, 2> pipe_fds{-1, -1};
+            REQUIRE(::pipe2(pipe_fds.data(), O_CLOEXEC) == 0);
+            dbus::UniqueFd pipe_r{pipe_fds[0]};
+            dbus::UniqueFd pipe_w{pipe_fds[1]};
+
+            const dbus::Limits large_limits{.max_message_bytes = std::size_t{1} << 20U,
+                                            .max_array_bytes = std::size_t{1} << 20U,
+                                            .max_fds = 16};
+            dbus::Writer big_body{large_limits};
+            REQUIRE(big_body.unix_fd(pipe_r.get()).has_value());
+            const std::vector<std::byte> blob(std::size_t{64} * 1024U, std::byte{0x2A});
+            REQUIRE(big_body.bytes(blob).has_value());
+            dbus::Header big_hdr{};
+            big_hdr.type = dbus::MessageType::signal;
+            big_hdr.serial = 2;
+            big_hdr.sender = ":1.9";
+            big_hdr.path = "/test";
+            big_hdr.interface = "org.example.Test";
+            big_hdr.member = "Tick";
+            const auto big = dbus::build_message(big_hdr, big_body, large_limits);
+            REQUIRE(big.has_value());
+            REQUIRE(big->bytes.size() > opts.limits.max_message_bytes);
+
+            const std::size_t first_chunk = std::min<std::size_t>(big->bytes.size(), 8192);
+            const std::array<int, 1> big_fds{pipe_r.get()};
+            send_with_fds(server_fd.get(), std::span{big->bytes}.first(first_chunk), big_fds);
+            pipe_r.reset();
+            pipe_w.reset();
+            conn.on_readable();
+            CHECK_FALSE(conn.lost());
+
+            for (std::size_t off = first_chunk; off < big->bytes.size(); off += 8192) {
+                const std::size_t len = std::min<std::size_t>(8192, big->bytes.size() - off);
+                write_all(server_fd.get(), std::span{big->bytes}.subspan(off, len));
+                conn.on_readable();
+                CHECK_FALSE(conn.lost());
+            }
+
+            const dbus::Message after =
+                make_signal(3, ":1.1", "/test", "org.example.Test", "Tick", "after");
+            write_all(server_fd.get(), after.bytes);
+            conn.on_readable();
+        }
+
+        CHECK_FALSE(conn.lost());
+        REQUIRE(got.size() == 2);
+        CHECK(got[0] == "before");
+        CHECK(got[1] == "after");
+        if (fds_before >= 0) {
+            CHECK(count_open_fds() == fds_before);
+        }
+
+        // Oversized message whose header itself exceeds 16 KiB (unknown field 99, no fds).
+        {
+            constexpr std::uint32_t blob_len = 20000;
+            constexpr std::uint32_t fields_len = 12 + blob_len;  // 8 B (yv) head + 4 B len + data
+            const auto put_u32_le = [](std::vector<std::byte>& buf, std::size_t at,
+                                       std::uint32_t value) {
+                buf[at] = static_cast<std::byte>(value & 0xFFU);
+                buf[at + 1] = static_cast<std::byte>((value >> 8U) & 0xFFU);
+                buf[at + 2] = static_cast<std::byte>((value >> 16U) & 0xFFU);
+                buf[at + 3] = static_cast<std::byte>((value >> 24U) & 0xFFU);
+            };
+            std::vector<std::byte> huge_hdr(16 + fields_len + 4, std::byte{0});
+            huge_hdr[0] = static_cast<std::byte>('l');
+            huge_hdr[1] = std::byte{4};
+            huge_hdr[3] = std::byte{1};
+            huge_hdr[8] = std::byte{4};  // serial = 4
+            put_u32_le(huge_hdr, 12, fields_len);
+            huge_hdr[16] = std::byte{99};
+            huge_hdr[17] = std::byte{2};
+            huge_hdr[18] = static_cast<std::byte>('a');
+            huge_hdr[19] = static_cast<std::byte>('y');
+            put_u32_le(huge_hdr, 24, blob_len);
+
+            for (std::size_t off = 0; off < huge_hdr.size(); off += 8192) {
+                const std::size_t len = std::min<std::size_t>(8192, huge_hdr.size() - off);
+                write_all(server_fd.get(), std::span{huge_hdr}.subspan(off, len));
+                conn.on_readable();
+                CHECK_FALSE(conn.lost());
+            }
+
+            const dbus::Message final_sig =
+                make_signal(5, ":1.1", "/test", "org.example.Test", "Tick", "after-huge-hdr");
+            write_all(server_fd.get(), final_sig.bytes);
+            conn.on_readable();
+            CHECK_FALSE(conn.lost());
+            REQUIRE(got.size() == 3);
+            CHECK(got[2] == "after-huge-hdr");
+        }
+    }
+
+    SUBCASE("message with too many file descriptors is dropped and next fd message succeeds") {
+        auto [client_fd, server_fd] = make_socketpair();
+        dbus::ConnectionOptions opts;
+        opts.send_hello = false;
+        opts.limits.max_fds = 2;
+        auto conn_res = dbus::Connection::from_fd(std::move(client_fd), opts);
+        REQUIRE(conn_res.has_value());
+        dbus::Connection& conn = **conn_res;
+        complete_fake_auth(conn, server_fd.get(), true);
+
+        std::vector<std::string> got_payloads;
+        conn.set_method_call_handler([&](dbus::ReceivedMessage msg) {
+            REQUIRE(msg.fds.size() == 1);
+            std::array<char, 32> buf{};
+            const ssize_t n = ::read(msg.fds[0].get(), buf.data(), buf.size());
+            REQUIRE(n > 0);
+            got_payloads.emplace_back(buf.data(), static_cast<std::size_t>(n));
+        });
+
+        const int fds_before = count_open_fds();
+        {
+            // Small message with 6 fds (above max_fds == 2 and above 2 * max_fds == 4).
+            const dbus::Limits sender_limits{.max_fds = 16};
+            std::vector<dbus::UniqueFd> owned;
+            std::vector<int> raw_fds;
+            dbus::Writer many_body{sender_limits};
+            for (int i = 0; i < 6; ++i) {
+                std::array<int, 2> p{-1, -1};
+                REQUIRE(::pipe2(p.data(), O_CLOEXEC) == 0);
+                owned.emplace_back(p[0]);
+                owned.emplace_back(p[1]);
+                raw_fds.push_back(p[0]);
+                REQUIRE(many_body.unix_fd(p[0]).has_value());
+            }
+            dbus::Header hdr{};
+            hdr.type = dbus::MessageType::method_call;
+            hdr.flags = dbus::kNoReplyExpected;
+            hdr.serial = 1;
+            hdr.path = "/obj";
+            hdr.interface = "org.example.Test";
+            hdr.member = "TooManyFds";
+            const auto bad = dbus::build_message(hdr, many_body, sender_limits);
+            REQUIRE(bad.has_value());
+            send_with_fds(server_fd.get(), bad->bytes, raw_fds);
+            owned.clear();
+            raw_fds.clear();
+            conn.on_readable();
+            CHECK_FALSE(conn.lost());
+            CHECK(got_payloads.empty());
+
+            // Multi-chunk message (32 KiB) with 6 fds (triggers early header discard).
+            dbus::Writer large_many_body{sender_limits};
+            for (int i = 0; i < 6; ++i) {
+                std::array<int, 2> p{-1, -1};
+                REQUIRE(::pipe2(p.data(), O_CLOEXEC) == 0);
+                owned.emplace_back(p[0]);
+                owned.emplace_back(p[1]);
+                raw_fds.push_back(p[0]);
+                REQUIRE(large_many_body.unix_fd(p[0]).has_value());
+            }
+            const std::vector<std::byte> pad(std::size_t{32} * 1024U, std::byte{0x11});
+            REQUIRE(large_many_body.bytes(pad).has_value());
+            hdr.serial = 2;
+            const auto bad_large = dbus::build_message(hdr, large_many_body, sender_limits);
+            REQUIRE(bad_large.has_value());
+            const std::size_t first = 8192;
+            send_with_fds(server_fd.get(), std::span{bad_large->bytes}.first(first), raw_fds);
+            owned.clear();
+            raw_fds.clear();
+            conn.on_readable();
+            for (std::size_t off = first; off < bad_large->bytes.size(); off += 8192) {
+                const std::size_t len = std::min<std::size_t>(8192, bad_large->bytes.size() - off);
+                write_all(server_fd.get(), std::span{bad_large->bytes}.subspan(off, len));
+                conn.on_readable();
+            }
+            CHECK_FALSE(conn.lost());
+            CHECK(got_payloads.empty());
+
+            // Partial prefix (10 B) carrying 6 fds, followed by coalesced tail + valid 1-fd call.
+            dbus::Writer split_body{sender_limits};
+            for (int i = 0; i < 6; ++i) {
+                std::array<int, 2> p{-1, -1};
+                REQUIRE(::pipe2(p.data(), O_CLOEXEC) == 0);
+                owned.emplace_back(p[0]);
+                owned.emplace_back(p[1]);
+                raw_fds.push_back(p[0]);
+                REQUIRE(split_body.unix_fd(p[0]).has_value());
+            }
+            hdr.serial = 3;
+            hdr.member = "SplitExcess";
+            const auto bad_split = dbus::build_message(hdr, split_body, sender_limits);
+            REQUIRE(bad_split.has_value());
+            send_with_fds(server_fd.get(), std::span{bad_split->bytes}.first(10), raw_fds);
+            owned.clear();
+            raw_fds.clear();
+            conn.on_readable();
+            CHECK_FALSE(conn.lost());
+
+            std::array<int, 2> ok_pipe{-1, -1};
+            REQUIRE(::pipe2(ok_pipe.data(), O_CLOEXEC) == 0);
+            dbus::UniqueFd ok_r{ok_pipe[0]};
+            dbus::UniqueFd ok_w{ok_pipe[1]};
+            constexpr std::string_view tag = "after-excess-fds";
+            REQUIRE(::write(ok_w.get(), tag.data(), tag.size()) ==
+                    static_cast<ssize_t>(tag.size()));
+            ok_w.reset();
+
+            dbus::Writer ok_body;
+            REQUIRE(ok_body.unix_fd(ok_r.get()).has_value());
+            hdr.serial = 4;
+            hdr.member = "ValidFd";
+            const auto good = dbus::build_message(hdr, ok_body);
+            REQUIRE(good.has_value());
+            std::vector<std::byte> tail_and_good;
+            tail_and_good.reserve((bad_split->bytes.size() - 10) + good->bytes.size());
+            tail_and_good.insert(tail_and_good.end(), bad_split->bytes.begin() + 10,
+                                 bad_split->bytes.end());
+            tail_and_good.insert(tail_and_good.end(), good->bytes.begin(), good->bytes.end());
+            const std::array<int, 1> good_fds{ok_r.get()};
+            send_with_fds(server_fd.get(), tail_and_good, good_fds);
+            ok_r.reset();
+            conn.on_readable();
+        }
+
+        CHECK_FALSE(conn.lost());
+        REQUIRE(got_payloads.size() == 1);
+        CHECK(got_payloads[0] == "after-excess-fds");
+        if (fds_before >= 0) {
+            CHECK(count_open_fds() == fds_before);
+        }
+    }
+
+    SUBCASE("coalesced read of tail of message without fds plus message with fd") {
+        auto [client_fd, server_fd] = make_socketpair();
+        dbus::ConnectionOptions opts;
+        opts.send_hello = false;
+        auto conn_res = dbus::Connection::from_fd(std::move(client_fd), opts);
+        REQUIRE(conn_res.has_value());
+        dbus::Connection& conn = **conn_res;
+        complete_fake_auth(conn, server_fd.get(), true);
+
+        std::size_t long_size = 0;
+        std::string fd_text;
+        std::string tail_sig;
+        dbus::MatchRule rule;
+        rule.path = "/test";
+        rule.interface = "org.example.Test";
+        REQUIRE(conn.add_match(rule,
+                               [&](const dbus::ReceivedMessage& msg) {
+                                   if (msg.header().member == "Long") {
+                                       CHECK(msg.fds.empty());
+                                       auto reader = msg.reader();
+                                       auto bytes = reader.bytes();
+                                       REQUIRE(bytes.has_value());
+                                       long_size = bytes->size();
+                                   } else if (msg.header().member == "WithFd") {
+                                       REQUIRE(msg.fds.size() == 1);
+                                       auto reader = msg.reader();
+                                       REQUIRE(reader.unix_fd().value() == 0U);
+                                       std::array<char, 32> buf{};
+                                       const ssize_t n =
+                                           ::read(msg.fds[0].get(), buf.data(), buf.size());
+                                       REQUIRE(n > 0);
+                                       fd_text.assign(buf.data(), static_cast<std::size_t>(n));
+                                   } else if (msg.header().member == "After") {
+                                       auto reader = msg.reader();
+                                       tail_sig.assign(reader.string().value());
+                                   }
+                               })
+                    .has_value());
+
+        const int fds_before = count_open_fds();
+        {
+            // M1: 20 KiB signal without fds (> 16 KiB read chunk).
+            const std::vector<std::byte> payload(std::size_t{20} * 1024U, std::byte{0x3C});
+            dbus::Writer m1_body;
+            REQUIRE(m1_body.bytes(payload).has_value());
+            dbus::Header m1_hdr{};
+            m1_hdr.type = dbus::MessageType::signal;
+            m1_hdr.serial = 1;
+            m1_hdr.sender = ":1.1";
+            m1_hdr.path = "/test";
+            m1_hdr.interface = "org.example.Test";
+            m1_hdr.member = "Long";
+            const auto m1 = dbus::build_message(m1_hdr, m1_body);
+            REQUIRE(m1.has_value());
+            REQUIRE(m1->bytes.size() > 16384);
+
+            // M2: signal with 1 fd.
+            std::array<int, 2> p{-1, -1};
+            REQUIRE(::pipe2(p.data(), O_CLOEXEC) == 0);
+            dbus::UniqueFd r{p[0]};
+            dbus::UniqueFd w{p[1]};
+            constexpr std::string_view secret = "coalesced-fd";
+            REQUIRE(::write(w.get(), secret.data(), secret.size()) ==
+                    static_cast<ssize_t>(secret.size()));
+            w.reset();
+
+            dbus::Writer m2_body;
+            REQUIRE(m2_body.unix_fd(r.get()).has_value());
+            dbus::Header m2_hdr{};
+            m2_hdr.type = dbus::MessageType::signal;
+            m2_hdr.serial = 2;
+            m2_hdr.sender = ":1.1";
+            m2_hdr.path = "/test";
+            m2_hdr.interface = "org.example.Test";
+            m2_hdr.member = "WithFd";
+            const auto m2 = dbus::build_message(m2_hdr, m2_body);
+            REQUIRE(m2.has_value());
+
+            // Deliver first 16 KiB of M1, then coalesce tail of M1 + whole M2 in one sendmsg.
+            constexpr std::size_t split = 16384;
+            write_all(server_fd.get(), std::span{m1->bytes}.first(split));
+            conn.on_readable();
+
+            std::vector<std::byte> tail_and_m2;
+            tail_and_m2.reserve((m1->bytes.size() - split) + m2->bytes.size());
+            tail_and_m2.insert(tail_and_m2.end(),
+                               m1->bytes.begin() + static_cast<std::ptrdiff_t>(split),
+                               m1->bytes.end());
+            tail_and_m2.insert(tail_and_m2.end(), m2->bytes.begin(), m2->bytes.end());
+            const std::array<int, 1> m2_fds{r.get()};
+            send_with_fds(server_fd.get(), tail_and_m2, m2_fds);
+            r.reset();
+            conn.on_readable();
+
+            const dbus::Message m3 =
+                make_signal(3, ":1.1", "/test", "org.example.Test", "After", "still-alive");
+            write_all(server_fd.get(), m3.bytes);
+            conn.on_readable();
+        }
+
+        CHECK_FALSE(conn.lost());
+        CHECK(long_size == std::size_t{20} * 1024U);
+        CHECK(fd_text == "coalesced-fd");
+        CHECK(tail_sig == "still-alive");
+        if (fds_before >= 0) {
+            CHECK(count_open_fds() == fds_before);
+        }
+    }
+
+    SUBCASE("malformed headers in valid frames are dropped while connection stays alive") {
+        auto [client_fd, server_fd] = make_socketpair();
+        dbus::ConnectionOptions opts;
+        opts.send_hello = false;
+        auto conn_res = dbus::Connection::from_fd(std::move(client_fd), opts);
+        REQUIRE(conn_res.has_value());
+        dbus::Connection& conn = **conn_res;
+        complete_fake_auth(conn, server_fd.get(), true);
+
+        std::vector<std::string> got;
+        dbus::MatchRule rule;
+        rule.path = "/test";
+        rule.interface = "org.example.Test";
+        rule.member = "Ok";
+        REQUIRE(conn.add_match(rule,
+                               [&](const dbus::ReceivedMessage& msg) {
+                                   auto reader = msg.reader();
+                                   got.emplace_back(reader.string().value());
+                               })
+                    .has_value());
+
+        const int fds_before = count_open_fds();
+        {
+            // 1. Missing required PATH field on a signal carrying 1 fd (field code 1 -> 99).
+            std::array<int, 2> p{-1, -1};
+            REQUIRE(::pipe2(p.data(), O_CLOEXEC) == 0);
+            dbus::UniqueFd r{p[0]};
+            dbus::UniqueFd w{p[1]};
+            dbus::Writer fd_body;
+            REQUIRE(fd_body.unix_fd(r.get()).has_value());
+            dbus::Header h{};
+            h.type = dbus::MessageType::signal;
+            h.serial = 1;
+            h.sender = ":1.1";
+            h.path = "/test";
+            h.interface = "org.example.Test";
+            h.member = "MissingPath";
+            auto missing_path = dbus::build_message(h, fd_body);
+            REQUIRE(missing_path.has_value());
+            REQUIRE(missing_path->bytes[16] == std::byte{1});
+            missing_path->bytes[16] = std::byte{99};
+            REQUIRE_FALSE(dbus::parse_message(missing_path->bytes, 1).has_value());
+            const std::array<int, 1> bad_fds{r.get()};
+            send_with_fds(server_fd.get(), missing_path->bytes, bad_fds);
+            r.reset();
+            w.reset();
+            conn.on_readable();
+            CHECK_FALSE(conn.lost());
+
+            // 2. Non-zero header alignment padding.
+            dbus::Header pad_hdr{};
+            pad_hdr.type = dbus::MessageType::signal;
+            pad_hdr.serial = 2;
+            pad_hdr.path = "/test";
+            pad_hdr.interface = "org.example.Test";
+            pad_hdr.member = "Pad";
+            auto bad_pad = dbus::build_message(pad_hdr);
+            REQUIRE(bad_pad.has_value());
+            bad_pad->bytes.back() = std::byte{0xFF};
+            REQUIRE_FALSE(dbus::parse_message(bad_pad->bytes).has_value());
+            write_all(server_fd.get(), bad_pad->bytes);
+            conn.on_readable();
+            CHECK_FALSE(conn.lost());
+
+            // 3. Unknown message type (5) and zero serial in valid frames.
+            dbus::Message bad_type =
+                make_signal(3, ":1.1", "/test", "org.example.Test", "Ok", "bad-type");
+            bad_type.bytes[1] = std::byte{5};
+            write_all(server_fd.get(), bad_type.bytes);
+            conn.on_readable();
+            CHECK_FALSE(conn.lost());
+
+            dbus::Message zero_serial =
+                make_signal(4, ":1.1", "/test", "org.example.Test", "Ok", "zero-serial");
+            zero_serial.bytes[8] = std::byte{0};
+            zero_serial.bytes[9] = std::byte{0};
+            zero_serial.bytes[10] = std::byte{0};
+            zero_serial.bytes[11] = std::byte{0};
+            write_all(server_fd.get(), zero_serial.bytes);
+            conn.on_readable();
+            CHECK_FALSE(conn.lost());
+
+            // 4. Corrupt variant signature in header fields array (no fds queued).
+            dbus::Message bad_fields =
+                make_signal(5, ":1.1", "/test", "org.example.Test", "Ok", "bad-fields");
+            bad_fields.bytes[18] = static_cast<std::byte>('z');
+            REQUIRE_FALSE(dbus::parse_message(bad_fields.bytes).has_value());
+            write_all(server_fd.get(), bad_fields.bytes);
+            conn.on_readable();
+            CHECK_FALSE(conn.lost());
+
+            const dbus::Message after =
+                make_signal(6, ":1.1", "/test", "org.example.Test", "Ok", "recovered");
+            write_all(server_fd.get(), after.bytes);
+            conn.on_readable();
+        }
+
+        CHECK_FALSE(conn.lost());
+        REQUIRE(got.size() == 1);
+        CHECK(got[0] == "recovered");
+        if (fds_before >= 0) {
+            CHECK(count_open_fds() == fds_before);
+        }
+    }
+
+    SUBCASE("irrecoverable fd mismatch fails connection without leaking fds") {
+        // Header claims 1 unix_fd, none delivered.
+        {
+            auto [client_fd, server_fd] = make_socketpair();
+            dbus::ConnectionOptions opts;
+            opts.send_hello = false;
+            auto conn_res = dbus::Connection::from_fd(std::move(client_fd), opts);
+            REQUIRE(conn_res.has_value());
+            dbus::Connection& conn = **conn_res;
+            complete_fake_auth(conn, server_fd.get(), true);
+
+            dbus::Writer body;
+            REQUIRE(body.unix_fd(0).has_value());
+            dbus::Header h{};
+            h.type = dbus::MessageType::signal;
+            h.serial = 1;
+            h.path = "/test";
+            h.interface = "org.example.Test";
+            h.member = "MissingFd";
+            const auto msg = dbus::build_message(h, body);
+            REQUIRE(msg.has_value());
+            write_all(server_fd.get(), msg->bytes);
+            conn.on_readable();
+            CHECK(conn.lost());
+        }
+
+        // Unparseable header fields while an fd is queued: cannot attribute fd.
+        {
+            auto [client_fd, server_fd] = make_socketpair();
+            dbus::ConnectionOptions opts;
+            opts.send_hello = false;
+            auto conn_res = dbus::Connection::from_fd(std::move(client_fd), opts);
+            REQUIRE(conn_res.has_value());
+            dbus::Connection& conn = **conn_res;
+            complete_fake_auth(conn, server_fd.get(), true);
+
+            const int fds_before = count_open_fds();
+            {
+                std::array<int, 2> p{-1, -1};
+                REQUIRE(::pipe2(p.data(), O_CLOEXEC) == 0);
+                dbus::UniqueFd r{p[0]};
+                dbus::UniqueFd w{p[1]};
+
+                dbus::Message bad =
+                    make_signal(1, ":1.1", "/test", "org.example.Test", "Corrupt", "x");
+                bad.bytes[18] = static_cast<std::byte>('z');
+                const std::array<int, 1> attached{r.get()};
+                send_with_fds(server_fd.get(), bad.bytes, attached);
+                r.reset();
+                w.reset();
+                conn.on_readable();
+                CHECK(conn.lost());
+            }
+            if (fds_before >= 0) {
+                CHECK(count_open_fds() <= fds_before);
+            }
+        }
+    }
+
+    SUBCASE(
+        "coalesced tail of skipped oversized message plus fd message, oversize with excess fds, "
+        "and oversize during Hello") {
+        // 1. Coalesced tail of skipped oversized message (no fds) + valid message with 1 fd.
+        {
+            auto [client_fd, server_fd] = make_socketpair();
+            dbus::ConnectionOptions opts;
+            opts.send_hello = false;
+            opts.limits.max_message_bytes = 512;
+            opts.limits.max_fds = 2;
+            auto conn_res = dbus::Connection::from_fd(std::move(client_fd), opts);
+            REQUIRE(conn_res.has_value());
+            dbus::Connection& conn = **conn_res;
+            complete_fake_auth(conn, server_fd.get(), true);
+
+            std::vector<std::string> got_fd_tags;
+            conn.set_method_call_handler([&](dbus::ReceivedMessage msg) {
+                REQUIRE(msg.fds.size() == 1);
+                std::array<char, 32> buf{};
+                const ssize_t n = ::read(msg.fds[0].get(), buf.data(), buf.size());
+                REQUIRE(n > 0);
+                got_fd_tags.emplace_back(buf.data(), static_cast<std::size_t>(n));
+            });
+
+            const int fds_before = count_open_fds();
+            {
+                const dbus::Limits big_limits{.max_message_bytes = std::size_t{1} << 20U,
+                                              .max_array_bytes = std::size_t{1} << 20U,
+                                              .max_fds = 16};
+                const std::vector<std::byte> blob(std::size_t{20} * 1024U, std::byte{0x44});
+                dbus::Writer big_body{big_limits};
+                REQUIRE(big_body.bytes(blob).has_value());
+                dbus::Header big_hdr{};
+                big_hdr.type = dbus::MessageType::signal;
+                big_hdr.serial = 1;
+                big_hdr.sender = ":1.9";
+                big_hdr.path = "/test";
+                big_hdr.interface = "org.example.Test";
+                big_hdr.member = "BigNoFd";
+                const auto big = dbus::build_message(big_hdr, big_body, big_limits);
+                REQUIRE(big.has_value());
+                REQUIRE(big->bytes.size() > 16384);
+
+                std::array<int, 2> p{-1, -1};
+                REQUIRE(::pipe2(p.data(), O_CLOEXEC) == 0);
+                dbus::UniqueFd r{p[0]};
+                dbus::UniqueFd w{p[1]};
+                constexpr std::string_view tag1 = "after-big-tail";
+                REQUIRE(::write(w.get(), tag1.data(), tag1.size()) ==
+                        static_cast<ssize_t>(tag1.size()));
+                w.reset();
+
+                dbus::Writer ok_body;
+                REQUIRE(ok_body.unix_fd(r.get()).has_value());
+                dbus::Header ok_hdr{};
+                ok_hdr.type = dbus::MessageType::method_call;
+                ok_hdr.flags = dbus::kNoReplyExpected;
+                ok_hdr.serial = 2;
+                ok_hdr.path = "/obj";
+                ok_hdr.interface = "org.example.Test";
+                ok_hdr.member = "Take";
+                const auto ok_msg = dbus::build_message(ok_hdr, ok_body);
+                REQUIRE(ok_msg.has_value());
+
+                constexpr std::size_t split = 16384;
+                write_all(server_fd.get(), std::span{big->bytes}.first(split));
+                conn.on_readable();
+
+                std::vector<std::byte> tail_and_ok;
+                tail_and_ok.reserve((big->bytes.size() - split) + ok_msg->bytes.size());
+                tail_and_ok.insert(tail_and_ok.end(),
+                                   big->bytes.begin() + static_cast<std::ptrdiff_t>(split),
+                                   big->bytes.end());
+                tail_and_ok.insert(tail_and_ok.end(), ok_msg->bytes.begin(), ok_msg->bytes.end());
+                const std::array<int, 1> ok_fds{r.get()};
+                send_with_fds(server_fd.get(), tail_and_ok, ok_fds);
+                r.reset();
+                conn.on_readable();
+                CHECK_FALSE(conn.lost());
+
+                // 2. Message exceeding both max_message_bytes (64 KiB) and max_fds (6 > 2).
+                std::vector<dbus::UniqueFd> owned;
+                std::vector<int> raw_fds;
+                dbus::Writer both_body{big_limits};
+                for (int i = 0; i < 6; ++i) {
+                    std::array<int, 2> bp{-1, -1};
+                    REQUIRE(::pipe2(bp.data(), O_CLOEXEC) == 0);
+                    owned.emplace_back(bp[0]);
+                    owned.emplace_back(bp[1]);
+                    raw_fds.push_back(bp[0]);
+                    REQUIRE(both_body.unix_fd(bp[0]).has_value());
+                }
+                const std::vector<std::byte> huge_blob(std::size_t{64} * 1024U, std::byte{0x55});
+                REQUIRE(both_body.bytes(huge_blob).has_value());
+                big_hdr.serial = 3;
+                big_hdr.member = "BigAndManyFds";
+                const auto both = dbus::build_message(big_hdr, both_body, big_limits);
+                REQUIRE(both.has_value());
+                send_with_fds(server_fd.get(), std::span{both->bytes}.first(8192), raw_fds);
+                owned.clear();
+                raw_fds.clear();
+                conn.on_readable();
+                for (std::size_t off = 8192; off < both->bytes.size(); off += 8192) {
+                    const std::size_t len = std::min<std::size_t>(8192, both->bytes.size() - off);
+                    write_all(server_fd.get(), std::span{both->bytes}.subspan(off, len));
+                    conn.on_readable();
+                }
+
+                std::array<int, 2> p2{-1, -1};
+                REQUIRE(::pipe2(p2.data(), O_CLOEXEC) == 0);
+                dbus::UniqueFd r2{p2[0]};
+                dbus::UniqueFd w2{p2[1]};
+                constexpr std::string_view tag2 = "after-both";
+                REQUIRE(::write(w2.get(), tag2.data(), tag2.size()) ==
+                        static_cast<ssize_t>(tag2.size()));
+                w2.reset();
+                dbus::Writer ok2_body;
+                REQUIRE(ok2_body.unix_fd(r2.get()).has_value());
+                ok_hdr.serial = 4;
+                const auto ok2_msg = dbus::build_message(ok_hdr, ok2_body);
+                REQUIRE(ok2_msg.has_value());
+                const std::array<int, 1> ok2_fds{r2.get()};
+                send_with_fds(server_fd.get(), ok2_msg->bytes, ok2_fds);
+                r2.reset();
+                conn.on_readable();
+            }
+
+            CHECK_FALSE(conn.lost());
+            REQUIRE(got_fd_tags.size() == 2);
+            CHECK(got_fd_tags[0] == "after-big-tail");
+            CHECK(got_fd_tags[1] == "after-both");
+            if (fds_before >= 0) {
+                CHECK(count_open_fds() == fds_before);
+            }
+        }
+
+        // 3. Oversized signal arriving in State::hello before the Hello reply.
+        {
+            auto [client_fd, server_fd] = make_socketpair();
+            dbus::ConnectionOptions opts;
+            opts.send_hello = true;
+            opts.limits.max_message_bytes = 512;
+            auto conn_res = dbus::Connection::from_fd(std::move(client_fd), opts);
+            REQUIRE(conn_res.has_value());
+            dbus::Connection& conn = **conn_res;
+            complete_fake_auth(conn, server_fd.get(), true);
+            CHECK(conn.state() == dbus::Connection::State::hello);
+
+            const dbus::Limits big_limits{.max_message_bytes = std::size_t{1} << 20U,
+                                          .max_array_bytes = std::size_t{1} << 20U,
+                                          .max_fds = 16};
+            const std::vector<std::byte> blob(std::size_t{8} * 1024U, std::byte{0x77});
+            dbus::Writer big_body{big_limits};
+            REQUIRE(big_body.bytes(blob).has_value());
+            dbus::Header big_hdr{};
+            big_hdr.type = dbus::MessageType::signal;
+            big_hdr.serial = 1;
+            big_hdr.sender = ":1.99";
+            big_hdr.path = "/test";
+            big_hdr.interface = "org.example.Test";
+            big_hdr.member = "PreHello";
+            const auto big = dbus::build_message(big_hdr, big_body, big_limits);
+            REQUIRE(big.has_value());
+            write_all(server_fd.get(), big->bytes);
+            conn.on_readable();
+            CHECK(conn.state() == dbus::Connection::State::hello);
+
+            dbus::Writer hello_reply_body;
+            REQUIRE(hello_reply_body.string(":1.42").has_value());
+            dbus::Header reply_hdr{};
+            reply_hdr.type = dbus::MessageType::method_return;
+            reply_hdr.serial = 2;
+            reply_hdr.reply_serial = 1;
+            reply_hdr.sender = kBusService;
+            const auto hello_reply = dbus::build_message(reply_hdr, hello_reply_body);
+            REQUIRE(hello_reply.has_value());
+            write_all(server_fd.get(), hello_reply->bytes);
+            conn.on_readable();
+
+            CHECK(conn.ready());
+            CHECK(conn.unique_name() == ":1.42");
+        }
+    }
+
+    SUBCASE(
+        "oversized header >16 KiB with long PATH, complex as and a{sv} unknown fields, and fds") {
+        auto [client_fd, server_fd] = make_socketpair();
+        dbus::ConnectionOptions opts;
+        opts.send_hello = false;
+        opts.limits.max_message_bytes = 512;
+        opts.limits.max_array_bytes = 512;
+        auto conn_res = dbus::Connection::from_fd(std::move(client_fd), opts);
+        REQUIRE(conn_res.has_value());
+        dbus::Connection& conn = **conn_res;
+        complete_fake_auth(conn, server_fd.get(), true);
+
+        std::vector<std::string> got_fd_tags;
+        conn.set_method_call_handler([&](dbus::ReceivedMessage msg) {
+            REQUIRE(msg.fds.size() == 1);
+            std::array<char, 32> buf{};
+            const ssize_t n = ::read(msg.fds[0].get(), buf.data(), buf.size());
+            REQUIRE(n > 0);
+            got_fd_tags.emplace_back(buf.data(), static_cast<std::size_t>(n));
+        });
+
+        const int fds_before = count_open_fds();
+        {
+            const dbus::Limits big_limits{.max_message_bytes = std::size_t{1} << 20U,
+                                          .max_array_bytes = std::size_t{1} << 20U,
+                                          .max_fds = 16};
+            // Build a >38 KiB header with a long PATH, unknown `as` and `a{sv}` fields, and
+            // UNIX_FDS = 2 placed last so the streaming scanner must traverse all of them.
+            dbus::Writer head{big_limits};
+            REQUIRE(head.byte(static_cast<std::uint8_t>('l')).has_value());
+            REQUIRE(head.byte(static_cast<std::uint8_t>(dbus::MessageType::signal)).has_value());
+            REQUIRE(head.byte(0).has_value());
+            REQUIRE(head.byte(dbus::kProtocolVersion).has_value());
+            REQUIRE(head.uint32(0).has_value());   // body_length
+            REQUIRE(head.uint32(10).has_value());  // serial
+            REQUIRE(head.open_array("(yv)").has_value());
+
+            // Field 1: PATH (> 18 KiB)
+            const std::string long_path = "/p/" + std::string(18000, 'a');
+            REQUIRE(head.open_struct().has_value());
+            REQUIRE(head.byte(1).has_value());
+            REQUIRE(head.open_variant("o").has_value());
+            REQUIRE(head.object_path(long_path).has_value());
+            REQUIRE(head.close().has_value());
+            REQUIRE(head.close().has_value());
+
+            // Field 99: unknown `as` (> 20 KiB)
+            REQUIRE(head.open_struct().has_value());
+            REQUIRE(head.byte(99).has_value());
+            REQUIRE(head.open_variant("as").has_value());
+            REQUIRE(head.open_array("s").has_value());
+            const std::string elem(500, 'x');
+            for (int i = 0; i < 40; ++i) {
+                REQUIRE(head.string(elem).has_value());
+            }
+            REQUIRE(head.close().has_value());
+            REQUIRE(head.close().has_value());
+            REQUIRE(head.close().has_value());
+
+            // Field 100: unknown `a{sv}` with nested struct variant and byte array
+            REQUIRE(head.open_struct().has_value());
+            REQUIRE(head.byte(100).has_value());
+            REQUIRE(head.open_variant("a{sv}").has_value());
+            REQUIRE(head.open_array("{sv}").has_value());
+            REQUIRE(head.open_dict_entry().has_value());
+            REQUIRE(head.string("nested").has_value());
+            REQUIRE(head.open_variant("(us)").has_value());
+            REQUIRE(head.open_struct().has_value());
+            REQUIRE(head.uint32(7).has_value());
+            REQUIRE(head.string("deep").has_value());
+            REQUIRE(head.close().has_value());
+            REQUIRE(head.close().has_value());
+            REQUIRE(head.close().has_value());
+            REQUIRE(head.open_dict_entry().has_value());
+            REQUIRE(head.string("raw").has_value());
+            REQUIRE(head.open_variant("ay").has_value());
+            const std::vector<std::byte> raw_bytes(100, std::byte{0xAB});
+            REQUIRE(head.bytes(raw_bytes).has_value());
+            REQUIRE(head.close().has_value());
+            REQUIRE(head.close().has_value());
+            REQUIRE(head.close().has_value());
+            REQUIRE(head.close().has_value());
+            REQUIRE(head.close().has_value());
+
+            // Field 9: UNIX_FDS = 2 placed after all large fields
+            REQUIRE(head.open_struct().has_value());
+            REQUIRE(head.byte(9).has_value());
+            REQUIRE(head.open_variant("u").has_value());
+            REQUIRE(head.uint32(2).has_value());
+            REQUIRE(head.close().has_value());
+            REQUIRE(head.close().has_value());
+
+            REQUIRE(head.close().has_value());  // a(yv)
+            REQUIRE(head.finish().has_value());
+
+            std::vector<std::byte> wire_msg(head.data().begin(), head.data().end());
+            while (wire_msg.size() % 8 != 0) {
+                wire_msg.push_back(std::byte{0});
+            }
+            REQUIRE(wire_msg.size() > 38000);
+
+            std::array<int, 2> p1{-1, -1};
+            std::array<int, 2> p2{-1, -1};
+            REQUIRE(::pipe2(p1.data(), O_CLOEXEC) == 0);
+            REQUIRE(::pipe2(p2.data(), O_CLOEXEC) == 0);
+            dbus::UniqueFd r1{p1[0]};
+            dbus::UniqueFd w1{p1[1]};
+            dbus::UniqueFd r2{p2[0]};
+            dbus::UniqueFd w2{p2[1]};
+
+            // Send first chunk with the 2 fds, middle in odd-sized chunks, and coalesce the final
+            // tail with a valid 1-fd message to test both fd closing and stream synchronization.
+            constexpr std::size_t step = 3997;
+            const std::array<int, 2> skipped_fds{r1.get(), r2.get()};
+            send_with_fds(server_fd.get(), std::span{wire_msg}.first(step), skipped_fds);
+            r1.reset();
+            w1.reset();
+            r2.reset();
+            w2.reset();
+            conn.on_readable();
+            CHECK_FALSE(conn.lost());
+
+            std::size_t off = step;
+            while (wire_msg.size() - off > step) {
+                write_all(server_fd.get(), std::span{wire_msg}.subspan(off, step));
+                conn.on_readable();
+                CHECK_FALSE(conn.lost());
+                off += step;
+            }
+
+            std::array<int, 2> ok_p{-1, -1};
+            REQUIRE(::pipe2(ok_p.data(), O_CLOEXEC) == 0);
+            dbus::UniqueFd ok_r{ok_p[0]};
+            dbus::UniqueFd ok_w{ok_p[1]};
+            constexpr std::string_view tag = "after-complex-hdr";
+            REQUIRE(::write(ok_w.get(), tag.data(), tag.size()) ==
+                    static_cast<ssize_t>(tag.size()));
+            ok_w.reset();
+
+            dbus::Writer ok_body;
+            REQUIRE(ok_body.unix_fd(ok_r.get()).has_value());
+            dbus::Header ok_hdr{};
+            ok_hdr.type = dbus::MessageType::method_call;
+            ok_hdr.flags = dbus::kNoReplyExpected;
+            ok_hdr.serial = 11;
+            ok_hdr.path = "/obj";
+            ok_hdr.interface = "org.example.Test";
+            ok_hdr.member = "AfterHuge";
+            const auto ok_msg = dbus::build_message(ok_hdr, ok_body);
+            REQUIRE(ok_msg.has_value());
+
+            std::vector<std::byte> tail_and_ok;
+            tail_and_ok.reserve((wire_msg.size() - off) + ok_msg->bytes.size());
+            tail_and_ok.insert(tail_and_ok.end(),
+                               wire_msg.begin() + static_cast<std::ptrdiff_t>(off), wire_msg.end());
+            tail_and_ok.insert(tail_and_ok.end(), ok_msg->bytes.begin(), ok_msg->bytes.end());
+            const std::array<int, 1> ok_fds{ok_r.get()};
+            send_with_fds(server_fd.get(), tail_and_ok, ok_fds);
+            ok_r.reset();
+            conn.on_readable();
+        }
+
+        CHECK_FALSE(conn.lost());
+        REQUIRE(got_fd_tags.size() == 1);
+        CHECK(got_fd_tags[0] == "after-complex-hdr");
+        if (fds_before >= 0) {
+            CHECK(count_open_fds() == fds_before);
         }
     }
 }

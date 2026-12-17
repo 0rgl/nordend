@@ -27,6 +27,10 @@
 
 namespace nordend::platform::dbus {
 
+namespace wire {
+class HeaderFdScanner;
+}
+
 // An incoming D-Bus message owning its backing byte buffer and received Unix file descriptors.
 // Move-only: `view` points into `bytes`, whose heap buffer address stays stable across moves.
 struct ReceivedMessage {
@@ -191,8 +195,16 @@ private:
         CallId call_id{0};
     };
 
+    enum class FrameState : std::uint8_t {
+        prefix,
+        header,
+        body,
+        skip_header,
+        skip,
+    };
+
     struct IncomingFd {
-        std::uint64_t stream_offset{0};
+        std::uint64_t batch_end{0};
         UniqueFd fd;
     };
 
@@ -219,6 +231,13 @@ private:
     void flush_deferred();
     void flush_outgoing();
     void feed_messages(std::span<const std::byte> data, std::vector<UniqueFd> fds);
+    void reset_incoming_frame() noexcept;
+    void queue_incoming_fds(std::vector<UniqueFd> fds, std::uint64_t batch_end);
+    void discard_incoming_fds(std::size_t count) noexcept;
+    [[nodiscard]] bool take_incoming_fds(std::size_t count, std::vector<UniqueFd>& out);
+    [[nodiscard]] bool check_orphaned_fds();
+    [[nodiscard]] std::size_t max_open_queued_fds() const noexcept;
+    void finish_skipped_message();
     void handle_complete_message(std::vector<std::byte> raw);
     void dispatch_message(ReceivedMessage message);
     void handle_hello_reply(const ReceivedMessage& message);
@@ -252,14 +271,23 @@ private:
     std::deque<OutgoingMessage> deferred_out_;
     std::size_t outgoing_bytes_{0};
 
-    // Incoming message framing: 16-byte prefix checked with message_size() before allocating body.
+    // Incoming message framing: framed against the spec maxima; messages above our limits are
+    // skipped streaming (including header UNIX_FDS scanning) without buffering their payload.
+    FrameState in_state_{FrameState::prefix};
     std::array<std::byte, kHeaderPrefixBytes> in_prefix_{};
     std::size_t in_prefix_len_{0};
+    std::size_t in_header_end_{0};
     std::size_t in_expected_size_{0};
+    std::size_t in_skip_fields_remaining_{0};
+    std::size_t in_skip_bytes_remaining_{0};
+    std::size_t in_skip_fds_remaining_{0};
+    bool in_skip_fds_known_{false};
+    std::unique_ptr<wire::HeaderFdScanner> in_header_scanner_;
     std::vector<std::byte> in_msg_;
     std::uint64_t in_stream_received_{0};
     std::uint64_t in_stream_consumed_{0};
     std::deque<IncomingFd> in_fds_;
+    std::size_t in_open_fds_{0};
 
     CallId next_serial_{2};
     SignalId next_signal_id_{1};
