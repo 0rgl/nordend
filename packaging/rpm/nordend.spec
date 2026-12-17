@@ -64,7 +64,6 @@ BuildRequires:  pkgconfig(libwebpdemux)
 BuildRequires:  pkgconfig(libjxl)
 BuildRequires:  pkgconfig(libpcre2-8)
 BuildRequires:  pkgconfig(zlib)
-BuildRequires:  pkgconfig(sdbus-c++) >= 2
 %if %{with check}
 BuildRequires:  cmake(doctest)
 BuildRequires:  pkgconfig(shared-mime-info)

@@ -3,7 +3,6 @@ add_subdirectory(dbus)
 add_library(nordend_platform
     src/about.cpp
     src/applications.cpp
-    src/bus_loop.cpp
     src/dbus_loop.cpp
     src/desktop_entry.cpp
     src/exec.cpp
@@ -24,4 +23,4 @@ target_compile_definitions(nordend_platform PRIVATE
 # thumbs: file_uri(), the file:// URIs %u and %U take, escaped as GLib does.
 target_link_libraries(nordend_platform
     PUBLIC nordend::core nordend::fs nordend::platform::dbus
-    PRIVATE nordend::thumbs nordend::warnings PkgConfig::SDBUSCPP)
+    PRIVATE nordend::thumbs nordend::warnings)

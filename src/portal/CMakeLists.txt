@@ -6,7 +6,7 @@ target_include_directories(nordend_portal PUBLIC include)
 target_compile_definitions(nordend_portal PRIVATE
     NORDEND_BIN_FROM_HELPERS="${NORDEND_BIN_FROM_HELPERS}")
 target_link_libraries(nordend_portal
-    PUBLIC nordend::core nordend::platform PkgConfig::SDBUSCPP
+    PUBLIC nordend::core nordend::platform
     PRIVATE nordend::warnings)
 
 add_executable(nordend-portal src/main.cpp)

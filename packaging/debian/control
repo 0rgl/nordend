@@ -20,8 +20,7 @@ Build-Depends:
  libwebp-dev,
  libjxl-dev,
  libpcre2-dev,
- zlib1g-dev,
- libsdbus-c++-dev (>= 2.0)
+ zlib1g-dev
 Standards-Version: 4.7.2
 Homepage: https://github.com/0rgl/nordend-fm
 

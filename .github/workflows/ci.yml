@@ -29,7 +29,7 @@ env:
     bash git cmake ninja pkgconf gcc clang21 gettext
     wayland-devel wayland-protocols libglvnd-devel libxkbcommon-devel harfbuzz-devel
     freetype-devel fontconfig-devel tomlplusplus-devel libwebp-devel libjxl-devel pcre2-devel
-    zlib-devel sdbus-c++-devel
+    zlib-devel
     doctest-devel shared-mime-info mesa-dri dejavu-fonts-ttf libraw-devel libomp-devel
     libsanitizer-devel adwaita-icon-theme
     dbus glibc-locales
@@ -136,7 +136,7 @@ jobs:
           apk add --no-cache bash git cmake samurai pkgconf build-base gettext gettext-dev \
             linux-headers wayland-dev wayland-protocols mesa-dev libxkbcommon-dev harfbuzz-dev \
             freetype-dev fontconfig-dev tomlplusplus-dev libwebp-dev libjxl-dev pcre2-dev \
-            zlib-dev sdbus-cpp-dev doctest-dev shared-mime-info mesa-dri-gallium font-dejavu \
+            zlib-dev doctest-dev shared-mime-info mesa-dri-gallium font-dejavu \
             libraw-dev adwaita-icon-theme dbus coreutils
       - uses: actions/checkout@v4
       - name: Configure

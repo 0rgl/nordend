@@ -8,6 +8,7 @@ add_library(nordend_platform_dbus
     src/match.cpp
     src/message.cpp
     src/names.cpp
+    src/object_server.cpp
     src/properties.cpp
     src/reader.cpp
     src/run_until.cpp

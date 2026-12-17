@@ -264,6 +264,29 @@ at 2560x1440, 75 Hz (a frame is 13.3 ms).
 
 Details in "Start-up", "Directory loading", "Quick Look" and "Column view scrolling" below.
 
+## D-Bus without sdbus-c++ (0.17.0)
+
+### 2026-12-17: sdbus-c++ against Nordend's own client
+
+Release builds (GCC) of `cea59c4` (sdbus-c++) and of the branch that removes it, in the
+`nordend-test-weston` container with a private session bus (`dbus-daemon`, no portal, no
+system bus), headless Weston `--use-gl` at 2560x1440, a folder of 200 empty files.
+
+| | sdbus-c++ | own client |
+|---|---|---|
+| `nordend` direct / loaded libraries | 17 / 29 | 16 / 27 |
+| `nordend-portal` direct / loaded libraries | 6 / 9 | 5 / 7 |
+| `nordend` after `strip` | 6 938 176 B | 7 097 888 B |
+| `nordend-portal` after `strip` | 1 301 232 B | 1 526 504 B |
+| `main` reached (median of 20) | 1.6 ms | 1.4 ms |
+| first draw (median of 20) | 20.0 ms | 19.6 ms |
+| Anonymous after 2 s (3 runs) | 20 652-20 656 kB | 20 620-20 636 kB |
+| PSS after 2 s (3 runs) | 58 577-66 537 kB | 61 401-62 586 kB |
+
+`libsdbus-c++.so.2` (331 KB) and `libsystemd.so.0` (1.38 MB) are no longer loaded. Start and
+memory stay the same within noise; the newer build also carries the rclone and D-Bus code added
+since `cea59c4`, which accounts for part of the larger binaries.
+
 ## Renaming plans (0.13.7)
 
 `nordend-bench-rename COUNT...`: a folder of COUNT raw photos named in memory, each with its

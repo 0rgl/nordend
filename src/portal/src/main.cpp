@@ -5,31 +5,37 @@
 // `nordend --reveal` per call, once `nordend --set-file-manager` has named it to the bus.
 #include <chrono>
 #include <csignal>
+#include <cstdint>
 #include <cstdio>
 #include <exception>
+#include <expected>
 #include <filesystem>
 #include <memory>
 #include <poll.h>
-#include <sdbus-c++/sdbus-c++.h>
-#include <string>
 #include <string_view>
 #include <sys/signalfd.h>
 #include <unistd.h>
 
 #include "nordend/core/event_loop.hpp"
 #include "nordend/core/log.hpp"
-#include "nordend/platform/bus_loop.hpp"
+#include "nordend/platform/dbus/address.hpp"
+#include "nordend/platform/dbus/connection.hpp"
+#include "nordend/platform/dbus/object_server.hpp"
+#include "nordend/platform/dbus/unique_fd.hpp"
+#include "nordend/platform/dbus_loop.hpp"
 #include "nordend/portal/file_chooser.hpp"
 #include "nordend/portal/file_manager.hpp"
 
 namespace {
 
 namespace core = nordend::core;
+namespace dbus = nordend::platform::dbus;
 namespace log = nordend::log;
 namespace platform = nordend::platform;
 namespace portal = nordend::portal;
 
 constexpr std::chrono::milliseconds kIdle{30'000};
+constexpr std::chrono::seconds kNameTimeout{10};
 
 constexpr const char* kUsage =
     "usage: nordend-portal [--file-manager1] [--picker PROGRAM]\n"
@@ -37,9 +43,7 @@ constexpr const char* kUsage =
     "  --file-manager1   serve org.freedesktop.FileManager1 (\"Show in Folder\") instead\n"
     "  --picker PROGRAM  run PROGRAM instead of nordend\n";
 
-}  // namespace
-
-int main(int argc, char** argv) {
+int run(int argc, char** argv) {
     std::filesystem::path picker;
     bool file_manager = false;
     for (int i = 1; i < argc; ++i) {
@@ -65,51 +69,85 @@ int main(int argc, char** argv) {
     sigaddset(&mask, SIGTERM);
     sigaddset(&mask, SIGPIPE);
     sigprocmask(SIG_BLOCK, &mask, nullptr);
-    const int signals = signalfd(-1, &mask, SFD_CLOEXEC | SFD_NONBLOCK);
-    if (signals < 0) {
+    const dbus::UniqueFd signals{signalfd(-1, &mask, SFD_CLOEXEC | SFD_NONBLOCK)};
+    if (!signals) {
         log::error("nordend-portal: signalfd failed");
         return 1;
     }
 
-    int code = 0;
-    try {
-        core::EventLoop loop;
-        loop.add_fd(signals, POLLIN, [&](short /*revents*/) {
-            signalfd_siginfo info{};
-            if (read(signals, &info, sizeof info) == sizeof info && info.ssi_signo != SIGPIPE) {
-                log::info("portal: signal received, closing");
-                loop.quit(0);
-            }
-        });
-        const std::unique_ptr<sdbus::IConnection> connection = sdbus::createSessionBusConnection();
-        platform::BusLoop bus{loop, *connection, "portal"};
-        bus.set_lost_handler([&loop] { loop.quit(0); });
-        const auto idle = [&loop] {
-            log::info("portal: nothing asked for {} s, closing", kIdle.count() / 1000);
-            loop.quit(0);
-        };
-        std::unique_ptr<portal::FileChooser> chooser;
-        std::unique_ptr<portal::FileManager> manager;
-        const std::string_view name = file_manager ? portal::kFileManagerName : portal::kBusName;
-        if (file_manager) {
-            manager = std::make_unique<portal::FileManager>(loop, *connection, bus, picker);
-            manager->set_idle_handler(kIdle, idle);
-        } else {
-            chooser = std::make_unique<portal::FileChooser>(loop, *connection, bus, picker);
-            chooser->set_idle_handler(kIdle, idle);
-        }
-        // The objects first, then the name: a caller started us for it and calls at once.
-        connection->requestName(sdbus::ServiceName{std::string{name}});
-        log::info("portal: serving {} with {}", name, picker.string());
-        bus.pump();
-        code = loop.run();
-    } catch (const sdbus::Error& error) {
-        log::error("nordend-portal: {}", error.getMessage());
-        code = 1;
-    } catch (const std::exception& error) {
-        log::error("nordend-portal: {}", error.what());
-        code = 1;
+    const std::expected<dbus::Address, dbus::Error> address = dbus::session_bus_address();
+    if (!address) {
+        log::error("nordend-portal: session bus unavailable ({})", address.error().reason);
+        return 1;
     }
-    close(signals);
+    std::expected<std::unique_ptr<dbus::Connection>, dbus::Error> connection =
+        dbus::Connection::connect(*address);
+    if (!connection) {
+        log::error("nordend-portal: cannot connect to session bus ({})", connection.error().reason);
+        return 1;
+    }
+
+    core::EventLoop loop;
+    const int signals_fd = signals.get();
+    loop.add_fd(signals_fd, POLLIN, [signals_fd, &loop](short /*revents*/) {
+        signalfd_siginfo info{};
+        if (read(signals_fd, &info, sizeof info) == sizeof info && info.ssi_signo != SIGPIPE) {
+            log::info("portal: signal received, closing");
+            loop.quit(0);
+        }
+    });
+    platform::DbusLoop bus{loop, **connection, "portal"};
+    bus.set_lost_handler([&loop] { loop.quit(0); });
+    dbus::ObjectServer server{**connection, [&bus] { bus.sync(); }};
+
+    const auto idle = [&loop] {
+        log::info("portal: nothing asked for {} s, closing", kIdle.count() / 1000);
+        loop.quit(0);
+    };
+    std::unique_ptr<portal::FileChooser> chooser;
+    std::unique_ptr<portal::FileManager> manager;
+    const std::string_view name = file_manager ? portal::kFileManagerName : portal::kBusName;
+    if (file_manager) {
+        manager = std::make_unique<portal::FileManager>(loop, server, picker);
+        manager->set_idle_handler(kIdle, idle);
+    } else {
+        chooser = std::make_unique<portal::FileChooser>(loop, server, picker);
+        chooser->set_idle_handler(kIdle, idle);
+    }
+
+    // The objects first, then the name: a caller started us for it and calls at once.
+    int code = 0;
+    const auto acquired = dbus::request_name(**connection, name, dbus::kRequestNameDoNotQueue,
+                                             dbus::Connection::Clock::now() + kNameTimeout);
+    if (!acquired) {
+        log::error("nordend-portal: RequestName {} failed ({})", name, acquired.error().reason);
+        code = 1;
+    } else if (!dbus::is_name_acquired(*acquired)) {
+        log::error("nordend-portal: bus name {} already owned (reply {})", name,
+                   static_cast<std::uint32_t>(*acquired));
+        code = 1;
+    } else {
+        log::info("portal: serving {} with {}", name, picker.string());
+        bus.sync();
+        code = loop.run();
+    }
+
+    // Drop the connection before tearing down pending pickers so unanswered replies stay quiet.
+    (*connection)->set_lost_handler({});
+    (*connection)->close();
     return code;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    try {
+        return run(argc, argv);
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "nordend-portal: %s\n", error.what());
+        return 1;
+    } catch (...) {
+        std::fprintf(stderr, "nordend-portal: unexpected error\n");
+        return 1;
+    }
 }

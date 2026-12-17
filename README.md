@@ -45,8 +45,8 @@ set up: it checks your system, shows the exact command that installs what is mis
 before anything that needs sudo), builds the latest release from its source, installs it into
 `/usr/local` (or `~/.local`) and can make it your file chooser and folder opener. It knows apt,
 dnf, pacman, zypper and xbps; tried in CI on Debian 13, Ubuntu 26.04, Fedora 45, Arch and
-openSUSE Tumbleweed. Ubuntu 24.04 and Linux Mint 22 cannot build Nordend (their sdbus-c++ is
-1.x): the script says so.
+openSUSE Tumbleweed. Ubuntu 24.04 and Linux Mint 22 cannot build Nordend (their GCC is 13,
+Nordend needs 14): the script says so.
 
 Download it, read it, run it:
 
@@ -176,7 +176,7 @@ prints the command for yours:
 sudo xbps-install -S cmake ninja pkgconf wayland-devel wayland-protocols \
     libxkbcommon-devel libglvnd-devel MesaLib-devel \
     harfbuzz-devel freetype-devel fontconfig-devel tomlplusplus-devel \
-    libwebp-devel libjxl-devel pcre2-devel zlib-devel sdbus-c++-devel
+    libwebp-devel libjxl-devel pcre2-devel zlib-devel
 git clone https://github.com/0rgl/nordend-fm
 cd nordend-fm
 cmake -B build -G Ninja
@@ -191,7 +191,7 @@ locales have no collation.
 ```sh
 sudo apk add build-base cmake samurai pkgconf gettext-dev linux-headers wayland-dev \
     wayland-protocols mesa-dev libxkbcommon-dev harfbuzz-dev freetype-dev fontconfig-dev \
-    tomlplusplus-dev libwebp-dev libjxl-dev pcre2-dev zlib-dev sdbus-cpp-dev
+    tomlplusplus-dev libwebp-dev libjxl-dev pcre2-dev zlib-dev
 ```
 
 To have Nordend as the file chooser of other applications (below), install it under `/usr`

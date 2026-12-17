@@ -1,17 +1,21 @@
-// org.freedesktop.FileManager1 (issue #16): the arguments nordend gets, the service on a private
-// bus with a made-up program in place of nordend, and the user's service file.
+// org.freedesktop.FileManager1 (issue #16): the arguments nordend gets, untrusted caller limits,
+// the service on a private bus with a made-up program in place of nordend, and the user's service
+// file.
 #include "nordend/portal/file_manager.hpp"
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
+#include <dirent.h>
+#include <expected>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <memory>
 #include <optional>
-#include <sdbus-c++/sdbus-c++.h>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -19,22 +23,43 @@
 
 #include "nordend/core/event_loop.hpp"
 #include "nordend/core/file.hpp"
-#include "nordend/platform/bus_loop.hpp"
+#include "nordend/platform/dbus/address.hpp"
+#include "nordend/platform/dbus/connection.hpp"
+#include "nordend/platform/dbus/message.hpp"
+#include "nordend/platform/dbus/object_server.hpp"
+#include "nordend/platform/dbus/writer.hpp"
+#include "nordend/platform/dbus_loop.hpp"
 #include "nordend/platform/desktop_entry.hpp"
 #include "nordend/platform/file_manager_config.hpp"
 #include "private_bus.hpp"
 #include "temp_dir.hpp"
 
+namespace dbus = nordend::platform::dbus;
 namespace portal = nordend::portal;
 namespace platform = nordend::platform;
 using nordend::core::EventLoop;
-using nordend::platform::BusLoop;
+using nordend::platform::DbusLoop;
 using nordend::test::PrivateBus;
 using nordend::test::TempDir;
 using Strings = std::vector<std::string>;
 using namespace std::chrono_literals;
 
 namespace {
+
+int count_open_fds() {
+    DIR* dir = ::opendir("/proc/self/fd");
+    if (dir == nullptr) {
+        return -1;
+    }
+    int count = 0;
+    while (const dirent* entry = ::readdir(dir)) {
+        if (entry->d_name[0] != '.') {
+            ++count;
+        }
+    }
+    ::closedir(dir);
+    return count;
+}
 
 bool run_until(EventLoop& loop, const std::function<bool()>& done) {
     const auto poll = loop.add_timer(1ms, 1ms, [&] {
@@ -56,6 +81,46 @@ std::string read_file(const std::filesystem::path& path) {
     return text.str();
 }
 
+dbus::Writer build_show_body(const Strings& uris, std::string_view token) {
+    dbus::Writer w;
+    REQUIRE(w.open_array("s").has_value());
+    for (const std::string& uri : uris) {
+        REQUIRE(w.string(uri).has_value());
+    }
+    REQUIRE(w.close().has_value());
+    REQUIRE(w.string(token).has_value());
+    return w;
+}
+
+std::expected<portal::ParsedShowCall, dbus::Error> parse_show(const Strings& uris,
+                                                              std::string_view token) {
+    const dbus::Writer body = build_show_body(uris, token);
+    dbus::Header hdr{};
+    hdr.type = dbus::MessageType::method_call;
+    hdr.serial = 1;
+    hdr.path = portal::kFileManagerPath;
+    hdr.interface = portal::kFileManagerInterface;
+    hdr.member = "ShowItems";
+    auto built = dbus::build_message(hdr, body);
+    REQUIRE(built.has_value());
+    auto parsed = dbus::parse_message(built->bytes);
+    REQUIRE(parsed.has_value());
+    return portal::parse_show_call(*parsed);
+}
+
+// The records the made-up nordend has written to the end (the "token=" line comes last), sorted.
+std::vector<std::string> finished_records(const std::filesystem::path& calls) {
+    std::vector<std::string> records;
+    for (const auto& entry : std::filesystem::directory_iterator{calls}) {
+        std::string record = read_file(entry.path());
+        if (record.contains("token=") && record.ends_with('\n')) {
+            records.push_back(std::move(record));
+        }
+    }
+    std::ranges::sort(records);
+    return records;
+}
+
 }  // namespace
 
 TEST_CASE("file manager: the arguments for nordend, local files only, in their order") {
@@ -73,95 +138,261 @@ TEST_CASE("file manager: the arguments for nordend, local files only, in their o
           Strings{"--reveal", "--", "/-dash"});
 }
 
-namespace {
+TEST_CASE("file manager: parse_show_call enforces untrusted caller limits") {
+    const auto ok = parse_show({"file:///tmp/a"}, "TOKEN-1");
+    REQUIRE(ok.has_value());
+    CHECK(ok->uris == Strings{"file:///tmp/a"});
+    CHECK(ok->startup_id == "TOKEN-1");
 
-// The records the made-up nordend has written to the end (the "token=" line comes last), sorted.
-std::vector<std::string> finished_records(const std::filesystem::path& calls) {
-    std::vector<std::string> records;
-    for (const auto& entry : std::filesystem::directory_iterator{calls}) {
-        std::string record = read_file(entry.path());
-        if (record.find("token=") != std::string::npos && record.ends_with('\n')) {
-            records.push_back(std::move(record));
-        }
+    Strings too_many;
+    too_many.reserve(portal::kMaxShowUris + 1);
+    for (std::size_t i = 0; i <= portal::kMaxShowUris; ++i) {
+        too_many.emplace_back("file:///a");
     }
-    std::ranges::sort(records);
-    return records;
+    CHECK_FALSE(parse_show(too_many, ""));
+    CHECK_FALSE(parse_show({"file:///" + std::string(portal::kMaxUriBytes, 'x')}, ""));
+    CHECK_FALSE(parse_show({}, std::string(portal::kMaxStartupIdBytes + 1, 't')));
+    CHECK_FALSE(parse_show({}, "bad\nline"));
 }
 
-}  // namespace
-
 TEST_CASE("file manager: on the bus, each call answers at once and starts nordend once") {
-    TempDir dir;
-    const std::filesystem::path socket = dir.path / "bus";
-    PrivateBus daemon{socket};
-    if (!daemon.running()) {
-        MESSAGE("no dbus-daemon: skipped");
-        return;
-    }
-    // The made-up nordend: its arguments and its activation token, one line each, in a file of its
-    // own named by its pid, so two started at once can't mix their lines (bash, /bin/sh on some
-    // systems, writes them one at a time).
-    const std::filesystem::path calls = dir.path / "calls";
-    std::filesystem::create_directory(calls);
-    const std::filesystem::path program = dir.path / "nordend";
+    const int fds_before = count_open_fds();
     {
-        std::ofstream out{program};
-        out << R"(#!/bin/sh
+        TempDir dir;
+        const std::filesystem::path socket = dir.path / "bus";
+        PrivateBus daemon{socket};
+        if (!daemon.running()) {
+            MESSAGE("no dbus-daemon: skipped");
+            return;
+        }
+        // The made-up nordend: its arguments and its activation token, one line each, in a file of
+        // its own named by its pid, so two started at once can't mix their lines (bash, /bin/sh on
+        // some systems, writes them one at a time).
+        const std::filesystem::path calls = dir.path / "calls";
+        std::filesystem::create_directory(calls);
+        const std::filesystem::path program = dir.path / "nordend";
+        {
+            std::ofstream out{program};
+            out << R"(#!/bin/sh
 printf '%s\n' "$@" "token=$XDG_ACTIVATION_TOKEN" > ')"
-            << calls.string() << "'/$$\n";
+                << calls.string() << "'/$$\n";
+        }
+        std::filesystem::permissions(program, std::filesystem::perms::owner_all);
+
+        EventLoop loop;
+        const dbus::Address address{
+            .kind = dbus::AddressKind::unix_path,
+            .target = socket.string(),
+            .guid = {},
+        };
+        auto svc = dbus::Connection::connect(address);
+        REQUIRE(svc.has_value());
+        std::unique_ptr<dbus::Connection> service = std::move(*svc);
+        DbusLoop service_bus{loop, *service, "service"};
+        dbus::ObjectServer server{*service, [&service_bus] { service_bus.sync(); }};
+        portal::FileManager manager{loop, server, program};
+        bool idle = false;
+        // Long enough that a slow machine starting three scripts is not taken for idleness.
+        manager.set_idle_handler(1s, [&idle] { idle = true; });
+        const auto acquired =
+            dbus::request_name(*service, portal::kFileManagerName, dbus::kRequestNameDoNotQueue,
+                               dbus::Connection::Clock::now() + 5s);
+        REQUIRE(acquired.has_value());
+        REQUIRE(dbus::is_name_acquired(*acquired));
+        service_bus.sync();
+
+        auto cli = dbus::Connection::connect(address);
+        REQUIRE(cli.has_value());
+        std::unique_ptr<dbus::Connection> client = std::move(*cli);
+        DbusLoop client_bus{loop, *client, "client"};
+
+        const auto call = [&](std::string_view method, const Strings& uris,
+                              std::string_view token) {
+            auto replied = std::make_shared<std::optional<bool>>();
+            const dbus::Writer body = build_show_body(uris, token);
+            const dbus::CallParams params{
+                .destination = portal::kFileManagerName,
+                .path = portal::kFileManagerPath,
+                .interface = portal::kFileManagerInterface,
+                .member = method,
+            };
+            REQUIRE(client
+                        ->call(params, body,
+                               [replied](std::expected<dbus::ReceivedMessage, dbus::CallError> r) {
+                                   *replied = r.has_value();
+                               })
+                        .has_value());
+            client_bus.sync();
+            return replied;
+        };
+
+        const auto items = call("ShowItems", {"file:///tmp/a%20b.zip"}, "TOKEN-1");
+        REQUIRE(run_until(loop, [&] { return items->has_value() && manager.started() == 1; }));
+        CHECK(items->value_or(false));
+        const auto folders = call("ShowFolders", {"file:///tmp"}, "");
+        const auto properties = call("ShowItemProperties", {"file:///etc/hostname"}, "TOKEN-2");
+        const auto nothing = call("ShowItems", {"https://example.org/a"}, "");
+        REQUIRE(run_until(loop, [&] {
+            return folders->has_value() && properties->has_value() && nothing->has_value() &&
+                   manager.started() == 3 &&
+                   finished_records(calls).size() == 3;  // every start has written
+        }));
+        CHECK(nothing->value_or(false));  // answered, nothing started
+        // Each start's record (ending with its token), in whichever order they came.
+        std::vector<std::string> expected{"--reveal\n--\n/tmp/a b.zip\ntoken=TOKEN-1\n",
+                                          "--\n/tmp\ntoken=\n",
+                                          "--properties\n--\n/etc/hostname\ntoken=TOKEN-2\n"};
+        std::ranges::sort(expected);
+        CHECK(finished_records(calls) == expected);
+        CHECK_FALSE(idle);
+        REQUIRE(run_until(loop, [&] { return idle; }));  // and gone when nothing more is asked
+
+        // Invalid arguments on the bus return InvalidArgs without launching anything.
+        bool bad_done = false;
+        std::string bad_error;
+        const dbus::Writer bad_body = build_show_body({"file:///tmp"}, "bad\nline");
+        const dbus::CallParams bad_params{
+            .destination = portal::kFileManagerName,
+            .path = portal::kFileManagerPath,
+            .interface = portal::kFileManagerInterface,
+            .member = "ShowItems",
+        };
+        REQUIRE(client
+                    ->call(bad_params, bad_body,
+                           [&](std::expected<dbus::ReceivedMessage, dbus::CallError> reply) {
+                               bad_done = true;
+                               if (!reply) {
+                                   bad_error = reply.error().name;
+                               }
+                           })
+                    .has_value());
+        client_bus.sync();
+        REQUIRE(run_until(loop, [&] { return bad_done; }));
+        CHECK(bad_error == "org.freedesktop.DBus.Error.InvalidArgs");
+        CHECK(manager.started() == 3);
+
+        service->set_lost_handler({});
+        service->close();
+        client->set_lost_handler({});
+        client->close();
     }
-    std::filesystem::permissions(program, std::filesystem::perms::owner_all);
+    const int fds_after = count_open_fds();
+    if (fds_before >= 0 && fds_after >= 0) {
+        CHECK(fds_after == fds_before);
+    }
+}
 
-    EventLoop loop;
-    const std::string address = "unix:path=" + socket.string();
-    const auto service = sdbus::createSessionBusConnectionWithAddress(address);
-    BusLoop service_bus{loop, *service, "service"};
-    portal::FileManager manager{loop, *service, service_bus, program};
-    bool idle = false;
-    // Long enough that a slow machine starting three scripts is not taken for idleness.
-    manager.set_idle_handler(1s, [&idle] { idle = true; });
-    service->requestName(sdbus::ServiceName{std::string{portal::kFileManagerName}});
-    service_bus.pump();
-    const auto client = sdbus::createSessionBusConnectionWithAddress(address);
-    BusLoop client_bus{loop, *client, "client"};
-    const auto proxy =
-        sdbus::createProxy(*client, sdbus::ServiceName{std::string{portal::kFileManagerName}},
-                           sdbus::ObjectPath{std::string{portal::kFileManagerPath}});
+TEST_CASE("file manager: concurrent launch cap rejects calls past kMaxPendingLaunches") {
+    const int fds_before = count_open_fds();
+    {
+        TempDir dir;
+        const std::filesystem::path socket = dir.path / "bus";
+        PrivateBus daemon{socket};
+        if (!daemon.running()) {
+            MESSAGE("no dbus-daemon: skipped");
+            return;
+        }
+        const std::filesystem::path hold = dir.path / "hold";
+        {
+            std::ofstream lock{hold};
+            lock << "wait\n";
+        }
+        const std::filesystem::path program = dir.path / "nordend-hold";
+        {
+            std::ofstream out{program};
+            out << "#!/bin/sh\n"
+                << "i=0\n"
+                << "while [ -f '" << hold.string() << "' ] && [ \"$i\" -lt 100 ]; do\n"
+                << "  sleep 0.05\n"
+                << "  i=$((i + 1))\n"
+                << "done\n";
+        }
+        std::filesystem::permissions(program, std::filesystem::perms::owner_all);
 
-    const auto call = [&](const char* method, const Strings& uris, const std::string& token) {
-        auto replied = std::make_shared<std::optional<bool>>();
-        proxy->callMethodAsync(method)
-            .onInterface(std::string{portal::kFileManagerInterface})
-            .withArguments(uris, token)
-            // By value: sdbus-c++ 2.2 (Nix) tells the error from a reply value by its type.
-            .uponReplyInvoke(
-                [replied](
-                    // NOLINTNEXTLINE(performance-unnecessary-value-param)
-                    std::optional<sdbus::Error> error) { *replied = !error.has_value(); });
-        client_bus.pump();
-        return replied;
-    };
+        EventLoop loop;
+        const dbus::Address address{
+            .kind = dbus::AddressKind::unix_path,
+            .target = socket.string(),
+            .guid = {},
+        };
+        auto svc = dbus::Connection::connect(address);
+        REQUIRE(svc.has_value());
+        std::unique_ptr<dbus::Connection> service = std::move(*svc);
+        DbusLoop service_bus{loop, *service, "service"};
+        dbus::ObjectServer server{*service, [&service_bus] { service_bus.sync(); }};
+        portal::FileManager manager{loop, server, program};
 
-    const auto items = call("ShowItems", {"file:///tmp/a%20b.zip"}, "TOKEN-1");
-    REQUIRE(run_until(loop, [&] { return items->has_value() && manager.started() == 1; }));
-    CHECK(items->value_or(false));
-    const auto folders = call("ShowFolders", {"file:///tmp"}, "");
-    const auto properties = call("ShowItemProperties", {"file:///etc/hostname"}, "TOKEN-2");
-    const auto nothing = call("ShowItems", {"https://example.org/a"}, "");
-    REQUIRE(run_until(loop, [&] {
-        return folders->has_value() && properties->has_value() && nothing->has_value() &&
-               manager.started() == 3 &&
-               finished_records(calls).size() == 3;  // every start has written
-    }));
-    CHECK(nothing->value_or(false));  // answered, nothing started
-    // Each start's record (ending with its token), in whichever order they came.
-    std::vector<std::string> expected{"--reveal\n--\n/tmp/a b.zip\ntoken=TOKEN-1\n",
-                                      "--\n/tmp\ntoken=\n",
-                                      "--properties\n--\n/etc/hostname\ntoken=TOKEN-2\n"};
-    std::ranges::sort(expected);
-    CHECK(finished_records(calls) == expected);
-    CHECK_FALSE(idle);
-    REQUIRE(run_until(loop, [&] { return idle; }));  // and gone when nothing more is asked
+        const auto acquired =
+            dbus::request_name(*service, portal::kFileManagerName, dbus::kRequestNameDoNotQueue,
+                               dbus::Connection::Clock::now() + 5s);
+        REQUIRE(acquired.has_value());
+        REQUIRE(dbus::is_name_acquired(*acquired));
+        service_bus.sync();
+
+        auto cli = dbus::Connection::connect(address);
+        REQUIRE(cli.has_value());
+        std::unique_ptr<dbus::Connection> client = std::move(*cli);
+        DbusLoop client_bus{loop, *client, "client"};
+
+        struct CallOutcome {
+            bool done{false};
+            bool ok{false};
+            std::string error_name;
+        };
+
+        const auto send_show = [&] {
+            auto outcome = std::make_shared<CallOutcome>();
+            const dbus::Writer body = build_show_body({"file:///tmp"}, "");
+            const dbus::CallParams params{
+                .destination = portal::kFileManagerName,
+                .path = portal::kFileManagerPath,
+                .interface = portal::kFileManagerInterface,
+                .member = "ShowFolders",
+            };
+            REQUIRE(client
+                        ->call(params, body,
+                               [outcome](std::expected<dbus::ReceivedMessage, dbus::CallError> r) {
+                                   outcome->done = true;
+                                   outcome->ok = r.has_value();
+                                   if (!r) {
+                                       outcome->error_name = r.error().name;
+                                   }
+                               })
+                        .has_value());
+            client_bus.sync();
+            return outcome;
+        };
+
+        std::vector<std::shared_ptr<CallOutcome>> initial;
+        initial.reserve(portal::kMaxPendingLaunches);
+        for (std::size_t i = 0; i < portal::kMaxPendingLaunches; ++i) {
+            initial.push_back(send_show());
+        }
+        REQUIRE(run_until(loop, [&] {
+            return manager.started() == portal::kMaxPendingLaunches &&
+                   std::ranges::all_of(initial, [](const auto& o) { return o->done; });
+        }));
+        for (const auto& outcome : initial) {
+            CHECK(outcome->ok);
+        }
+
+        const auto overflow = send_show();
+        REQUIRE(run_until(loop, [&] { return overflow->done; }));
+        CHECK_FALSE(overflow->ok);
+        CHECK(overflow->error_name == "org.freedesktop.DBus.Error.LimitsExceeded");
+        CHECK(manager.started() == portal::kMaxPendingLaunches);
+
+        // Remove the hold file so every launched helper exits cleanly right away.
+        std::filesystem::remove(hold);
+        service->set_lost_handler({});
+        service->close();
+        client->set_lost_handler({});
+        client->close();
+    }
+    const int fds_after = count_open_fds();
+    if (fds_before >= 0 && fds_after >= 0) {
+        CHECK(fds_after == fds_before);
+    }
 }
 
 TEST_CASE("file manager: the service file is written, said, and removed only when ours") {
