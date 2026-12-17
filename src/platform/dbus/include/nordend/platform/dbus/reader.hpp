@@ -27,6 +27,8 @@ public:
 
     // The next value's type code, '\0' at the end of the container (or after an error).
     [[nodiscard]] char peek() const;
+    // The next value's full single-complete-type signature, or empty at the end / after an error.
+    [[nodiscard]] std::string_view next_type() const;
     [[nodiscard]] bool at_end() const;
 
     std::expected<std::uint8_t, Error> byte();

@@ -8,7 +8,9 @@ add_library(nordend_platform_dbus
     src/match.cpp
     src/message.cpp
     src/names.cpp
+    src/properties.cpp
     src/reader.cpp
+    src/run_until.cpp
     src/signature.cpp
     src/wire.cpp
     src/writer.cpp)

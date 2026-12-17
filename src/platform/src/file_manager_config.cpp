@@ -1,21 +1,28 @@
 #include "nordend/platform/file_manager_config.hpp"
 
 #include <array>
+#include <chrono>
 #include <cstdint>
-#include <exception>
+#include <expected>
 #include <format>
 #include <fstream>
 #include <memory>
-#include <sdbus-c++/sdbus-c++.h>
 #include <sstream>
 #include <system_error>
 
 #include "nordend/core/file.hpp"
+#include "nordend/platform/dbus/connection.hpp"
+#include "nordend/platform/dbus/reader.hpp"
+#include "nordend/platform/dbus/run_until.hpp"
+#include "nordend/platform/dbus/writer.hpp"
 
 namespace nordend::platform {
 namespace {
 
 constexpr std::string_view kMarker = "# Written by nordend --set-file-manager";
+constexpr std::string_view kBusService = "org.freedesktop.DBus";
+constexpr std::string_view kBusPath = "/org/freedesktop/DBus";
+constexpr std::chrono::seconds kOwnerTimeout{5};
 
 std::string read_whole(const std::filesystem::path& path) {
     std::ifstream in{path};
@@ -123,32 +130,106 @@ ManagerChange unset_file_manager(const Environment& environment) {
 }
 
 std::string bus_name_owner(std::string_view name) {
-    try {
-        const std::unique_ptr<sdbus::IConnection> bus = sdbus::createSessionBusConnection();
-        const std::unique_ptr<sdbus::IProxy> daemon =
-            sdbus::createProxy(*bus, sdbus::ServiceName{"org.freedesktop.DBus"},
-                               sdbus::ObjectPath{"/org/freedesktop/DBus"});
-        bool has_owner = false;
-        daemon->callMethod("NameHasOwner")
-            .onInterface("org.freedesktop.DBus")
-            .withArguments(std::string{name})
-            .storeResultsTo(has_owner);
-        if (!has_owner) {
-            return {};
-        }
-        std::uint32_t pid = 0;
-        daemon->callMethod("GetConnectionUnixProcessID")
-            .onInterface("org.freedesktop.DBus")
-            .withArguments(std::string{name})
-            .storeResultsTo(pid);
-        std::string program = read_whole(std::format("/proc/{}/comm", pid));
-        while (!program.empty() && (program.back() == '\n' || program.back() == '\r')) {
-            program.pop_back();
-        }
-        return program.empty() ? std::string{"another program"} : program;
-    } catch (const std::exception& /*error*/) {
+    const std::expected<dbus::Address, dbus::Error> address = dbus::session_bus_address();
+    if (!address) {
         return {};
     }
+    return bus_name_owner(name, *address);
+}
+
+std::string bus_name_owner(std::string_view name, const dbus::Address& bus_address) {
+    if (name.empty()) {
+        return {};
+    }
+    const dbus::Connection::TimePoint deadline = dbus::Connection::Clock::now() + kOwnerTimeout;
+    dbus::ConnectionOptions options;
+    options.handshake_timeout = kOwnerTimeout;
+    options.default_call_timeout = kOwnerTimeout;
+
+    std::expected<std::unique_ptr<dbus::Connection>, dbus::Error> bus =
+        dbus::Connection::connect(bus_address, options);
+    if (!bus) {
+        return {};
+    }
+
+    dbus::Writer name_body;
+    if (!name_body.string(name)) {
+        return {};
+    }
+
+    bool has_owner_done = false;
+    bool has_owner_ok = false;
+    bool has_owner = false;
+    const dbus::CallParams has_owner_params{
+        .destination = kBusService,
+        .path = kBusPath,
+        .interface = kBusService,
+        .member = "NameHasOwner",
+        .timeout = kOwnerTimeout,
+    };
+    if (!(*bus)->call(has_owner_params, name_body,
+                      [&](std::expected<dbus::ReceivedMessage, dbus::CallError> reply) {
+                          has_owner_done = true;
+                          if (!reply || reply->header().signature != "b") {
+                              return;
+                          }
+                          dbus::Reader reader = reply->reader();
+                          const auto value = reader.boolean();
+                          if (!value || !reader.finish()) {
+                              return;
+                          }
+                          has_owner = *value;
+                          has_owner_ok = true;
+                      })) {
+        return {};
+    }
+    if (!dbus::run_until(
+            **bus, [&] { return has_owner_done; }, deadline) ||
+        !has_owner_ok || !has_owner) {
+        return {};
+    }
+
+    const auto remaining =
+        std::chrono::ceil<std::chrono::milliseconds>(deadline - dbus::Connection::Clock::now());
+    if (remaining.count() <= 0) {
+        return {};
+    }
+
+    bool pid_done = false;
+    bool pid_ok = false;
+    std::uint32_t pid = 0;
+    const dbus::CallParams pid_params{
+        .destination = kBusService,
+        .path = kBusPath,
+        .interface = kBusService,
+        .member = "GetConnectionUnixProcessID",
+        .timeout = remaining,
+    };
+    if (!(*bus)->call(pid_params, name_body,
+                      [&](std::expected<dbus::ReceivedMessage, dbus::CallError> reply) {
+                          pid_done = true;
+                          if (!reply || reply->header().signature != "u") {
+                              return;
+                          }
+                          dbus::Reader reader = reply->reader();
+                          const auto value = reader.uint32();
+                          if (!value || !reader.finish()) {
+                              return;
+                          }
+                          pid = *value;
+                          pid_ok = true;
+                      })) {
+        return {};
+    }
+    if (!dbus::run_until(**bus, [&] { return pid_done; }, deadline) || !pid_ok || pid == 0) {
+        return {};
+    }
+
+    std::string program = read_whole(std::format("/proc/{}/comm", pid));
+    while (!program.empty() && (program.back() == '\n' || program.back() == '\r')) {
+        program.pop_back();
+    }
+    return program.empty() ? std::string{"another program"} : program;
 }
 
 }  // namespace nordend::platform

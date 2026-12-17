@@ -46,6 +46,15 @@ char Reader::peek() const {
     return frame.types[frame.at];
 }
 
+std::string_view Reader::next_type() const {
+    if (at_end()) {
+        return {};
+    }
+    const Frame& frame = current();
+    const std::string_view rest = frame.types.substr(frame.at);
+    return rest.substr(0, single_type_length(rest));
+}
+
 bool Reader::at_end() const {
     if (failed()) {
         return true;
