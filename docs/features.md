@@ -730,6 +730,16 @@ README's [What's next](../README.md#whats-next).
     `XDG_ACTIVATION_TOKEN` at start whoever started it (a launcher, a dock), and takes it out of
     the environment so the programs it starts never reuse it.
 - **`nordend --reveal PATH...`** (and `--properties PATH...`) do the same by hand.
+- **Focusing a running window** (`nordend --activate [DIR]`, or `[window] activate_existing = true`
+  in `config.toml`; kobzar's issue #217): instead of opening another window from a launcher or key
+  shortcut, asks a running Nordend window over D-Bus (`org.freedesktop.Application` at
+  `io.github._0rgl.Nordend`) to come to the front through xdg-activation. With `DIR`, opens it in a
+  new tab (or switches to the tab already showing it); a missing folder is logged and only raises
+  the window. When no window is running or the session bus is unavailable, opens a new window as
+  usual. `--new-window` always opens a new window even when `activate_existing = true`. Normal
+  windows queue for the bus name without blocking startup so closing the first window hands
+  ownership to the next; `--pick`, `--reveal`, `--properties` and `--test-scene` never claim the
+  name.
 
 ## Installing and updating
 
@@ -904,7 +914,7 @@ waits for them), so a grid of 100 MP photos peaks at about 1.2 GB in the helpers
 freedesktop thumbnails, shared-mime-info, MIME applications associations, Desktop Entry, XDG
 base and user directories, GTK bookmarks; Wayland xdg-shell, xdg-decoration, fractional-scale,
 viewporter, cursor-shape, xdg-activation, xdg-foreign and xdg-dialog; xdg-desktop-portal's
-FileChooser and portals.conf; org.freedesktop.FileManager1.
+FileChooser and portals.conf; org.freedesktop.FileManager1; org.freedesktop.Application.
 
 ## Next
 

@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <expected>
 #include <filesystem>
 #include <format>
 #include <functional>
@@ -26,6 +27,7 @@
 #include <utility>
 #include <vector>
 
+#include "cli.hpp"
 #include "nordend/core/config.hpp"
 #include "nordend/core/event_loop.hpp"
 #include "nordend/core/file.hpp"
@@ -42,6 +44,7 @@
 #include "nordend/fs/sort.hpp"
 #include "nordend/isolate/helpers.hpp"
 #include "nordend/platform/about.hpp"
+#include "nordend/platform/application.hpp"
 #include "nordend/platform/desktop_entry.hpp"
 #include "nordend/platform/file_manager_config.hpp"
 #include "nordend/platform/opener.hpp"
@@ -207,41 +210,6 @@ const char* button_name(ui::PointerButton button) {
     return "other";
 }
 
-constexpr const char* kUsage =
-    "usage: nordend [--config FILE] [--check-config] [--test-scene] [--version] [--about] [DIR]\n"
-    "       nordend --pick [--multiple] [--folders] [--title TEXT] [--accept-label TEXT]\n"
-    "               [--filter LABEL [--glob PATTERN]... [--mime TYPE]...]... [--current-filter N]\n"
-    "               [--parent wayland:HANDLE] [DIR]\n"
-    "       nordend --reveal|--properties [--] PATH...\n"
-    "       nordend --set-file-chooser | --unset-file-chooser\n"
-    "       nordend --set-file-manager | --unset-file-manager\n"
-    "  DIR             the folder to show (default: your home folder; with --pick, the last one)\n"
-    "  --pick          choose a file (Enter, Ctrl+Enter) and print its file:// URI; Escape "
-    "cancels\n"
-    "                  (status 0, nothing printed); with filters, a last line filter:N\n"
-    "  --multiple      with --pick: the selected files, one URI a line\n"
-    "  --folders       with --pick: choose folders instead of files\n"
-    "  --title TEXT    with --pick: the window's title\n"
-    "  --accept-label  with --pick: the word on the choosing button (\"Open\")\n"
-    "  --filter LABEL  with --pick: a filter offered, of the --glob and --mime after it\n"
-    "  --current-filter N  the filter in use at first (0 = the first --filter)\n"
-    "  --parent        with --pick: the application's window, as xdg-foreign exports it\n"
-    "  --save          with --pick: save; --name NAME proposes the name, each --file NAME is\n"
-    "                  saved into the folder chosen instead\n"
-    "  --choice ID LABEL DEFAULT  an application's choice, its --option ID LABEL after it (none:\n"
-    "                  a checkbox, true or false); printed as choice:ID=VALUE\n"
-    "  --config FILE   read FILE instead of ~/.config/nordend/config.toml\n"
-    "  --test-scene    show the renderer test scene instead of a folder\n"
-    "  --check-config  report problems in the config file and exit (status 1 if any)\n"
-    "  --version       print the version and exit\n"
-    "  --about         print what Nordend runs on, for a bug report, and exit\n"
-    "  --reveal PATH...      show each PATH selected in its folder (a tab per folder)\n"
-    "  --properties PATH...  the same, with the info pane's details open\n"
-    "  --set-file-chooser    make Nordend the desktop's file chooser (your portals.conf) and exit\n"
-    "  --unset-file-chooser  give the file chooser back to the desktop and exit\n"
-    "  --set-file-manager    make \"Show in Folder\" open Nordend (a D-Bus service file) and exit\n"
-    "  --unset-file-manager  give \"Show in Folder\" back to the desktop and exit\n";
-
 // The folder to open: DIR as given (made absolute, ".." resolved), else $HOME, else "/".
 std::filesystem::path start_folder(const std::filesystem::path& given) {
     std::filesystem::path folder = given;
@@ -252,6 +220,23 @@ std::filesystem::path start_folder(const std::filesystem::path& given) {
     std::error_code error;
     const std::filesystem::path absolute = std::filesystem::weakly_canonical(folder, error);
     return error ? folder : absolute;
+}
+
+// Resolves a folder given on the command line for org.freedesktop.Application.Open into an
+// absolute path without requiring it to exist (the target window validates and logs missing
+// folders while still bringing itself to the front).
+std::filesystem::path resolve_open_folder(const std::filesystem::path& given) {
+    std::error_code error;
+    std::filesystem::path canonical = std::filesystem::weakly_canonical(given, error);
+    if (!error && canonical.is_absolute()) {
+        return canonical;
+    }
+    error.clear();
+    const std::filesystem::path abs = std::filesystem::absolute(given, error);
+    if (!error && abs.is_absolute()) {
+        return abs.lexically_normal();
+    }
+    return given;
 }
 
 // [thumbnails] as the cache takes it: the folders as written, "~" for home (both as $HOME has it
@@ -377,90 +362,6 @@ int print_about() {
     return 0;
 }
 
-// --pick and what goes with it (ROADMAP 4, the portal's file chooser).
-struct PickArgs {
-    bool asked{false};
-    std::string title;
-    std::string parent;  // "wayland:HANDLE"
-    views::Browser::Pick pick;
-};
-
-// Reads argv[i] (and its values) when it is a --pick option: true, i on its last value. error
-// says what is wrong when false and it was one.
-bool read_pick_option(int argc, char** argv, int& i, PickArgs& args, std::string& error) {
-    const std::string_view arg{argv[i]};
-    const auto value = [&](std::string& into) {
-        if (i + 1 == argc) {
-            error = std::format("{} needs a value", arg);
-            return false;
-        }
-        into = argv[++i];
-        return true;
-    };
-    views::Browser::Pick& pick = args.pick;
-    if (arg == "--pick") {
-        args.asked = true;
-    } else if (arg == "--multiple") {
-        pick.multiple = true;
-    } else if (arg == "--folders") {
-        pick.folders = true;
-    } else if (arg == "--title") {
-        return value(args.title);
-    } else if (arg == "--accept-label") {
-        return value(pick.accept_label);
-    } else if (arg == "--parent") {
-        return value(args.parent);
-    } else if (arg == "--save") {
-        pick.save = true;
-    } else if (arg == "--name") {
-        return value(pick.name);
-    } else if (arg == "--file") {
-        pick.files.emplace_back();
-        return value(pick.files.back());
-    } else if (arg == "--choice") {
-        views::Browser::Choice& choice = pick.choices.emplace_back();
-        return value(choice.id) && value(choice.label) && value(choice.selected);
-    } else if (arg == "--option") {
-        if (pick.choices.empty()) {
-            error = "--option goes after a --choice";
-            return false;
-        }
-        std::pair<std::string, std::string> option;
-        if (!value(option.first) || !value(option.second)) {
-            return false;
-        }
-        pick.choices.back().options.push_back(std::move(option));
-    } else if (arg == "--filter") {
-        pick.filters.emplace_back();
-        return value(pick.filters.back().label);
-    } else if (arg == "--glob" || arg == "--mime") {
-        if (pick.filters.empty()) {
-            error = std::format("{} goes after a --filter", arg);
-            return false;
-        }
-        std::string pattern;
-        if (!value(pattern)) {
-            return false;
-        }
-        (arg == "--glob" ? pick.filters.back().globs : pick.filters.back().types)
-            .push_back(std::move(pattern));
-    } else if (arg == "--current-filter") {
-        std::string number;
-        if (!value(number)) {
-            return false;
-        }
-        const auto [end, failed] =
-            std::from_chars(number.data(), number.data() + number.size(), pick.filter);
-        if (failed != std::errc{} || end != number.data() + number.size()) {
-            error = std::format("--current-filter wants a number, not '{}'", number);
-            return false;
-        }
-    } else {
-        return false;
-    }
-    return true;
-}
-
 // What --pick prints: one file:// URI a line, then "filter:N" when filters were offered and
 // "choice:ID=VALUE" for each choice; written at once. false when it could not be written.
 bool print_choice(const views::Browser::Picked& picked) {
@@ -582,109 +483,92 @@ private:
 
 int main(int argc, char** argv) {
     core::give_back_large_blocks();  // before any thread: decoded photos go back to the system
-    core::init_translations();
     const StartupTrace startup;
     startup.mark("main");
-    std::filesystem::path config_path;
-    std::filesystem::path start_dir;
-    bool check_only = false;
-    bool test_scene = false;
-    PickArgs pick_args;
-    // --reveal / --properties: the items to show selected in their folders (issue #16).
-    bool reveal = false;
-    bool reveal_details = false;
-    std::vector<std::filesystem::path> reveal_items;
-    bool only_paths = false;  // after "--"
-    for (int i = 1; i < argc; ++i) {
-        const std::string_view arg{argv[i]};
-        if (only_paths || (reveal && !arg.starts_with("-"))) {
-            if (!reveal) {
-                if (!start_dir.empty()) {
-                    std::fprintf(stderr, "nordend: one folder at a time, without --reveal\n%s",
-                                 kUsage);
-                    return 2;
-                }
-                start_dir = arg;
-            } else {
-                reveal_items.emplace_back(arg);
-            }
-            continue;
-        }
-        if (arg == "--") {
-            only_paths = true;
-            continue;
-        }
-        if (arg == "--reveal" || arg == "--properties") {
-            reveal = true;
-            reveal_details = reveal_details || arg == "--properties";
-            continue;
-        }
-        if (arg == "--set-file-manager" || arg == "--unset-file-manager") {
-            return change_file_manager(arg == "--set-file-manager");
-        }
-        if (arg == "--version") {
+
+    const std::expected<nordend::app::CliArgs, std::string> parsed =
+        nordend::app::parse_args(argc, argv);
+    if (!parsed) {
+        std::fprintf(stderr, "nordend: %s\n%s", parsed.error().c_str(), nordend::app::kUsage);
+        return 2;
+    }
+    const nordend::app::CliArgs& args = *parsed;
+
+    switch (args.command) {
+        case nordend::app::Command::version:
             std::puts("nordend " NORDEND_VERSION);
             return 0;
-        }
-        if (arg == "--about") {
+        case nordend::app::Command::about:
             return print_about();
+        case nordend::app::Command::set_file_chooser:
+            return change_file_chooser(true);
+        case nordend::app::Command::unset_file_chooser:
+            return change_file_chooser(false);
+        case nordend::app::Command::set_file_manager:
+            return change_file_manager(true);
+        case nordend::app::Command::unset_file_manager:
+            return change_file_manager(false);
+        case nordend::app::Command::check_config:
+        case nordend::app::Command::window:
+            break;
+    }
+
+    // Before any thread: the environment is changed.
+    std::string startup_token = take_activation_token();
+    log::init_from_env();
+
+    const bool pick = args.pick.asked;
+    const nordend::app::PickArgs& pick_args = args.pick;
+    const bool test_scene = args.test_scene;
+    const bool reveal = args.reveal;
+    const bool reveal_details = args.reveal_details;
+    const std::vector<std::filesystem::path>& reveal_items = args.reveal_items;
+    const std::filesystem::path& start_dir = args.start_dir;
+    const bool normal_window =
+        args.command == nordend::app::Command::window && !pick && !reveal && !test_scene;
+
+    const auto try_activate_existing = [&] -> bool {
+        std::vector<std::filesystem::path> open_paths;
+        if (!start_dir.empty()) {
+            open_paths.push_back(resolve_open_folder(start_dir));
         }
-        if (arg == "--set-file-chooser" || arg == "--unset-file-chooser") {
-            return change_file_chooser(arg == "--set-file-chooser");
+        const platform::ActivateResult handoff =
+            platform::activate_existing(open_paths, startup_token);
+        if (handoff.status == platform::ActivateStatus::activated) {
+            log::debug("activate: handed off to running window");
+            return true;
         }
-        std::string pick_error;
-        if (read_pick_option(argc, argv, i, pick_args, pick_error)) {
-            continue;
-        }
-        if (!pick_error.empty()) {
-            std::fprintf(stderr, "nordend: %s\n%s", pick_error.c_str(), kUsage);
-            return 2;
-        }
-        if (arg == "--check-config") {
-            check_only = true;
-        } else if (arg == "--test-scene") {
-            test_scene = true;
-        } else if (arg == "--config") {
-            if (i + 1 == argc) {
-                std::fprintf(stderr, "nordend: --config needs a file\n%s", kUsage);
-                return 2;
-            }
-            config_path = argv[++i];
-        } else if (!arg.starts_with("-") && start_dir.empty()) {
-            start_dir = arg;
+        if (handoff.status == platform::ActivateStatus::failed) {
+            log::warn("activate: existing window did not answer ({}); opening a new window",
+                      handoff.reason);
         } else {
-            std::fprintf(stderr, "nordend: unknown option '%s'\n%s", argv[i], kUsage);
-            return 2;
+            log::debug("activate: no running window ({}); opening a new window", handoff.reason);
         }
+        return false;
+    };
+
+    // Fast path for explicit --activate: skips config.toml, translations, Wayland, GL, and fonts.
+    if (normal_window && args.activate && try_activate_existing()) {
+        return 0;
     }
-    const bool pick = pick_args.asked;
-    const views::Browser::Pick& asked = pick_args.pick;
-    if (reveal && (pick || !start_dir.empty() || reveal_items.empty())) {
-        std::fprintf(stderr, "nordend: --reveal and --properties take paths, nothing else\n%s",
-                     kUsage);
-        return 2;
-    }
-    if (!pick && (asked.multiple || asked.folders || asked.save || !pick_args.title.empty() ||
-                  !asked.accept_label.empty() || !asked.filters.empty() || !asked.choices.empty() ||
-                  !pick_args.parent.empty())) {
-        std::fprintf(stderr, "nordend: those options go with --pick\n%s", kUsage);
-        return 2;
-    }
-    if (pick && test_scene) {
-        std::fprintf(stderr, "nordend: --pick shows a folder, not the test scene\n%s", kUsage);
-        return 2;
-    }
+
+    std::filesystem::path config_path = args.config_path;
     if (config_path.empty()) {
         config_path = core::default_config_path();
     }
-    // Before any thread: the environment is changed.
-    std::string startup_token = take_activation_token();
     const core::ConfigResult config_result = core::load_config(config_path);
-    if (check_only) {
+    if (args.command == nordend::app::Command::check_config) {
         return check_config(config_path, config_result);
     }
 
-    log::init_from_env();
+    // Config-driven hand-off ([window] activate_existing = true): still before translations,
+    // Wayland, GL, and fonts.
+    if (normal_window && !args.activate && !args.new_window &&
+        config_result.config.window.activate_existing && try_activate_existing()) {
+        return 0;
+    }
+
+    core::init_translations();
     log::info("nordend {}", NORDEND_VERSION);
     if (config_result.from_file) {
         log::info("config: {}", config_path.string());
@@ -1294,6 +1178,8 @@ int main(int argc, char** argv) {
 
         // Start timing: the first frame, then the first frame drawn with the folder loaded
         // (listed, its thumbnails made), each when the compositor shows it.
+        bool window_drawn = false;
+        bool pending_present = false;
         bool first_drawn = false;
         bool first_shown = false;
         bool ready_drawn = false;
@@ -1342,6 +1228,7 @@ int main(int argc, char** argv) {
                                                ? std::optional<float>{title_bar.buttons_width()}
                                                : std::nullopt);
             }
+            window_drawn = true;
             if (startup.active()) {
                 if (!first_drawn) {
                     first_drawn = true;
@@ -1349,9 +1236,10 @@ int main(int argc, char** argv) {
                 }
                 ready_drawn = ready_drawn || ready;
             }
-            if (!startup_token.empty()) {
+            if (!startup_token.empty() || pending_present) {
                 // Once the first frame is committed (after this draw): the window to the front, as
                 // the program that started us asked (a launcher, "Show in Folder").
+                pending_present = false;
                 loop.post([&activation, &window, token = std::exchange(startup_token, {})] {
                     activation.activate(token, window.surface());
                 });
@@ -1391,6 +1279,37 @@ int main(int argc, char** argv) {
                 log::info("config: reloaded {}", config_path.string());
                 apply_config(fresh.config);
             });
+        }
+        // Normal windows register org.freedesktop.Application on the session bus without blocking
+        // startup; secondary windows queue behind the owner and take over when it closes.
+        std::unique_ptr<platform::ApplicationService> app_service;
+        if (normal_window && columns) {
+            const auto present_window = [&window_drawn, &pending_present, &startup_token,
+                                         &activation, &window](const std::string& token) {
+                if (window_drawn) {
+                    activation.activate(token, window.surface());
+                    return;
+                }
+                if (!token.empty() || startup_token.empty()) {
+                    startup_token = token;
+                }
+                pending_present = true;
+            };
+            app_service = std::make_unique<platform::ApplicationService>(
+                loop,
+                platform::ApplicationHandlers{
+                    .on_activate =
+                        [present_window](const std::string& token) { present_window(token); },
+                    .on_open =
+                        [present_window, &columns](const std::vector<std::filesystem::path>& paths,
+                                                   const std::string& token) {
+                            present_window(token);
+                            if (!paths.empty() && columns) {
+                                columns->open_or_select_tabs(paths);
+                            }
+                        },
+                    .on_name_changed = {},
+                });
         }
         const int code = loop.run();
         keeper.flush();

@@ -449,6 +449,10 @@ hl.bind("SUPER + E", hl.dsp.exec_cmd("nordend"))
 "Mod+E" = { action = "spawn nordend", repeat = false }
 ```
 
+To focus an already open window from the shortcut instead of opening a new one, run
+`nordend --activate` (or set `activate_existing = true` under `[window]` in `config.toml`, with
+`nordend --new-window` to open a separate window).
+
 ### "Show in Folder"
 
 Browsers (Firefox, Chromium and those built on it), Electron apps and Flatpak apps ask the
@@ -494,8 +498,8 @@ portal offers them (GNOME, Plasma), else its own default palette.
 
 Every key, with its default, is in [docs/config.example.toml](docs/config.example.toml): copy it
 to `~/.config/nordend/config.toml`; `nordend --check-config` reports any problem. The command
-line: `nordend [DIR]`, `--config FILE`, `--version`, `--about` (what Nordend runs on, for a bug
-report), and `--set-file-chooser` / `--unset-file-chooser`.
+line: `nordend [DIR]`, `--activate`, `--new-window`, `--config FILE`, `--version`, `--about` (what
+Nordend runs on, for a bug report), and `--set-file-chooser` / `--unset-file-chooser`.
 
 ## Versions
 

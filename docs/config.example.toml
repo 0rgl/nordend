@@ -39,6 +39,10 @@ background_opacity = 1.0
 # The window's corners, in logical pixels (0-24): 0 keeps them square. Where Nordend draws its own
 # header, and not when maximized or tiled; the shadow stays either way.
 corner_radius = 12
+# Launching `nordend [DIR]` focuses a running Nordend window instead of opening a new one (with DIR,
+# opens it in a new tab or switches to the tab already showing it), as `nordend --activate` does.
+# `nordend --new-window` opens a new window either way. Read at start.
+activate_existing = false
 
 [icon]
 # Nordend's icon in your theme's accent colour (GTK's colours, GNOME's or Plasma's accent):

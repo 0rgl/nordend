@@ -4,6 +4,65 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-17 — Focusing a running window via `org.freedesktop.Application` (#217)
+
+**Done**
+- Added single-instance window activation on top of `dbus::Connection` and `dbus::ObjectServer`
+  (requested by kobzar in #217, item 4; semantics inspired by Luciole's `instance_service.cpp` and
+  `c1750793dd`, implemented from scratch on Nordend's own D-Bus client with no GLib or borrowed
+  code):
+  - `nordend::platform::ApplicationService` and `activate_existing()`
+    (`src/platform/include/nordend/platform/application.hpp`, `src/platform/src/application.cpp`):
+    exports `org.freedesktop.Application` at `/io/github/_0rgl/Nordend` before requesting the
+    well-known name `io.github._0rgl.Nordend` asynchronously on `EventLoop` (zero blocking during
+    normal window startup). Requests the name with `flags = 0` (no `DO_NOT_QUEUE`) and subscribes
+    to `NameAcquired` / `NameLost` from `org.freedesktop.DBus` so secondary normal windows wait in
+    the queue and take ownership automatically when the primary window closes.
+  - Supports `Activate(a{sv})` and `Open(asa{sv})`; `ActivateAction(sava{sv})` is exported so
+    introspection matches the freedesktop interface and replies `org.freedesktop.DBus.Error.NotSupported`
+    (Nordend defines no desktop actions).
+  - Untrusted session-bus input validation without exceptions (`parse_open_uri()`,
+    `parse_activate_call()`, `parse_open_call()`): accepts only local `file://` URIs naming
+    absolute paths without NUL bytes, caps URI length at 4096 bytes, URI count per `Open` at 32,
+    `platform_data` entries at 64, and `activation-token` / `desktop-startup-id` at 1024 bytes
+    without CR/LF, replying `InvalidArgs` on violation.
+  - Client `activate_existing()` uses `kNoAutoStart` and a 1000 ms total deadline (including
+    connect, SASL auth, Hello, and reply). On `NameHasNoOwner` / `ServiceUnknown`, connection
+    failure, remote error, or timeout, `nordend` falls back quietly to opening a new window (logging
+    the reason).
+- Added CLI options `--activate` and `--new-window`, and config key `[window] activate_existing`
+  (default `false`, read at start):
+  - Extracted command-line parsing into `src/app/cli.hpp` / `src/app/cli.cpp` (`nordend_cli`) so
+    argument validation is unit-tested directly. `--activate` and `--new-window` conflict with each
+    other and with `--pick`, `--save`, `--reveal`, `--properties`, `--test-scene`,
+    `--check-config`, `--version`, `--about`, and `--set-*`/`--unset-*`; none of those modes claim
+    the bus name or hand off to another window.
+  - Startup fast path in `src/app/main.cpp`: explicit `--activate` runs `activate_existing()` before
+    loading `config.toml`, translations, Wayland, EGL/GL, or fonts; `[window] activate_existing`
+    runs right after loading `config.toml`, still before translations, Wayland, GL, and fonts.
+- Activation token and tab handling:
+  - Target window calls `ui::Activation::activate(token, window.surface())` immediately once the
+    first frame has been drawn (or defers onto the first draw if called earlier). When no caller
+    token is passed, `ui::Activation::activate()` requests an unauthenticated token via
+    `xdg_activation_v1.get_activation_token` and activates with it so the compositor can focus or
+    mark the window urgent without receiving an empty token string.
+  - Added `Browser::open_or_select_tab()` and `Browser::open_or_select_tabs()`: probes folders off
+    the UI thread via `watcher_.probe()`, logs and skips non-existent or non-directory paths
+    (still raising the window), switches to an existing tab/pane when the folder is already open,
+    and otherwise opens it in a new tab.
+- Updated shell completions (`data/completions/nordend.bash`, `nordend.fish`, `_nordend`),
+  `docs/config.example.toml`, `docs/features.md`, and `README.md`.
+- Added unit and private `dbus-daemon` integration tests in `tests/application_test.cpp` (CLI
+  parsing and conflicts, URI and `platform_data` validation, `Browser::open_or_select_tabs()`,
+  `Activate`/`Open`/`ActivateAction`, queued handover on owner close, fast `not_running` fallback,
+  hanging-server timeout, bad URI rejection, and fd-leak checks) and `[window] activate_existing`
+  tests in `tests/config_test.cpp`.
+
+**Open**
+- Network `.mount` units from systemd via `dbus::Connection` (PR 8).
+
+---
+
 ## 2026-12-17 — D-Bus object export, `nordend-portal` migration, and removing sdbus-c++
 
 **Done**

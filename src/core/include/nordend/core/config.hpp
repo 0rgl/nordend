@@ -54,6 +54,9 @@ struct Config {
         // The window's corners, in logical pixels (0-24; 0 = square), where Nordend draws its
         // own frame; followed live.
         int corner_radius{12};
+        // Launching nordend [DIR] hands off to a running window (as --activate) instead of
+        // opening a new one; --new-window opens a new window anyway. Read at start.
+        bool activate_existing{false};
     };
 
     struct Terminal {

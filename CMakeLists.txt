@@ -149,6 +149,11 @@ add_library(nordend_test_scene STATIC src/app/test_scene.cpp)
 target_include_directories(nordend_test_scene PUBLIC src/app)
 target_link_libraries(nordend_test_scene PUBLIC nordend::ui nordend::theme PRIVATE nordend::warnings)
 
+# Command-line parser, shared by the app and nordend-tests.
+add_library(nordend_cli STATIC src/app/cli.cpp)
+target_include_directories(nordend_cli PUBLIC src/app)
+target_link_libraries(nordend_cli PUBLIC nordend::views PRIVATE nordend::warnings)
+
 # The commit Nordend is built from, for "About" (ROADMAP 7.5d): read when CMake configures, which
 # it does again after every commit (it watches .git/logs/HEAD). Empty outside a git checkout.
 set(NORDEND_COMMIT "")
@@ -169,7 +174,7 @@ target_compile_definitions(nordend PRIVATE NORDEND_VERSION="${PROJECT_VERSION}"
                                            NORDEND_COMMIT="${NORDEND_COMMIT}")
 target_link_libraries(nordend
     PRIVATE nordend::core nordend::ui nordend::theme nordend::views nordend::platform
-            nordend::isolate nordend_test_scene
+            nordend::isolate nordend_test_scene nordend_cli
             nordend::warnings)
 
 # Development tool: offscreen render of the test scene or a folder list to a PPM file, and the
