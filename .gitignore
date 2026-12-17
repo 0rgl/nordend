@@ -1,0 +1,8 @@
+_site/
+.jekyll-cache/
+.bundle/
+vendor/
+release/
+_includes/changelog.md
+_data/release.yml
+assets/img/

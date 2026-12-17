@@ -1,0 +1,27 @@
+title: Nordend
+description: A native file manager for Wayland.
+url: https://0rgl.github.io
+baseurl: /nordend
+repo: https://github.com/0rgl/nordend
+markdown: kramdown
+kramdown:
+  input: GFM
+  hard_wrap: false
+  syntax_highlighter_opts:
+    disable: true
+permalink: pretty
+exclude:
+  - Gemfile
+  - Gemfile.lock
+  - README.md
+  - LICENSE
+  - scripts
+  - vendor
+  - release
+nav:
+  - { title: Home, url: / }
+  - { title: Features, url: /features/ }
+  - { title: Security, url: /security/ }
+  - { title: Screenshots, url: /screenshots/ }
+  - { title: Status, url: /status/ }
+  - { title: Changelog, url: /changelog/ }

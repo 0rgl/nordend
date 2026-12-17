@@ -1,0 +1,5 @@
+<figure class="shot">
+  <img class="light-only" src="{{ '/assets/img/' | append: include.light | relative_url }}" alt="{{ include.alt }}" loading="lazy">
+  <img class="dark-only" src="{{ '/assets/img/' | append: include.dark | relative_url }}" alt="{{ include.alt }}" loading="lazy">
+  {% if include.caption %}<figcaption>{{ include.caption }}</figcaption>{% endif %}
+</figure>
