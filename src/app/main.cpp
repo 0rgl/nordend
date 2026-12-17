@@ -51,6 +51,7 @@
 #include "nordend/platform/portal.hpp"
 #include "nordend/platform/portal_config.hpp"
 #include "nordend/platform/program_output.hpp"
+#include "nordend/platform/systemd_mounts.hpp"
 #include "nordend/platform/udisks.hpp"
 #include "nordend/theme/app_icon.hpp"
 #include "nordend/theme/syntax.hpp"
@@ -1037,6 +1038,7 @@ int main(int argc, char** argv) {
         // with the disks udisks2 knows, mounted or not (ROADMAP 7.3).
         std::unique_ptr<fs::PlacesWatcher> places;
         std::unique_ptr<platform::Udisks> udisks;
+        std::unique_ptr<platform::SystemdMounts> systemd_mounts;
         if (columns) {
             const auto show_places = [&] {
                 if (places) {
@@ -1048,6 +1050,9 @@ int main(int argc, char** argv) {
             places = std::make_unique<fs::PlacesWatcher>(loop, fs::PlaceSources::from_environment(),
                                                          show_places);
             udisks = std::make_unique<platform::Udisks>(loop, show_places);
+            systemd_mounts = std::make_unique<platform::SystemdMounts>(
+                loop,
+                [](const std::vector<fs::FstabMount>& mounts) { fs::set_systemd_mounts(mounts); });
             if (udisks->available()) {
                 columns->set_devices({
                     .mount =

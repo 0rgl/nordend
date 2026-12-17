@@ -16,6 +16,7 @@
 #include <mutex>
 #include <optional>
 #include <poll.h>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -29,6 +30,7 @@
 #include <doctest/doctest.h>
 
 #include "nordend/core/event_loop.hpp"
+#include "nordend/fs/places.hpp"
 #include "nordend/platform/dbus/address.hpp"
 #include "nordend/platform/dbus/connection.hpp"
 #include "nordend/platform/dbus/error.hpp"
@@ -41,6 +43,7 @@
 #include "nordend/platform/dbus_loop.hpp"
 #include "nordend/platform/file_manager_config.hpp"
 #include "nordend/platform/portal.hpp"
+#include "nordend/platform/systemd_mounts.hpp"
 #include "nordend/platform/udisks.hpp"
 #include "private_bus.hpp"
 #include "temp_dir.hpp"
@@ -52,6 +55,8 @@ using nordend::platform::Appearance;
 using nordend::platform::DbusLoop;
 using nordend::platform::DesktopPortal;
 using nordend::platform::PortalSettingKind;
+using nordend::platform::SystemdMounts;
+using nordend::platform::SystemdUnitEntry;
 using nordend::platform::Udisks;
 using nordend::platform::UdisksObject;
 using nordend::test::PrivateBus;
@@ -1658,6 +1663,944 @@ TEST_CASE("dbus clients: bus_name_owner for owned, free, and unreachable bus") {
             .guid = {},
         };
         CHECK(nordend::platform::bus_name_owner("org.nordend.OwnedTest", missing).empty());
+    }
+    if (fds_before >= 0) {
+        CHECK(count_open_fds() == fds_before);
+    }
+}
+
+namespace {
+
+constexpr std::string_view kSystemdService = "org.freedesktop.systemd1";
+constexpr std::string_view kSystemdPath = "/org/freedesktop/systemd1";
+constexpr std::string_view kSystemdManagerIface = "org.freedesktop.systemd1.Manager";
+constexpr std::string_view kSystemdMountIface = "org.freedesktop.systemd1.Mount";
+constexpr std::string_view kSystemdUnitIface = "org.freedesktop.systemd1.Unit";
+constexpr std::string_view kPropertiesIface = "org.freedesktop.DBus.Properties";
+
+void write_systemd_unit_tuple(dbus::Writer& w, std::string_view name, std::string_view path) {
+    REQUIRE(w.open_struct().has_value());
+    REQUIRE(w.string(name).has_value());
+    REQUIRE(w.string("Mount unit").has_value());
+    REQUIRE(w.string("loaded").has_value());
+    REQUIRE(w.string("active").has_value());
+    REQUIRE(w.string("mounted").has_value());
+    REQUIRE(w.string("").has_value());
+    REQUIRE(w.object_path(path).has_value());
+    REQUIRE(w.uint32(0).has_value());
+    REQUIRE(w.string("").has_value());
+    REQUIRE(w.object_path("/").has_value());
+    REQUIRE(w.close().has_value());
+}
+
+struct FakeSystemdUnit {
+    std::string name;
+    std::string path;
+    std::string where;
+    std::string what;
+    std::string type;
+    std::string options;
+    std::string fragment_path;
+};
+
+struct FakeSystemdService {
+    EventLoop& loop;
+    std::unique_ptr<dbus::Connection> conn;
+    std::unique_ptr<DbusLoop> bus;
+    bool name_owned{false};
+
+    bool already_subscribed{false};
+    std::string subscribe_error_name;
+    bool hang_calls{false};
+    bool hang_get_all{false};
+    std::string unknown_object_path;
+    bool emit_signal_and_corrupt_get_all{false};
+    nordend::core::EventLoop::SourceId corrupt_timer{0};
+    int subscribe_calls{0};
+    int list_calls{0};
+    bool all_calls_no_auto_start{true};
+    std::vector<FakeSystemdUnit> units;
+
+    FakeSystemdService(EventLoop& event_loop, const dbus::Address& address) : loop{event_loop} {
+        auto connected = dbus::Connection::connect(address);
+        REQUIRE(connected.has_value());
+        conn = std::move(*connected);
+        conn->set_method_call_handler(
+            [this](dbus::ReceivedMessage msg) { on_call(std::move(msg)); });
+        bus = std::make_unique<DbusLoop>(loop, *conn, "fake-systemd");
+
+        dbus::Writer body;
+        REQUIRE(body.string(kSystemdService).has_value());
+        REQUIRE(body.uint32(0).has_value());
+        const dbus::CallParams params{
+            .destination = kBusService,
+            .path = kBusPath,
+            .interface = kBusService,
+            .member = "RequestName",
+        };
+        REQUIRE(conn->call(params, body,
+                           [this](std::expected<dbus::ReceivedMessage, dbus::CallError> reply) {
+                               REQUIRE(reply.has_value());
+                               dbus::Reader r = reply->reader();
+                               const auto code = r.uint32();
+                               REQUIRE(code.has_value());
+                               REQUIRE(*code == 1U);
+                               name_owned = true;
+                           })
+                    .has_value());
+        bus->sync();
+        REQUIRE(run_loop_until(loop, [this] { return name_owned; }));
+    }
+
+    ~FakeSystemdService() { loop.remove(corrupt_timer); }
+
+    FakeSystemdService(const FakeSystemdService&) = delete;
+    FakeSystemdService& operator=(const FakeSystemdService&) = delete;
+    FakeSystemdService(FakeSystemdService&&) = delete;
+    FakeSystemdService& operator=(FakeSystemdService&&) = delete;
+
+    void reply_error(const dbus::ReceivedMessage& call, std::string_view name,
+                     std::string_view message) const {
+        dbus::Header hdr{};
+        hdr.type = dbus::MessageType::error;
+        hdr.reply_serial = call.header().serial;
+        hdr.destination = call.header().sender;
+        hdr.error_name = name;
+        dbus::Writer body;
+        REQUIRE(body.string(message).has_value());
+        REQUIRE(conn->send(hdr, body).has_value());
+        bus->sync();
+    }
+
+    void reply_ok(const dbus::ReceivedMessage& call, const dbus::Writer& body) const {
+        dbus::Header hdr{};
+        hdr.type = dbus::MessageType::method_return;
+        hdr.reply_serial = call.header().serial;
+        hdr.destination = call.header().sender;
+        REQUIRE(conn->send(hdr, body).has_value());
+        bus->sync();
+    }
+
+    void reply_empty(const dbus::ReceivedMessage& call) const {
+        dbus::Header hdr{};
+        hdr.type = dbus::MessageType::method_return;
+        hdr.reply_serial = call.header().serial;
+        hdr.destination = call.header().sender;
+        REQUIRE(conn->send(hdr).has_value());
+        bus->sync();
+    }
+
+    void emit_unit_signal(std::string_view member, std::string_view unit_name,
+                          std::string_view unit_path) const {
+        dbus::Header hdr{};
+        hdr.type = dbus::MessageType::signal;
+        hdr.path = kSystemdPath;
+        hdr.interface = kSystemdManagerIface;
+        hdr.member = member;
+        dbus::Writer body;
+        REQUIRE(body.string(unit_name).has_value());
+        REQUIRE(body.object_path(unit_path).has_value());
+        REQUIRE(conn->send(hdr, body).has_value());
+        bus->sync();
+    }
+
+    void emit_reloading(bool reloading) const {
+        dbus::Header hdr{};
+        hdr.type = dbus::MessageType::signal;
+        hdr.path = kSystemdPath;
+        hdr.interface = kSystemdManagerIface;
+        hdr.member = "Reloading";
+        dbus::Writer body;
+        REQUIRE(body.boolean(reloading).has_value());
+        REQUIRE(conn->send(hdr, body).has_value());
+        bus->sync();
+    }
+
+    void emit_mount_properties_changed(std::string_view unit_path) const {
+        dbus::Header hdr{};
+        hdr.type = dbus::MessageType::signal;
+        hdr.path = unit_path;
+        hdr.interface = kPropertiesIface;
+        hdr.member = "PropertiesChanged";
+        dbus::Writer body;
+        REQUIRE(body.string(kSystemdMountIface).has_value());
+        REQUIRE(body.open_array("{sv}").has_value());
+        REQUIRE(body.close().has_value());
+        REQUIRE(body.open_array("s").has_value());
+        REQUIRE(body.close().has_value());
+        REQUIRE(conn->send(hdr, body).has_value());
+        bus->sync();
+    }
+
+    void on_call(dbus::ReceivedMessage msg) {
+        const dbus::Header& h = msg.header();
+        if ((h.flags & dbus::kNoAutoStart) == 0U) {
+            all_calls_no_auto_start = false;
+        }
+        if (hang_calls) {
+            return;  // intentionally unanswered
+        }
+        if (h.path == kSystemdPath && h.interface == kSystemdManagerIface &&
+            h.member == "Subscribe") {
+            ++subscribe_calls;
+            if (!subscribe_error_name.empty()) {
+                reply_error(msg, subscribe_error_name, "Subscribe denied");
+                return;
+            }
+            if (already_subscribed) {
+                reply_error(msg, "org.freedesktop.systemd1.AlreadySubscribed",
+                            "Client is already subscribed.");
+                return;
+            }
+            reply_empty(msg);
+            return;
+        }
+        if (h.path == kSystemdPath && h.interface == kSystemdManagerIface &&
+            h.member == "ListUnitsByPatterns") {
+            ++list_calls;
+            dbus::Writer body;
+            REQUIRE(body.open_array("(ssssssouso)").has_value());
+            for (const FakeSystemdUnit& unit : units) {
+                write_systemd_unit_tuple(body, unit.name, unit.path);
+            }
+            REQUIRE(body.close().has_value());
+            reply_ok(msg, body);
+            return;
+        }
+        if (h.interface == kPropertiesIface && h.member == "GetAll") {
+            if (hang_get_all) {
+                return;  // intentionally unanswered
+            }
+            if (emit_signal_and_corrupt_get_all) {
+                emit_signal_and_corrupt_get_all = false;
+                emit_unit_signal("UnitNew", "mnt-nas.mount", h.path);
+                const std::uint32_t serial = h.serial;
+                const std::string destination{h.sender};
+                loop.remove(corrupt_timer);
+                corrupt_timer = loop.add_timer(35ms, 0ms, [this, serial, destination] {
+                    corrupt_timer = 0;
+                    dbus::Header hdr{};
+                    hdr.type = dbus::MessageType::method_return;
+                    hdr.reply_serial = serial;
+                    hdr.destination = destination;
+                    dbus::Writer bad_body;
+                    REQUIRE(bad_body.string("corrupt-getall").has_value());
+                    REQUIRE(conn->send(hdr, bad_body).has_value());
+                    bus->sync();
+                });
+                return;
+            }
+            dbus::Reader r = msg.reader();
+            const auto iface = r.string();
+            REQUIRE(iface.has_value());
+            REQUIRE(r.finish().has_value());
+            if (*iface != kSystemdMountIface) {
+                reply_error(msg, "org.freedesktop.DBus.Error.UnknownInterface", "unknown iface");
+                return;
+            }
+            if (!unknown_object_path.empty() && h.path == unknown_object_path) {
+                reply_error(msg, "org.freedesktop.DBus.Error.UnknownObject", "unit gone");
+                return;
+            }
+            for (const FakeSystemdUnit& unit : units) {
+                if (unit.path == h.path) {
+                    dbus::Writer body;
+                    REQUIRE(body.open_array("{sv}").has_value());
+                    write_prop_string(body, "Where", unit.where);
+                    write_prop_string(body, "What", unit.what);
+                    write_prop_string(body, "Type", unit.type);
+                    write_prop_string(body, "Options", unit.options);
+                    REQUIRE(body.close().has_value());
+                    reply_ok(msg, body);
+                    return;
+                }
+            }
+            reply_error(msg, "org.freedesktop.DBus.Error.UnknownObject", "unit gone");
+            return;
+        }
+        if (h.interface == kPropertiesIface && h.member == "Get") {
+            dbus::Reader r = msg.reader();
+            const auto iface = r.string();
+            const auto prop = r.string();
+            REQUIRE(iface.has_value());
+            REQUIRE(prop.has_value());
+            REQUIRE(r.finish().has_value());
+            if (*iface != kSystemdUnitIface || *prop != "FragmentPath") {
+                reply_error(msg, "org.freedesktop.DBus.Error.UnknownProperty", "unknown prop");
+                return;
+            }
+            for (const FakeSystemdUnit& unit : units) {
+                if (unit.path == h.path) {
+                    dbus::Writer body;
+                    REQUIRE(body.open_variant("s").has_value());
+                    REQUIRE(body.string(unit.fragment_path).has_value());
+                    REQUIRE(body.close().has_value());
+                    reply_ok(msg, body);
+                    return;
+                }
+            }
+            reply_error(msg, "org.freedesktop.DBus.Error.UnknownObject", "unit gone");
+            return;
+        }
+        reply_error(msg, "org.freedesktop.DBus.Error.UnknownMethod", "unexpected call");
+    }
+};
+
+}  // namespace
+
+TEST_CASE("dbus clients: systemd mount parsers handle valid, malformed, limits, and filtering") {
+    // 1. ListUnitsByPatterns: keeps all `.mount` units (standalone and paired), skips others.
+    {
+        dbus::Writer w;
+        REQUIRE(w.open_array("(ssssssouso)").has_value());
+        write_systemd_unit_tuple(w, "mnt-nas.mount", "/org/freedesktop/systemd1/unit/nas_mount");
+        write_systemd_unit_tuple(w, "mnt-nas.automount",
+                                 "/org/freedesktop/systemd1/unit/nas_automount");
+        write_systemd_unit_tuple(w, "mnt-solo.mount", "/org/freedesktop/systemd1/unit/solo_mount");
+        write_systemd_unit_tuple(w, ".mount", "/org/freedesktop/systemd1/unit/empty_name");
+        write_systemd_unit_tuple(w, "sshd.service", "/org/freedesktop/systemd1/unit/sshd");
+        REQUIRE(w.close().has_value());
+        const dbus::Message msg = build_reply_message(w);
+        const auto view = dbus::parse_message(msg.bytes);
+        REQUIRE(view.has_value());
+
+        const auto units = nordend::platform::parse_systemd_units(*view);
+        REQUIRE(units.has_value());
+        REQUIRE(units->size() == 2);
+        CHECK((*units)[0] == SystemdUnitEntry{.name = "mnt-nas.mount",
+                                              .path = "/org/freedesktop/systemd1/unit/nas_mount"});
+        CHECK((*units)[1] == SystemdUnitEntry{.name = "mnt-solo.mount",
+                                              .path = "/org/freedesktop/systemd1/unit/solo_mount"});
+    }
+
+    // Wrong signature rejected.
+    {
+        dbus::Writer w;
+        REQUIRE(w.open_array("s").has_value());
+        REQUIRE(w.string("mnt-nas.mount").has_value());
+        REQUIRE(w.close().has_value());
+        const dbus::Message msg = build_reply_message(w);
+        const auto view = dbus::parse_message(msg.bytes);
+        REQUIRE(view.has_value());
+        CHECK_FALSE(nordend::platform::parse_systemd_units(*view).has_value());
+    }
+
+    // Limit enforcement: exactly kMaxSystemdUnits passes, kMaxSystemdUnits + 1 fails.
+    {
+        dbus::Writer w;
+        REQUIRE(w.open_array("(ssssssouso)").has_value());
+        for (std::size_t i = 0; i < nordend::platform::kMaxSystemdUnits; ++i) {
+            write_systemd_unit_tuple(w, "a.service", "/u");
+        }
+        REQUIRE(w.close().has_value());
+        const dbus::Message msg = build_reply_message(w);
+        const auto view = dbus::parse_message(msg.bytes);
+        REQUIRE(view.has_value());
+        const auto units = nordend::platform::parse_systemd_units(*view);
+        REQUIRE(units.has_value());
+        CHECK(units->empty());
+    }
+    {
+        dbus::Writer w;
+        REQUIRE(w.open_array("(ssssssouso)").has_value());
+        for (std::size_t i = 0; i <= nordend::platform::kMaxSystemdUnits; ++i) {
+            write_systemd_unit_tuple(w, "a.service", "/u");
+        }
+        REQUIRE(w.close().has_value());
+        const dbus::Message msg = build_reply_message(w);
+        const auto view = dbus::parse_message(msg.bytes);
+        REQUIRE(view.has_value());
+        CHECK_FALSE(nordend::platform::parse_systemd_units(*view).has_value());
+    }
+
+    // 2. Mount Properties.GetAll: valid, wrong-typed variants skipped, unknown keys skipped.
+    {
+        dbus::Writer w;
+        REQUIRE(w.open_array("{sv}").has_value());
+        write_prop_string(w, "Where", "/mnt/nas/");
+        write_prop_string(w, "What", "//nas/photos");
+        write_prop_string(w, "Type", "cifs");
+        write_prop_u32(w, "Options", 42);  // wrong variant type: skipped
+        write_prop_bool(w, "ExtraFlag", true);
+        REQUIRE(w.close().has_value());
+        const dbus::Message msg = build_reply_message(w);
+        const auto view = dbus::parse_message(msg.bytes);
+        REQUIRE(view.has_value());
+
+        const auto props = nordend::platform::parse_systemd_mount_properties(*view);
+        REQUIRE(props.has_value());
+        CHECK(props->where == "/mnt/nas/");
+        CHECK(props->what == "//nas/photos");
+        CHECK(props->type == "cifs");
+        CHECK(props->options.empty());
+
+        nordend::fs::FstabMount mount;
+        REQUIRE(nordend::platform::systemd_mount_from(*props, mount));
+        CHECK(mount.point == "/mnt/nas");
+        CHECK(mount.source == "//nas/photos");
+        CHECK(mount.type == "cifs");
+    }
+
+    // Field length caps in GetAll: exact bounds pass, +1 byte rejected.
+    {
+        const std::string max_where =
+            "/" + std::string(nordend::platform::kMaxSystemdPathBytes - 1, 'a');
+        const std::string max_what(nordend::platform::kMaxSystemdWhatBytes, 'w');
+        const std::string max_type(nordend::platform::kMaxSystemdTypeBytes, 't');
+        dbus::Writer w;
+        REQUIRE(w.open_array("{sv}").has_value());
+        write_prop_string(w, "Where", max_where);
+        write_prop_string(w, "What", max_what);
+        write_prop_string(w, "Type", max_type);
+        REQUIRE(w.close().has_value());
+        const dbus::Message msg = build_reply_message(w);
+        const auto view = dbus::parse_message(msg.bytes);
+        REQUIRE(view.has_value());
+        CHECK(nordend::platform::parse_systemd_mount_properties(*view).has_value());
+    }
+    for (const auto& [key, bad_val] :
+         {std::pair{std::string_view{"Where"},
+                    "/" + std::string(nordend::platform::kMaxSystemdPathBytes, 'a')},
+          std::pair{std::string_view{"What"},
+                    std::string(nordend::platform::kMaxSystemdWhatBytes + 1, 'w')},
+          std::pair{std::string_view{"Type"},
+                    std::string(nordend::platform::kMaxSystemdTypeBytes + 1, 't')}}) {
+        CAPTURE(key);
+        dbus::Writer w;
+        REQUIRE(w.open_array("{sv}").has_value());
+        write_prop_string(w, key, bad_val);
+        REQUIRE(w.close().has_value());
+        const dbus::Message msg = build_reply_message(w);
+        const auto view = dbus::parse_message(msg.bytes);
+        REQUIRE(view.has_value());
+        CHECK_FALSE(nordend::platform::parse_systemd_mount_properties(*view).has_value());
+    }
+
+    // Wrong signature for GetAll rejected.
+    {
+        dbus::Writer w;
+        REQUIRE(w.string("not-a-dict").has_value());
+        const dbus::Message msg = build_reply_message(w);
+        const auto view = dbus::parse_message(msg.bytes);
+        REQUIRE(view.has_value());
+        CHECK_FALSE(nordend::platform::parse_systemd_mount_properties(*view).has_value());
+    }
+
+    // 3. Filtering in systemd_mount_from(): relative Where, root Where, non-network Type.
+    {
+        nordend::fs::FstabMount out;
+        CHECK_FALSE(nordend::platform::systemd_mount_from(
+            {.where = "mnt/nas", .what = "//nas/x", .type = "cifs", .options = {}}, out));
+        CHECK_FALSE(nordend::platform::systemd_mount_from(
+            {.where = "/", .what = "//nas/x", .type = "cifs", .options = {}}, out));
+        CHECK_FALSE(nordend::platform::systemd_mount_from(
+            {.where = "", .what = "//nas/x", .type = "cifs", .options = {}}, out));
+        CHECK_FALSE(nordend::platform::systemd_mount_from(
+            {.where = "/mnt/data", .what = "/dev/nvme0n1p1", .type = "ext4", .options = {}}, out));
+        CHECK_FALSE(nordend::platform::systemd_mount_from(
+            {.where = "/tmp", .what = "tmpfs", .type = "tmpfs", .options = {}}, out));
+        REQUIRE(nordend::platform::systemd_mount_from(
+            {.where = "/mnt/rclone/", .what = "", .type = "fuse.rclone", .options = {}}, out));
+        CHECK(out.point == "/mnt/rclone");
+        CHECK(out.source == "fuse.rclone");
+    }
+
+    // 4. FragmentPath parser: absolute path, empty transient, relative path, wrong variant type.
+    {
+        dbus::Writer w;
+        REQUIRE(w.open_variant("s").has_value());
+        REQUIRE(w.string("/etc/systemd/system/mnt-nas.mount").has_value());
+        REQUIRE(w.close().has_value());
+        const dbus::Message msg = build_reply_message(w);
+        const auto view = dbus::parse_message(msg.bytes);
+        REQUIRE(view.has_value());
+        const auto path = nordend::platform::parse_systemd_fragment_path(*view);
+        REQUIRE(path.has_value());
+        CHECK(*path == "/etc/systemd/system/mnt-nas.mount");
+    }
+    {
+        dbus::Writer w;
+        REQUIRE(w.open_variant("s").has_value());
+        REQUIRE(w.string("").has_value());
+        REQUIRE(w.close().has_value());
+        const dbus::Message msg = build_reply_message(w);
+        const auto view = dbus::parse_message(msg.bytes);
+        REQUIRE(view.has_value());
+        const auto path = nordend::platform::parse_systemd_fragment_path(*view);
+        REQUIRE(path.has_value());
+        CHECK(path->empty());
+    }
+    {
+        dbus::Writer w;
+        REQUIRE(w.open_variant("s").has_value());
+        REQUIRE(w.string("relative.mount").has_value());
+        REQUIRE(w.close().has_value());
+        const dbus::Message msg = build_reply_message(w);
+        const auto view = dbus::parse_message(msg.bytes);
+        REQUIRE(view.has_value());
+        CHECK_FALSE(nordend::platform::parse_systemd_fragment_path(*view).has_value());
+    }
+    {
+        dbus::Writer w;
+        REQUIRE(w.open_variant("u").has_value());
+        REQUIRE(w.uint32(7).has_value());
+        REQUIRE(w.close().has_value());
+        const dbus::Message msg = build_reply_message(w);
+        const auto view = dbus::parse_message(msg.bytes);
+        REQUIRE(view.has_value());
+        CHECK_FALSE(nordend::platform::parse_systemd_fragment_path(*view).has_value());
+    }
+    {
+        const std::string max_frag =
+            "/etc/systemd/" + std::string(nordend::platform::kMaxSystemdPathBytes - 13, 'x');
+        dbus::Writer w;
+        REQUIRE(w.open_variant("s").has_value());
+        REQUIRE(w.string(max_frag).has_value());
+        REQUIRE(w.close().has_value());
+        const dbus::Message msg = build_reply_message(w);
+        const auto view = dbus::parse_message(msg.bytes);
+        REQUIRE(view.has_value());
+        CHECK(nordend::platform::parse_systemd_fragment_path(*view).has_value());
+    }
+    {
+        const std::string too_long =
+            "/etc/systemd/" + std::string(nordend::platform::kMaxSystemdPathBytes, 'x');
+        dbus::Writer w;
+        REQUIRE(w.open_variant("s").has_value());
+        REQUIRE(w.string(too_long).has_value());
+        REQUIRE(w.close().has_value());
+        const dbus::Message msg = build_reply_message(w);
+        const auto view = dbus::parse_message(msg.bytes);
+        REQUIRE(view.has_value());
+        CHECK_FALSE(nordend::platform::parse_systemd_fragment_path(*view).has_value());
+    }
+
+    // 5. is_systemd_unit_fragment(): standard systemd unit roots, suffix, no `..`, bounded length.
+    CHECK(nordend::platform::is_systemd_unit_fragment("/etc/systemd/system/mnt-nas.mount"));
+    CHECK(nordend::platform::is_systemd_unit_fragment("/run/systemd/generator/mnt-nas.automount"));
+    CHECK(nordend::platform::is_systemd_unit_fragment("/usr/lib/systemd/system/a.mount"));
+    CHECK(nordend::platform::is_systemd_unit_fragment("/lib/systemd/system/a.mount"));
+    CHECK(nordend::platform::is_systemd_unit_fragment("/usr/local/lib/systemd/system/a.mount"));
+    CHECK_FALSE(nordend::platform::is_systemd_unit_fragment("/mnt/nas/a.mount"));
+    CHECK_FALSE(nordend::platform::is_systemd_unit_fragment("/tmp/a.mount"));
+    CHECK_FALSE(
+        nordend::platform::is_systemd_unit_fragment("/etc/systemd/system/../../mnt/nas/a.mount"));
+    CHECK_FALSE(nordend::platform::is_systemd_unit_fragment("/etc/systemd/system/a.service"));
+    CHECK_FALSE(nordend::platform::is_systemd_unit_fragment("/etc/systemd/.mount"));
+    CHECK_FALSE(nordend::platform::is_systemd_unit_fragment("etc/systemd/system/a.mount"));
+    CHECK_FALSE(nordend::platform::is_systemd_unit_fragment(
+        "/etc/systemd/system/" + std::string(nordend::platform::kMaxSystemdPathBytes, 'a') +
+        ".mount"));
+}
+
+TEST_CASE(
+    "dbus clients: SystemdMounts on private dbus-daemon (read, AlreadySubscribed, signals, absent, "
+    "timeout, fd leaks)") {
+    const int fds_before = count_open_fds();
+    {
+        const TempDir dir;
+        const std::filesystem::path socket = dir.path / "bus";
+        PrivateBus daemon{socket};
+        if (!daemon.running()) {
+            MESSAGE("no dbus-daemon: skipped");
+            return;
+        }
+        const auto address = dbus::parse_address("unix:path=" + socket.string());
+        REQUIRE(address.has_value());
+
+        // 1. Missing org.freedesktop.systemd1: empty list and unavailable immediately without
+        // waiting for the 2 s read deadline.
+        {
+            EventLoop loop;
+            int changes = 0;
+            const auto start = std::chrono::steady_clock::now();
+            const SystemdMounts client{
+                loop, [&](const std::vector<nordend::fs::FstabMount>&) { ++changes; }, *address,
+                2000ms, 30ms};
+            REQUIRE(run_loop_until(
+                loop, [&] { return !client.available() && !client.busy(); }, 1000ms));
+            const auto elapsed = std::chrono::steady_clock::now() - start;
+            CHECK(elapsed < 1000ms);
+            CHECK(changes == 0);
+            CHECK(client.mounts().empty());
+        }
+
+        // 2. Unreachable bus socket: unavailable immediately, empty list.
+        {
+            EventLoop loop;
+            const dbus::Address missing{
+                .kind = dbus::AddressKind::unix_path,
+                .target = (dir.path / "no-such-bus").string(),
+                .guid = {},
+            };
+            const SystemdMounts client{loop, {}, missing};
+            CHECK_FALSE(client.available());
+            CHECK_FALSE(client.busy());
+            CHECK(client.mounts().empty());
+        }
+
+        // 3. Initial read, filtering, standalone .mount + paired .automount, signals,
+        // FragmentPath retention on unit unload (restricted to standard systemd unit dirs), and
+        // removal when the unit file disappears.
+        {
+            EventLoop loop;
+            FakeSystemdService service{loop, *address};
+            const std::string nas_unit = "/etc/systemd/system/mnt-nas.mount";
+            const std::string backup_unit = "/etc/systemd/system/mnt-backup.mount";
+            const std::string untrusted_unit = "/mnt/dead-share/untrusted.mount";
+            const std::string traversal_unit = "/etc/systemd/system/../../mnt/dead/evil.mount";
+            std::set<std::string> present_fragments{nas_unit, backup_unit, untrusted_unit,
+                                                    traversal_unit};
+            int untrusted_checks = 0;
+            const SystemdMounts::FragmentExists exists_fn = [&](const std::string& path) {
+                if (path == untrusted_unit || path == traversal_unit) {
+                    ++untrusted_checks;
+                }
+                return present_fragments.contains(path);
+            };
+            service.units = {
+                {.name = "mnt-nas.mount",
+                 .path = "/org/freedesktop/systemd1/unit/mnt_2dnas_2emount",
+                 .where = "/mnt/nas/",
+                 .what = "//nas/photos",
+                 .type = "cifs",
+                 .options = "nofail",
+                 .fragment_path = nas_unit},
+                {.name = "mnt-nas.automount",
+                 .path = "/org/freedesktop/systemd1/unit/mnt_2dnas_2eautomount",
+                 .where = "/mnt/nas",
+                 .what = "",
+                 .type = "",
+                 .options = "",
+                 .fragment_path = ""},
+                {.name = "mnt-backup.mount",
+                 .path = "/org/freedesktop/systemd1/unit/mnt_2dbackup_2emount",
+                 .where = "/mnt/backup",
+                 .what = "nas:/backup",
+                 .type = "nfs4",
+                 .options = "defaults",
+                 .fragment_path = backup_unit},
+                {.name = "mnt-untrusted.mount",
+                 .path = "/org/freedesktop/systemd1/unit/mnt_2duntrusted_2emount",
+                 .where = "/mnt/untrusted",
+                 .what = "//nas/untrusted",
+                 .type = "cifs",
+                 .options = "",
+                 .fragment_path = untrusted_unit},
+                {.name = "mnt-traversal.mount",
+                 .path = "/org/freedesktop/systemd1/unit/mnt_2dtraversal_2emount",
+                 .where = "/mnt/traversal",
+                 .what = "//nas/traversal",
+                 .type = "cifs",
+                 .options = "",
+                 .fragment_path = traversal_unit},
+                {.name = "mnt-local.mount",
+                 .path = "/org/freedesktop/systemd1/unit/mnt_2dlocal_2emount",
+                 .where = "/mnt/local",
+                 .what = "/dev/sda1",
+                 .type = "ext4",
+                 .options = "rw",
+                 .fragment_path = ""},
+                {.name = "bad-rel.mount",
+                 .path = "/org/freedesktop/systemd1/unit/bad_2drel_2emount",
+                 .where = "relative/share",
+                 .what = "//nas/bad",
+                 .type = "cifs",
+                 .options = "",
+                 .fragment_path = ""},
+            };
+
+            int changes = 0;
+            SystemdMounts client{
+                loop,     [&](const std::vector<nordend::fs::FstabMount>&) { ++changes; },
+                *address, 2000ms,
+                30ms,     exists_fn};
+            REQUIRE(run_loop_until(loop, [&] { return changes >= 1 && !client.busy(); }));
+            CHECK(service.all_calls_no_auto_start);
+            CHECK(service.subscribe_calls == 1);
+            CHECK(service.list_calls == 1);
+            REQUIRE(client.mounts().size() == 4);
+            CHECK(client.mounts()[0] == nordend::fs::FstabMount{.source = "nas:/backup",
+                                                                .point = "/mnt/backup",
+                                                                .type = "nfs4"});
+            CHECK(client.mounts()[1] == nordend::fs::FstabMount{.source = "//nas/photos",
+                                                                .point = "/mnt/nas",
+                                                                .type = "cifs"});
+
+            // Non-mount UnitNew and Reloading(true) do not trigger a refresh.
+            const int reads_before_noise = service.list_calls;
+            service.emit_unit_signal("UnitNew", "cron.service",
+                                     "/org/freedesktop/systemd1/unit/cron");
+            service.emit_reloading(true);
+            const auto noise_wait = loop.add_timer(80ms, 0ms, [&] { loop.quit(); });
+            loop.run();
+            loop.remove(noise_wait);
+            CHECK(service.list_calls == reads_before_noise);
+
+            // UnitNew for a `.mount` triggers a refresh after settle.
+            service.units.push_back({.name = "mnt-media.mount",
+                                     .path = "/org/freedesktop/systemd1/unit/mnt_2dmedia_2emount",
+                                     .where = "/mnt/media",
+                                     .what = "remote:media",
+                                     .type = "fuse.rclone",
+                                     .options = "",
+                                     .fragment_path = ""});
+            service.emit_unit_signal("UnitNew", "mnt-media.mount",
+                                     "/org/freedesktop/systemd1/unit/mnt_2dmedia_2emount");
+            REQUIRE(run_loop_until(loop, [&] { return changes >= 2 && !client.busy(); }));
+            CHECK(service.subscribe_calls == 1);  // subscribed already
+            REQUIRE(client.mounts().size() == 5);
+
+            // Unloaded unit under /etc/systemd/ is retained while its fragment exists; unloaded
+            // units with non-systemd or `..` FragmentPath are dropped without probing the path.
+            const int reads_before_unload = service.list_calls;
+            std::erase_if(service.units, [](const FakeSystemdUnit& u) {
+                return u.name == "mnt-nas.mount" || u.name == "mnt-untrusted.mount" ||
+                       u.name == "mnt-traversal.mount";
+            });
+            service.emit_unit_signal("UnitRemoved", "mnt-nas.mount",
+                                     "/org/freedesktop/systemd1/unit/mnt_2dnas_2emount");
+            REQUIRE(run_loop_until(
+                loop, [&] { return service.list_calls > reads_before_unload && !client.busy(); }));
+            CHECK(untrusted_checks == 0);
+            REQUIRE(client.mounts().size() == 3);  // backup, media, retained nas
+
+            // Removing the unit file and Reloading(false) drops the retained entry.
+            present_fragments.erase(nas_unit);
+            service.emit_reloading(false);
+            REQUIRE(run_loop_until(loop, [&] { return changes >= 4 && !client.busy(); }));
+            REQUIRE(client.mounts().size() == 2);
+
+            // PropertiesChanged on Mount re-reads updated source.
+            for (FakeSystemdUnit& unit : service.units) {
+                if (unit.name == "mnt-backup.mount") {
+                    unit.what = "nas:/backup-v2";
+                    service.emit_mount_properties_changed(unit.path);
+                    break;
+                }
+            }
+            REQUIRE(run_loop_until(loop, [&] { return changes >= 5 && !client.busy(); }));
+            CHECK(client.mounts()[0].source == "nas:/backup-v2");
+        }
+
+        // 4. AlreadySubscribed error from Subscribe is accepted as success.
+        {
+            EventLoop loop;
+            FakeSystemdService service{loop, *address};
+            service.already_subscribed = true;
+            service.units = {
+                {.name = "mnt-nas.mount",
+                 .path = "/org/freedesktop/systemd1/unit/mnt_2dnas_2emount",
+                 .where = "/mnt/nas",
+                 .what = "//nas/docs",
+                 .type = "cifs",
+                 .options = "",
+                 .fragment_path = ""},
+            };
+            int changes = 0;
+            SystemdMounts client{loop,
+                                 [&](const std::vector<nordend::fs::FstabMount>&) { ++changes; },
+                                 *address, 2000ms, 30ms};
+            REQUIRE(run_loop_until(loop, [&] { return changes >= 1 && !client.busy(); }));
+            REQUIRE(client.mounts().size() == 1);
+            CHECK(client.mounts()[0].source == "//nas/docs");
+        }
+
+        // 5. Subscribe denied (AccessDenied) still reads the initial ListUnitsByPatterns snapshot.
+        {
+            EventLoop loop;
+            FakeSystemdService service{loop, *address};
+            service.subscribe_error_name = "org.freedesktop.DBus.Error.AccessDenied";
+            service.units = {
+                {.name = "mnt-nas.mount",
+                 .path = "/org/freedesktop/systemd1/unit/mnt_2dnas_2emount",
+                 .where = "/mnt/nas",
+                 .what = "//nas/readonly",
+                 .type = "cifs",
+                 .options = "",
+                 .fragment_path = ""},
+            };
+            int changes = 0;
+            SystemdMounts client{loop,
+                                 [&](const std::vector<nordend::fs::FstabMount>&) { ++changes; },
+                                 *address, 2000ms, 30ms};
+            REQUIRE(run_loop_until(loop, [&] { return changes >= 1 && !client.busy(); }));
+            CHECK(service.subscribe_calls == 1);
+            CHECK(service.list_calls == 1);
+            REQUIRE(client.mounts().size() == 1);
+            CHECK(client.mounts()[0].source == "//nas/readonly");
+        }
+
+        // 6. UnknownObject from Properties.GetAll on one unit skips it without aborting the rest.
+        {
+            EventLoop loop;
+            FakeSystemdService service{loop, *address};
+            service.unknown_object_path = "/org/freedesktop/systemd1/unit/mnt_2dgone_2emount";
+            service.units = {
+                {.name = "mnt-gone.mount",
+                 .path = "/org/freedesktop/systemd1/unit/mnt_2dgone_2emount",
+                 .where = "/mnt/gone",
+                 .what = "//nas/gone",
+                 .type = "cifs",
+                 .options = "",
+                 .fragment_path = ""},
+                {.name = "mnt-ok.mount",
+                 .path = "/org/freedesktop/systemd1/unit/mnt_2dok_2emount",
+                 .where = "/mnt/ok",
+                 .what = "//nas/ok",
+                 .type = "nfs4",
+                 .options = "",
+                 .fragment_path = ""},
+            };
+            int changes = 0;
+            SystemdMounts client{loop,
+                                 [&](const std::vector<nordend::fs::FstabMount>&) { ++changes; },
+                                 *address, 2000ms, 30ms};
+            REQUIRE(run_loop_until(loop, [&] { return changes >= 1 && !client.busy(); }));
+            REQUIRE(client.mounts().size() == 1);
+            CHECK(client.mounts()[0].point == "/mnt/ok");
+            CHECK(client.mounts()[0].source == "//nas/ok");
+        }
+
+        // 7. Signal arriving while a round fails with a malformed GetAll reply is not dropped.
+        {
+            EventLoop loop;
+            FakeSystemdService service{loop, *address};
+            service.emit_signal_and_corrupt_get_all = true;
+            service.units = {
+                {.name = "mnt-nas.mount",
+                 .path = "/org/freedesktop/systemd1/unit/mnt_2dnas_2emount",
+                 .where = "/mnt/nas",
+                 .what = "//nas/recovered",
+                 .type = "cifs",
+                 .options = "",
+                 .fragment_path = ""},
+            };
+            int changes = 0;
+            SystemdMounts client{loop,
+                                 [&](const std::vector<nordend::fs::FstabMount>&) { ++changes; },
+                                 *address, 2000ms, 10ms};
+            REQUIRE(run_loop_until(loop, [&] { return changes >= 1 && !client.busy(); }));
+            CHECK(service.list_calls >= 2);
+            REQUIRE(client.mounts().size() == 1);
+            CHECK(client.mounts()[0].source == "//nas/recovered");
+        }
+
+        // 8. Self-destruction inside the changed callback is safe.
+        {
+            EventLoop loop;
+            FakeSystemdService service{loop, *address};
+            service.units = {
+                {.name = "mnt-nas.mount",
+                 .path = "/org/freedesktop/systemd1/unit/mnt_2dnas_2emount",
+                 .where = "/mnt/nas",
+                 .what = "//nas/docs",
+                 .type = "cifs",
+                 .options = "",
+                 .fragment_path = ""},
+            };
+            std::unique_ptr<SystemdMounts> self_destroying;
+            bool destroyed = false;
+            std::string tag_after;
+            self_destroying = std::make_unique<SystemdMounts>(
+                loop,
+                [&, tag = std::string{"alive"}](const std::vector<nordend::fs::FstabMount>&) {
+                    self_destroying.reset();
+                    tag_after = tag;
+                    destroyed = true;
+                },
+                *address, 2000ms, 30ms);
+            REQUIRE(run_loop_until(loop, [&] { return destroyed; }));
+            CHECK(self_destroying == nullptr);
+            CHECK(tag_after == "alive");
+        }
+
+        // 9. Hanging Subscribe and hanging Properties.GetAll both stop at the shared read deadline.
+        {
+            EventLoop loop;
+            FakeSystemdService service{loop, *address};
+            service.hang_calls = true;
+            int changes = 0;
+            const auto start = std::chrono::steady_clock::now();
+            const SystemdMounts client{
+                loop, [&](const std::vector<nordend::fs::FstabMount>&) { ++changes; }, *address,
+                150ms, 30ms};
+            REQUIRE(run_loop_until(loop, [&] { return !client.busy(); }, 1500ms));
+            const auto elapsed = std::chrono::steady_clock::now() - start;
+            CHECK(elapsed >= 100ms);
+            CHECK(elapsed < 1000ms);
+            CHECK(changes == 0);
+            CHECK(client.mounts().empty());
+        }
+        {
+            EventLoop loop;
+            FakeSystemdService service{loop, *address};
+            service.hang_get_all = true;
+            service.units = {
+                {.name = "mnt-hang.mount",
+                 .path = "/org/freedesktop/systemd1/unit/mnt_2dhang_2emount",
+                 .where = "/mnt/hang",
+                 .what = "//nas/hang",
+                 .type = "cifs",
+                 .options = "",
+                 .fragment_path = ""},
+            };
+            int changes = 0;
+            const auto start = std::chrono::steady_clock::now();
+            const SystemdMounts client{
+                loop, [&](const std::vector<nordend::fs::FstabMount>&) { ++changes; }, *address,
+                150ms, 30ms};
+            REQUIRE(run_loop_until(loop, [&] { return !client.busy(); }, 1500ms));
+            const auto elapsed = std::chrono::steady_clock::now() - start;
+            CHECK(service.list_calls == 1);
+            CHECK(elapsed >= 100ms);
+            CHECK(elapsed < 1000ms);
+            CHECK(changes == 0);
+            CHECK(client.mounts().empty());
+        }
+
+        // 10. End-to-end: SystemdMounts -> fs::set_systemd_mounts() -> fs::missing_mount().
+        {
+            struct SystemdMountsGuard {
+                SystemdMountsGuard() = default;
+
+                ~SystemdMountsGuard() { nordend::fs::set_systemd_mounts({}); }
+
+                SystemdMountsGuard(const SystemdMountsGuard&) = delete;
+                SystemdMountsGuard& operator=(const SystemdMountsGuard&) = delete;
+                SystemdMountsGuard(SystemdMountsGuard&&) = delete;
+                SystemdMountsGuard& operator=(SystemdMountsGuard&&) = delete;
+            };
+
+            const SystemdMountsGuard reset_systemd;
+
+            const std::filesystem::path share = dir.path / "e2e-share";
+            std::filesystem::create_directories(share / "sub");
+            EventLoop loop;
+            FakeSystemdService service{loop, *address};
+            service.units = {
+                {.name = "mnt-e2e.mount",
+                 .path = "/org/freedesktop/systemd1/unit/mnt_2de2e_2emount",
+                 .where = share.string(),
+                 .what = "//nas/e2e",
+                 .type = "cifs",
+                 .options = "",
+                 .fragment_path = ""},
+            };
+            bool published = false;
+            SystemdMounts client{loop,
+                                 [&](const std::vector<nordend::fs::FstabMount>& mounts) {
+                                     nordend::fs::set_systemd_mounts(mounts);
+                                     published = true;
+                                 },
+                                 *address, 2000ms, 30ms};
+            REQUIRE(run_loop_until(loop, [&] { return published && !client.busy(); }));
+            const std::optional<nordend::fs::FstabMount> missing =
+                nordend::fs::missing_mount({}, share / "sub");
+            REQUIRE(missing.has_value());
+            CHECK(missing.value_or(nordend::fs::FstabMount{}).source == "//nas/e2e");
+            CHECK(missing.value_or(nordend::fs::FstabMount{}).point == share);
+        }
     }
     if (fds_before >= 0) {
         CHECK(count_open_fds() == fds_before);

@@ -1,5 +1,6 @@
-// Fuzzes the D-Bus client parsers (0.17.0): udisks2 GetManagedObjects and portal ReadAll /
-// SettingChanged, on both framed D-Bus messages and raw wire bodies in little/big endian.
+// Fuzzes the D-Bus client parsers (0.17.0): udisks2 GetManagedObjects, portal ReadAll /
+// SettingChanged, and systemd ListUnitsByPatterns / Mount properties / FragmentPath, on both
+// framed D-Bus messages and raw wire bodies in little/big endian.
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -9,9 +10,11 @@
 #include <span>
 #include <string_view>
 
+#include "nordend/fs/places.hpp"
 #include "nordend/platform/dbus/limits.hpp"
 #include "nordend/platform/dbus/message.hpp"
 #include "nordend/platform/portal.hpp"
+#include "nordend/platform/systemd_mounts.hpp"
 #include "nordend/platform/udisks.hpp"
 #include "nordend/platform/volumes.hpp"
 
@@ -45,6 +48,16 @@ void exercise_parsers(const dbus::MessageView& view, const dbus::Limits& limits)
                 nordend::platform::appearance_from(std::nullopt, changed->accent_color);
             static_cast<void>(app);
         }
+    }
+    if (const auto units = nordend::platform::parse_systemd_units(view, limits)) {
+        static_cast<void>(units->size());
+    }
+    if (const auto props = nordend::platform::parse_systemd_mount_properties(view, limits)) {
+        nordend::fs::FstabMount mount;
+        static_cast<void>(nordend::platform::systemd_mount_from(*props, mount));
+    }
+    if (const auto fragment = nordend::platform::parse_systemd_fragment_path(view, limits)) {
+        static_cast<void>(nordend::platform::is_systemd_unit_fragment(*fragment));
     }
 }
 
@@ -80,15 +93,24 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         const std::span<const std::byte> body = raw.subspan(1);
         const std::endian order = (selector & 0x01U) != 0U ? std::endian::big : std::endian::little;
         const dbus::Limits& limits = (selector & 0x02U) != 0U ? tight : defaults;
-        switch ((selector >> 2U) % 3U) {
+        switch ((selector >> 2U) % 6U) {
             case 0:
                 fuzz_body(body, "a{oa{sa{sv}}}", order, limits);
                 break;
             case 1:
                 fuzz_body(body, "a{sa{sv}}", order, limits);
                 break;
-            default:
+            case 2:
                 fuzz_body(body, "ssv", order, limits);
+                break;
+            case 3:
+                fuzz_body(body, "a(ssssssouso)", order, limits);
+                break;
+            case 4:
+                fuzz_body(body, "a{sv}", order, limits);
+                break;
+            default:
+                fuzz_body(body, "v", order, limits);
                 break;
         }
     }

@@ -3,16 +3,19 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 #include <format>
 #include <iterator>
 #include <linux/magic.h>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <poll.h>
 #include <ranges>
+#include <set>
 #include <string>
 #include <string_view>
 #include <sys/stat.h>
@@ -512,24 +515,48 @@ std::vector<FstabMount> fstab_mounts(std::string_view fstab) {
 
 namespace {
 
+struct SystemdMountsState {
+    std::mutex mutex;
+    std::uint64_t generation{0};
+    std::shared_ptr<const std::vector<FstabMount>> mounts{
+        std::make_shared<const std::vector<FstabMount>>()};
+};
+
+SystemdMountsState& systemd_mounts_state() {
+    static SystemdMountsState state;
+    return state;
+}
+
+std::pair<std::uint64_t, std::shared_ptr<const std::vector<FstabMount>>> systemd_mounts_snapshot() {
+    SystemdMountsState& state = systemd_mounts_state();
+    const std::scoped_lock lock{state.mutex};
+    return {state.generation, state.mounts};
+}
+
 // inner is outer or a folder under it, by name.
 bool inside(const std::filesystem::path& inner, const std::filesystem::path& outer) {
     const std::filesystem::path rest = inner.lexically_relative(outer);
     return !rest.empty() && *rest.begin() != "..";
 }
 
-// The fstab file's mounts at folder (its links resolved) or above it, mostly none, the deepest
-// first: a share mounted in another names the one a folder is on. With each, its point with the
-// links of the folders above it resolved, as folder's are (/mnt a link to var/mnt). Every folder
-// listed asks, so the file is read again only when it changed, and outside the lock.
-std::vector<std::pair<FstabMount, std::filesystem::path>> fstab_above(
-    const std::filesystem::path& fstab, const std::filesystem::path& folder) {
+// The fstab file's and systemd snapshot's mounts at folder (its links resolved) or above it,
+// mostly none, the deepest first: a share mounted in another names the one a folder is on. With
+// each, its point with the links of the folders above it resolved, as folder's are (/mnt a link
+// to var/mnt). Every folder listed asks, so the file is read again only when it or the systemd
+// snapshot changed, and outside the lock. fstab entries take precedence when both name the same
+// point.
+std::vector<std::pair<FstabMount, std::filesystem::path>> configured_mounts_above(
+    const std::filesystem::path& fstab, bool use_fstab, std::uint64_t systemd_generation,
+    const std::vector<FstabMount>& systemd_snapshot, const std::filesystem::path& folder) {
     struct Read {
+        bool initialized{false};
+        bool has_fstab{false};
         std::filesystem::path file;
         ino_t inode{0};
         timespec changed{};  // the inode's change time: a file renamed over it, its mtime kept
         timespec modified{};
         off_t size{-1};
+        std::uint64_t systemd_generation{0};
         std::vector<std::pair<FstabMount, std::filesystem::path>> mounts;
     };
 
@@ -538,73 +565,159 @@ std::vector<std::pair<FstabMount, std::filesystem::path>> fstab_above(
 
     std::vector<std::pair<FstabMount, std::filesystem::path>> above;
     struct stat info{};
-    if (stat(fstab.c_str(), &info) != 0) {
+    const bool has_fstab = use_fstab && stat(fstab.c_str(), &info) == 0;
+    if (!has_fstab && systemd_snapshot.empty()) {
         return above;
     }
     const auto same = [](timespec a, timespec b) {
         return a.tv_sec == b.tv_sec && a.tv_nsec == b.tv_nsec;
     };
     const auto current = [&] {
+        if (!read.initialized || read.systemd_generation != systemd_generation ||
+            read.has_fstab != has_fstab) {
+            return false;
+        }
+        if (!has_fstab) {
+            return true;
+        }
         return read.file == fstab && read.inode == info.st_ino && read.size == info.st_size &&
                same(read.changed, info.st_ctim) && same(read.modified, info.st_mtim);
     };
-    bool fresh = false;
     {
         const std::scoped_lock lock{mutex};
-        fresh = current();
+        if (current()) {
+            for (const auto& [mount, resolved] : read.mounts) {
+                if (inside(folder, resolved) || inside(folder, mount.point)) {
+                    above.emplace_back(mount, resolved);
+                }
+            }
+            return above;
+        }
     }
-    if (!fresh) {
-        Read made{.file = fstab,
-                  .inode = info.st_ino,
-                  .changed = info.st_ctim,
-                  .modified = info.st_mtim,
-                  .size = info.st_size,
-                  .mounts = {}};
-        std::vector<FstabMount> mounts = fstab_mounts(core::read_text_file(fstab, 1U << 20U).text);
-        const auto depth = [](const std::filesystem::path& path) {
-            return std::distance(path.begin(), path.end());
-        };
-        std::ranges::sort(mounts, {}, [&](const FstabMount& mount) { return depth(mount.point); });
-        for (FstabMount& mount : mounts) {
-            // One in a share fstab mounts follows the share's resolved point: nothing in it is
-            // looked at, as a share that does not answer would hang the worker. On a disk, links
-            // between the two are resolved as mount(8) does.
-            std::filesystem::path resolved;
-            for (const auto& [other, other_resolved] : made.mounts | std::views::reverse) {
-                if (!is_network_fs_type(other.type)) {
-                    continue;
-                }
-                for (const std::filesystem::path& at : {other.point, other_resolved}) {
-                    if (mount.point != at && inside(mount.point, at)) {
-                        resolved = other_resolved / mount.point.lexically_relative(at);
-                        break;
-                    }
-                }
-                if (!resolved.empty()) {
+
+    Read made{.initialized = true,
+              .has_fstab = has_fstab,
+              .file = has_fstab ? fstab : std::filesystem::path{},
+              .inode = has_fstab ? info.st_ino : ino_t{0},
+              .changed = has_fstab ? info.st_ctim : timespec{},
+              .modified = has_fstab ? info.st_mtim : timespec{},
+              .size = has_fstab ? info.st_size : off_t{-1},
+              .systemd_generation = systemd_generation,
+              .mounts = {}};
+
+    struct Candidate {
+        FstabMount mount;
+        bool from_fstab{false};
+    };
+
+    std::vector<Candidate> candidates;
+    std::set<std::filesystem::path> seen_points;
+    if (has_fstab) {
+        std::vector<FstabMount> from_file =
+            fstab_mounts(core::read_text_file(fstab, 1U << 20U).text);
+        candidates.reserve(from_file.size() + systemd_snapshot.size());
+        for (FstabMount& mount : from_file) {
+            seen_points.insert(mount.point);
+            candidates.push_back({.mount = std::move(mount), .from_fstab = true});
+        }
+    } else {
+        candidates.reserve(systemd_snapshot.size());
+    }
+    for (const FstabMount& mount : systemd_snapshot) {
+        if (seen_points.insert(mount.point).second) {
+            candidates.push_back({.mount = mount, .from_fstab = false});
+        }
+    }
+
+    const auto depth = [](const std::filesystem::path& path) {
+        return std::distance(path.begin(), path.end());
+    };
+    std::ranges::sort(candidates, [&](const Candidate& a, const Candidate& b) {
+        const auto da = depth(a.mount.point);
+        const auto db = depth(b.mount.point);
+        if (da != db) {
+            return da < db;
+        }
+        return a.from_fstab && !b.from_fstab;
+    });
+
+    struct ResolvedEntry {
+        FstabMount mount;
+        std::filesystem::path resolved;
+        std::vector<std::filesystem::path> aliases;
+        bool from_fstab{false};
+    };
+
+    std::vector<ResolvedEntry> resolved_entries;
+    resolved_entries.reserve(candidates.size());
+    for (Candidate& candidate : candidates) {
+        // One in a network share follows the share's resolved point: nothing in it is looked at,
+        // as a share that does not answer would hang the worker. On a disk, links between the two
+        // are resolved as mount(8) does.
+        std::filesystem::path resolved;
+        for (const ResolvedEntry& other : resolved_entries | std::views::reverse) {
+            if (!is_network_fs_type(other.mount.type)) {
+                continue;
+            }
+            if (candidate.mount.point != other.resolved &&
+                inside(candidate.mount.point, other.resolved)) {
+                resolved =
+                    other.resolved / candidate.mount.point.lexically_relative(other.resolved);
+                break;
+            }
+            for (const std::filesystem::path& at : other.aliases) {
+                if (candidate.mount.point != at && inside(candidate.mount.point, at)) {
+                    resolved = other.resolved / candidate.mount.point.lexically_relative(at);
                     break;
                 }
             }
-            if (resolved.empty()) {
-                std::error_code error;
-                const std::filesystem::path parent =
-                    std::filesystem::weakly_canonical(mount.point.parent_path(), error);
-                resolved =
-                    error ? mount.point : (parent / mount.point.filename()).lexically_normal();
+            if (!resolved.empty()) {
+                break;
             }
-            made.mounts.emplace_back(std::move(mount), std::move(resolved));
         }
-        std::ranges::sort(made.mounts, [](const auto& a, const auto& b) {
-            return std::distance(a.second.begin(), a.second.end()) >
-                   std::distance(b.second.begin(), b.second.end());
-        });
-        const std::scoped_lock lock{mutex};
-        read = std::move(made);
+        if (resolved.empty()) {
+            std::error_code error;
+            const std::filesystem::path parent =
+                std::filesystem::weakly_canonical(candidate.mount.point.parent_path(), error);
+            resolved = error ? candidate.mount.point
+                             : (parent / candidate.mount.point.filename()).lexically_normal();
+        }
+        const auto existing =
+            std::ranges::find(resolved_entries, resolved, &ResolvedEntry::resolved);
+        if (existing != resolved_entries.end()) {
+            if (std::ranges::find(existing->aliases, candidate.mount.point) ==
+                existing->aliases.end()) {
+                existing->aliases.push_back(candidate.mount.point);
+            }
+            if (candidate.from_fstab && !existing->from_fstab) {
+                existing->mount = std::move(candidate.mount);
+                existing->from_fstab = true;
+            }
+            continue;
+        }
+        std::filesystem::path alias = candidate.mount.point;
+        resolved_entries.push_back({.mount = std::move(candidate.mount),
+                                    .resolved = std::move(resolved),
+                                    .aliases = {std::move(alias)},
+                                    .from_fstab = candidate.from_fstab});
     }
-    const std::scoped_lock lock{mutex};
-    for (const auto& [mount, resolved] : read.mounts) {
+
+    made.mounts.reserve(resolved_entries.size());
+    for (ResolvedEntry& entry : resolved_entries) {
+        made.mounts.emplace_back(std::move(entry.mount), std::move(entry.resolved));
+    }
+    std::ranges::sort(made.mounts, [](const auto& a, const auto& b) {
+        return std::distance(a.second.begin(), a.second.end()) >
+               std::distance(b.second.begin(), b.second.end());
+    });
+    for (const auto& [mount, resolved] : made.mounts) {
         if (inside(folder, resolved) || inside(folder, mount.point)) {
             above.emplace_back(mount, resolved);
         }
+    }
+    const std::scoped_lock lock{mutex};
+    if (!read.initialized || made.systemd_generation >= read.systemd_generation) {
+        read = std::move(made);
     }
     return above;
 }
@@ -623,6 +736,33 @@ bool mounted_between(const std::filesystem::path& folder, const std::filesystem:
 
 }  // namespace
 
+void set_systemd_mounts(std::vector<FstabMount> mounts) {
+    std::vector<FstabMount> clean;
+    clean.reserve(mounts.size());
+    for (FstabMount& mount : mounts) {
+        std::filesystem::path point = mount.point.lexically_normal();
+        if (!point.has_filename()) {
+            point = point.parent_path();
+        }
+        if (!point.is_absolute() || point == point.root_path()) {
+            continue;
+        }
+        mount.point = std::move(point);
+        clean.push_back(std::move(mount));
+    }
+    auto published = std::make_shared<const std::vector<FstabMount>>(std::move(clean));
+    SystemdMountsState& state = systemd_mounts_state();
+    const std::scoped_lock lock{state.mutex};
+    state.mounts = std::move(published);
+    ++state.generation;
+}
+
+std::shared_ptr<const std::vector<FstabMount>> systemd_mounts() {
+    SystemdMountsState& state = systemd_mounts_state();
+    const std::scoped_lock lock{state.mutex};
+    return state.mounts;
+}
+
 std::string unmounted_text(const FstabMount& mount) {
     return core::trf("{} is not mounted at {}: nothing was written there", mount.source,
                      mount.point.string());
@@ -633,7 +773,9 @@ std::optional<FstabMount> missing_mount(const std::filesystem::path& fstab,
     // A container's /etc/fstab is its image's: the container's mounts are made without it.
     static const bool contained =
         access("/run/.containerenv", F_OK) == 0 || access("/.dockerenv", F_OK) == 0;
-    if (fstab.empty() || (contained && fstab == kFstab)) {
+    const bool use_fstab = !fstab.empty() && !(contained && fstab == kFstab);
+    const auto [systemd_gen, systemd_snap] = systemd_mounts_snapshot();
+    if (!use_fstab && systemd_snap->empty()) {
         return std::nullopt;
     }
     // As the kernel goes: through links (~/NAS to /mnt/nas), to a folder not there yet too.
@@ -646,7 +788,8 @@ std::optional<FstabMount> missing_mount(const std::filesystem::path& fstab,
     if (!resolved.has_filename()) {
         resolved = resolved.parent_path();
     }
-    for (auto& [mount, point] : fstab_above(fstab, resolved)) {
+    for (auto& [mount, point] :
+         configured_mounts_above(fstab, use_fstab, systemd_gen, *systemd_snap, resolved)) {
         // O_DIRECTORY sets off an automount waiting there, as listing it would (O_PATH alone
         // does not), and needs no right to read the folder. A point that cannot be opened has
         // nothing mounted either: what would be made under it lands beneath.

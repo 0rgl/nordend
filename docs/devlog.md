@@ -4,6 +4,55 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-17 — Systemd network `.mount` units outside `/etc/fstab`
+
+**Done**
+- Extended Nordend's unmounted-share protection (`fs::missing_mount()`, closing the 2026-12-08 and
+  PR 8 open point) to cover network shares defined as native systemd `.mount` units outside
+  `/etc/fstab` (semantics inspired by Luciole's `systemd_mounts.cpp` / `system_mount_monitor.cpp`,
+  MIT, written from scratch on `dbus::Connection` with no GLib or borrowed code):
+  - `nordend::platform::SystemdMounts` (`src/platform/include/nordend/platform/systemd_mounts.hpp`,
+    `src/platform/src/systemd_mounts.cpp`): connects asynchronously to the system bus on its own
+    `dbus::Connection` + `DbusLoop` (separate from `Udisks` so neither client couples its error
+    lifecycle, call timeouts, or `Subscribe` state to the other). Calls `Subscribe`
+    (`AlreadySubscribed` treated as OK), `ListUnitsByPatterns([], ["*.mount"])`,
+    `Properties.GetAll("org.freedesktop.systemd1.Mount")` (`Where`, `What`, `Type`, `Options`), and
+    `Properties.Get("org.freedesktop.systemd1.Unit", "FragmentPath")` for network units only.
+  - All `.mount` units (both standalone `.mount` and `.mount` + `.automount` pairs) are queried
+    with `kNoAutoStart`, a shared 2 s per-refresh deadline, a 4096-unit cap, bounded in-flight
+    pipelining (`kMaxInFlight = 32`), and filtering through `fs::is_network_fs_type()` and
+    absolute non-root `Where` paths. Units are never loaded or started.
+  - Retaining `FragmentPath` for discovered network units preserves protection when systemd
+    unloads an inactive `.mount` unit after unmount, dropping the entry once the unit file is
+    removed from disk.
+  - Subscribes to `UnitNew` / `UnitRemoved` (filtered to `.mount` / `.automount`), `Reloading`
+    (on `false`), and `PropertiesChanged` on `org.freedesktop.systemd1.Mount` / `Automount`,
+    coalescing bursts with a 150 ms settle timer. Without a system bus or `org.freedesktop.systemd1`
+    (containers, musl / non-systemd setups), logs once, closes the socket, and leaves the list
+    empty.
+- Thread-safe snapshot in `nordend::fs` (`src/fs/include/nordend/fs/places.hpp`,
+  `src/fs/src/places.cpp`) with no `fs -> platform` dependency:
+  - `set_systemd_mounts()` / `systemd_mounts()` publish an immutable
+    `std::shared_ptr<const std::vector<FstabMount>>` under a mutex with a monotonic generation
+    counter; `missing_mount()` merges `/etc/fstab` and the systemd snapshot with fstab entries
+    taking precedence at the same mount point (both literal and symlink-resolved), reusing the
+    existing network-share link-resolution guard (#196) so workers do no D-Bus or extra I/O on the
+    hot path.
+- Created `SystemdMounts` in `src/app/main.cpp` for every window with a `Browser` (normal windows,
+  `--reveal`, and `--pick` / `--save` file choosers), feeding `fs::set_systemd_mounts()`.
+- Updated `docs/features.md`; added unit, private `dbus-daemon` integration, fd-leak, and
+  multi-threaded TSan tests in `tests/places_test.cpp` and `tests/dbus_clients_test.cpp`, and
+  extended `nordend-fuzz-dbus-clients` (`tests/fuzz/fuzz_dbus_clients.cpp`,
+  `tests/fuzz/make_dbus_client_seeds.py`, `tests/data/dbus/clients/systemd_*.bin`).
+
+**Open**
+- Opening a window directly on an unmounted systemd-only share (not in `/etc/fstab`) starts its
+  initial `read_directory()` before `SystemdMounts` completes its first asynchronous system-bus
+  read (~1–3 ms later), so that first listing can see an empty snapshot; subsequent operations
+  and reloads use the published snapshot without blocking startup.
+
+---
+
 ## 2026-12-17 — Focusing a running window via `org.freedesktop.Application` (#217)
 
 **Done**
