@@ -1,5 +1,6 @@
 #include "nordend/fs/places.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <fcntl.h>
 #include <filesystem>
@@ -10,6 +11,7 @@
 #include <optional>
 #include <string>
 #include <sys/stat.h>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 #include <xkbcommon/xkbcommon-keysyms.h>
@@ -846,4 +848,154 @@ TEST_CASE("missing_mount: through links, and a disk mounted deeper is no missing
         CHECK_FALSE(nordend::fs::missing_mount(fstab, "/sys/fs/cgroup"));
         CHECK_FALSE(nordend::fs::missing_mount(fstab, "/sys/fs/cgroup/not-there"));
     }
+}
+
+TEST_CASE("missing_mount: systemd snapshot, fstab precedence, links and concurrency") {
+    struct SystemdMountsGuard {
+        SystemdMountsGuard() = default;
+
+        ~SystemdMountsGuard() { nordend::fs::set_systemd_mounts({}); }
+
+        SystemdMountsGuard(const SystemdMountsGuard&) = delete;
+        SystemdMountsGuard& operator=(const SystemdMountsGuard&) = delete;
+        SystemdMountsGuard(SystemdMountsGuard&&) = delete;
+        SystemdMountsGuard& operator=(SystemdMountsGuard&&) = delete;
+    };
+
+    const SystemdMountsGuard reset_systemd;
+
+    const TempDir dir;
+    const std::filesystem::path real = dir.path / "real";
+    const std::filesystem::path share = real / "share";
+    std::filesystem::create_directories(share / "inside");
+    std::filesystem::create_directory_symlink(real, dir.path / "alias");
+    std::filesystem::create_directory_symlink(share, dir.path / "NAS");
+
+    // Unmounted systemd network mount blocks writing even without an fstab file.
+    nordend::fs::set_systemd_mounts({
+        {.source = "//nas/systemd", .point = share / "", .type = "cifs"},
+        {.source = "proc-share", .point = "/proc", .type = "nfs4"},
+        {.source = "relative-ignored", .point = "relative/path", .type = "cifs"},
+        {.source = "root-ignored", .point = "/", .type = "cifs"},
+    });
+    const auto published = nordend::fs::systemd_mounts();
+    REQUIRE(published->size() == 2);
+    CHECK((*published)[0].point == share);
+
+    for (const std::filesystem::path& folder :
+         {share, share / "inside", share / "new", dir.path / "NAS" / "inside"}) {
+        CAPTURE(folder);
+        const std::optional<nordend::fs::FstabMount> missing =
+            nordend::fs::missing_mount({}, folder);
+        REQUIRE(missing.has_value());
+        const nordend::fs::FstabMount found = missing.value_or(nordend::fs::FstabMount{});
+        CHECK(found.source == "//nas/systemd");
+        CHECK(found.point == share);
+        CHECK(found.type == "cifs");
+    }
+    // Missing fstab file still checks the systemd snapshot.
+    CHECK(nordend::fs::missing_mount(dir.path / "no-fstab", share).has_value());
+    // Mounted point (/proc) is never reported missing.
+    CHECK_FALSE(nordend::fs::missing_mount({}, "/proc"));
+    CHECK_FALSE(nordend::fs::missing_mount({}, "/proc/self"));
+    // Unrelated folders are unaffected.
+    CHECK_FALSE(nordend::fs::missing_mount({}, dir.path));
+
+    // fstab takes precedence when both name the same point directly or via a parent symlink.
+    const std::filesystem::path fstab_same =
+        dir.write("fstab", "//nas/fstab " + share.string() + " cifs nofail 0 0\n");
+    const std::optional<nordend::fs::FstabMount> from_fstab =
+        nordend::fs::missing_mount(fstab_same, share / "inside");
+    REQUIRE(from_fstab.has_value());
+    CHECK(from_fstab.value_or(nordend::fs::FstabMount{}).source == "//nas/fstab");
+
+    const std::filesystem::path fstab_link = dir.write(
+        "fstab_link", "//nas/fstab-link " + (dir.path / "alias" / "share").string() + " nfs4\n");
+    const std::optional<nordend::fs::FstabMount> from_fstab_link =
+        nordend::fs::missing_mount(fstab_link, share / "inside");
+    REQUIRE(from_fstab_link.has_value());
+    CHECK(from_fstab_link.value_or(nordend::fs::FstabMount{}).source == "//nas/fstab-link");
+
+    // Removing the entry from fstab falls back to the systemd snapshot.
+    dir.write("fstab", "# empty now\n");
+    const std::optional<nordend::fs::FstabMount> fallback =
+        nordend::fs::missing_mount(fstab_same, share / "inside");
+    REQUIRE(fallback.has_value());
+    CHECK(fallback.value_or(nordend::fs::FstabMount{}).source == "//nas/systemd");
+
+    // Symlink alias override: fstab uses the canonical path (deeper), systemd uses a symlinked
+    // parent plus a nested mount beneath the symlink; fstab wins on the outer point and the
+    // nested point still resolves cleanly through the preserved alias.
+    const std::filesystem::path deep_parent = dir.path / "a" / "b";
+    const std::filesystem::path deep_real = deep_parent / "real_mount";
+    std::filesystem::create_directories(deep_real / "sub");
+    std::filesystem::create_directory_symlink(deep_parent, dir.path / "slink");
+    const std::filesystem::path fstab_deep =
+        dir.write("fstab_deep", "//nas/outer-fstab " + deep_real.string() + " cifs nofail 0 0\n");
+    nordend::fs::set_systemd_mounts({
+        {.source = "//nas/outer-systemd",
+         .point = dir.path / "slink" / "real_mount",
+         .type = "cifs"},
+        {.source = "//nas/inner-systemd",
+         .point = dir.path / "slink" / "real_mount" / "sub",
+         .type = "cifs"},
+    });
+    const std::optional<nordend::fs::FstabMount> outer_res =
+        nordend::fs::missing_mount(fstab_deep, deep_real);
+    REQUIRE(outer_res.has_value());
+    CHECK(outer_res.value_or(nordend::fs::FstabMount{}).source == "//nas/outer-fstab");
+    const std::optional<nordend::fs::FstabMount> inner_res =
+        nordend::fs::missing_mount(fstab_deep, deep_real / "sub" / "x");
+    REQUIRE(inner_res.has_value());
+    CHECK(inner_res.value_or(nordend::fs::FstabMount{}).source == "//nas/inner-systemd");
+
+    // Clearing the systemd snapshot stops reporting it.
+    nordend::fs::set_systemd_mounts({});
+    CHECK_FALSE(nordend::fs::missing_mount({}, share));
+    CHECK_FALSE(nordend::fs::missing_mount(fstab_same, share));
+
+    // Concurrent publication on the loop thread while workers query missing_mount() (TSan).
+    std::atomic<bool> stop{false};
+    std::atomic<int> ready{0};
+    std::atomic<int> reads{0};
+    std::atomic<int> mismatches{0};
+    std::vector<std::thread> workers;
+    workers.reserve(4);
+    for (int worker = 0; worker < 4; ++worker) {
+        workers.emplace_back([&] {
+            ready.fetch_add(1, std::memory_order_release);
+            while (!stop.load(std::memory_order_acquire)) {
+                const auto snap = nordend::fs::systemd_mounts();
+                static_cast<void>(snap->size());
+                const auto res = nordend::fs::missing_mount(fstab_same, share / "inside");
+                if (res && res->point != share) {
+                    mismatches.fetch_add(1, std::memory_order_relaxed);
+                }
+                reads.fetch_add(1, std::memory_order_relaxed);
+            }
+        });
+    }
+    while (ready.load(std::memory_order_acquire) < 4) {
+        std::this_thread::yield();
+    }
+    for (int iter = 0; iter < 150; ++iter) {
+        if (iter % 2 == 0) {
+            nordend::fs::set_systemd_mounts(
+                {{.source = "//nas/iter", .point = share, .type = "nfs4"}});
+        } else {
+            nordend::fs::set_systemd_mounts({});
+        }
+        if (iter % 10 == 0) {
+            std::this_thread::yield();
+        }
+    }
+    while (reads.load(std::memory_order_relaxed) < 40) {
+        std::this_thread::yield();
+    }
+    stop.store(true, std::memory_order_release);
+    for (std::thread& worker : workers) {
+        worker.join();
+    }
+    CHECK(mismatches.load() == 0);
+    CHECK(reads.load() >= 40);
 }

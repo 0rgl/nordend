@@ -213,6 +213,58 @@ def make_setting_changed_body(key, sig, writer_fn, endian="<"):
     return bytes(b.data)
 
 
+def make_systemd_units_body(endian="<"):
+    b = Buffer(endian)
+
+    def write_units(u):
+        for name, path in [
+            ("mnt-nas.mount", "/org/freedesktop/systemd1/unit/mnt_2dnas_2emount"),
+            ("mnt-nas.automount", "/org/freedesktop/systemd1/unit/mnt_2dnas_2eautomount"),
+            ("mnt-backup.mount", "/org/freedesktop/systemd1/unit/mnt_2dbackup_2emount"),
+        ]:
+            u.align(8)
+            u.string(name)
+            u.string("Network mount")
+            u.string("loaded")
+            u.string("active")
+            u.string("mounted")
+            u.string("")
+            u.string(path)
+            u.uint32(0)
+            u.string("")
+            u.string("/")
+
+    b.array(8, write_units)
+    return bytes(b.data)
+
+
+def make_systemd_mount_props_body(endian="<"):
+    b = Buffer(endian)
+
+    def write_props(p):
+        p.align(8)
+        p.string("Where")
+        p.variant("s", lambda v: v.string("/mnt/nas"))
+        p.align(8)
+        p.string("What")
+        p.variant("s", lambda v: v.string("//nas/photos"))
+        p.align(8)
+        p.string("Type")
+        p.variant("s", lambda v: v.string("cifs"))
+        p.align(8)
+        p.string("Options")
+        p.variant("s", lambda v: v.string("ro,nofail"))
+
+    b.array(8, write_props)
+    return bytes(b.data)
+
+
+def make_systemd_fragment_path_body(endian="<"):
+    b = Buffer(endian)
+    b.variant("s", lambda v: v.string("/etc/systemd/system/mnt-nas.mount"))
+    return bytes(b.data)
+
+
 def make_seeds():
     seeds = {}
 
@@ -265,6 +317,47 @@ def make_seeds():
     seeds["portal_setting_wrong_type_body_le.bin"] = bytes([0x08]) + make_setting_changed_body(
         "color-scheme", "s", lambda v: v.string("dark")
     )
+
+    systemd_units_body = make_systemd_units_body("<")
+    seeds["systemd_units.bin"] = build_message(
+        METHOD_RETURN,
+        4,
+        [
+            (FIELD_REPLY_SERIAL, "u", lambda b: b.uint32(4)),
+            (FIELD_SIGNATURE, "g", lambda b: b.signature("a(ssssssouso)")),
+        ],
+        systemd_units_body,
+    )
+    # Selector byte: (3 << 2) | 0 -> systemd ListUnitsByPatterns little-endian body
+    seeds["systemd_units_body_le.bin"] = bytes([0x0C]) + systemd_units_body
+    # Selector byte: (3 << 2) | 1 -> systemd ListUnitsByPatterns big-endian body
+    seeds["systemd_units_body_be.bin"] = bytes([0x0D]) + make_systemd_units_body(">")
+
+    systemd_props_body = make_systemd_mount_props_body("<")
+    seeds["systemd_mount_props.bin"] = build_message(
+        METHOD_RETURN,
+        5,
+        [
+            (FIELD_REPLY_SERIAL, "u", lambda b: b.uint32(5)),
+            (FIELD_SIGNATURE, "g", lambda b: b.signature("a{sv}")),
+        ],
+        systemd_props_body,
+    )
+    # Selector byte: (4 << 2) | 0 -> systemd Mount GetAll little-endian body
+    seeds["systemd_mount_props_body_le.bin"] = bytes([0x10]) + systemd_props_body
+
+    systemd_frag_body = make_systemd_fragment_path_body("<")
+    seeds["systemd_fragment_path.bin"] = build_message(
+        METHOD_RETURN,
+        6,
+        [
+            (FIELD_REPLY_SERIAL, "u", lambda b: b.uint32(6)),
+            (FIELD_SIGNATURE, "g", lambda b: b.signature("v")),
+        ],
+        systemd_frag_body,
+    )
+    # Selector byte: (5 << 2) | 0 -> systemd FragmentPath little-endian body
+    seeds["systemd_fragment_path_body_le.bin"] = bytes([0x14]) + systemd_frag_body
 
     return seeds
 

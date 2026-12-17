@@ -14,6 +14,7 @@ add_library(nordend_platform
     src/portal_config.cpp
     src/program.cpp
     src/program_output.cpp
+    src/systemd_mounts.cpp
     src/udisks.cpp
     src/volumes.cpp)
 add_library(nordend::platform ALIAS nordend_platform)

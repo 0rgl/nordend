@@ -120,24 +120,35 @@ struct UserDir {
 // a btrfs subvolume (where options carry subvol=<root>). Adapted from noctalia-dev/luciole (MIT).
 [[nodiscard]] bool is_bind_mount(std::string_view root, std::string_view options);
 
-// A mount /etc/fstab declares: what is mounted there (its first field) and where.
+// A mount /etc/fstab or a systemd .mount unit declares: what is mounted there and where.
 struct FstabMount {
     std::string source;
     std::filesystem::path point;
     std::string type{};  // NOLINT(readability-redundant-member-init): GCC wants one
+
+    bool operator==(const FstabMount&) const = default;
 };
 
 // fstab's mounts, their points absolute and normalised, octal escapes decoded; "/", swap and the
 // file systems in memory (tmpfs, proc...) left out: only disks and shares.
 [[nodiscard]] std::vector<FstabMount> fstab_mounts(std::string_view fstab);
 
+// Replaces the snapshot of network mounts reported by systemd. Called on the loop thread;
+// workers read the latest snapshot from missing_mount() without D-Bus or blocking I/O.
+void set_systemd_mounts(std::vector<FstabMount> mounts);
+
+// Current snapshot of systemd network mounts (immutable once published).
+[[nodiscard]] std::shared_ptr<const std::vector<FstabMount>> systemd_mounts();
+
 // The system's fstab.
 inline constexpr const char* kFstab = "/etc/fstab";
 
-// The mount the fstab file (read again only when it changed; none when empty) has at folder or at
-// a folder above it, by name, where nothing is mounted now (or only the automount waiting for
-// it): what is in folder is on the disk beneath, and what is written there would land on it.
-// nullopt when every one is mounted, and in a container for kFstab, whose fstab is its image's.
+// The mount the fstab file (read again only when it changed; none when empty) or the published
+// systemd snapshot has at folder or at a folder above it, by name, where nothing is mounted now
+// (or only the automount waiting for it): what is in folder is on the disk beneath, and what is
+// written there would land on it. An fstab entry takes precedence over a systemd entry at the same
+// point. nullopt when every one is mounted; in a container kFstab is skipped (its fstab is the
+// image's), while systemd mounts still apply if any were published.
 // Blocks on a dead share: workers only.
 [[nodiscard]] std::optional<FstabMount> missing_mount(const std::filesystem::path& fstab,
                                                       const std::filesystem::path& folder);
