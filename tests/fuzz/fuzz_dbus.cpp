@@ -17,6 +17,7 @@
 #include "nordend/platform/dbus/reader.hpp"
 #include "nordend/platform/dbus/signature.hpp"
 #include "nordend/platform/dbus/writer.hpp"
+#include "wire.hpp"
 
 namespace {
 
@@ -323,13 +324,56 @@ void compare_value(  // NOLINT(misc-no-recursion): depth <= kMaxDepth
     }
 }
 
+void fuzz_header_scanner(std::span<const std::byte> raw,
+                         const std::expected<dbus::wire::FramePrefix, dbus::Error>& frame,
+                         const std::expected<std::uint32_t, dbus::Error>& header_fds) {
+    if (!frame || raw.size() < frame->header_end) {
+        return;
+    }
+    const std::span<const std::byte> fields =
+        raw.subspan(dbus::kHeaderPrefixBytes, frame->fields_length);
+
+    const auto check_chunked = [&](const auto& next_step) {
+        dbus::wire::HeaderFdScanner scanner;
+        scanner.start(frame->order, frame->fields_length);
+        bool ok = true;
+        std::size_t off = 0;
+        std::size_t step_idx = 0;
+        while (off < fields.size() && ok) {
+            const std::size_t chunk = std::min(next_step(step_idx++), fields.size() - off);
+            ok = scanner.feed(fields.subspan(off, chunk));
+            off += chunk;
+        }
+        if (ok) {
+            ok = scanner.done() && !scanner.failed();
+        }
+        require(ok == header_fds.has_value());
+        if (ok) {
+            require(scanner.unix_fds() == *header_fds);
+        }
+    };
+
+    if (fields.size() <= 4096) {
+        check_chunked([](std::size_t) { return std::size_t{1}; });
+    }
+    check_chunked([](std::size_t) { return std::size_t{7}; });
+    check_chunked([raw](std::size_t i) {
+        const auto b = std::to_integer<std::size_t>(raw[i % raw.size()]);
+        return (b % 19U) + 1U;
+    });
+}
+
 void fuzz_message(std::span<const std::byte> raw, std::size_t attached_fds,
-                  const dbus::Limits& limits) {
+                  const dbus::Limits& limits,
+                  const std::expected<dbus::wire::FramePrefix, dbus::Error>& frame,
+                  const std::expected<std::uint32_t, dbus::Error>& header_fds) {
     const auto sz = dbus::message_size(raw, limits);
     const auto view = dbus::parse_message(raw, attached_fds, limits);
     if (!view) {
         return;
     }
+    require(frame.has_value() && frame->total_size == raw.size());
+    require(header_fds.has_value() && *header_fds == view->header.unix_fds);
     require(sz.has_value() && *sz == raw.size());
 
     // Allow headroom for canonical header field order (up to 64 B) and repeated h indexes.
@@ -413,11 +457,15 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         static_cast<void>(dbus::is_bus_name(text));
     }
 
+    const auto frame = dbus::wire::frame_prefix(raw);
+    const auto header_fds = dbus::wire::header_unix_fds(raw);
+    fuzz_header_scanner(raw, frame, header_fds);
+
     const dbus::Limits defaults{};
-    fuzz_message(raw, 0, defaults);
-    fuzz_message(raw, defaults.max_fds, defaults);
+    fuzz_message(raw, 0, defaults, frame, header_fds);
+    fuzz_message(raw, defaults.max_fds, defaults, frame, header_fds);
 
     const dbus::Limits tight{.max_message_bytes = 256, .max_array_bytes = 64, .max_fds = 2};
-    fuzz_message(raw, 2, tight);
+    fuzz_message(raw, 2, tight, frame, header_fds);
     return 0;
 }

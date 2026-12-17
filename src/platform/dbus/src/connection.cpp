@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "nordend/platform/dbus/names.hpp"
+#include "wire.hpp"
 
 namespace nordend::platform::dbus {
 namespace {
@@ -22,6 +23,8 @@ constexpr std::size_t kReadChunkBytes = 16384;
 // on receive while outgoing messages stay within the kernel's SCM_MAX_FD cap.
 constexpr std::size_t kMaxKernelFds = 253;
 constexpr std::size_t kMaxCmsgFds = 256;
+constexpr std::size_t kMaxInitialReserveBytes = 65536;
+constexpr std::size_t kMaxQueuedFdEntries = 4096;
 constexpr std::chrono::milliseconds kMaxTimeout = std::chrono::hours{24 * 365};
 
 Connection::TimePoint safe_deadline(Connection::TimePoint now,
@@ -727,25 +730,138 @@ void Connection::flush_outgoing() {
     }
 }
 
+void Connection::reset_incoming_frame() noexcept {
+    in_state_ = FrameState::prefix;
+    in_prefix_len_ = 0;
+    in_header_end_ = 0;
+    in_expected_size_ = 0;
+    in_skip_fields_remaining_ = 0;
+    in_skip_bytes_remaining_ = 0;
+    in_skip_fds_remaining_ = 0;
+    in_skip_fds_known_ = false;
+    in_header_scanner_.reset();
+    if (in_msg_.capacity() > kMaxInitialReserveBytes) {
+        std::vector<std::byte>{}.swap(in_msg_);
+    } else {
+        in_msg_.clear();
+    }
+}
+
+std::size_t Connection::max_open_queued_fds() const noexcept {
+    if (options_.limits.max_fds == 0) {
+        return 0;
+    }
+    if (options_.limits.max_fds >= kMaxCmsgFds / 2) {
+        return kMaxCmsgFds;
+    }
+    return options_.limits.max_fds * 2;
+}
+
+void Connection::queue_incoming_fds(std::vector<UniqueFd> fds, std::uint64_t batch_end) {
+    if (fds.empty()) {
+        return;
+    }
+    std::size_t index = 0;
+    while (index < fds.size() && in_skip_fds_remaining_ > 0) {
+        fds[index].reset();
+        --in_skip_fds_remaining_;
+        ++index;
+    }
+    const std::size_t remaining = fds.size() - index;
+    if (remaining == 0) {
+        return;
+    }
+    if (remaining > kMaxQueuedFdEntries || in_fds_.size() > kMaxQueuedFdEntries - remaining) {
+        fds.clear();
+        fail_connection("too many queued file descriptors");
+        return;
+    }
+    const std::size_t max_open = max_open_queued_fds();
+    const bool drop_batch = remaining > options_.limits.max_fds;
+    for (; index < fds.size(); ++index) {
+        if (!drop_batch && in_open_fds_ < max_open) {
+            in_fds_.push_back(IncomingFd{.batch_end = batch_end, .fd = std::move(fds[index])});
+            ++in_open_fds_;
+        } else {
+            fds[index].reset();
+            in_fds_.push_back(IncomingFd{.batch_end = batch_end, .fd = {}});
+        }
+    }
+}
+
+void Connection::discard_incoming_fds(std::size_t count) noexcept {
+    while (count > 0 && !in_fds_.empty()) {
+        if (in_fds_.front().fd.valid()) {
+            --in_open_fds_;
+        }
+        in_fds_.pop_front();
+        --count;
+    }
+    in_skip_fds_remaining_ += count;
+}
+
+bool Connection::take_incoming_fds(std::size_t count, std::vector<UniqueFd>& out) {
+    out.clear();
+    out.reserve(count);
+    bool all_valid = true;
+    for (std::size_t i = 0; i < count; ++i) {
+        UniqueFd fd = std::move(in_fds_.front().fd);
+        in_fds_.pop_front();
+        if (fd.valid()) {
+            --in_open_fds_;
+            out.push_back(std::move(fd));
+        } else {
+            all_valid = false;
+        }
+    }
+    if (!all_valid) {
+        out.clear();
+    }
+    return all_valid;
+}
+
+bool Connection::check_orphaned_fds() {
+    if (!in_fds_.empty() && in_fds_.front().batch_end <= in_stream_consumed_) {
+        fail_connection("more file descriptors than header unix_fds");
+        return false;
+    }
+    return true;
+}
+
+void Connection::finish_skipped_message() {
+    in_stream_consumed_ += in_expected_size_;
+    const bool fds_known = in_skip_fds_known_;
+    const std::size_t fds_missing = in_skip_fds_remaining_;
+    reset_incoming_frame();
+
+    if (!fds_known) {
+        if (!in_fds_.empty()) {
+            fail_connection("cannot match file descriptors to skipped message");
+        }
+        return;
+    }
+    if (fds_missing > 0) {
+        fail_connection("fewer file descriptors than the header claims");
+        return;
+    }
+    [[maybe_unused]] const bool ok = check_orphaned_fds();
+}
+
 void Connection::feed_messages(std::span<const std::byte> data, std::vector<UniqueFd> fds) {
     const std::shared_ptr<bool> alive = alive_;
-    const std::uint64_t batch_offset = in_stream_received_;
     in_stream_received_ += data.size();
-
-    if (!fds.empty()) {
-        if (fds.size() > options_.limits.max_fds ||
-            in_fds_.size() + fds.size() > options_.limits.max_fds) {
-            fds.clear();
-            fail_connection("too many file descriptors");
-            return;
-        }
-        for (UniqueFd& fd : fds) {
-            in_fds_.push_back(IncomingFd{.stream_offset = batch_offset, .fd = std::move(fd)});
-        }
+    queue_incoming_fds(std::move(fds), in_stream_received_);
+    if (!*alive || state_ == State::lost) {
+        return;
+    }
+    if ((in_state_ == FrameState::skip && !in_skip_fds_known_ && !in_fds_.empty()) ||
+        (in_state_ == FrameState::skip_header && !in_header_scanner_ && !in_fds_.empty())) {
+        fail_connection("cannot match file descriptors to skipped message");
+        return;
     }
 
     while (!data.empty() && state_ != State::lost) {
-        if (in_expected_size_ == 0) {
+        if (in_state_ == FrameState::prefix) {
             const std::size_t need = kHeaderPrefixBytes - in_prefix_len_;
             const std::size_t take = std::min(need, data.size());
             std::memcpy(in_prefix_.data() + in_prefix_len_, data.data(), take);
@@ -755,26 +871,149 @@ void Connection::feed_messages(std::span<const std::byte> data, std::vector<Uniq
             if (in_prefix_len_ < kHeaderPrefixBytes) {
                 return;
             }
-            const std::expected<std::size_t, Error> size =
-                message_size(in_prefix_, options_.limits);
-            if (!size) {
-                fail_connection(size.error().reason);
+            const std::expected<wire::FramePrefix, Error> frame = wire::frame_prefix(in_prefix_);
+            if (!frame) {
+                fail_connection(frame.error().reason);
                 return;
             }
-            if (*size < kHeaderPrefixBytes) {
-                fail_connection("invalid message size");
-                return;
+            in_header_end_ = frame->header_end;
+            in_expected_size_ = frame->total_size;
+            const bool oversize = frame->total_size > wire::max_message_bytes(options_.limits) ||
+                                  frame->fields_length > wire::max_array_bytes(options_.limits);
+
+            if (oversize) {
+                in_skip_fds_remaining_ = 0;
+                if (frame->fields_length == 0) {
+                    in_state_ = FrameState::skip;
+                    in_skip_bytes_remaining_ = frame->total_size - kHeaderPrefixBytes;
+                    in_skip_fds_known_ = true;
+                    if (in_skip_bytes_remaining_ == 0) {
+                        finish_skipped_message();
+                        if (!*alive || state_ == State::lost) {
+                            return;
+                        }
+                    }
+                    continue;
+                }
+                in_header_scanner_ = std::make_unique<wire::HeaderFdScanner>();
+                in_header_scanner_->start(frame->order, frame->fields_length);
+                in_state_ = FrameState::skip_header;
+                in_skip_fields_remaining_ = frame->fields_length;
+                in_skip_bytes_remaining_ =
+                    frame->total_size - kHeaderPrefixBytes - frame->fields_length;
+                in_skip_fds_known_ = false;
+                continue;
             }
-            in_expected_size_ = *size;
+
             in_msg_.clear();
-            in_msg_.reserve(in_expected_size_);
+            in_msg_.reserve(std::min(frame->total_size, kMaxInitialReserveBytes));
             in_msg_.insert(in_msg_.end(), in_prefix_.begin(), in_prefix_.end());
+            in_state_ = FrameState::header;
+
+            if (in_msg_.size() < in_header_end_) {
+                continue;
+            }
+        }
+
+        if (in_state_ == FrameState::skip_header) {
+            const std::size_t take = std::min(in_skip_fields_remaining_, data.size());
+            const std::span<const std::byte> piece = data.first(take);
+            in_skip_fields_remaining_ -= take;
+            data = data.subspan(take);
+
+            if (in_header_scanner_ && !in_header_scanner_->failed()) {
+                if (!in_header_scanner_->feed(piece)) {
+                    in_header_scanner_.reset();
+                    if (!in_fds_.empty()) {
+                        fail_connection("cannot match file descriptors to skipped message");
+                        return;
+                    }
+                }
+            }
+
+            if (in_skip_fields_remaining_ == 0) {
+                if (in_header_scanner_ && in_header_scanner_->done() &&
+                    !in_header_scanner_->failed()) {
+                    const std::uint32_t fd_count = in_header_scanner_->unix_fds();
+                    in_header_scanner_.reset();
+                    in_skip_fds_known_ = true;
+                    if (fd_count > 0 && !auth_.unix_fds_agreed()) {
+                        fail_connection("unix file descriptors without negotiation");
+                        return;
+                    }
+                    discard_incoming_fds(fd_count);
+                } else {
+                    in_header_scanner_.reset();
+                    in_skip_fds_known_ = false;
+                    if (!in_fds_.empty()) {
+                        fail_connection("cannot match file descriptors to skipped message");
+                        return;
+                    }
+                }
+                in_state_ = FrameState::skip;
+                if (in_skip_bytes_remaining_ == 0) {
+                    finish_skipped_message();
+                    if (!*alive || state_ == State::lost) {
+                        return;
+                    }
+                }
+            }
+            continue;
+        }
+
+        if (in_state_ == FrameState::header) {
+            if (in_msg_.size() < in_header_end_) {
+                const std::size_t need = in_header_end_ - in_msg_.size();
+                const std::size_t take = std::min(need, data.size());
+                in_msg_.insert(in_msg_.end(), data.begin(),
+                               data.begin() + static_cast<std::ptrdiff_t>(take));
+                data = data.subspan(take);
+                if (in_msg_.size() < in_header_end_) {
+                    return;
+                }
+            }
+
+            const std::size_t body_remaining = in_expected_size_ - in_header_end_;
+            if (body_remaining == 0) {
+                std::vector<std::byte> complete = std::move(in_msg_);
+                reset_incoming_frame();
+                handle_complete_message(std::move(complete));
+                if (!*alive || state_ == State::lost) {
+                    return;
+                }
+                continue;
+            }
+
+            if (in_fds_.size() > options_.limits.max_fds) {
+                const std::expected<std::uint32_t, Error> fd_count = wire::header_unix_fds(in_msg_);
+                if (fd_count && *fd_count > options_.limits.max_fds) {
+                    std::vector<std::byte>{}.swap(in_msg_);
+                    in_state_ = FrameState::skip;
+                    in_skip_bytes_remaining_ = body_remaining;
+                    in_skip_fds_known_ = true;
+                    if (!auth_.unix_fds_agreed()) {
+                        fail_connection("unix file descriptors without negotiation");
+                        return;
+                    }
+                    discard_incoming_fds(*fd_count);
+                    continue;
+                }
+            }
+
+            in_state_ = FrameState::body;
+            continue;
+        }
+
+        if (in_state_ == FrameState::body) {
+            const std::size_t need = in_expected_size_ - in_msg_.size();
+            const std::size_t take = std::min(need, data.size());
+            in_msg_.insert(in_msg_.end(), data.begin(),
+                           data.begin() + static_cast<std::ptrdiff_t>(take));
+            data = data.subspan(take);
 
             if (in_msg_.size() == in_expected_size_) {
                 std::vector<std::byte> complete = std::move(in_msg_);
-                in_msg_.clear();
-                in_prefix_len_ = 0;
-                in_expected_size_ = 0;
+                reset_incoming_frame();
                 handle_complete_message(std::move(complete));
                 if (!*alive || state_ == State::lost) {
                     return;
@@ -783,18 +1022,12 @@ void Connection::feed_messages(std::span<const std::byte> data, std::vector<Uniq
             continue;
         }
 
-        const std::size_t need = in_expected_size_ - in_msg_.size();
-        const std::size_t take = std::min(need, data.size());
-        in_msg_.insert(in_msg_.end(), data.begin(),
-                       data.begin() + static_cast<std::ptrdiff_t>(take));
+        const std::size_t take = std::min(in_skip_bytes_remaining_, data.size());
+        in_skip_bytes_remaining_ -= take;
         data = data.subspan(take);
 
-        if (in_msg_.size() == in_expected_size_) {
-            std::vector<std::byte> complete = std::move(in_msg_);
-            in_msg_.clear();
-            in_prefix_len_ = 0;
-            in_expected_size_ = 0;
-            handle_complete_message(std::move(complete));
+        if (in_skip_bytes_remaining_ == 0) {
+            finish_skipped_message();
             if (!*alive || state_ == State::lost) {
                 return;
             }
@@ -805,29 +1038,44 @@ void Connection::feed_messages(std::span<const std::byte> data, std::vector<Uniq
 void Connection::handle_complete_message(std::vector<std::byte> raw) {
     in_stream_consumed_ += raw.size();
 
-    std::vector<UniqueFd> msg_fds;
-    while (!in_fds_.empty() && in_fds_.front().stream_offset < in_stream_consumed_) {
-        msg_fds.push_back(std::move(in_fds_.front().fd));
-        in_fds_.pop_front();
-    }
-
     ReceivedMessage message;
     message.bytes = std::move(raw);
     const std::expected<MessageView, Error> parsed =
-        parse_message(message.bytes, msg_fds.size(), options_.limits);
+        parse_message(message.bytes, in_fds_.size(), options_.limits);
     if (!parsed) {
-        msg_fds.clear();
-        fail_connection(parsed.error().reason);
+        const std::expected<std::uint32_t, Error> fd_count = wire::header_unix_fds(message.bytes);
+        if (!fd_count) {
+            if (!in_fds_.empty()) {
+                fail_connection("cannot match file descriptors to malformed message");
+            }
+            return;
+        }
+        if (*fd_count > 0 && !auth_.unix_fds_agreed()) {
+            fail_connection("unix file descriptors without negotiation");
+            return;
+        }
+        if (*fd_count > in_fds_.size()) {
+            fail_connection("fewer file descriptors than the header claims");
+            return;
+        }
+        discard_incoming_fds(*fd_count);
+        [[maybe_unused]] const bool ok = check_orphaned_fds();
         return;
     }
-    if (parsed->header.unix_fds != msg_fds.size()) {
+
+    if (parsed->header.unix_fds > 0 && !auth_.unix_fds_agreed()) {
+        fail_connection("unix file descriptors without negotiation");
+        return;
+    }
+
+    std::vector<UniqueFd> msg_fds;
+    const bool fds_intact = take_incoming_fds(parsed->header.unix_fds, msg_fds);
+    if (!in_fds_.empty() && in_fds_.front().batch_end <= in_stream_consumed_) {
         msg_fds.clear();
         fail_connection("more file descriptors than header unix_fds");
         return;
     }
-    if (parsed->header.unix_fds > 0 && !auth_.unix_fds_agreed()) {
-        msg_fds.clear();
-        fail_connection("unix file descriptors without negotiation");
+    if (!fds_intact) {
         return;
     }
 
@@ -974,15 +1222,15 @@ void Connection::fail_connection(std::string_view reason) {
     last_error_ = Error{reason};
     handshake_deadline_ = TimePoint::max();
     fd_.reset();
-    raw_out_.clear();
+    std::vector<std::byte>{}.swap(raw_out_);
     raw_out_offset_ = 0;
     out_queue_.clear();
     deferred_out_.clear();
     outgoing_bytes_ = 0;
-    in_msg_.clear();
-    in_prefix_len_ = 0;
-    in_expected_size_ = 0;
+    reset_incoming_frame();
+    std::vector<std::byte>{}.swap(in_msg_);
     in_fds_.clear();
+    in_open_fds_ = 0;
 
     const Error error = last_error_;
     std::vector<CallId> pending_ids;
