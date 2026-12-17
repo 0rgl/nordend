@@ -6,10 +6,12 @@
 #include <csignal>
 #include <fcntl.h>
 #include <filesystem>
+#include <fstream>
 #include <poll.h>
 #include <spawn.h>
 #include <string>
 #include <sys/wait.h>
+#include <system_error>
 #include <unistd.h>
 #include <vector>
 
@@ -25,14 +27,34 @@ namespace nordend::test {
 // not get there fails the test, so the tests that need it never skip quietly.
 class PrivateBus {
 public:
-    explicit PrivateBus(const std::filesystem::path& socket) {
+    explicit PrivateBus(const std::filesystem::path& socket)
+        : config_path_{socket.string() + ".conf"} {
+        // Use a minimal config without <standard_session_servicedirs/> so tests never
+        // D-Bus-activate real host services (such as xdg-desktop-portal) onto the private bus.
+        {
+            std::ofstream out{config_path_};
+            out << "<!DOCTYPE busconfig PUBLIC \"-//freedesktop//DTD D-Bus Bus Configuration "
+                   "1.0//EN\"\n"
+                   " \"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\">\n"
+                   "<busconfig>\n"
+                   "  <type>session</type>\n"
+                   "  <auth>EXTERNAL</auth>\n"
+                   "  <listen>unix:tmpdir=/tmp</listen>\n"
+                   "  <policy context=\"default\">\n"
+                   "    <allow send_destination=\"*\" eavesdrop=\"true\"/>\n"
+                   "    <allow eavesdrop=\"true\"/>\n"
+                   "    <allow own=\"*\"/>\n"
+                   "  </policy>\n"
+                   "</busconfig>\n";
+            REQUIRE(out.good());
+        }
         std::array<int, 2> pipe{-1, -1};
         REQUIRE(pipe2(pipe.data(), O_CLOEXEC) == 0);
         const auto [reader, writer] = pipe;
         // The address on a descriptor of its own: stdout stays /dev/null, as GLib's GTestDBus.
         const int target = writer == kAddressFd ? kAddressFd + 1 : kAddressFd;
-        std::vector<std::string> args{"dbus-daemon", "--session", "--nofork",
-                                      "--print-address=" + std::to_string(target),
+        std::vector<std::string> args{"dbus-daemon", "--config-file=" + config_path_.string(),
+                                      "--nofork", "--print-address=" + std::to_string(target),
                                       "--address=unix:path=" + socket.string()};
         std::vector<char*> argv;
         argv.reserve(args.size() + 1);
@@ -59,7 +81,13 @@ public:
         close(reader);
     }
 
-    ~PrivateBus() { kill(); }
+    ~PrivateBus() {
+        kill();
+        if (!config_path_.empty()) {
+            std::error_code ignored;
+            std::filesystem::remove(config_path_, ignored);
+        }
+    }
 
     PrivateBus(const PrivateBus&) = delete;
     PrivateBus& operator=(const PrivateBus&) = delete;
@@ -114,6 +142,7 @@ private:
     }
 
     pid_t pid_{-1};
+    std::filesystem::path config_path_;
 };
 
 }  // namespace nordend::test

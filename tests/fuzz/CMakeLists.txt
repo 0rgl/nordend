@@ -71,3 +71,9 @@ target_link_options(nordend-fuzz-dbus PRIVATE -fsanitize=fuzzer)
 add_executable(nordend-fuzz-dbus-auth fuzz_dbus_auth.cpp)
 target_link_libraries(nordend-fuzz-dbus-auth PRIVATE nordend::platform::dbus nordend::warnings)
 target_link_options(nordend-fuzz-dbus-auth PRIVATE -fsanitize=fuzzer)
+
+# D-Bus client parsers (0.17.0): udisks2 GetManagedObjects and portal ReadAll / SettingChanged.
+add_executable(nordend-fuzz-dbus-clients fuzz_dbus_clients.cpp)
+target_link_libraries(nordend-fuzz-dbus-clients
+    PRIVATE nordend::platform nordend::platform::dbus nordend::warnings)
+target_link_options(nordend-fuzz-dbus-clients PRIVATE -fsanitize=fuzzer)

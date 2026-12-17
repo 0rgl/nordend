@@ -1,5 +1,6 @@
 #pragma once
 
+#include <expected>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -7,9 +8,19 @@
 #include <vector>
 
 #include "nordend/core/event_loop.hpp"
+#include "nordend/platform/dbus/address.hpp"
+#include "nordend/platform/dbus/error.hpp"
+#include "nordend/platform/dbus/limits.hpp"
+#include "nordend/platform/dbus/message.hpp"
 #include "nordend/platform/volumes.hpp"
 
 namespace nordend::platform {
+
+// Parses an org.freedesktop.DBus.ObjectManager.GetManagedObjects reply (`a{oa{sa{sv}}}`).
+// Properties with an unexpected variant type are skipped and keep their defaults; structural
+// wire errors reject the whole reply.
+[[nodiscard]] std::expected<std::vector<UdisksObject>, dbus::Error> parse_managed_objects(
+    const dbus::MessageView& message, const dbus::Limits& limits = {});
 
 // udisks2 on the system bus (ROADMAP 7.3): the file systems on the disks, kept current as disks
 // come and go, and mounting, unmounting and powering them off. Every call is asynchronous: the
@@ -21,6 +32,8 @@ class Udisks {
 public:
     // changed runs when volumes() changed.
     Udisks(core::EventLoop& loop, std::function<void()> changed);
+    // Connects to an explicit D-Bus address (for tests on a private dbus-daemon).
+    Udisks(core::EventLoop& loop, std::function<void()> changed, const dbus::Address& bus_address);
     ~Udisks();
 
     Udisks(const Udisks&) = delete;

@@ -5,6 +5,7 @@
 #include <string>
 #include <string_view>
 
+#include "nordend/platform/dbus/address.hpp"
 #include "nordend/platform/desktop_entry.hpp"
 
 // `nordend --set-file-manager` / `--unset-file-manager` (issue #16): Nordend as the program
@@ -49,5 +50,7 @@ struct ManagerChange {
 // The program holding bus name on the session bus right now ("thunar"), from its process; empty
 // when nobody does or the bus cannot be asked.
 [[nodiscard]] std::string bus_name_owner(std::string_view name);
+// Same, on an explicit D-Bus address (for tests on a private dbus-daemon).
+[[nodiscard]] std::string bus_name_owner(std::string_view name, const dbus::Address& bus_address);
 
 }  // namespace nordend::platform
