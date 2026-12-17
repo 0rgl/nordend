@@ -4,6 +4,25 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-17 — Nordend 0.17.0
+
+**Done**
+- 0.17.0 released: Nordend's own D-Bus client replaces sdbus-c++ (#247, #248, #249,
+  #250), `--activate` (#251), systemd `.mount` shares (#252), rclone copies (#242),
+  translated slide and sheet headings (#240), C++23 (#243). Version, spec, Debian
+  changelog, nordend-setup, README, CHANGELOG and features.md updated.
+- Review of the whole series before the release (Opus 5.5, high): one finding, a message over
+  16 MiB or with more than 16 descriptors closed the system bus connection for good; fixed in
+  #253 with a streaming `HeaderFdScanner` and descriptors matched by `UNIX_FDS`.
+- All 14 fuzz targets ran 15 minutes on the series with no finding; `dbus` again on #253.
+- The repository moved to `0rgl/nordend`, the website to its `site` branch (#254, #255).
+
+**Open**
+- Udisks and SystemdMounts do not reconnect after losing the system bus.
+- FileManager1 has no total budget for the size of its arguments.
+
+---
+
 ## 2026-12-17 — Systemd network `.mount` units outside `/etc/fstab`
 
 **Done**

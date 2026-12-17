@@ -19,7 +19,7 @@
 %endif
 
 Name:           nordend
-Version:        0.16.7
+Version:        0.17.0
 Release:        1%{?dist}
 Summary:        Native Wayland file manager
 
@@ -155,6 +155,11 @@ test -x %{_vpath_builddir}/tests/nordend-tests
 %{_datadir}/zsh/site-functions/_nordend
 
 %changelog
+* Thu Dec 17 2026 0rgl <30941756+0rgl@users.noreply.github.com> - 0.17.0-1
+- Nordend's own D-Bus client instead of sdbus-c++; --activate focuses the
+  running window; systemd .mount network shares guarded like fstab ones;
+  copies onto rclone mounts under the final name; C++23 with GCC 14
+
 * Mon Dec 14 2026 0rgl <30941756+0rgl@users.noreply.github.com> - 0.16.7-1
 - Thumbnails made before 0.16.6 no longer flash stretched in Quick Look
 

@@ -919,7 +919,10 @@ FileChooser and portals.conf; org.freedesktop.FileManager1; org.freedesktop.Appl
 
 ## Next
 
-0.16.7 is out (thumbnails made before 0.16.6 no longer flash stretched in Quick Look),
+0.17.0 is out (Nordend's own D-Bus client instead of sdbus-c++; `--activate` focuses the running
+window; systemd `.mount` network shares guarded like fstab ones; rclone copies under the final
+name; C++23 with GCC 14; the repository is now `0rgl/nordend`),
+after 0.16.7 (thumbnails made before 0.16.6 no longer flash stretched in Quick Look),
 after 0.16.6 (Quick Look switches pictures without a stretched thumbnail or a blank frame,
 raw files included),
 after 0.16.5 (documents, tables, rendered Markdown and PDF metadata in Quick Look; copy and
