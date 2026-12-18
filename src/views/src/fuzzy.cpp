@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstddef>
+#include <fnmatch.h>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -47,29 +48,54 @@ bool better_rank(const PathRank& a, const PathRank& b) noexcept {
 FuzzyQuery::FuzzyQuery(std::string_view query) {
     // fzy widens only lowercase query characters to either case: an uppercase one would miss a
     // lowercase letter. The text it lowercases itself.
-    std::string term;
+    const auto add = [this](std::string raw, std::string text) {
+        if (raw.empty()) {
+            return;
+        }
+        std::string pattern;
+        // Any term with '*' or '?' becomes a glob (fnmatch handles brackets); "[2024]" alone
+        // stays fuzzy so literal bracketed names still match as typed.
+        if (raw.find_first_of("*?") != std::string::npos) {
+            pattern = std::move(raw);
+            has_globs_ = true;
+        }
+        terms_.push_back({.text = std::move(text), .pattern = std::move(pattern)});
+    };
+    std::string raw;
+    std::string text;
     for (const char c : query) {
         if (c == ' ' || c == '\0') {
-            if (!term.empty()) {
-                terms_.push_back(std::move(term));
-                term.clear();
-            }
+            add(std::move(raw), std::move(text));
+            raw.clear();
+            text.clear();
         } else {
-            term += lower(c);
+            raw += c;
+            text += lower(c);
         }
     }
-    if (!term.empty()) {
-        terms_.push_back(std::move(term));
-    }
+    add(std::move(raw), std::move(text));
 }
 
 bool FuzzyQuery::prepare(const std::string& term, std::string_view text) {
-    if (term.size() > text.size() || text.size() > kFuzzyMaxLength ||
-        text.find('\0') != std::string_view::npos) {
+    if (term.size() > text.size() || text.size() > kFuzzyMaxLength || text.contains('\0')) {
         return false;
     }
     haystack_.assign(text);
     return has_match(term.c_str(), haystack_.c_str()) != 0;
+}
+
+bool FuzzyQuery::match_globs(std::string_view name) {
+    if (!has_globs_) {
+        return true;
+    }
+    if (name.contains('\0')) {
+        return false;
+    }
+    haystack_.assign(name);
+    return std::ranges::all_of(terms_, [this](const Term& term) {
+        return term.pattern.empty() ||
+               fnmatch(term.pattern.c_str(), haystack_.c_str(), FNM_CASEFOLD) == 0;
+    });
 }
 
 std::optional<double> FuzzyQuery::term_score(const std::string& term, std::string_view text) {
@@ -91,8 +117,8 @@ std::vector<std::size_t> FuzzyQuery::term_positions(const std::string& term,
 
 std::optional<double> FuzzyQuery::score(std::string_view text) {
     double total = 0.0;
-    for (const std::string& term : terms_) {
-        const std::optional<double> found = term_score(term, text);
+    for (const Term& term : terms_) {
+        const std::optional<double> found = term_score(term.text, text);
         if (!found) {
             return std::nullopt;
         }
@@ -103,8 +129,8 @@ std::optional<double> FuzzyQuery::score(std::string_view text) {
 
 std::vector<std::size_t> FuzzyQuery::positions(std::string_view text) {
     std::vector<std::size_t> all;
-    for (const std::string& term : terms_) {
-        const std::vector<std::size_t> found = term_positions(term, text);
+    for (const Term& term : terms_) {
+        const std::vector<std::size_t> found = term_positions(term.text, text);
         if (found.empty()) {
             return {};
         }
@@ -117,25 +143,35 @@ std::vector<std::size_t> FuzzyQuery::positions(std::string_view text) {
 }
 
 std::optional<PathRank> FuzzyQuery::path_rank(std::string_view path) {
-    PathRank rank{.depth = static_cast<std::size_t>(std::ranges::count(path, '/'))};
     const std::string_view name = path.substr(name_start(path));
-    lower_.assign(name);
-    std::ranges::transform(lower_, lower_.begin(), lower);
-    for (const std::string& term : terms_) {
+    if (!match_globs(name)) {
+        return std::nullopt;
+    }
+    PathRank rank;
+    bool lowered = false;
+    for (const Term& term : terms_) {
+        if (!term.pattern.empty()) {
+            continue;
+        }
         PathRank::Tier tier = PathRank::Tier::folders;
-        std::optional<double> found = term_score(term, name);
+        std::optional<double> found = term_score(term.text, name);
         if (found) {
-            if (lower_ == term) {
+            if (!lowered) {
+                lower_.assign(name);
+                std::ranges::transform(lower_, lower_.begin(), lower);
+                lowered = true;
+            }
+            if (lower_ == term.text) {
                 tier = PathRank::Tier::equal;
-            } else if (lower_.starts_with(term)) {
+            } else if (lower_.starts_with(term.text)) {
                 tier = PathRank::Tier::prefix;
-            } else if (lower_.find(term) != std::string::npos) {
+            } else if (lower_.contains(term.text)) {
                 tier = PathRank::Tier::contains;
             } else {
                 tier = PathRank::Tier::scattered;
             }
         } else {
-            found = term_score(term, path);
+            found = term_score(term.text, path);
             if (!found) {
                 return std::nullopt;
             }
@@ -143,16 +179,24 @@ std::optional<PathRank> FuzzyQuery::path_rank(std::string_view path) {
         rank.tier = std::max(rank.tier, tier);
         rank.score += *found;
     }
+    rank.depth = static_cast<std::size_t>(std::ranges::count(path, '/'));
     return rank;
 }
 
 std::vector<std::size_t> FuzzyQuery::path_positions(std::string_view path) {
     const std::size_t start = name_start(path);
+    const std::string_view name = path.substr(start);
+    if (!match_globs(name)) {
+        return {};
+    }
     std::vector<std::size_t> all;
-    for (const std::string& term : terms_) {
-        std::vector<std::size_t> found = term_positions(term, path.substr(start));
+    for (const Term& term : terms_) {
+        if (!term.pattern.empty()) {
+            continue;
+        }
+        std::vector<std::size_t> found = term_positions(term.text, name);
         if (found.empty()) {
-            found = term_positions(term, path);
+            found = term_positions(term.text, path);
             if (found.empty()) {
                 return {};
             }

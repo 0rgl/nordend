@@ -137,6 +137,12 @@ TEST_CASE("fuzzy: in order anywhere, any case, best placement first") {
     // UTF-8 bytes are compared as they are.
     CHECK(fuzzy_score("città", "Go to Città"));
     CHECK(fuzzy_positions("tà", "Città").size() == 3);
+    // Wildcards stay literal fuzzy characters in the command palette (not globs).
+    CHECK_FALSE(fuzzy_score("*.txt", "notes.txt"));
+    CHECK(fuzzy_score("*.txt", "Select *.txt"));
+    CHECK(fuzzy_positions("*.txt", "Select *.txt") == std::vector<std::size_t>{7, 8, 9, 10, 11});
+    CHECK_FALSE(fuzzy_score("n?w", "New Tab"));
+    CHECK(fuzzy_score("[ab]*", "Filter [ab]* files"));
 }
 
 TEST_CASE("palette: filters as it is typed, the best first, recent first when empty") {

@@ -4,6 +4,30 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-18 — Glob patterns in Find Files (For #217)
+
+**Done**
+- Added filename glob matching to Find Files (Ctrl+F) in `FuzzyQuery::path_rank()` and
+  `FuzzyQuery::path_positions()` (`src/views/include/nordend/views/fuzzy.hpp`,
+  `src/views/src/fuzzy.cpp`), keeping command palette matching (`score()` / `positions()`)
+  unchanged.
+- Any space-separated term containing `*` or `?` matches the entry's filename via `fnmatch`
+  (`FNM_CASEFOLD`), mixing freely with fuzzy terms (`faktura *.pdf`), while bracket-only terms
+  without `*` or `?` (such as `[2024]`) stay fuzzy so literal bracketed names still match.
+- Glob terms leave `PathRank::Tier` and fuzzy score untouched (sorting pure glob results by depth
+  and path) and add no highlight positions, while mixed queries keep highlighting their fuzzy
+  terms. Aligned `match_paths()`'s full-heap cutoff in `src/views/src/file_finder.cpp` with
+  `better()`'s lexicographical tie-breaker so equal-depth, equal-length glob results stay
+  deterministic across batches.
+- Added unit tests in `tests/file_finder_test.cpp` and `tests/command_palette_test.cpp`, and
+  updated `docs/features.md`.
+
+**Measured**
+- `nordend-bench-find` before/after in [benchmarks](benchmarks.md#finding-files-roadmap-8b):
+  fuzzy queries unchanged (3-4 ms over 200 000 paths), glob queries 2 ms.
+
+---
+
 ## 2026-12-17 — Nordend 0.17.0
 
 **Done**

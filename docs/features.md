@@ -568,15 +568,16 @@ README's [What's next](../README.md#whats-next).
   its letters scattered, and last a match that needs the folders ("vinc17" still finds
   `Piramide Vincent/_7230017.ORF`); within each, the shallower path first (stradus64's issue #25).
   Spaces split what you type into terms, all needed, in any order ("monte rosa" finds `Monte
-  Rosa` and `MonteRosa`). A name too long for its row keeps its match in sight, lit. Enter shows
-  the file in the view (the columns unfold down to it), Shift+Enter opens it in its application.
-  Space works as in a Finder window: while you type it is a space; once ↑ ↓ (or Page Up/Down)
-  have moved into the list it opens the highlighted file in Quick Look, and typing again goes
-  back to the field (Shift+Space is always a space; the caret fades while you are in the list).
-  Hidden files are left out
-  unless Ctrl+H shows them; links are not followed and other disks mounted inside are not entered;
-  the search stops at 300 000 entries and says so. The memory the paths took (about 85 bytes
-  each) goes back to the system when the card closes.
+  Rosa` and `MonteRosa`). A term with `*` or `?` (`*.xlsx`, `img_??.jpg`, `[ab]*`) matches the
+  whole name as a glob, ignoring case, and mixes with fuzzy terms (`faktura *.pdf`); brackets
+  without `*` or `?` (like `[2024]`) stay fuzzy. A name too long for its row keeps its match in
+  sight, lit. Enter shows the file in the view (the columns unfold down to it), Shift+Enter opens
+  it in its application. Space works as in a Finder window: while you type it is a space; once ↑ ↓
+  (or Page Up/Down) have moved into the list it opens the highlighted file in Quick Look, and
+  typing again goes back to the field (Shift+Space is always a space; the caret fades while you are
+  in the list). Hidden files are left out unless Ctrl+H shows them; links are not followed and
+  other disks mounted inside are not entered; the search stops at 300 000 entries and says so. The
+  memory the paths took (about 85 bytes each) goes back to the system when the card closes.
 - **Sidebar:** Places (your home and its folders: Downloads, Pictures… in your language, from
   `user-dirs.dirs`, and the Trash), your GTK bookmarks (shared with other file managers) and
   Drives: the file system first, then the disks. A disk appears as soon as it is mounted and

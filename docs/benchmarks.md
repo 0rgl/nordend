@@ -1059,6 +1059,23 @@ the rows when a result arrives.
 
 ## Finding files (ROADMAP 8b)
 
+### 2026-12-18: glob terms, `nordend-bench-find --runs 5`, warm caches
+
+A generated tree in tmpfs: 200 000 empty files in 1 040 folders. "A new query over all" is the
+median of 5 runs, before (0.17.0) and after glob terms.
+
+| Query | Before | After | Best result after |
+|---|---:|---:|---|
+| `faktura` | 4 ms | 3 ms | `d0/faktura_7` |
+| `fak pdf` | 3 ms | 3 ms | `d0/img_3/faktura_0125.pdf` |
+| `*.xlsx` | 3 ms, nothing found | 2 ms | `d2/img_4/img_0100.xlsx` |
+| `faktura *.pdf` | 4 ms, nothing found | 2 ms | `d0/img_3/faktura_0125.pdf` |
+| `*a*a*a*b` | 3 ms | 2 ms | none (no name ends in b) |
+
+Fuzzy queries cost the same as before; a glob term skips fzy for names it rejects. glibc's
+`fnmatch` stays linear on many stars: `*a*a*a*a*a*a*a*a*[b]` against a 255-byte name takes
+0.004 ms. Anonymous memory with the paths: 7.4-8.0 MB, as before.
+
 ### 2026-11-06: `nordend-bench-find`, warm caches
 
 `nordend-bench-find [--hidden] [--runs N] DIR QUERY...`: FileFinder on the worker pool (8

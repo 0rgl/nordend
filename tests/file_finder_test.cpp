@@ -238,6 +238,137 @@ TEST_CASE("fuzzy: terms split at spaces, all needed, in any order (issue #25)") 
     CHECK(games.value_or(PathRank{}).tier == PathRank::Tier::folders);  // "ga" needs the folder
 }
 
+TEST_CASE("fuzzy paths: glob patterns match names, mix with fuzzy terms, and sort by depth") {
+    // Pure glob: case-insensitive whole-name match.
+    FuzzyQuery xlsx{"*.xlsx"};
+    CHECK(xlsx.path_rank("a/b.xlsx"));
+    CHECK(xlsx.path_rank("B.XLSX"));
+    CHECK_FALSE(xlsx.path_rank("my_xlsx.pdf"));
+    CHECK_FALSE(xlsx.path_rank("x.xlsx.bak"));
+    CHECK(xlsx.path_positions("a/b.xlsx").empty());
+    CHECK(xlsx.path_positions("my_xlsx.pdf").empty());
+
+    // Mixed fuzzy + glob: both terms required, word order does not matter.
+    FuzzyQuery mixed_a{"faktura *.pdf"};
+    FuzzyQuery mixed_b{"*.pdf faktura"};
+    const std::optional<PathRank> r_a = mixed_a.path_rank("2026/faktura_01.pdf");
+    const std::optional<PathRank> r_b = mixed_b.path_rank("2026/faktura_01.pdf");
+    REQUIRE(r_a);
+    REQUIRE(r_b);
+    CHECK(r_a == r_b);
+    CHECK(r_a.value_or(PathRank{}).tier == PathRank::Tier::prefix);
+    const std::optional<PathRank> folder_hit = mixed_a.path_rank("faktura/2026/doc.pdf");
+    REQUIRE(folder_hit);
+    CHECK(folder_hit.value_or(PathRank{}).tier == PathRank::Tier::folders);
+    CHECK(better_rank(r_a.value_or(PathRank{}), folder_hit.value_or(PathRank{})));
+    CHECK_FALSE(mixed_a.path_rank("2026/faktura_01.txt"));
+    CHECK_FALSE(mixed_a.path_rank("2026/other.pdf"));
+    CHECK_FALSE(mixed_b.path_rank("2026/faktura_01.txt"));
+    // Glob does not degrade tier when the fuzzy term equals the name.
+    const std::optional<PathRank> exact_with_glob = FuzzyQuery{"faktura f*"}.path_rank("a/faktura");
+    REQUIRE(exact_with_glob);
+    CHECK(exact_with_glob.value_or(PathRank{}).tier == PathRank::Tier::equal);
+    // Positions highlight fuzzy terms only, and stay empty when the glob fails.
+    CHECK(mixed_a.path_positions("2026/faktura_01.pdf") ==
+          std::vector<std::size_t>{5, 6, 7, 8, 9, 10, 11});
+    CHECK(mixed_a.path_positions("2026/faktura_01.txt").empty());
+
+    // '?' and '[ab]*' (and POSIX classes with a wildcard).
+    FuzzyQuery qmark{"img_??.jpg"};
+    CHECK(qmark.path_rank("a/img_01.jpg"));
+    CHECK(qmark.path_rank("a/IMG_99.JPG"));
+    CHECK_FALSE(qmark.path_rank("a/img_1.jpg"));
+    CHECK_FALSE(qmark.path_rank("a/img_100.jpg"));
+    FuzzyQuery brackets{"[ab]*"};
+    CHECK(brackets.path_rank("a/alpha.txt"));
+    CHECK(brackets.path_rank("a/Beta.txt"));
+    CHECK_FALSE(brackets.path_rank("a/gamma.txt"));
+    FuzzyQuery posix_class{"[[:digit:]]*.txt"};
+    CHECK(posix_class.path_rank("a/123_report.txt"));
+    CHECK_FALSE(posix_class.path_rank("a/abc_report.txt"));
+
+    // '[2024]' without '*' or '?' stays a literal fuzzy term.
+    FuzzyQuery year{"[2024]"};
+    CHECK(year.path_rank("docs/[2024]_notes.txt"));
+    CHECK_FALSE(year.path_rank("2"));
+    CHECK(year.path_positions("docs/[2024]_notes.txt") ==
+          std::vector<std::size_t>{5, 6, 7, 8, 9, 10});
+    FuzzyQuery year_pdf{"[2024] *.pdf"};
+    CHECK(year_pdf.path_rank("docs/[2024]_report.pdf"));
+    CHECK_FALSE(year_pdf.path_rank("docs/[2024]_report.txt"));
+
+    // Unclosed '[' in a glob stays a glob: fnmatch treats '[' literally.
+    FuzzyQuery unclosed_glob{"foto[*"};
+    CHECK(unclosed_glob.path_rank("a/foto[1.jpg"));
+    CHECK_FALSE(unclosed_glob.path_rank("a/foto1.jpg"));
+    // Unclosed '[' without '*' or '?' stays a plain fuzzy term.
+    FuzzyQuery unclosed_fuzzy{"[2024"};
+    CHECK(unclosed_fuzzy.path_rank("docs/[2024_notes.txt"));
+    CHECK_FALSE(unclosed_fuzzy.path_rank("2"));
+
+    // Glob applies to the filename only, never across folder separators.
+    FuzzyQuery with_slash{"dir*/x"};
+    CHECK_FALSE(with_slash.path_rank("dir1/x"));
+    CHECK_FALSE(with_slash.path_rank("dir_a/sub/x"));
+
+    // Edge cases: bare "*", embedded NUL in the name, UTF-8 pattern, and long path >
+    // kFuzzyMaxLength.
+    FuzzyQuery star{"*"};
+    CHECK(star.path_rank("top.txt"));
+    CHECK(star.path_rank("a/b/c.txt"));
+    CHECK(star.path_positions("top.txt").empty());
+    CHECK(star.path_positions("a/b/c.txt").empty());
+    const std::string_view nul_name{"a/b\0.xlsx", 9};
+    CHECK_FALSE(xlsx.path_rank(nul_name));
+    CHECK_FALSE(FuzzyQuery{"b*"}.path_rank(nul_name));
+    CHECK(xlsx.path_positions(nul_name).empty());
+    FuzzyQuery utf8{"*żółć*.pdf"};
+    CHECK(utf8.path_rank("a/raport_żółć_2026.PDF"));
+    CHECK_FALSE(utf8.path_rank("a/raport_zolc_2026.pdf"));
+    const std::string long_path =
+        std::string(nordend::views::kFuzzyMaxLength + 64, 'a') + "/b.xlsx";
+    CHECK(xlsx.path_rank(long_path));
+    CHECK(FuzzyQuery{"b.xlsx"}.path_rank(long_path));
+
+    // Pure glob ordering: shallower paths first, then shorter path, then lexicographical.
+    auto batch = std::make_shared<PathBatch>();
+    for (const char* path : {"a/b/c.xlsx", "a/long.xlsx", "top.xlsx", "a/x.xlsx", "my_xlsx.pdf",
+                             "a/b/B.XLSX", "x.xlsx.bak"}) {
+        batch->add(path, false);
+    }
+    const std::vector<std::shared_ptr<const PathBatch>> batches{batch};
+    const std::vector<FoundFile> found = match_paths(batches, "*.xlsx", 20, {});
+    std::vector<std::string> got;
+    got.reserve(found.size());
+    for (const FoundFile& item : found) {
+        got.push_back(item.path);
+    }
+    CHECK(got == std::vector<std::string>{"top.xlsx", "a/x.xlsx", "a/long.xlsx", "a/b/B.XLSX",
+                                          "a/b/c.xlsx"});
+
+    // Full heap with equal rank and equal path length keeps the lexicographically first entries
+    // regardless of batch order.
+    auto batch_hi = std::make_shared<PathBatch>();
+    for (const char* path : {"d/img_06.orf", "d/img_05.orf", "d/img_04.orf"}) {
+        batch_hi->add(path, false);
+    }
+    auto batch_lo = std::make_shared<PathBatch>();
+    for (const char* path : {"d/img_03.orf", "d/img_02.orf", "d/img_01.orf"}) {
+        batch_lo->add(path, false);
+    }
+    const auto paths_of = [](const std::vector<FoundFile>& items) {
+        std::vector<std::string> out;
+        out.reserve(items.size());
+        for (const FoundFile& item : items) {
+            out.push_back(item.path);
+        }
+        return out;
+    };
+    const std::vector<std::string> expected{"d/img_01.orf", "d/img_02.orf", "d/img_03.orf"};
+    CHECK(paths_of(match_paths({batch_hi, batch_lo}, "*.orf", 3, {})) == expected);
+    CHECK(paths_of(match_paths({batch_lo, batch_hi}, "*.orf", 3, {})) == expected);
+}
+
 TEST_CASE("match_paths: the best few, ordered, the shorter first among equals") {
     auto batch = std::make_shared<PathBatch>();
     for (const char* path : {"orf-notes/list.txt", "photos/deep/deeper/far.orf", "photos/shot.orf",

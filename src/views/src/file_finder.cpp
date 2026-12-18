@@ -1,6 +1,7 @@
 #include "nordend/views/file_finder.hpp"
 
 #include <algorithm>
+#include <string_view>
 #include <utility>
 
 #include "nordend/core/i18n.hpp"
@@ -10,14 +11,19 @@ namespace nordend::views {
 namespace {
 
 // The order of results: the rank (tier, depth, score), then the shorter path, then the path.
-bool better(const FoundFile& a, const FoundFile& b) {
-    if (a.rank != b.rank) {
-        return better_rank(a.rank, b.rank);
+bool better_entry(const PathRank& rank, std::string_view path, const PathRank& other_rank,
+                  std::string_view other_path) noexcept {
+    if (rank != other_rank) {
+        return better_rank(rank, other_rank);
     }
-    if (a.path.size() != b.path.size()) {
-        return a.path.size() < b.path.size();
+    if (path.size() != other_path.size()) {
+        return path.size() < other_path.size();
     }
-    return a.path < b.path;
+    return path < other_path;
+}
+
+bool better(const FoundFile& a, const FoundFile& b) noexcept {
+    return better_entry(a.rank, a.path, b.rank, b.path);
 }
 
 std::string count(std::size_t n) {
@@ -81,8 +87,7 @@ std::vector<FoundFile> match_paths(const std::vector<std::shared_ptr<const fs::P
             }
             if (best.size() == limit) {
                 const FoundFile& last = best.front();
-                if (*rank != last.rank ? !better_rank(*rank, last.rank)
-                                       : path.size() >= last.path.size()) {
+                if (!better_entry(*rank, path, last.rank, last.path)) {
                     continue;
                 }
                 std::ranges::pop_heap(best, worse);
