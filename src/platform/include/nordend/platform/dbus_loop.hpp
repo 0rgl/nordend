@@ -19,7 +19,8 @@ namespace nordend::platform {
 // Loop thread only. Must not outlive the loop or the connection.
 class DbusLoop {
 public:
-    DbusLoop(core::EventLoop& loop, dbus::Connection& connection, const char* name);
+    DbusLoop(core::EventLoop& loop, dbus::Connection& connection, const char* name,
+             bool log_loss = true);
     ~DbusLoop();
 
     DbusLoop(const DbusLoop&) = delete;
@@ -51,6 +52,7 @@ private:
     core::EventLoop::SourceId timeout_{0};
     dbus::Connection::TimePoint scheduled_deadline_{dbus::Connection::TimePoint::max()};
     bool lost_{false};
+    bool log_loss_{true};
     std::function<void()> lost_handler_;
     std::shared_ptr<bool> alive_{std::make_shared<bool>(true)};
 };

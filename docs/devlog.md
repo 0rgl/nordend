@@ -4,6 +4,47 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-18 — System bus reconnect for `Udisks` and `SystemdMounts`
+
+**Done**
+- Added automatic system-bus reconnection with exponential backoff (1, 2, 4, 8, 16 s, then 30 s) to
+  `platform::Udisks` and `platform::SystemdMounts`, closing the 2026-12-17 open point ("Udisks and
+  SystemdMounts do not reconnect after losing the system bus"):
+  - Private helper `platform::ReconnectBackoff` (`src/platform/src/reconnect_backoff.hpp`)
+    doubles the retry interval without overflow, schedules at most one loop timer, logs one line on
+    bus loss, at most one line for failed retries during backoff, and one line with the attempt
+    count once reconnected, and resets back to the initial delay only after a connection survives at
+    least `max_delay` (30 s) so repeated drops cannot force a tight reconnect loop; named defaults
+    `kDefaultReconnectInitial` (1 s) and `kDefaultReconnectMax` (30 s) live on `Udisks` and
+    `SystemdMounts`.
+  - Added an optional `log_loss` flag to `DbusLoop` (`src/platform/include/nordend/platform/dbus_loop.hpp`,
+    `src/platform/src/dbus_loop.cpp`) so reconnecting clients own their bus-loss logging instead of
+    logging "no longer following it" on every retry failure.
+  - `platform::Udisks` (`src/platform/include/nordend/platform/udisks.hpp`,
+    `src/platform/src/udisks.cpp`): remembers its bus address (including explicit test addresses)
+    and accepts optional test backoff bounds; reconnects only after losing a working connection
+    (a missing bus or udisks2 at startup still logs once and stays idle); on bus loss clears
+    `objects`/`volumes`, fails every pending loop-probe timer immediately alongside in-flight D-Bus
+    calls so every caller gets an error once, notifies `changed()`, and tears down the old
+    `DbusLoop`/`Connection` from the retry timer rather than inside the lost handler. Also
+    subscribes to `org.freedesktop.DBus.NameOwnerChanged` (`arg0='org.freedesktop.UDisks2'`) to
+    clear volumes when udisks2 disappears and run a full `GetManagedObjects` when a new owner
+    takes the name.
+  - `platform::SystemdMounts` (`src/platform/include/nordend/platform/systemd_mounts.hpp`,
+    `src/platform/src/systemd_mounts.cpp`): remembers its bus address and accepts optional test
+    backoff bounds; reconnects only after losing a working connection, keeps the last known mount
+    snapshot while disconnected, resets `subscribed`/`subscribe_failed` on reconnect so the new
+    connection re-subscribes and refreshes `.mount` units, and stops permanently without retrying
+    if systemd is absent (`service_unavailable`) at start or after reconnecting.
+- Added unit tests for `ReconnectBackoff` and private `dbus-daemon` tests in
+  `tests/dbus_clients_test.cpp` covering startup without a bus, `NameOwnerChanged` restarts,
+  bus kill and restart on the same socket, once-only errors for pending `mount`/`unmount`/loop
+  probes, exponential backoff growth, short-lived connections not resetting backoff,
+  `service_unavailable` after reconnect, destruction during backoff, and file-descriptor counts.
+- Updated `docs/features.md` (Disks section).
+
+---
+
 ## 2026-12-18 — Non-dumpable preview helpers (`PR_SET_DUMPABLE`)
 
 **Done**

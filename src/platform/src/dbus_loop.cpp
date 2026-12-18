@@ -7,8 +7,9 @@
 
 namespace nordend::platform {
 
-DbusLoop::DbusLoop(core::EventLoop& loop, dbus::Connection& connection, const char* name)
-    : loop_{loop}, connection_{connection}, name_{name} {
+DbusLoop::DbusLoop(core::EventLoop& loop, dbus::Connection& connection, const char* name,
+                   bool log_loss)
+    : loop_{loop}, connection_{connection}, name_{name}, log_loss_{log_loss} {
     if (connection_.lost()) {
         lost_ = true;
         return;
@@ -108,7 +109,9 @@ void DbusLoop::handle_lost(dbus::Error error) {
         return;
     }
     lost_ = true;
-    log::info("{}: the bus went away ({}); no longer following it", name_, error.reason);
+    if (log_loss_) {
+        log::info("{}: the bus went away ({}); no longer following it", name_, error.reason);
+    }
     disarm();
     if (lost_handler_) {
         std::function<void()> handler = std::move(lost_handler_);
