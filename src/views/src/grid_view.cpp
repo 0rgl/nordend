@@ -345,10 +345,14 @@ void GridView::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme:
             const engines::Family* family =
                 entry.is_directory() ? nullptr : engines->find(*mime_, typed.mime);
             // Not inside an archive: its entries are not files the cache can name.
-            if (thumbnails_ != nullptr && family != nullptr && family->thumbnails &&
-                !folder_->is_archive()) {
-                thumbnail =
-                    thumbnails_->get(folder_->path_of(entry), entry.modified_ns, thumbnail_size);
+            if (thumbnails_ != nullptr && !entry.is_directory() && !folder_->is_archive()) {
+                if (family != nullptr && family->thumbnails) {
+                    thumbnail = thumbnails_->get(folder_->path_of(entry), entry.modified_ns,
+                                                 thumbnail_size);
+                } else if (family == nullptr && is_video_mime(*mime_, typed.mime)) {
+                    thumbnail = thumbnails_->lookup(folder_->path_of(entry), entry.modified_ns,
+                                                    thumbnail_size);
+                }
             }
             const float shown = thumbnail != nullptr ? icon : std::min(icon, kMaxFallbackIconSize);
             picture_size_.push_back(shown);

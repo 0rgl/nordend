@@ -154,6 +154,13 @@ public:
                                                    std::uint32_t image_height,
                                                    float scale) noexcept;
 
+    // Fitted rectangle for a cached video thumbnail (at most 2x its own pixels in physical
+    // pixels).
+    [[nodiscard]] static ui::Rect video_thumbnail_rect(const ui::Rect& area,
+                                                       std::uint32_t thumb_width,
+                                                       std::uint32_t thumb_height,
+                                                       float scale) noexcept;
+
     // Fitted rectangle for a thumbnail so it lands at the sharp image's size when shown or
     // original dimensions are known (or the thumbnail itself is smaller than thumb_side); a
     // full-size thumbnail without dimensions fills area, as before.
@@ -192,9 +199,11 @@ private:
     struct Slot {
         std::filesystem::path path;
         preview::Kind kind{preview::Kind::info};
+        bool cached_video{false};
         std::optional<core::CancelToken> thumbnail_job;
         std::optional<core::CancelToken> content_job;
         std::shared_ptr<picture::Image> thumbnail_pixels;
+        thumbs::Size thumbnail_size{thumbs::Size::large};
         std::uint32_t thumbnail_full_width{0};
         std::uint32_t thumbnail_full_height{0};
         std::uint32_t thumbnail_shown_width{0};
@@ -223,6 +232,8 @@ private:
         std::string slot_key;
         std::unique_ptr<ui::Texture> texture;
         bool thumbnail{false};
+        bool video{false};
+        thumbs::Size thumbnail_size{thumbs::Size::large};
         std::uint32_t full_width{0};
         std::uint32_t full_height{0};
         std::uint32_t shown_width{0};
@@ -231,7 +242,22 @@ private:
         bool holding{false};
     };
 
+    struct PictureStageInput {
+        const ui::Texture* own{nullptr};
+        bool own_is_thumbnail{false};
+        bool video{false};
+        bool has_certain_own{false};
+        bool has_uncertain_own{false};
+        bool coming{false};
+        thumbs::Size thumbnail_size{thumbs::Size::large};
+        std::uint32_t full_width{0};
+        std::uint32_t full_height{0};
+        std::uint32_t shown_width{0};
+        std::uint32_t shown_height{0};
+    };
+
     [[nodiscard]] const preview::Provider& provider_of(const fs::Entry& entry) const;
+    [[nodiscard]] bool is_cached_video(const fs::Entry& entry) const;
     [[nodiscard]] std::string key_of(const fs::Entry& entry) const;
     [[nodiscard]] const preview::Text* shown_text() const;
     [[nodiscard]] const ui::Texture* held_texture() const;
@@ -240,9 +266,19 @@ private:
     void release_held();
     Slot& ensure(const fs::Entry& entry, bool current, bool skip_thumbnail = false);
     void drop(std::string_view key, Slot& slot);
+    [[nodiscard]] ui::Rect held_rect(const ui::Rect& area, const ui::Texture& texture,
+                                     float scale) const noexcept;
+    [[nodiscard]] ImageStage draw_picture_stage(ui::Renderer& renderer, const ui::Rect& area,
+                                                const theme::Palette& palette,
+                                                const fs::Entry& entry,
+                                                const PictureStageInput& input, float fade,
+                                                Clock::time_point now);
     void draw_image(ui::Renderer& renderer, const ui::Rect& area, const theme::Palette& palette,
                     ui::IconSet& icons, const fs::Entry& entry, Slot& slot, float fade,
                     Clock::time_point now);
+    void draw_video_thumbnail(ui::Renderer& renderer, const ui::Rect& area,
+                              const theme::Palette& palette, const fs::Entry& entry, Slot& slot,
+                              float fade, Clock::time_point now);
     // The scrollbars widen under the pointer.
     void hover_bars(float x, float y);
     void draw_text(ui::Renderer& renderer, const ui::Rect& area, const theme::Palette& palette,

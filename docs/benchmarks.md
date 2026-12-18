@@ -524,6 +524,24 @@ the real figures. Warm, median of 10: `egl` 48.7, `window` 68.5, `first-frame-sh
 Once in about 30 runs weston stopped sending frame callbacks to every client until restarted;
 the tool now stops a run after 10 s of silence.
 
+## Video thumbnails from the shared cache (0.17.1)
+
+### 2026-12-18: `thumbs::Cache::lookup()`, warm caches
+
+A throwaway program linked with the Release build, run on tmpfs: 1 000 empty `.mp4` files with a
+256×144 PNG in `large/`, written as another app would (`Thumb::URI`, `Thumb::MTime`), and 1 000
+without one. Median of 5 passes over all files.
+
+| Case | PNG | Per file |
+|---|---:|---:|
+| Hit, `large` asked | 61 KB / 125 KB | 0.16 ms / 0.32 ms |
+| Hit, `normal` asked (falls back to `large`) | 61 KB / 125 KB | 0.16 ms / 0.32 ms |
+| Miss, all four sizes tried | none | 5 µs |
+
+Decoding the PNG is the whole cost of a hit, and it runs on a worker; a miss is four failed
+`open()` calls and is remembered, so scrolling back does not repeat it. After the runs the cache
+held only the 1 000 planted PNGs and no `fail/` folder.
+
 ## Preview helpers' memory
 
 ### 2026-11-24: a grid of 100 MP pictures with an empty thumbnail cache
