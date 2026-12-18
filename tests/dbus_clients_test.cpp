@@ -2983,7 +2983,35 @@ TEST_CASE("dbus clients: SystemdMounts reconnects after bus restart and respects
             CHECK(late_service.subscribe_calls == 0);
         }
 
-        // 2. Bus kill and restart: retains snapshot while disconnected, reconnects, re-subscribes,
+        // 2. Bus present at start, but no systemd on it: hits ServiceUnknown once and never retries
+        // even when systemd later registers on the same bus.
+        {
+            const std::filesystem::path socket = dir.path / "no-start-systemd-service";
+            const dbus::Address address = unix_address(socket);
+            std::unique_ptr<PrivateBus> daemon;
+            daemon = start_fresh_bus(daemon, socket);
+
+            EventLoop loop;
+            int changes = 0;
+            const SystemdMounts client{
+                loop,    [&](const std::vector<nordend::fs::FstabMount>&) { ++changes; },
+                address, 2000ms,
+                20ms,    {},
+                10ms,    40ms};
+            REQUIRE(run_loop_until(loop, [&] { return !client.available() && !client.busy(); }));
+            CHECK(client.mounts().empty());
+            CHECK(changes == 0);
+
+            FakeSystemdService late_service{loop, address};
+            late_service.units = {make_systemd_unit("mnt-nas.mount", "/mnt/nas", "//nas/photos")};
+            spin_loop(loop, 80ms);
+            CHECK_FALSE(client.available());
+            CHECK(client.mounts().empty());
+            CHECK(changes == 0);
+            CHECK(late_service.subscribe_calls == 0);
+        }
+
+        // 3. Bus kill and restart: retains snapshot while disconnected, reconnects, re-subscribes,
         // refreshes mounts, notifies changed(), follows live signals, and destroys cleanly during
         // backoff.
         {
@@ -3037,9 +3065,10 @@ TEST_CASE("dbus clients: SystemdMounts reconnects after bus restart and respects
             CHECK(changes == before_destroy);
         }
 
-        // 3. If systemd is absent after reconnect (service_unavailable), stop retrying permanently.
+        // 4. After reconnect, if systemd is not yet registered on the bus (ServiceUnknown),
+        // keep retrying through ReconnectBackoff and catch systemd once it appears.
         {
-            const std::filesystem::path socket = dir.path / "systemd-gone-after-reconnect";
+            const std::filesystem::path socket = dir.path / "systemd-delayed-after-reconnect";
             const dbus::Address address = unix_address(socket);
             std::unique_ptr<PrivateBus> daemon;
             daemon = start_fresh_bus(daemon, socket);
@@ -3047,15 +3076,22 @@ TEST_CASE("dbus clients: SystemdMounts reconnects after bus restart and respects
             EventLoop loop;
             auto service = std::make_unique<FakeSystemdService>(loop, address);
             service->units = {make_systemd_unit("mnt-nas.mount", "/mnt/nas", "//nas/photos")};
-            SystemdMounts client{loop, {}, address, 2000ms, 20ms, {}, 20ms, 200ms};
-            REQUIRE(run_loop_until(loop, [&] { return client.mounts().size() == 1; }));
+            int changes = 0;
+            SystemdMounts client{
+                loop,    [&](const std::vector<nordend::fs::FstabMount>&) { ++changes; },
+                address, 2000ms,
+                20ms,    {},
+                20ms,    200ms};
+            REQUIRE(run_loop_until(loop, [&] {
+                return changes >= 1 && !client.busy() && client.mounts().size() == 1;
+            }));
 
             daemon->kill();
             service.reset();
             REQUIRE(run_loop_until(loop, [&] { return !client.available() && !client.busy(); }));
 
-            // Fresh bus without systemd: wait via NameOwnerChanged until SystemdMounts connects,
-            // hits ServiceUnknown, and closes its socket.
+            // Fresh bus without systemd yet: wait via NameOwnerChanged until SystemdMounts
+            // connects, hits ServiceUnknown, and closes its socket while keeping the snapshot.
             daemon = start_fresh_bus(daemon, socket);
             {
                 auto watcher = dbus::Connection::connect(address);
@@ -3104,13 +3140,26 @@ TEST_CASE("dbus clients: SystemdMounts reconnects after bus restart and respects
                 REQUIRE(run_loop_until(
                     loop, [&] { return client_closed && !client.available() && !client.busy(); }));
             }
+            CHECK(client.mounts().size() == 1);  // protection snapshot kept while waiting
 
-            // A fresh bus with systemd afterwards does not trigger any further retries.
-            daemon = start_fresh_bus(daemon, socket);
+            // Systemd registers late on the same bus: backoff catches it and refreshes mounts.
             service = std::make_unique<FakeSystemdService>(loop, address);
-            spin_loop(loop, 70ms);
-            CHECK_FALSE(client.available());
-            CHECK(service->subscribe_calls == 0);
+            service->units = {
+                make_systemd_unit("mnt-nas.mount", "/mnt/nas", "//nas/photos"),
+                make_systemd_unit("mnt-archive.mount", "/mnt/archive", "nas:/archive", "nfs4"),
+            };
+            REQUIRE(run_loop_until(loop, [&] {
+                return client.available() && !client.busy() && client.mounts().size() == 2;
+            }));
+            CHECK(service->subscribe_calls == 1);
+            CHECK(service->list_calls == 1);
+            CHECK(changes >= 2);
+
+            service->units.push_back(
+                make_systemd_unit("mnt-extra.mount", "/mnt/extra", "//nas/extra"));
+            service->emit_unit_signal("UnitNew", "mnt-extra.mount", service->units.back().path);
+            REQUIRE(run_loop_until(loop,
+                                   [&] { return !client.busy() && client.mounts().size() == 3; }));
         }
     }
     if (fds_before >= 0) {

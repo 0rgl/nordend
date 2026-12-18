@@ -20,6 +20,7 @@
 
 #include "nordend/picture/load.hpp"
 #include "nordend/picture/png.hpp"
+#include "nordend/picture/scale.hpp"
 #include "nordend/picture/wuffs.hpp"
 #include "nordend/thumbs/md5.hpp"
 
@@ -109,6 +110,13 @@ std::vector<std::uint8_t> read_file(const std::filesystem::path& path) {
     }
     ::close(fd);
     return data;
+}
+
+// Rejects cached PNGs larger than their size directory before decoding pixels.
+bool png_fits(std::span<const std::uint8_t> png, std::uint32_t max_side) noexcept {
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    return picture::png_dimensions(png, width, height) && width <= max_side && height <= max_side;
 }
 
 // Requested size first, then larger (closest upward), then smaller (largest downward).
@@ -451,12 +459,16 @@ Thumbnail Cache::get(const std::filesystem::path& file, Size size,
         return make(file, size, false, info.st_mtime, stopped);
     }
     const std::string uri = file_uri(file);
+    const std::uint32_t max_side = pixels(size);
     const std::vector<std::uint8_t> cached = read_file(path_for(file, size));
-    if (const Match match = cached.empty() ? Match{} : matches(cached, uri, info.st_mtime);
+    if (const Match match = cached.empty() || !png_fits(cached, max_side)
+                                ? Match{}
+                                : matches(cached, uri, info.st_mtime);
         match.ok && (!match.stale || size == Size::normal)) {
         // Our own PNGs (or another app's, the same spec): read here, with wuffs, PNG only.
         std::string error;
-        if (std::optional<picture::Image> stored = picture::decode_png(cached, error)) {
+        if (std::optional<picture::Image> stored = picture::decode_png(cached, error);
+            stored && !stored->empty() && stored->width <= max_side && stored->height <= max_side) {
             return {.image = std::move(*stored),
                     .size = size,
                     .full_width = match.full_width,
@@ -492,10 +504,12 @@ Thumbnail Cache::lookup(const std::filesystem::path& file, Size size) const {
     }
     const std::string uri = file_uri(file);
     const std::string name = md5_hex(uri) + ".png";
+    const std::uint32_t target_side = pixels(size);
     for (const Size candidate : lookup_order(size)) {
         const std::vector<std::uint8_t> cached =
             read_file(root_ / directory_name(candidate) / name);
-        if (cached.empty()) {
+        const std::uint32_t max_side = pixels(candidate);
+        if (cached.empty() || !png_fits(cached, max_side)) {
             continue;
         }
         const Match match = matches(cached, uri, info.st_mtime);
@@ -504,9 +518,16 @@ Thumbnail Cache::lookup(const std::filesystem::path& file, Size size) const {
             continue;
         }
         std::string error;
-        if (std::optional<picture::Image> stored = picture::decode_png(cached, error)) {
-            return {.image = std::move(*stored),
-                    .size = candidate,
+        if (std::optional<picture::Image> stored = picture::decode_png(cached, error);
+            stored && !stored->empty() && stored->width <= max_side && stored->height <= max_side) {
+            const bool from_larger = max_side > target_side;
+            const bool needs_scale =
+                from_larger && (stored->width > target_side || stored->height > target_side);
+            picture::Image image = needs_scale
+                                       ? picture::scale_to_fit(*stored, target_side, target_side)
+                                       : std::move(*stored);
+            return {.image = std::move(image),
+                    .size = from_larger ? size : candidate,
                     .full_width = match.full_width,
                     .full_height = match.full_height,
                     .shown_width = match.shown_width,

@@ -207,4 +207,27 @@ PngText png_text(std::span<const std::uint8_t> png) {
     return text;
 }
 
+bool png_dimensions(std::span<const std::uint8_t> png, std::uint32_t& width,
+                    std::uint32_t& height) noexcept {
+    // 8-byte signature + 4-byte length + 4-byte "IHDR" + 13-byte payload + 4-byte CRC.
+    constexpr std::size_t min_ihdr_bytes = 33;
+    constexpr std::uint32_t ihdr_length = 13;
+    if (png.size() < min_ihdr_bytes ||
+        !std::equal(kSignature.begin(), kSignature.end(), png.begin())) {
+        return false;
+    }
+    if (get_u32(png, 8) != ihdr_length || png[12] != 'I' || png[13] != 'H' || png[14] != 'D' ||
+        png[15] != 'R') {
+        return false;
+    }
+    const std::uint32_t ihdr_width = get_u32(png, 16);
+    const std::uint32_t ihdr_height = get_u32(png, 20);
+    if (ihdr_width == 0 || ihdr_height == 0) {
+        return false;
+    }
+    width = ihdr_width;
+    height = ihdr_height;
+    return true;
+}
+
 }  // namespace nordend::picture

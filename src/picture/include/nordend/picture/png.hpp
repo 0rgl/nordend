@@ -21,4 +21,9 @@ using PngText = std::vector<std::pair<std::string, std::string>>;
 // image data are read (where thumbnails keep them).
 [[nodiscard]] PngText png_text(std::span<const std::uint8_t> png);
 
+// The pixel dimensions from the PNG IHDR chunk without decoding pixels; false when png does not
+// start with a valid PNG signature and non-empty IHDR chunk.
+[[nodiscard]] bool png_dimensions(std::span<const std::uint8_t> png, std::uint32_t& width,
+                                  std::uint32_t& height) noexcept;
+
 }  // namespace nordend::picture
