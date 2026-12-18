@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <expected>
 #include <filesystem>
 #include <functional>
@@ -25,15 +26,22 @@ namespace nordend::platform {
 // udisks2 on the system bus (ROADMAP 7.3): the file systems on the disks, kept current as disks
 // come and go, and mounting, unmounting and powering them off. Every call is asynchronous: the
 // bus's socket is watched by the loop, and answers come back on the loop thread. Without a system
-// bus or udisks2, available() is false and nothing else happens.
+// bus or udisks2 at start, available() is false and nothing else happens. After losing a working
+// connection, reconnects with exponential backoff and re-reads all objects; also tracks udisks2
+// restarts via NameOwnerChanged.
 //
 // Loop thread only. Must not outlive the loop.
 class Udisks {
 public:
+    static constexpr std::chrono::milliseconds kDefaultReconnectInitial{std::chrono::seconds{1}};
+    static constexpr std::chrono::milliseconds kDefaultReconnectMax{std::chrono::seconds{30}};
+
     // changed runs when volumes() changed.
     Udisks(core::EventLoop& loop, std::function<void()> changed);
     // Connects to an explicit D-Bus address (for tests on a private dbus-daemon).
-    Udisks(core::EventLoop& loop, std::function<void()> changed, const dbus::Address& bus_address);
+    Udisks(core::EventLoop& loop, std::function<void()> changed, const dbus::Address& bus_address,
+           std::chrono::milliseconds reconnect_initial = kDefaultReconnectInitial,
+           std::chrono::milliseconds reconnect_max = kDefaultReconnectMax);
     ~Udisks();
 
     Udisks(const Udisks&) = delete;

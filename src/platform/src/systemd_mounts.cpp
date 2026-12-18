@@ -19,6 +19,7 @@
 #include "nordend/platform/dbus/reader.hpp"
 #include "nordend/platform/dbus/writer.hpp"
 #include "nordend/platform/dbus_loop.hpp"
+#include "reconnect_backoff.hpp"
 
 namespace nordend::platform {
 namespace {
@@ -325,10 +326,13 @@ struct SystemdMounts::Impl {
     FragmentExists fragment_exists;
     std::chrono::milliseconds read_timeout;
     std::chrono::milliseconds settle_delay;
+    dbus::Address bus_address;
+    ReconnectBackoff backoff;
     std::unique_ptr<dbus::Connection> connection;
     std::unique_ptr<DbusLoop> bus;
     bool unavailable_logged{false};
     bool service_unavailable{false};
+    bool ever_connected{false};
     bool subscribed{false};
     bool subscribe_failed{false};
 
@@ -348,16 +352,19 @@ struct SystemdMounts::Impl {
     std::vector<fs::FstabMount> mounts;
 
     Impl(core::EventLoop& event_loop, Changed on_change, std::chrono::milliseconds timeout,
-         std::chrono::milliseconds settle_ms, FragmentExists exists_fn)
+         std::chrono::milliseconds settle_ms, FragmentExists exists_fn,
+         std::chrono::milliseconds reconnect_initial, std::chrono::milliseconds reconnect_max)
         : loop{event_loop},
           changed{std::move(on_change)},
           fragment_exists{std::move(exists_fn)},
           read_timeout{timeout},
-          settle_delay{settle_ms} {}
+          settle_delay{settle_ms},
+          backoff{"systemd-mounts", reconnect_initial, reconnect_max} {}
 
     ~Impl() {
         *alive = false;
         loop.remove(settle);
+        backoff.cancel(loop);
         bus.reset();
         connection.reset();
     }
@@ -397,39 +404,80 @@ struct SystemdMounts::Impl {
                         std::chrono::ceil<std::chrono::milliseconds>(refresh_deadline - now));
     }
 
-    void connect(const dbus::Address& address) {
+    void on_connect_failed(std::string_view reason) {
+        if (!ever_connected || service_unavailable) {
+            service_unavailable = true;
+            log_unavailable(reason);
+            return;
+        }
+        backoff.note_attempt_failed(reason);
+        retry();
+    }
+
+    void on_bus_lost() {
+        const std::string_view reason =
+            connection ? connection->last_error().reason : std::string_view{"connection lost"};
+        loop.remove(settle);
+        settle = 0;
+        abort_refresh({});
+        if (service_unavailable) {
+            return;
+        }
+        if (!ever_connected) {
+            service_unavailable = true;
+            log_unavailable(reason);
+            return;
+        }
+        backoff.note_lost(reason);
+        retry();
+    }
+
+    void retry() {
+        if (!ever_connected || service_unavailable || bus_address.target.empty()) {
+            return;
+        }
+        backoff.schedule(loop, alive, [this] {
+            bus.reset();
+            connection.reset();
+            connect();
+        });
+    }
+
+    void connect() {
         dbus::ConnectionOptions options;
         options.negotiate_unix_fd = false;
         options.handshake_timeout = read_timeout;
         options.default_call_timeout = read_timeout;
-        std::expected<std::unique_ptr<dbus::Connection>, dbus::Error> conn =
-            dbus::Connection::connect(address, options);
+        auto conn = dbus::Connection::connect(bus_address, options);
         if (!conn) {
-            service_unavailable = true;
-            log_unavailable(conn.error().reason);
+            on_connect_failed(conn.error().reason);
             return;
         }
         connection = std::move(*conn);
 
-        if (!add_signal_matches()) {
+        if (const auto matched = add_signal_matches(); !matched) {
             connection.reset();
-            service_unavailable = true;
+            on_connect_failed(matched.error().reason);
             return;
         }
 
-        bus = std::make_unique<DbusLoop>(loop, *connection, "systemd-mounts");
-        bus->set_lost_handler([this, guard = alive] {
-            if (!*guard) {
-                return;
+        subscribed = false;
+        subscribe_failed = false;
+        connection->set_ready_handler([this, guard = alive] {
+            if (*guard) {
+                backoff.note_ready();
             }
-            loop.remove(settle);
-            settle = 0;
-            abort_refresh({});
+        });
+        bus = std::make_unique<DbusLoop>(loop, *connection, "systemd-mounts", /*log_loss=*/false);
+        bus->set_lost_handler([this, guard = alive] {
+            if (*guard) {
+                on_bus_lost();
+            }
         });
         start_refresh();
     }
 
-    bool add_signal_matches() {
+    std::expected<void, dbus::Error> add_signal_matches() {
         struct RuleSpec {
             std::string_view path;
             std::string_view interface;
@@ -483,11 +531,10 @@ struct SystemdMounts::Impl {
                     on_signal(message);
                 });
             if (!sub) {
-                log_unavailable(sub.error().reason);
-                return false;
+                return std::unexpected(sub.error());
             }
         }
-        return true;
+        return {};
     }
 
     void on_signal(const dbus::ReceivedMessage& message) {
@@ -519,6 +566,7 @@ struct SystemdMounts::Impl {
 
     void handle_service_unavailable(std::string_view reason) {
         service_unavailable = true;
+        backoff.cancel(loop);
         refresh_active = false;
         dirty = false;
         ++refresh_gen;
@@ -614,6 +662,7 @@ struct SystemdMounts::Impl {
                     if (reply.error().kind == dbus::CallErrorKind::remote &&
                         reply.error().name == kAlreadySubscribed) {
                         subscribed = true;
+                        ever_connected = true;
                         call_list_units();
                         return;
                     }
@@ -644,6 +693,7 @@ struct SystemdMounts::Impl {
                     return;
                 }
                 subscribed = true;
+                ever_connected = true;
                 call_list_units();
             });
         if (!sent) {
@@ -698,6 +748,7 @@ struct SystemdMounts::Impl {
                     abort_refresh(error_text(reply.error()), keep_dirty);
                     return;
                 }
+                ever_connected = true;
                 const auto units = parse_systemd_units(reply->view);
                 if (!units) {
                     abort_refresh("malformed ListUnitsByPatterns reply (" +
@@ -949,23 +1000,28 @@ struct SystemdMounts::Impl {
 
 SystemdMounts::SystemdMounts(core::EventLoop& loop, Changed changed)
     : impl_{std::make_unique<Impl>(loop, std::move(changed), kDefaultReadTimeout, kDefaultSettle,
-                                   FragmentExists{})} {
+                                   FragmentExists{}, kDefaultReconnectInitial,
+                                   kDefaultReconnectMax)} {
     const std::expected<dbus::Address, dbus::Error> address = dbus::system_bus_address();
     if (!address) {
         impl_->service_unavailable = true;
         impl_->log_unavailable(address.error().reason);
         return;
     }
-    impl_->connect(*address);
+    impl_->bus_address = *address;
+    impl_->connect();
 }
 
 SystemdMounts::SystemdMounts(core::EventLoop& loop, Changed changed,
                              const dbus::Address& bus_address,
                              std::chrono::milliseconds read_timeout,
-                             std::chrono::milliseconds settle, FragmentExists fragment_exists)
+                             std::chrono::milliseconds settle, FragmentExists fragment_exists,
+                             std::chrono::milliseconds reconnect_initial,
+                             std::chrono::milliseconds reconnect_max)
     : impl_{std::make_unique<Impl>(loop, std::move(changed), read_timeout, settle,
-                                   std::move(fragment_exists))} {
-    impl_->connect(bus_address);
+                                   std::move(fragment_exists), reconnect_initial, reconnect_max)} {
+    impl_->bus_address = bus_address;
+    impl_->connect();
 }
 
 SystemdMounts::~SystemdMounts() = default;

@@ -7,7 +7,7 @@
 #include <cstdint>
 #include <cstring>
 #include <fcntl.h>
-#include <set>
+#include <map>
 #include <span>
 #include <string_view>
 #include <system_error>
@@ -22,10 +22,13 @@
 #include "nordend/platform/dbus/unique_fd.hpp"
 #include "nordend/platform/dbus/writer.hpp"
 #include "nordend/platform/dbus_loop.hpp"
+#include "reconnect_backoff.hpp"
 
 namespace nordend::platform {
 namespace {
 
+constexpr std::string_view kBusService = "org.freedesktop.DBus";
+constexpr std::string_view kBusPath = "/org/freedesktop/DBus";
 constexpr std::string_view kService = "org.freedesktop.UDisks2";
 constexpr std::string_view kManagerPath = "/org/freedesktop/UDisks2";
 constexpr std::string_view kObjectManager = "org.freedesktop.DBus.ObjectManager";
@@ -382,22 +385,30 @@ struct Udisks::Impl {
     std::shared_ptr<bool> alive{std::make_shared<bool>(true)};
     core::EventLoop& loop;
     std::function<void()> changed;
+    dbus::Address bus_address;
+    ReconnectBackoff backoff;
     std::unique_ptr<dbus::Connection> connection;
     std::unique_ptr<DbusLoop> bus;
     bool unavailable_logged{false};
+    bool ever_connected{false};
     std::vector<UdisksObject> objects;
     std::vector<Volume> volumes;
 
     core::EventLoop::SourceId settle{0};
-    std::set<core::EventLoop::SourceId> probes;  // loop devices waiting for their file system
+    // Loop devices waiting for their file system; each entry fails its caller on bus loss.
+    std::map<core::EventLoop::SourceId, std::function<void(const std::string&)>> probes;
 
-    Impl(core::EventLoop& event_loop, std::function<void()> on_change)
-        : loop{event_loop}, changed{std::move(on_change)} {}
+    Impl(core::EventLoop& event_loop, std::function<void()> on_change,
+         std::chrono::milliseconds reconnect_initial, std::chrono::milliseconds reconnect_max)
+        : loop{event_loop},
+          changed{std::move(on_change)},
+          backoff{"udisks", reconnect_initial, reconnect_max} {}
 
     ~Impl() {
         *alive = false;
         loop.remove(settle);
-        for (const core::EventLoop::SourceId probe : probes) {
+        backoff.cancel(loop);
+        for (const auto& [probe, fail] : probes) {
             loop.remove(probe);
         }
         bus.reset();
@@ -428,31 +439,156 @@ struct Udisks::Impl {
                   reason);
     }
 
-    void connect(const dbus::Address& address) {
-        std::expected<std::unique_ptr<dbus::Connection>, dbus::Error> conn =
-            dbus::Connection::connect(address);
-        if (!conn) {
-            log_unavailable(conn.error().reason);
+    void clear_objects() {
+        objects.clear();
+        if (!volumes.empty()) {
+            volumes.clear();
+            if (changed) {
+                const std::function<void()> on_change = changed;
+                on_change();
+            }
+        }
+    }
+
+    void fail_probes(std::string_view reason) {
+        if (probes.empty()) {
             return;
         }
-        connection = std::move(*conn);
+        const std::shared_ptr<bool> guard = alive;
+        auto pending = std::move(probes);
+        probes.clear();
+        for (const auto& [id, fail] : pending) {
+            loop.remove(id);
+        }
+        const std::string error =
+            reason.empty() ? std::string{"connection lost"} : std::string{reason};
+        for (const auto& [id, fail] : pending) {
+            fail(error);
+            if (!*guard) {
+                return;
+            }
+        }
+    }
 
+    void on_connect_failed(std::string_view reason) {
+        if (!ever_connected) {
+            log_unavailable(reason);
+            return;
+        }
+        backoff.note_attempt_failed(reason);
+        retry();
+    }
+
+    void on_bus_lost() {
+        const std::shared_ptr<bool> guard = alive;
+        const std::string_view reason =
+            connection ? connection->last_error().reason : std::string_view{"connection lost"};
+        loop.remove(settle);
+        settle = 0;
+        fail_probes(reason);
+        if (!*guard) {
+            return;
+        }
+        if (!ever_connected) {
+            log_unavailable(reason);
+            return;
+        }
+        backoff.note_lost(reason);
+        clear_objects();
+        if (!*guard) {
+            return;
+        }
+        retry();
+    }
+
+    void retry() {
+        if (!ever_connected || bus_address.target.empty()) {
+            return;
+        }
+        backoff.schedule(loop, alive, [this] {
+            bus.reset();
+            connection.reset();
+            connect();
+        });
+    }
+
+    void on_name_owner_changed(const dbus::ReceivedMessage& message) {
+        if (!ever_connected || message.header().signature != "sss") {
+            return;
+        }
+        dbus::Reader reader = message.reader();
+        const auto name = reader.string();
+        const auto old_owner = reader.string();
+        const auto new_owner = reader.string();
+        if (!name || !old_owner || !new_owner || !reader.finish() || *name != kService) {
+            return;
+        }
+        loop.remove(settle);
+        settle = 0;
+        if (new_owner->empty()) {
+            clear_objects();
+            return;
+        }
+        read_objects();
+    }
+
+    std::expected<void, dbus::Error> add_matches() {
         // Disks plugged in, unplugged, mounted, unmounted: whatever udisks2 says, read again.
         dbus::MatchRule rule;
         rule.sender = std::string{kService};
-        const std::expected<dbus::Connection::SignalId, dbus::Error> sub = connection->add_match(
-            std::move(rule), [this, guard = alive](const dbus::ReceivedMessage& /*message*/) {
-                if (!*guard) {
-                    return;
-                }
-                read_objects_soon();
-            });
-        if (!sub) {
-            log_unavailable(sub.error().reason);
-            connection.reset();
+        if (const auto sub =
+                connection->add_match(std::move(rule),
+                                      [this, guard = alive](const dbus::ReceivedMessage&) {
+                                          if (*guard) {
+                                              read_objects_soon();
+                                          }
+                                      });
+            !sub) {
+            return std::unexpected(sub.error());
+        }
+        dbus::MatchRule owner_rule;
+        owner_rule.sender = std::string{kBusService};
+        owner_rule.path = std::string{kBusPath};
+        owner_rule.interface = std::string{kBusService};
+        owner_rule.member = "NameOwnerChanged";
+        owner_rule.arg0 = std::string{kService};
+        owner_rule.has_arg0 = true;
+        if (const auto sub =
+                connection->add_match(std::move(owner_rule),
+                                      [this, guard = alive](const dbus::ReceivedMessage& message) {
+                                          if (*guard) {
+                                              on_name_owner_changed(message);
+                                          }
+                                      });
+            !sub) {
+            return std::unexpected(sub.error());
+        }
+        return {};
+    }
+
+    void connect() {
+        auto conn = dbus::Connection::connect(bus_address);
+        if (!conn) {
+            on_connect_failed(conn.error().reason);
             return;
         }
-        bus = std::make_unique<DbusLoop>(loop, *connection, "udisks");
+        connection = std::move(*conn);
+        if (const auto matched = add_matches(); !matched) {
+            connection.reset();
+            on_connect_failed(matched.error().reason);
+            return;
+        }
+        connection->set_ready_handler([this, guard = alive] {
+            if (*guard) {
+                backoff.note_ready();
+            }
+        });
+        bus = std::make_unique<DbusLoop>(loop, *connection, "udisks", /*log_loss=*/false);
+        bus->set_lost_handler([this, guard = alive] {
+            if (*guard) {
+                on_bus_lost();
+            }
+        });
         read_objects();
     }
 
@@ -474,12 +610,15 @@ struct Udisks::Impl {
                 }
                 if (!reply) {
                     if (is_service_unavailable(reply.error())) {
-                        log_unavailable(error_text(reply.error()));
+                        if (!ever_connected) {
+                            log_unavailable(error_text(reply.error()));
+                        }
                     } else if (reply.error().kind != dbus::CallErrorKind::disconnected) {
                         log::warn("udisks: {}", error_text(reply.error()));
                     }
                     return;
                 }
+                ever_connected = true;
                 std::expected<std::vector<UdisksObject>, dbus::Error> parsed =
                     parse_managed_objects(reply->view);
                 if (!parsed) {
@@ -522,14 +661,14 @@ struct Udisks::Impl {
     }
 
     // Lets a loop device go; it may be gone already (autoclear took it with the mount).
-    void delete_loop(const std::string& path, std::function<void()> then) const {
+    void delete_loop(const std::string& path, Done then) const {
         if (!available()) {
-            then();
+            then(core::tr("udisks2 is not running"));
             return;
         }
         dbus::Writer body;
         if (!write_empty_options(body)) {
-            then();
+            then({});
             return;
         }
         const dbus::CallParams params{
@@ -538,7 +677,7 @@ struct Udisks::Impl {
             .interface = kLoop,
             .member = "Delete",
         };
-        auto finish = std::make_shared<std::function<void()>>(std::move(then));
+        auto finish = std::make_shared<Done>(std::move(then));
         const auto sent = connection->call(
             params, body,
             [guard = alive, path,
@@ -549,11 +688,15 @@ struct Udisks::Impl {
                 if (!reply && !no_filesystem(reply.error())) {
                     log::debug("udisks: {} not deleted: {}", path, error_text(reply.error()));
                 }
-                (*finish)();
+                const std::string error =
+                    (!reply && reply.error().kind == dbus::CallErrorKind::disconnected)
+                        ? readable(reply.error())
+                        : std::string{};
+                (*finish)(error);
             });
         if (!sent) {
             log::debug("udisks: {} not deleted: {}", path, sent.error().reason);
-            (*finish)();
+            (*finish)(std::string{sent.error().reason});
             return;
         }
         sync();
@@ -621,7 +764,9 @@ struct Udisks::Impl {
                 if (reply) {
                     const auto where = read_single_string(*reply);
                     if (!where) {
-                        delete_loop(path, [finish] { (*finish)({}, "invalid udisks2 reply"); });
+                        delete_loop(path, [finish](const std::string&) {
+                            (*finish)({}, "invalid udisks2 reply");
+                        });
                         return;
                     }
                     set_autoclear(path);
@@ -638,14 +783,15 @@ struct Udisks::Impl {
                                              probes.erase(*id);
                                              mount_loop(path, tries - 1, std::move(*finish));
                                          });
-                    probes.insert(*id);
+                    probes.emplace(*id,
+                                   [finish](const std::string& error) { (*finish)({}, error); });
                     return;
                 }
                 const std::string why =
                     no_filesystem(reply.error())
                         ? std::string{core::tr("no file system Nordend can open")}
                         : readable(reply.error());
-                delete_loop(path, [finish, why] { (*finish)({}, why); });
+                delete_loop(path, [finish, why](const std::string&) { (*finish)({}, why); });
             });
         if (!sent) {
             (*finish)({}, std::string{sent.error().reason});
@@ -705,13 +851,17 @@ struct Udisks::Impl {
             });
             return;
         }
-        const UdisksObject* const obj = object(drive);
-        if (drive == "/" || obj == nullptr) {
+        if (drive == "/") {
             done({});  // nothing to power off: unmounted is all
             return;
         }
         if (!available()) {
             done(core::tr("udisks2 is not running"));
+            return;
+        }
+        const UdisksObject* const obj = object(drive);
+        if (obj == nullptr) {
+            done({});
             return;
         }
         dbus::Writer body;
@@ -760,19 +910,23 @@ struct Udisks::Impl {
 };
 
 Udisks::Udisks(core::EventLoop& loop, std::function<void()> changed)
-    : impl_{std::make_unique<Impl>(loop, std::move(changed))} {
+    : impl_{std::make_unique<Impl>(loop, std::move(changed), kDefaultReconnectInitial,
+                                   kDefaultReconnectMax)} {
     const std::expected<dbus::Address, dbus::Error> address = dbus::system_bus_address();
     if (!address) {
         impl_->log_unavailable(address.error().reason);
         return;
     }
-    impl_->connect(*address);
+    impl_->bus_address = *address;
+    impl_->connect();
 }
 
 Udisks::Udisks(core::EventLoop& loop, std::function<void()> changed,
-               const dbus::Address& bus_address)
-    : impl_{std::make_unique<Impl>(loop, std::move(changed))} {
-    impl_->connect(bus_address);
+               const dbus::Address& bus_address, std::chrono::milliseconds reconnect_initial,
+               std::chrono::milliseconds reconnect_max)
+    : impl_{std::make_unique<Impl>(loop, std::move(changed), reconnect_initial, reconnect_max)} {
+    impl_->bus_address = bus_address;
+    impl_->connect();
 }
 
 Udisks::~Udisks() = default;
@@ -930,7 +1084,7 @@ void Udisks::eject(const std::string& volume, Done done) {
             if (!*guard) {
                 return;
             }
-            impl_->delete_loop(volume, [done] { done({}); });
+            impl_->delete_loop(volume, done);
         };
         if (!it->mount_point) {
             let_go();

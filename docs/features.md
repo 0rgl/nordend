@@ -618,7 +618,8 @@ README's [What's next](../README.md#whats-next).
   it shows that disk; "in use" says to close what is open there, and when udisks2 still will not
   power it off (an encrypted partition left unlocked, a file system Nordend does not list) its
   reason is said (0rgl's issue #41). The right click mounts, unmounts
-  and ejects. The list follows disks coming and going; nothing waits on udisks2.
+  and ejects. The list follows disks coming and going; nothing waits on udisks2. If the system bus
+  or udisks2 restarts, Nordend reconnects automatically and refreshes the list.
 - **Archives:** Enter (or a double click) on a zip, tar, tar.gz or .gz opens it like a folder, read
   by Nordend's own code in the sandboxed engine; folders inside open the same way, and Quick Look
   shows photos and texts from inside it without writing anything to disk. Nothing inside can be

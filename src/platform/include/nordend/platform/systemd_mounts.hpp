@@ -71,11 +71,16 @@ struct SystemdMountProperties {
 // Follows network `.mount` units from systemd on the system bus, keeping a current list for
 // fs::missing_mount(). Every call is asynchronous with kNoAutoStart and a shared per-refresh
 // deadline (default 2 s); systemd units are never loaded or started. Without a system bus or
-// systemd (containers, non-systemd setups), logs once and leaves mounts() empty.
+// systemd at start (containers, non-systemd setups), logs once and leaves mounts() empty. After
+// losing a working connection, reconnects with exponential backoff and refreshes the snapshot;
+// if systemd is absent on the bus, stops without retrying.
 //
 // Loop thread only. Must not outlive the loop.
 class SystemdMounts {
 public:
+    static constexpr std::chrono::milliseconds kDefaultReconnectInitial{std::chrono::seconds{1}};
+    static constexpr std::chrono::milliseconds kDefaultReconnectMax{std::chrono::seconds{30}};
+
     using Changed = std::function<void(const std::vector<fs::FstabMount>&)>;
     using FragmentExists = std::function<bool(const std::string&)>;
 
@@ -86,7 +91,9 @@ public:
     SystemdMounts(core::EventLoop& loop, Changed changed, const dbus::Address& bus_address,
                   std::chrono::milliseconds read_timeout = std::chrono::seconds{2},
                   std::chrono::milliseconds settle = std::chrono::milliseconds{150},
-                  FragmentExists fragment_exists = {});
+                  FragmentExists fragment_exists = {},
+                  std::chrono::milliseconds reconnect_initial = kDefaultReconnectInitial,
+                  std::chrono::milliseconds reconnect_max = kDefaultReconnectMax);
     ~SystemdMounts();
 
     SystemdMounts(const SystemdMounts&) = delete;

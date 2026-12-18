@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <chrono>
@@ -22,6 +23,7 @@
 #include <string_view>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <thread>
 #include <unistd.h>
 #include <utility>
@@ -46,6 +48,7 @@
 #include "nordend/platform/systemd_mounts.hpp"
 #include "nordend/platform/udisks.hpp"
 #include "private_bus.hpp"
+#include "reconnect_backoff.hpp"
 #include "temp_dir.hpp"
 
 using namespace std::chrono_literals;
@@ -339,6 +342,8 @@ struct FakeUdisksService {
     std::string power_off_error_name;
     std::string power_off_error_message;
     bool delay_mount_reply{false};
+    bool delay_unmount_reply{false};
+    bool hold_loop_probe{false};
 
     bool loop_fd_received{false};
     bool loop_fd_read_only{false};
@@ -349,6 +354,7 @@ struct FakeUdisksService {
     std::string loop_fd_contents;
     int loop_mount_attempts{0};
     int loop_autoclear_calls{0};
+    int mount_calls{0};
     int unmount_calls{0};
     int power_off_calls{0};
 
@@ -356,9 +362,6 @@ struct FakeUdisksService {
         auto created = dbus::Connection::connect(address);
         REQUIRE(created.has_value());
         conn = std::move(*created);
-        conn->set_method_call_handler(
-            [this](dbus::ReceivedMessage msg) { on_call(std::move(msg)); });
-        bus = std::make_unique<DbusLoop>(loop, *conn, "fake-udisks");
 
         dbus::Writer body;
         REQUIRE(body.string(kUdisksService).has_value());
@@ -379,8 +382,11 @@ struct FakeUdisksService {
                                name_owned = true;
                            })
                     .has_value());
-        bus->sync();
-        REQUIRE(run_loop_until(loop, [this] { return name_owned; }));
+        REQUIRE(dbus::run_until(
+            *conn, [this] { return name_owned; }, dbus::Connection::Clock::now() + 5s));
+        conn->set_method_call_handler(
+            [this](dbus::ReceivedMessage msg) { on_call(std::move(msg)); });
+        bus = std::make_unique<DbusLoop>(loop, *conn, "fake-udisks");
     }
 
     void emit_change_signal() const {
@@ -438,12 +444,9 @@ struct FakeUdisksService {
             return;
         }
         if (h.interface == kFsIface && h.member == "Mount") {
-            if (delay_mount_reply) {
-                return;  // intentionally left unanswered
-            }
             if (h.path == "/org/freedesktop/UDisks2/block_devices/loop0") {
                 ++loop_mount_attempts;
-                if (loop_mount_attempts == 1) {
+                if (hold_loop_probe || loop_mount_attempts == 1) {
                     reply_error(msg, "org.freedesktop.DBus.Error.UnknownInterface",
                                 "probing filesystem");
                     return;
@@ -453,6 +456,11 @@ struct FakeUdisksService {
                 reply_ok(msg, body);
                 return;
             }
+            if (delay_mount_reply) {
+                ++mount_calls;
+                return;  // intentionally left unanswered
+            }
+            ++mount_calls;
             if (!mount_error_name.empty()) {
                 reply_error(msg, mount_error_name, mount_error_message);
                 return;
@@ -464,6 +472,9 @@ struct FakeUdisksService {
         }
         if (h.interface == kFsIface && h.member == "Unmount") {
             ++unmount_calls;
+            if (delay_unmount_reply) {
+                return;  // intentionally left unanswered
+            }
             reply_empty(msg);
             return;
         }
@@ -1725,9 +1736,6 @@ struct FakeSystemdService {
         auto connected = dbus::Connection::connect(address);
         REQUIRE(connected.has_value());
         conn = std::move(*connected);
-        conn->set_method_call_handler(
-            [this](dbus::ReceivedMessage msg) { on_call(std::move(msg)); });
-        bus = std::make_unique<DbusLoop>(loop, *conn, "fake-systemd");
 
         dbus::Writer body;
         REQUIRE(body.string(kSystemdService).has_value());
@@ -1748,8 +1756,11 @@ struct FakeSystemdService {
                                name_owned = true;
                            })
                     .has_value());
-        bus->sync();
-        REQUIRE(run_loop_until(loop, [this] { return name_owned; }));
+        REQUIRE(dbus::run_until(
+            *conn, [this] { return name_owned; }, dbus::Connection::Clock::now() + 5s));
+        conn->set_method_call_handler(
+            [this](dbus::ReceivedMessage msg) { on_call(std::move(msg)); });
+        bus = std::make_unique<DbusLoop>(loop, *conn, "fake-systemd");
     }
 
     ~FakeSystemdService() { loop.remove(corrupt_timer); }
@@ -2600,6 +2611,506 @@ TEST_CASE(
             REQUIRE(missing.has_value());
             CHECK(missing.value_or(nordend::fs::FstabMount{}).source == "//nas/e2e");
             CHECK(missing.value_or(nordend::fs::FstabMount{}).point == share);
+        }
+    }
+    if (fds_before >= 0) {
+        CHECK(count_open_fds() == fds_before);
+    }
+}
+
+namespace {
+
+dbus::Address unix_address(const std::filesystem::path& socket) {
+    const auto address = dbus::parse_address("unix:path=" + socket.string());
+    REQUIRE(address.has_value());
+    return *address;
+}
+
+void spin_loop(EventLoop& loop, std::chrono::milliseconds duration) {
+    const auto stop = loop.add_timer(duration, 0ms, [&] { loop.quit(); });
+    loop.run();
+    loop.remove(stop);
+}
+
+std::unique_ptr<PrivateBus> start_fresh_bus(std::unique_ptr<PrivateBus>& old,
+                                            const std::filesystem::path& socket) {
+    if (old) {
+        old->kill();
+        old.reset();
+    }
+    std::error_code ignored;
+    std::filesystem::remove(socket, ignored);
+    auto bus = std::make_unique<PrivateBus>(socket);
+    REQUIRE(bus->running());
+    return bus;
+}
+
+bool has_private_dbus(const std::filesystem::path& dir) {
+    const std::filesystem::path probe = dir / "probe";
+    PrivateBus daemon{probe};
+    const bool ok = daemon.running();
+    daemon.kill();
+    std::error_code ignored;
+    std::filesystem::remove(probe, ignored);
+    if (!ok) {
+        MESSAGE("no dbus-daemon: skipped");
+    }
+    return ok;
+}
+
+FakeSystemdUnit make_systemd_unit(std::string name, std::string where, std::string what,
+                                  std::string type = "cifs") {
+    std::string safe = name;
+    std::ranges::replace(safe, '-', '_');
+    std::ranges::replace(safe, '.', '_');
+    return {.name = std::move(name),
+            .path = "/org/freedesktop/systemd1/unit/" + safe,
+            .where = std::move(where),
+            .what = std::move(what),
+            .type = std::move(type),
+            .options = {},
+            .fragment_path = {}};
+}
+
+// Listening AF_UNIX socket that immediately closes every accepted client and records timestamps.
+// Used to observe reconnect backoff intervals without sleeping blindly.
+struct RejectingSocket {
+    EventLoop& loop;
+    std::filesystem::path socket_path;
+    dbus::UniqueFd listen_fd;
+    EventLoop::SourceId source{0};
+    std::vector<std::chrono::steady_clock::time_point> attempts;
+
+    RejectingSocket(EventLoop& event_loop, std::filesystem::path path)
+        : loop{event_loop}, socket_path{std::move(path)} {
+        std::error_code ignored;
+        std::filesystem::remove(socket_path, ignored);
+
+        const int type = static_cast<int>(static_cast<unsigned>(SOCK_STREAM) |
+                                          static_cast<unsigned>(SOCK_CLOEXEC) |
+                                          static_cast<unsigned>(SOCK_NONBLOCK));
+        listen_fd = dbus::UniqueFd{::socket(AF_UNIX, type, 0)};
+        REQUIRE(listen_fd.valid());
+
+        sockaddr_un addr{};
+        addr.sun_family = AF_UNIX;
+        const std::string text = socket_path.string();
+        REQUIRE(text.size() < sizeof(addr.sun_path));
+        std::memcpy(addr.sun_path, text.data(), text.size());
+        const auto len = static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + text.size() + 1U);
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast): POSIX bind() takes sockaddr*
+        REQUIRE(::bind(listen_fd.get(), reinterpret_cast<const sockaddr*>(&addr), len) == 0);
+        REQUIRE(::listen(listen_fd.get(), 16) == 0);
+
+        source = loop.add_fd(listen_fd.get(), POLLIN, [this](short /*revents*/) {
+            while (true) {
+                const int fd = ::accept(listen_fd.get(), nullptr, nullptr);
+                if (fd < 0) {
+                    break;
+                }
+                attempts.push_back(std::chrono::steady_clock::now());
+                ::close(fd);
+            }
+        });
+    }
+
+    ~RejectingSocket() {
+        loop.remove(source);
+        listen_fd.reset();
+        std::error_code ignored;
+        std::filesystem::remove(socket_path, ignored);
+    }
+
+    RejectingSocket(const RejectingSocket&) = delete;
+    RejectingSocket& operator=(const RejectingSocket&) = delete;
+    RejectingSocket(RejectingSocket&&) = delete;
+    RejectingSocket& operator=(RejectingSocket&&) = delete;
+};
+
+}  // namespace
+
+TEST_CASE("dbus clients: ReconnectBackoff grows exponentially, caps, and resets after stability") {
+    using nordend::platform::ReconnectBackoff;
+
+    CHECK(Udisks::kDefaultReconnectInitial == 1s);
+    CHECK(Udisks::kDefaultReconnectMax == 30s);
+    CHECK(SystemdMounts::kDefaultReconnectInitial == 1s);
+    CHECK(SystemdMounts::kDefaultReconnectMax == 30s);
+
+    const auto t0 = ReconnectBackoff::Clock::now();
+    ReconnectBackoff backoff{"test", 1s, 30s};
+    backoff.note_ready(t0);
+
+    CHECK(backoff.next_delay(t0 + 10ms) == 1s);
+    CHECK(backoff.next_delay(t0 + 1010ms) == 2s);
+    CHECK(backoff.next_delay(t0 + 3010ms) == 4s);
+    CHECK(backoff.next_delay(t0 + 7010ms) == 8s);
+    CHECK(backoff.next_delay(t0 + 15010ms) == 16s);
+    CHECK(backoff.next_delay(t0 + 31010ms) == 30s);
+    CHECK(backoff.next_delay(t0 + 61010ms) == 30s);
+
+    // Short-lived (< 30 s) does not reset; >= 30 s resets back to 1 s.
+    const auto t1 = t0 + 100s;
+    backoff.note_ready(t1);
+    CHECK(backoff.next_delay(t1 + 29999ms) == 30s);
+    const auto t2 = t1 + 40s;
+    backoff.note_ready(t2);
+    CHECK(backoff.next_delay(t2 + 30s) == 1s);
+    CHECK(backoff.next_delay(t2 + 31s) == 2s);
+
+    // Odd cap doubles without skipping; non-positive initial clamps to 1 ms.
+    ReconnectBackoff odd{"odd", 1ms, 3ms};
+    CHECK(odd.next_delay(t0) == 1ms);
+    CHECK(odd.next_delay(t0) == 2ms);
+    CHECK(odd.next_delay(t0) == 3ms);
+    CHECK(odd.next_delay(t0) == 3ms);
+    ReconnectBackoff clamped{"clamped", 0ms, 0ms};
+    CHECK(clamped.next_delay(t0) == 1ms);
+}
+
+TEST_CASE("dbus clients: Udisks reconnect, NameOwnerChanged, backoff, and pending calls") {
+    const int fds_before = count_open_fds();
+    {
+        const TempDir dir;
+        if (!has_private_dbus(dir.path)) {
+            return;
+        }
+
+        // 1. No bus at start: never retries when a bus later appears at that socket.
+        {
+            const std::filesystem::path socket = dir.path / "no-start-bus";
+            const dbus::Address address = unix_address(socket);
+            EventLoop loop;
+            int changes = 0;
+            const Udisks udisks{loop, [&] { ++changes; }, address, 10ms, 40ms};
+            CHECK_FALSE(udisks.available());
+
+            PrivateBus late_daemon{socket};
+            REQUIRE(late_daemon.running());
+            FakeUdisksService late_service{loop, address};
+            spin_loop(loop, 60ms);
+            CHECK_FALSE(udisks.available());
+            CHECK(udisks.volumes().empty());
+            CHECK(changes == 0);
+            CHECK(late_service.managed_reads == 0);
+        }
+
+        // 2. Live-bus udisks2 restart (NameOwnerChanged) + bus kill/restart with pending
+        // mount/unmount/loop-probe calls failing exactly once, then recovery.
+        {
+            const std::filesystem::path socket = dir.path / "restart-bus";
+            const dbus::Address address = unix_address(socket);
+            std::unique_ptr<PrivateBus> daemon;
+            daemon = start_fresh_bus(daemon, socket);
+
+            EventLoop loop;
+            auto service = std::make_unique<FakeUdisksService>(loop, address);
+            int changes = 0;
+            Udisks udisks{loop, [&] { ++changes; }, address, 25ms, 200ms};
+            REQUIRE(run_loop_until(loop, [&] { return udisks.volumes().size() == 1; }));
+
+            // Service disappears -> volumes clear and changed() fires.
+            const int before_drop = changes;
+            service.reset();
+            REQUIRE(run_loop_until(loop, [&] { return udisks.volumes().empty(); }));
+            CHECK(changes > before_drop);
+
+            // Service returns -> NameOwnerChanged triggers full GetManagedObjects.
+            const int before_return = changes;
+            service = std::make_unique<FakeUdisksService>(loop, address);
+            service->include_second_usb = true;
+            service->delay_mount_reply = true;
+            service->delay_unmount_reply = true;
+            service->hold_loop_probe = true;
+            REQUIRE(run_loop_until(loop, [&] { return udisks.volumes().size() == 2; }));
+            CHECK(changes > before_return);
+
+            // Start pending mount, unmount, and loop-probe calls, then kill the bus.
+            const std::filesystem::path iso = dir.path / "probe.iso";
+            std::ofstream{iso, std::ios::binary} << "ISO-PROBE";
+            int mount_cb = 0;
+            int unmount_cb = 0;
+            int image_cb = 0;
+            std::string mount_err;
+            std::string unmount_err;
+            std::string image_err;
+            udisks.mount("/org/freedesktop/UDisks2/block_devices/sdb1",
+                         [&](const std::filesystem::path&, const std::string& e) {
+                             ++mount_cb;
+                             mount_err = e;
+                         });
+            udisks.unmount("/org/freedesktop/UDisks2/block_devices/sdb1",
+                           [&](const std::string& e) {
+                               ++unmount_cb;
+                               unmount_err = e;
+                           });
+            udisks.mount_image(iso, [&](const std::filesystem::path&, const std::string& e) {
+                ++image_cb;
+                image_err = e;
+            });
+            REQUIRE(run_loop_until(loop, [&] {
+                return service->mount_calls >= 1 && service->unmount_calls >= 1 &&
+                       service->loop_mount_attempts >= 1;
+            }));
+
+            const int before_loss = changes;
+            daemon->kill();
+            service.reset();
+            REQUIRE(run_loop_until(loop, [&] {
+                return !udisks.available() && udisks.volumes().empty() && mount_cb == 1 &&
+                       unmount_cb == 1 && image_cb == 1;
+            }));
+            CHECK(changes > before_loss);
+            CHECK_FALSE(mount_err.empty());
+            CHECK_FALSE(unmount_err.empty());
+            CHECK_FALSE(image_err.empty());
+
+            // Fresh bus on the same socket -> list and calls recover, old callbacks stay 1.
+            daemon = start_fresh_bus(daemon, socket);
+            service = std::make_unique<FakeUdisksService>(loop, address);
+            service->include_second_usb = true;
+            REQUIRE(run_loop_until(
+                loop, [&] { return udisks.available() && udisks.volumes().size() == 2; }));
+            CHECK(mount_cb == 1);
+            CHECK(unmount_cb == 1);
+            CHECK(image_cb == 1);
+
+            bool mount_ok = false;
+            udisks.mount("/org/freedesktop/UDisks2/block_devices/sdb1",
+                         [&](const std::filesystem::path& p, const std::string& e) {
+                             mount_ok = e.empty() && p == "/run/media/test/USBSTICK";
+                         });
+            REQUIRE(run_loop_until(loop, [&] { return mount_ok; }));
+        }
+
+        // 3. Consecutive failed attempts grow the delay exponentially; destroying during backoff
+        // is clean under ASan/TSan.
+        {
+            const std::filesystem::path socket = dir.path / "backoff-grow";
+            const dbus::Address address = unix_address(socket);
+            std::unique_ptr<PrivateBus> daemon;
+            daemon = start_fresh_bus(daemon, socket);
+
+            EventLoop loop;
+            auto service = std::make_unique<FakeUdisksService>(loop, address);
+            int late_changes = 0;
+            auto udisks =
+                std::make_unique<Udisks>(loop, [&] { ++late_changes; }, address, 40ms, 800ms);
+            REQUIRE(run_loop_until(loop, [&] { return udisks->volumes().size() == 1; }));
+
+            daemon->kill();
+            service.reset();
+            REQUIRE(run_loop_until(loop, [&] { return !udisks->available(); }));
+
+            RejectingSocket sink{loop, socket};
+            REQUIRE(run_loop_until(loop, [&] { return sink.attempts.size() >= 4; }));
+            const auto d1 = sink.attempts[1] - sink.attempts[0];
+            const auto d2 = sink.attempts[2] - sink.attempts[1];
+            const auto d3 = sink.attempts[3] - sink.attempts[2];
+            CHECK(d2 > d1);
+            CHECK(d3 > d2);
+            CHECK(d3 >= 220ms);
+
+            late_changes = 0;
+            udisks.reset();
+            spin_loop(loop, 60ms);
+            CHECK(late_changes == 0);
+        }
+
+        // 4. Short-lived connections do not reset the backoff to the initial delay.
+        {
+            const std::filesystem::path socket = dir.path / "short-lived";
+            const dbus::Address address = unix_address(socket);
+            std::unique_ptr<PrivateBus> daemon;
+            daemon = start_fresh_bus(daemon, socket);
+
+            EventLoop loop;
+            auto service = std::make_unique<FakeUdisksService>(loop, address);
+            Udisks udisks{loop, [] {}, address, 40ms, 5000ms};
+            REQUIRE(run_loop_until(loop, [&] { return udisks.volumes().size() == 1; }));
+
+            const auto restart_and_wait = [&] {
+                const auto lost_at = std::chrono::steady_clock::now();
+                daemon->kill();
+                service.reset();
+                REQUIRE(run_loop_until(loop, [&] { return !udisks.available(); }));
+                daemon = start_fresh_bus(daemon, socket);
+                service = std::make_unique<FakeUdisksService>(loop, address);
+                REQUIRE(run_loop_until(
+                    loop, [&] { return udisks.available() && udisks.volumes().size() == 1; }));
+                return std::chrono::steady_clock::now() - lost_at;
+            };
+
+            // 1st drop: 40 ms, 2nd: 80 ms, 3rd: 160 ms (none survived 5000 ms).
+            (void)restart_and_wait();
+            (void)restart_and_wait();
+            CHECK(restart_and_wait() >= 140ms);
+        }
+    }
+    if (fds_before >= 0) {
+        CHECK(count_open_fds() == fds_before);
+    }
+}
+
+TEST_CASE("dbus clients: SystemdMounts reconnects after bus restart and respects unavailable") {
+    const int fds_before = count_open_fds();
+    {
+        const TempDir dir;
+        if (!has_private_dbus(dir.path)) {
+            return;
+        }
+
+        // 1. No bus at start: never retries when a bus later appears at that socket.
+        {
+            const std::filesystem::path socket = dir.path / "no-start-systemd";
+            const dbus::Address address = unix_address(socket);
+            EventLoop loop;
+            int changes = 0;
+            const SystemdMounts client{
+                loop,    [&](const std::vector<nordend::fs::FstabMount>&) { ++changes; },
+                address, 2000ms,
+                20ms,    {},
+                10ms,    40ms};
+            CHECK_FALSE(client.available());
+
+            PrivateBus late_daemon{socket};
+            REQUIRE(late_daemon.running());
+            FakeSystemdService late_service{loop, address};
+            spin_loop(loop, 60ms);
+            CHECK_FALSE(client.available());
+            CHECK(client.mounts().empty());
+            CHECK(changes == 0);
+            CHECK(late_service.subscribe_calls == 0);
+        }
+
+        // 2. Bus kill and restart: retains snapshot while disconnected, reconnects, re-subscribes,
+        // refreshes mounts, notifies changed(), follows live signals, and destroys cleanly during
+        // backoff.
+        {
+            const std::filesystem::path socket = dir.path / "restart-systemd";
+            const dbus::Address address = unix_address(socket);
+            std::unique_ptr<PrivateBus> daemon;
+            daemon = start_fresh_bus(daemon, socket);
+
+            EventLoop loop;
+            auto service = std::make_unique<FakeSystemdService>(loop, address);
+            service->units = {make_systemd_unit("mnt-nas.mount", "/mnt/nas", "//nas/photos")};
+
+            int changes = 0;
+            auto client = std::make_unique<SystemdMounts>(
+                loop, [&](const std::vector<nordend::fs::FstabMount>&) { ++changes; }, address,
+                2000ms, 20ms, SystemdMounts::FragmentExists{}, 25ms, 200ms);
+            REQUIRE(run_loop_until(loop, [&] { return changes >= 1 && !client->busy(); }));
+            REQUIRE(client->mounts().size() == 1);
+
+            daemon->kill();
+            service.reset();
+            REQUIRE(run_loop_until(loop, [&] { return !client->available() && !client->busy(); }));
+            CHECK(client->mounts().size() == 1);  // protection snapshot stays intact
+
+            daemon = start_fresh_bus(daemon, socket);
+            service = std::make_unique<FakeSystemdService>(loop, address);
+            service->units = {
+                make_systemd_unit("mnt-nas.mount", "/mnt/nas", "//nas/photos"),
+                make_systemd_unit("mnt-archive.mount", "/mnt/archive", "nas:/archive", "nfs4"),
+            };
+            REQUIRE(run_loop_until(loop, [&] {
+                return client->available() && !client->busy() && client->mounts().size() == 2;
+            }));
+            CHECK(service->subscribe_calls == 1);
+            CHECK(service->list_calls == 1);
+            CHECK(changes >= 2);
+
+            service->units.push_back(
+                make_systemd_unit("mnt-extra.mount", "/mnt/extra", "//nas/extra"));
+            service->emit_unit_signal("UnitNew", "mnt-extra.mount", service->units.back().path);
+            REQUIRE(run_loop_until(
+                loop, [&] { return !client->busy() && client->mounts().size() == 3; }));
+
+            // Destroying SystemdMounts while waiting in reconnect backoff is clean under ASan/TSan.
+            daemon->kill();
+            service.reset();
+            REQUIRE(run_loop_until(loop, [&] { return !client->available(); }));
+            const int before_destroy = changes;
+            client.reset();
+            spin_loop(loop, 60ms);
+            CHECK(changes == before_destroy);
+        }
+
+        // 3. If systemd is absent after reconnect (service_unavailable), stop retrying permanently.
+        {
+            const std::filesystem::path socket = dir.path / "systemd-gone-after-reconnect";
+            const dbus::Address address = unix_address(socket);
+            std::unique_ptr<PrivateBus> daemon;
+            daemon = start_fresh_bus(daemon, socket);
+
+            EventLoop loop;
+            auto service = std::make_unique<FakeSystemdService>(loop, address);
+            service->units = {make_systemd_unit("mnt-nas.mount", "/mnt/nas", "//nas/photos")};
+            SystemdMounts client{loop, {}, address, 2000ms, 20ms, {}, 20ms, 200ms};
+            REQUIRE(run_loop_until(loop, [&] { return client.mounts().size() == 1; }));
+
+            daemon->kill();
+            service.reset();
+            REQUIRE(run_loop_until(loop, [&] { return !client.available() && !client.busy(); }));
+
+            // Fresh bus without systemd: wait via NameOwnerChanged until SystemdMounts connects,
+            // hits ServiceUnknown, and closes its socket.
+            daemon = start_fresh_bus(daemon, socket);
+            {
+                auto watcher = dbus::Connection::connect(address);
+                REQUIRE(watcher.has_value());
+                std::string seen_client;
+                bool client_closed = false;
+                bool match_added = false;
+                dbus::MatchRule rule{.sender = std::string{kBusService},
+                                     .path = std::string{kBusPath},
+                                     .path_namespace = {},
+                                     .interface = std::string{kBusService},
+                                     .member = "NameOwnerChanged",
+                                     .arg0 = {},
+                                     .has_arg0 = false};
+                REQUIRE((*watcher)
+                            ->add_match(
+                                std::move(rule),
+                                [&](const dbus::ReceivedMessage& msg) {
+                                    if (msg.header().signature != "sss") {
+                                        return;
+                                    }
+                                    dbus::Reader r = msg.reader();
+                                    const auto name = r.string();
+                                    const auto old_owner = r.string();
+                                    const auto new_owner = r.string();
+                                    if (!name || !old_owner || !new_owner || !r.finish() ||
+                                        *name == (*watcher)->unique_name()) {
+                                        return;
+                                    }
+                                    if (old_owner->empty() && !new_owner->empty() &&
+                                        seen_client.empty()) {
+                                        seen_client.assign(*new_owner);
+                                    } else if (!seen_client.empty() && *old_owner == seen_client &&
+                                               new_owner->empty()) {
+                                        client_closed = true;
+                                    }
+                                },
+                                [&](std::expected<dbus::ReceivedMessage, dbus::CallError> reply) {
+                                    REQUIRE(reply.has_value());
+                                    match_added = true;
+                                })
+                            .has_value());
+                REQUIRE(dbus::run_until(
+                    **watcher, [&] { return match_added; }, dbus::Connection::Clock::now() + 5s));
+                DbusLoop watcher_loop{loop, **watcher, "watcher"};
+                REQUIRE(run_loop_until(
+                    loop, [&] { return client_closed && !client.available() && !client.busy(); }));
+            }
+
+            // A fresh bus with systemd afterwards does not trigger any further retries.
+            daemon = start_fresh_bus(daemon, socket);
+            service = std::make_unique<FakeSystemdService>(loop, address);
+            spin_loop(loop, 70ms);
+            CHECK_FALSE(client.available());
+            CHECK(service->subscribe_calls == 0);
         }
     }
     if (fds_before >= 0) {
