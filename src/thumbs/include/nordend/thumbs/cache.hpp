@@ -85,7 +85,9 @@ public:
 
     // Reads an already cached valid thumbnail for file (preferred size first, then larger sizes,
     // then smaller ones) without ever generating a thumbnail, writing to the cache, or recording
-    // a failure marker. Returns Source::failed when none is valid or file is in a skipped folder.
+    // a failure marker. Rejects PNGs whose dimensions exceed their directory's size and scales
+    // hits from larger directories down to pixels(size). Returns Source::failed when none is valid
+    // or file is in a skipped folder.
     [[nodiscard]] Thumbnail lookup(const std::filesystem::path& file, Size size) const;
 
     // Like get(), but never from the cache, and a remembered failure is tried again.

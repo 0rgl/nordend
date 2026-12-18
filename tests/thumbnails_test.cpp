@@ -347,21 +347,21 @@ TEST_CASE("thumbnails: lookup() reads cache only, remembers misses per mtime, an
     CHECK(miss_tex->height() == 72);
     thumbnails.end_frame();
 
-    // Video with only a large cached thumbnail satisfies a normal lookup and reports Size::large
-    // through peek().
+    // Video with only a large cached thumbnail satisfies a normal lookup, downscaled to normal and
+    // reported as Size::normal through peek().
     CHECK(thumbnails.lookup(video_hit, hit_mtime, Size::normal) == nullptr);
     thumbnails.end_frame();
     REQUIRE(run_until(loop, [&arrived] { return arrived == 3; }));
     const nordend::ui::Texture* const hit_tex =
         thumbnails.lookup(video_hit, hit_mtime, Size::normal);
     REQUIRE(hit_tex != nullptr);
-    CHECK(hit_tex->width() == 256);
-    CHECK(hit_tex->height() == 144);
+    CHECK(hit_tex->width() == 128);
+    CHECK(hit_tex->height() == 72);
     const auto peeked = thumbnails.peek(video_hit, hit_mtime);
     REQUIRE(peeked.has_value());
     const auto& ready = *peeked;  // NOLINT(bugprone-unchecked-optional-access): REQUIRE above
     CHECK(ready.texture == hit_tex);
-    CHECK(ready.size == Size::large);
+    CHECK(ready.size == Size::normal);
     CHECK(ready.full_width == 1920);
     CHECK(ready.full_height == 1080);
     thumbnails.end_frame();

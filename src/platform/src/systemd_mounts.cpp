@@ -333,6 +333,7 @@ struct SystemdMounts::Impl {
     bool unavailable_logged{false};
     bool service_unavailable{false};
     bool ever_connected{false};
+    bool connection_ready{false};
     bool subscribed{false};
     bool subscribe_failed{false};
 
@@ -415,8 +416,8 @@ struct SystemdMounts::Impl {
     }
 
     void on_bus_lost() {
-        const std::string_view reason =
-            connection ? connection->last_error().reason : std::string_view{"connection lost"};
+        const std::string reason = connection ? std::string{connection->last_error().reason}
+                                              : std::string{"connection lost"};
         loop.remove(settle);
         settle = 0;
         abort_refresh({});
@@ -461,13 +462,9 @@ struct SystemdMounts::Impl {
             return;
         }
 
+        connection_ready = false;
         subscribed = false;
         subscribe_failed = false;
-        connection->set_ready_handler([this, guard = alive] {
-            if (*guard) {
-                backoff.note_ready();
-            }
-        });
         bus = std::make_unique<DbusLoop>(loop, *connection, "systemd-mounts", /*log_loss=*/false);
         bus->set_lost_handler([this, guard = alive] {
             if (*guard) {
@@ -475,6 +472,14 @@ struct SystemdMounts::Impl {
             }
         });
         start_refresh();
+    }
+
+    void note_systemd_ready() {
+        ever_connected = true;
+        if (!connection_ready) {
+            connection_ready = true;
+            backoff.note_ready();
+        }
     }
 
     std::expected<void, dbus::Error> add_signal_matches() {
@@ -565,8 +570,7 @@ struct SystemdMounts::Impl {
     }
 
     void handle_service_unavailable(std::string_view reason) {
-        service_unavailable = true;
-        backoff.cancel(loop);
+        const std::string reason_copy{reason};
         refresh_active = false;
         dirty = false;
         ++refresh_gen;
@@ -578,10 +582,18 @@ struct SystemdMounts::Impl {
         in_flight = 0;
         loop.remove(settle);
         settle = 0;
-        log_unavailable(reason);
-        // Release the socket when systemd is not present on this bus.
+        // Release the socket while systemd is not present on this bus.
         bus.reset();
         connection.reset();
+        if (!ever_connected) {
+            service_unavailable = true;
+            backoff.cancel(loop);
+            log_unavailable(reason_copy);
+            return;
+        }
+        // Systemd was previously seen on this bus; treat absence after reconnect as transient.
+        backoff.note_lost(reason_copy);
+        retry();
     }
 
     void abort_refresh(std::string_view reason, bool keep_dirty = false) {
@@ -662,7 +674,7 @@ struct SystemdMounts::Impl {
                     if (reply.error().kind == dbus::CallErrorKind::remote &&
                         reply.error().name == kAlreadySubscribed) {
                         subscribed = true;
-                        ever_connected = true;
+                        note_systemd_ready();
                         call_list_units();
                         return;
                     }
@@ -693,7 +705,7 @@ struct SystemdMounts::Impl {
                     return;
                 }
                 subscribed = true;
-                ever_connected = true;
+                note_systemd_ready();
                 call_list_units();
             });
         if (!sent) {
@@ -748,7 +760,7 @@ struct SystemdMounts::Impl {
                     abort_refresh(error_text(reply.error()), keep_dirty);
                     return;
                 }
-                ever_connected = true;
+                note_systemd_ready();
                 const auto units = parse_systemd_units(reply->view);
                 if (!units) {
                     abort_refresh("malformed ListUnitsByPatterns reply (" +

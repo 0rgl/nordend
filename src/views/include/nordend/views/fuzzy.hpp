@@ -12,8 +12,8 @@
 // they are together, at the start of a word or after a slash. Case does not matter (ASCII); bytes
 // are compared as they are, so any UTF-8 text works, accented letters matching only themselves.
 //
-// Spaces split the query into terms, as fuzzel and Emacs' orderless do: every term must match,
-// in any order ("ga st" finds "star … Games"; "monte rosa" finds "Monte Rosa" and "MonteRosa").
+// Spaces split the query into independent terms: every term must match, in any order ("ga st"
+// finds "star … Games"; "monte rosa" finds "Monte Rosa" and "MonteRosa").
 // In Find Files (path_rank / path_positions), a term containing '*' or '?' is matched as a
 // filename glob (fnmatch, case-insensitive) against the path's last component instead of fuzzy.
 namespace nordend::views {

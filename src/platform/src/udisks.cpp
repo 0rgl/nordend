@@ -481,8 +481,8 @@ struct Udisks::Impl {
 
     void on_bus_lost() {
         const std::shared_ptr<bool> guard = alive;
-        const std::string_view reason =
-            connection ? connection->last_error().reason : std::string_view{"connection lost"};
+        const std::string reason = connection ? std::string{connection->last_error().reason}
+                                              : std::string{"connection lost"};
         loop.remove(settle);
         settle = 0;
         fail_probes(reason);

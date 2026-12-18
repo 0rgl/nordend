@@ -10,6 +10,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
+#include <zlib.h>
 
 #include <doctest/doctest.h>
 
@@ -865,9 +866,9 @@ TEST_CASE("thumbs: lookup() reads valid cached PNGs with size fallback and never
 
     const thumbs::Thumbnail from_large = cache.lookup(multi, thumbs::Size::large);
     CHECK(from_large.source == thumbs::Source::cache);
-    CHECK(from_large.size == thumbs::Size::x_large);
-    CHECK(from_large.image.width == 512);
-    CHECK(from_large.image.height == 288);
+    CHECK(from_large.size == thumbs::Size::large);
+    CHECK(from_large.image.width == 256);
+    CHECK(from_large.image.height == 144);
 
     const thumbs::Thumbnail from_normal = cache.lookup(multi, thumbs::Size::normal);
     CHECK(from_normal.source == thumbs::Source::cache);
@@ -987,4 +988,153 @@ TEST_CASE("thumbs: cache reads ignore symlinks and FIFOs without blocking") {
     const fs::path fifo_path = cache.path_for(fifo_video, thumbs::Size::large);
     REQUIRE(::mkfifo(fifo_path.c_str(), 0600) == 0);
     CHECK(cache.lookup(fifo_video, thumbs::Size::large).source == thumbs::Source::failed);
+}
+
+TEST_CASE("thumbs: cache rejects oversized PNGs and downscales larger fallback hits") {
+    TempDir dir;
+    const fs::path root = dir.path / "thumbnails";
+    const thumbs::Cache cache{root, "nordend-test"};
+
+    const auto write_cached = [&](const fs::path& file, thumbs::Size size, std::uint32_t width,
+                                  std::uint32_t height, const nordend::picture::PngText& extra) {
+        struct stat st{};
+        REQUIRE(::stat(file.c_str(), &st) == 0);
+        nordend::picture::PngText text{{"Thumb::URI", thumbs::file_uri(file)},
+                                       {"Thumb::MTime", std::to_string(st.st_mtime)},
+                                       {"Software", "GNOME::ThumbnailFactory"}};
+        text.insert(text.end(), extra.begin(), extra.end());
+        nordend::picture::Image img{.width = width, .height = height, .rgba = {}};
+        img.rgba.assign(std::size_t{width} * height * 4, 200);
+        const std::vector<std::uint8_t> png = nordend::picture::encode_png(img, text);
+        const fs::path target = cache.path_for(file, size);
+        fs::create_directories(target.parent_path());
+        std::ofstream{target, std::ios::binary}.write(
+            reinterpret_cast<const char*>(png.data()),  // NOLINT: bytes to chars
+            static_cast<std::streamsize>(png.size()));
+    };
+
+    // Header dimension parsing checks.
+    {
+        const nordend::picture::Image sample{
+            .width = 128,
+            .height = 72,
+            .rgba = std::vector<std::uint8_t>(std::size_t{128} * 72 * 4, 100)};
+        const std::vector<std::uint8_t> png = nordend::picture::encode_png(sample);
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        CHECK(nordend::picture::png_dimensions(png, width, height));
+        CHECK(width == 128);
+        CHECK(height == 72);
+        CHECK_FALSE(
+            nordend::picture::png_dimensions(std::vector<std::uint8_t>{1, 2, 3}, width, height));
+        std::vector<std::uint8_t> zero_width = png;
+        zero_width[16] = 0;
+        zero_width[17] = 0;
+        zero_width[18] = 0;
+        zero_width[19] = 0;
+        CHECK_FALSE(nordend::picture::png_dimensions(zero_width, width, height));
+    }
+
+    // Oversized PNG in normal/ (129x72 > 128) is rejected by lookup().
+    const fs::path oversized_normal = dir.path / "oversized_normal.mp4";
+    std::ofstream{oversized_normal, std::ios::binary} << "video";
+    write_cached(oversized_normal, thumbs::Size::normal, 129, 72, {});
+    CHECK(cache.lookup(oversized_normal, thumbs::Size::normal).source == thumbs::Source::failed);
+
+    // Crafted 4096x4096 IHDR header (with valid chunk CRC) in normal/ is rejected before decoding
+    // pixels.
+    {
+        const fs::path huge_header = dir.path / "huge_header.mp4";
+        std::ofstream{huge_header, std::ios::binary} << "video";
+        write_cached(huge_header, thumbs::Size::normal, 4, 4, {});
+        const fs::path target = cache.path_for(huge_header, thumbs::Size::normal);
+        std::ifstream in{target, std::ios::binary};
+        std::vector<std::uint8_t> bytes{std::istreambuf_iterator<char>{in},
+                                        std::istreambuf_iterator<char>{}};
+        REQUIRE(bytes.size() >= 33);
+        bytes[16] = 0;
+        bytes[17] = 0;
+        bytes[18] = 0x10;  // 4096
+        bytes[19] = 0;
+        bytes[20] = 0;
+        bytes[21] = 0;
+        bytes[22] = 0x10;  // 4096
+        bytes[23] = 0;
+        // Recompute CRC over IHDR type ("IHDR", 4 bytes) and payload (13 bytes).
+        const auto ihdr_crc = static_cast<std::uint32_t>(crc32(0, &bytes[12], 17));
+        bytes[29] = static_cast<std::uint8_t>(ihdr_crc >> 24U);
+        bytes[30] = static_cast<std::uint8_t>(ihdr_crc >> 16U);
+        bytes[31] = static_cast<std::uint8_t>(ihdr_crc >> 8U);
+        bytes[32] = static_cast<std::uint8_t>(ihdr_crc);
+        std::uint32_t header_w = 0;
+        std::uint32_t header_h = 0;
+        CHECK(nordend::picture::png_dimensions(bytes, header_w, header_h));
+        CHECK(header_w == 4096);
+        CHECK(header_h == 4096);
+        std::ofstream{target, std::ios::binary}.write(
+            reinterpret_cast<const char*>(bytes.data()),  // NOLINT: bytes to chars
+            static_cast<std::streamsize>(bytes.size()));
+        CHECK(cache.lookup(huge_header, thumbs::Size::normal).source == thumbs::Source::failed);
+    }
+
+    // Oversized PNG in large/ (257x144 > 256) is rejected for both large and normal lookups.
+    const fs::path oversized_large = dir.path / "oversized_large.mp4";
+    std::ofstream{oversized_large, std::ios::binary} << "video";
+    write_cached(oversized_large, thumbs::Size::large, 257, 144, {});
+    CHECK(cache.lookup(oversized_large, thumbs::Size::large).source == thumbs::Source::failed);
+    CHECK(cache.lookup(oversized_large, thumbs::Size::normal).source == thumbs::Source::failed);
+
+    // Oversized cached PNGs in normal/ and large/ are ignored by get() and regenerated.
+    const fs::path photo = dir.path / "photo.png";
+    fs::copy_file(kData / "blocks.png", photo);
+    write_cached(photo, thumbs::Size::normal, 200, 120, {});
+    write_cached(photo, thumbs::Size::large, 300, 200, {});
+    const thumbs::Thumbnail got_normal = cache.get(photo, thumbs::Size::normal);
+    CHECK(got_normal.source == thumbs::Source::decoded);
+    CHECK(got_normal.image.width == 48);
+    CHECK(got_normal.image.height == 32);
+    const thumbs::Thumbnail got_large = cache.get(photo, thumbs::Size::large);
+    CHECK(got_large.source == thumbs::Source::decoded);
+    CHECK(got_large.image.width == 48);
+    CHECK(got_large.image.height == 32);
+
+    // Oversized normal/ entry is skipped in favour of a valid large/ entry, which is downscaled.
+    const fs::path fallback_valid = dir.path / "fallback_valid.mp4";
+    std::ofstream{fallback_valid, std::ios::binary} << "video";
+    write_cached(fallback_valid, thumbs::Size::normal, 200, 120, {});
+    write_cached(fallback_valid, thumbs::Size::large, 256, 144, {});
+    const thumbs::Thumbnail skipped_oversized = cache.lookup(fallback_valid, thumbs::Size::normal);
+    CHECK(skipped_oversized.source == thumbs::Source::cache);
+    CHECK(skipped_oversized.size == thumbs::Size::normal);
+    CHECK(skipped_oversized.image.width == 128);
+    CHECK(skipped_oversized.image.height == 72);
+
+    // x-large entry (512x288) requested as normal returns downscaled to <= 128 px with consistent
+    // size and preserved original/shown dimension metadata.
+    const fs::path xl_clip = dir.path / "xl_clip.mp4";
+    std::ofstream{xl_clip, std::ios::binary} << "video";
+    write_cached(xl_clip, thumbs::Size::x_large, 512, 288,
+                 {{"Thumb::Image::Width", "1920"},
+                  {"Thumb::Image::Height", "1080"},
+                  {"X-Nordend::Image::Width", "1280"},
+                  {"X-Nordend::Image::Height", "720"}});
+    const thumbs::Thumbnail downscaled = cache.lookup(xl_clip, thumbs::Size::normal);
+    CHECK(downscaled.source == thumbs::Source::cache);
+    CHECK(downscaled.size == thumbs::Size::normal);
+    CHECK(downscaled.image.width == 128);
+    CHECK(downscaled.image.height == 72);
+    CHECK(downscaled.full_width == 1920);
+    CHECK(downscaled.full_height == 1080);
+    CHECK(downscaled.shown_width == 1280);
+    CHECK(downscaled.shown_height == 720);
+
+    // Portrait x-large entry (288x512) requested as normal keeps proportions (72x128).
+    const fs::path portrait_clip = dir.path / "portrait_clip.mp4";
+    std::ofstream{portrait_clip, std::ios::binary} << "video";
+    write_cached(portrait_clip, thumbs::Size::x_large, 288, 512, {});
+    const thumbs::Thumbnail portrait = cache.lookup(portrait_clip, thumbs::Size::normal);
+    CHECK(portrait.source == thumbs::Source::cache);
+    CHECK(portrait.size == thumbs::Size::normal);
+    CHECK(portrait.image.width == 72);
+    CHECK(portrait.image.height == 128);
 }

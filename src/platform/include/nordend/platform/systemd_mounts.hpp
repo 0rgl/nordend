@@ -71,9 +71,10 @@ struct SystemdMountProperties {
 // Follows network `.mount` units from systemd on the system bus, keeping a current list for
 // fs::missing_mount(). Every call is asynchronous with kNoAutoStart and a shared per-refresh
 // deadline (default 2 s); systemd units are never loaded or started. Without a system bus or
-// systemd at start (containers, non-systemd setups), logs once and leaves mounts() empty. After
-// losing a working connection, reconnects with exponential backoff and refreshes the snapshot;
-// if systemd is absent on the bus, stops without retrying.
+// systemd at start (containers, non-systemd setups), logs once and leaves mounts() empty without
+// retrying. After losing a working connection, keeps the last snapshot and reconnects with
+// exponential backoff (including when org.freedesktop.systemd1 is not yet back on the bus) until
+// systemd answers and refreshes the snapshot.
 //
 // Loop thread only. Must not outlive the loop.
 class SystemdMounts {

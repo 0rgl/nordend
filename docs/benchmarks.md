@@ -539,7 +539,9 @@ without one. Median of 5 passes over all files.
 | Miss, all four sizes tried | none | 5 µs |
 
 Decoding the PNG is the whole cost of a hit, and it runs on a worker; a miss is four failed
-`open()` calls and is remembered, so scrolling back does not repeat it. After the runs the cache
+`open()` calls and is remembered, so scrolling back does not repeat it. Hits from a larger cache
+directory now also downscale on the worker (`picture::scale_to_fit`) to fit the requested size;
+the `normal` fallback row above was measured before downscaling was added. After the runs the cache
 held only the 1 000 planted PNGs and no `fail/` folder.
 
 ## Preview helpers' memory

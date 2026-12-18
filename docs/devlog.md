@@ -4,6 +4,40 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-18 — Review fixes for 0.17.1
+
+**Done**
+- Bounded cached thumbnail dimensions and downscaled larger fallback hits:
+  - Added `picture::png_dimensions()` (`src/picture/include/nordend/picture/png.hpp`,
+    `src/picture/src/png.cpp`) to read width and height from the PNG `IHDR` chunk without decoding
+    pixels.
+  - Updated `thumbs::Cache::get()` and `thumbs::Cache::lookup()`
+    (`src/thumbs/include/nordend/thumbs/cache.hpp`, `src/thumbs/src/cache.cpp`) to reject cached
+    PNGs whose longer side exceeds `pixels(candidate)` before full decoding (with a post-decode
+    check as well). When `lookup()` uses a larger directory than requested, it downscales on the
+    worker with `picture::scale_to_fit()` to `pixels(requested)` and reports the requested `Size`
+    while keeping `full_width`/`full_height` and `shown_width`/`shown_height` intact.
+  - Added oversized-PNG and fallback-downscale coverage in `tests/thumbs_test.cpp`, updated
+    `tests/thumbnails_test.cpp`, and noted downscaling in `docs/benchmarks.md`.
+- Made `platform::SystemdMounts` retry transient `ServiceUnknown`/`NameHasNoOwner` after
+  reconnect (`src/platform/include/nordend/platform/systemd_mounts.hpp`,
+  `src/platform/src/systemd_mounts.cpp`):
+  - Once `org.freedesktop.systemd1` has answered on the bus, a missing service after bus restart
+    retries through `ReconnectBackoff` (up to 30 s) instead of stopping permanently, calling
+    `backoff.note_ready()` only after systemd itself replies so failed retries keep backoff
+    logging quiet. Startup without systemd still stops without retrying.
+  - Decision: kept the last known mount snapshot while waiting for systemd to return, matching
+    `on_bus_lost()` so `fs::missing_mount()` protection stays active across brief bus restarts.
+  - Updated `tests/dbus_clients_test.cpp` to cover startup without systemd on an existing bus and
+    late systemd registration after reconnect.
+- Copied `connection->last_error().reason` into a `std::string` at the start of `on_bus_lost()` in
+  `src/platform/src/udisks.cpp` and `src/platform/src/systemd_mounts.cpp` so the reason string
+  stays valid across callbacks.
+- Rewrote two comparisons to other programs in `src/views/include/nordend/views/fuzzy.hpp` and
+  `docs/features.md` to describe the behaviour directly.
+
+---
+
 ## 2026-12-18 — System bus reconnect for `Udisks` and `SystemdMounts`
 
 **Done**
