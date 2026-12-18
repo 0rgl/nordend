@@ -11,10 +11,11 @@
 namespace nordend::isolate {
 
 struct SandboxStatus {
-    bool limited{false};  // resource limits set
-    int landlock_abi{0};  // the landlock version enforced; 0: not available
-    bool seccomp{false};  // the filter is in force
-    std::string error;    // why the cage could not be built (seccomp is required)
+    bool limited{false};       // resource limits and PR_SET_DUMPABLE=0 set
+    bool non_dumpable{false};  // PR_SET_DUMPABLE=0 in force (skipped under sanitizers)
+    int landlock_abi{0};       // the landlock version enforced; 0: not available
+    bool seccomp{false};       // the filter is in force
+    std::string error;         // why the cage could not be built (seccomp is required)
 };
 
 // What the filter does with a system call it does not allow.

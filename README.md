@@ -410,8 +410,10 @@ flowchart LR
 - **Untrusted files never reach the main program.** Photos, raw files, texts, documents and
   archives are read by `nordend-preview`, a separate helper caged by Nordend: seccomp lets
   through only the system calls it needs (opening a file is refused, and no memory can be made
-  executable), landlock closes the file system, rlimits cap its memory. It gets an open file and gives back sealed
-  memory. If a file breaks it, the helper dies; Nordend shows no preview and goes on.
+  executable), landlock closes the file system, rlimits cap its memory, and `PR_SET_DUMPABLE`
+  marks it non-dumpable so crashes skip core dumps and same-user processes cannot attach with
+  `ptrace`. It gets an open file and gives back sealed memory. If a file breaks it, the helper
+  dies; Nordend shows no preview and goes on.
 - **Our own readers, fuzzed.** TIFF, DNG, the raw containers, lossless JPEG, archives, text,
   documents, Markdown and PDF are Nordend's own code, run under libFuzzer whenever one of them
   changes and again before the release that brings the change; real

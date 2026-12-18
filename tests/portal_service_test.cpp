@@ -752,7 +752,8 @@ TEST_CASE("portal: OpenFile on the bus runs the picker and answers with its choi
             CHECK(answer->uris.empty());
         }
         SUBCASE("a picker that crashes") {
-            round.start("printf 'file:///tmp/half\\n'; kill -SEGV $$");
+            // SIGKILL, not SIGSEGV: tests non-SIGTERM signal death without triggering core dumps.
+            round.start("printf 'file:///tmp/half\\n'; kill -KILL $$");
             const auto answer = round.call("OpenFile", kHandle);
             REQUIRE(run_until(round.loop, [&] { return answer->arrived; }));
             CHECK(answer->response == portal::kResponseOther);

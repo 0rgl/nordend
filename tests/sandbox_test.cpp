@@ -1,4 +1,5 @@
 #include <array>
+#include <cerrno>
 #include <csignal>
 #include <fcntl.h>
 #include <spawn.h>
@@ -103,4 +104,72 @@ TEST_CASE("sandbox: landlock alone keeps files and TCP out") {
         return;
     }
     CHECK(probed.out == "EACCES\nEACCES\n");  // the file, then the connection
+}
+
+TEST_CASE("sandbox: helper is not dumpable") {
+    std::array<int, 2> out_pipe{-1, -1};
+    std::array<int, 2> in_pipe{-1, -1};
+    REQUIRE(::pipe2(out_pipe.data(), O_CLOEXEC) == 0);
+    if (::pipe2(in_pipe.data(), O_CLOEXEC) != 0) {
+        ::close(out_pipe[0]);
+        ::close(out_pipe[1]);
+        FAIL("pipe2 failed");
+    }
+    posix_spawn_file_actions_t actions{};
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_adddup2(&actions, out_pipe[1], STDOUT_FILENO);
+    posix_spawn_file_actions_adddup2(&actions, in_pipe[0], STDIN_FILENO);
+    std::string program = NORDEND_SANDBOX_PROBE;
+    std::string arg = "dumpable";
+    std::array<char*, 3> argv{program.data(), arg.data(), nullptr};
+    pid_t pid = -1;
+    const int spawned =
+        ::posix_spawn(&pid, program.c_str(), &actions, nullptr, argv.data(), environ);
+    posix_spawn_file_actions_destroy(&actions);
+    ::close(out_pipe[1]);
+    ::close(in_pipe[0]);
+    if (spawned != 0) {
+        ::close(out_pipe[0]);
+        ::close(in_pipe[1]);
+        FAIL("posix_spawn failed");
+    }
+
+    std::string out;
+    std::array<char, 64> buffer{};
+    while (!out.contains('\n')) {
+        const ssize_t got = ::read(out_pipe[0], buffer.data(), buffer.size());
+        if (got < 0 && errno == EINTR) {
+            continue;
+        }
+        if (got <= 0) {
+            break;
+        }
+        out.append(buffer.data(), static_cast<std::size_t>(got));
+    }
+
+    if constexpr (kSanitized) {
+        CHECK(out == "1\n");
+    } else {
+        CHECK(out == "0\n");
+        // Root (CAP_SYS_PTRACE) can still read /proc/<pid>/mem.
+        if (out == "0\n" && ::geteuid() != 0) {
+            const std::string mem_path = "/proc/" + std::to_string(pid) + "/mem";
+            const int mem_fd = ::open(mem_path.c_str(), O_RDONLY | O_CLOEXEC);
+            const int open_errno = errno;
+            CHECK(mem_fd < 0);
+            if (mem_fd < 0) {
+                CHECK(open_errno == EACCES);
+            } else {
+                ::close(mem_fd);
+            }
+        }
+    }
+
+    ::close(in_pipe[1]);
+    ::close(out_pipe[0]);
+    int status = 0;
+    while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+    }
+    CHECK(WIFEXITED(status));
+    CHECK(WEXITSTATUS(status) == 0);
 }
