@@ -4,6 +4,33 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-18 — Non-dumpable preview helpers (`PR_SET_DUMPABLE`)
+
+**Done**
+- Set `prctl(PR_SET_DUMPABLE, 0)` alongside resource limits before seccomp in `enter_sandbox()`
+  (`src/isolate/src/sandbox.hpp`, `src/isolate/src/sandbox.cpp`), verified via `PR_GET_DUMPABLE`
+  and recorded in `SandboxStatus::non_dumpable` and `SandboxStatus::limited`. Skipped in sanitizer
+  builds (`kSanitized`) so LeakSanitizer can still trace itself with `ptrace`.
+  - Why: `RLIMIT_CORE = 0` alone still invokes pipe `core_pattern` handlers (such as
+    `systemd-coredump`) on every `SIGSYS`/`SIGABRT`/`SIGSEGV`; marking the helper non-dumpable
+    skips core dumping in the kernel and also blocks `ptrace` and `/proc/<pid>/mem` from other
+    processes of the same user.
+  - Audited all `/proc` reads in `src/`: none read `/proc/<helper_pid>/...` (Nordend controls
+    helpers only over their socket, `kill(SIGKILL)`, and `waitpid`, all unaffected by
+    `PR_SET_DUMPABLE = 0`).
+- Marked test helpers that do not enter `enter_sandbox()` non-dumpable as well
+  (`tests/fake_preview_helper.cpp`, `landlock` mode in `tests/sandbox_probe.cpp`, outside
+  sanitizer builds).
+- Changed the portal crash test picker script in `tests/portal_service_test.cpp` from
+  `kill -SEGV $$` to `kill -KILL $$` so it still tests non-`SIGTERM` signal termination
+  (`kResponseOther`, discarding partial stdout) without triggering core dump handlers.
+- Added `"dumpable"` mode to `tests/sandbox_probe.cpp` and a test in `tests/sandbox_test.cpp`
+  checking `SandboxStatus::non_dumpable` (via `PR_GET_DUMPABLE`) and verifying that
+  `/proc/<pid>/mem` refuses `open()` with `EACCES` when running unprivileged without sanitizers.
+- Updated sandbox descriptions in `docs/features.md` and `README.md`.
+
+---
+
 ## 2026-12-18 — FileManager1 argv budget
 
 **Done**

@@ -22,6 +22,7 @@
 #include <string>
 #include <string_view>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <thread>
 #include <unistd.h>
 
@@ -30,6 +31,12 @@
 namespace protocol = nordend::isolate::protocol;
 
 namespace {
+
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+constexpr bool kSanitized = true;
+#else
+constexpr bool kSanitized = false;
+#endif
 
 // A picture of width x height in a memfd of size bytes with seals: false when it cannot be made.
 bool send_pixels(std::uint32_t width, std::uint32_t height, off_t size, int seals,
@@ -90,6 +97,11 @@ void answer_entry(const protocol::Packet& packet, std::string_view mode, int& ke
 }  // namespace
 
 int main(int argc, char** argv) {
+    if constexpr (!kSanitized) {
+        // Keep intentional crashes (mode "crash") from triggering pipe core_pattern handlers;
+        // skipped under sanitizers because LeakSanitizer traces itself with ptrace at exit.
+        static_cast<void>(::prctl(PR_SET_DUMPABLE, 0UL, 0UL, 0UL, 0UL));
+    }
     // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic)
     const std::string_view mode{argv[argc - 1]};
     if (mode == "no-sandbox") {

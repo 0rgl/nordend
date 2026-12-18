@@ -150,11 +150,13 @@ README's [What's next](../README.md#whats-next).
   CMYK, alpha; strips and tiles), with EXIF orientation. The format is told by the file's bytes, not its name
   (a PNG called `.jpg` still shows), and only camera files are searched for stored previews.
 - **Pictures made apart:** the code that reads photos (libwebp, libjxl, wuffs, and Nordend's own
-  TIFF, DNG and camera-file readers) run in small `nordend-preview` processes, not in Nordend: a file that crashes or hangs
-  one costs only its preview ("Preview unavailable"), and Nordend carries on. Each one lives in
-  a cage of Nordend's own (seccomp and landlock, no library): it cannot open a file, reach the
-  network, start a program or signal another one, or make memory executable (issue #70), and
-  has at most 4 GiB of memory. They start when a picture is first needed (at most one per
+  TIFF, DNG and camera-file readers) run in small `nordend-preview` processes, not in Nordend: a
+  file that crashes or hangs one costs only its preview ("Preview unavailable"), and Nordend
+  carries on. Each one lives in a cage of Nordend's own (seccomp and landlock, no library): it
+  cannot open a file, reach the network, start a program or signal another one, or make memory
+  executable (issue #70), has at most 4 GiB of memory, and marks itself non-dumpable
+  (`PR_SET_DUMPABLE`) so crashes skip core dumps and same-user processes cannot inspect it
+  through `ptrace` or `/proc`. They start when a picture is first needed (at most one per
   worker), give their memory back after a quiet second, and Nordend closes them after 30 s
   without work.
 - **Engines described by manifests:** each reader program (an *engine*; `nordend-preview` is the

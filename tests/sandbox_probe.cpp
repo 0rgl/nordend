@@ -1,7 +1,8 @@
 // Tries one thing inside the preview helper's cage and says what happened, for
 // tests/sandbox_test.cpp. Its argument says what: allowed (what a picture needs), open, stat,
 // socket, exec, fork, memory (5 GiB), mmap-exec and mprotect-exec (executable memory),
-// implied-exec (READ_IMPLIES_EXEC set before the cage: a writable page run as code), or landlock
+// implied-exec (READ_IMPLIES_EXEC set before the cage: a writable page run as code), dumpable
+// (reports whether PR_SET_DUMPABLE=0 is in force and waits for stdin EOF), or landlock
 // (landlock alone: a file and a TCP connection).
 #include <arpa/inet.h>
 #include <array>
@@ -16,6 +17,7 @@
 #include <string_view>
 #include <sys/mman.h>
 #include <sys/personality.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <system_error>
@@ -26,6 +28,12 @@
 namespace isolate = nordend::isolate;
 
 namespace {
+
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+constexpr bool kSanitized = true;
+#else
+constexpr bool kSanitized = false;
+#endif
 
 // Printed with write: stdio's buffers would need nothing more, but stay simple.
 // A failed write exits with 2: the test then sees no answer and fails.
@@ -79,6 +87,10 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (what == "landlock") {
+        if constexpr (!kSanitized) {
+            // This mode skips enter_sandbox(); stay non-dumpable so any crash skips core dumping.
+            static_cast<void>(::prctl(PR_SET_DUMPABLE, 0UL, 0UL, 0UL, 0UL));
+        }
         // A file sure to exist on any system (no /etc/hostname in Nix's build sandbox): the
         // probe itself, so landlock refuses it rather than the lookup failing first.
         std::error_code error;
@@ -157,6 +169,12 @@ int main(int argc, char** argv) {
         void* huge = ::mmap(nullptr, std::size_t{5} << 30, PROT_READ | PROT_WRITE,
                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         say(huge == MAP_FAILED ? "refused" : "granted");
+    } else if (what == "dumpable") {
+        say(status.non_dumpable ? "0" : "1");
+        // Stay alive until the test closes stdin so it can also verify /proc/<pid>/mem access.
+        char byte = 0;
+        while (::read(STDIN_FILENO, &byte, 1) < 0 && errno == EINTR) {
+        }
     }
     return 0;
 }

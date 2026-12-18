@@ -238,7 +238,7 @@ void report(int /*signal*/, siginfo_t* info, void* context) {
 }  // namespace
 
 int restrict_file_system_and_network() {
-    if (::prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
+    if (::prctl(PR_SET_NO_NEW_PRIVS, 1UL, 0UL, 0UL, 0UL) != 0) {
         return 0;
     }
     const long abi =
@@ -291,10 +291,20 @@ SandboxStatus enter_sandbox(Unexpected unexpected) {
     const rlimit files{.rlim_cur = kFiles, .rlim_max = kFiles};
     const rlimit space{.rlim_cur = kAddressSpace, .rlim_max = kAddressSpace};
     // The sanitizers reserve terabytes of shadow address space: no limit on it there.
-    status.limited = ::setrlimit(RLIMIT_CORE, &no_core) == 0 &&
-                     ::setrlimit(RLIMIT_NOFILE, &files) == 0 &&
-                     (kSanitized || ::setrlimit(RLIMIT_AS, &space) == 0);
-    if (::prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
+    const bool core_limited = ::setrlimit(RLIMIT_CORE, &no_core) == 0;
+    const bool files_limited = ::setrlimit(RLIMIT_NOFILE, &files) == 0;
+    const bool space_limited = kSanitized || ::setrlimit(RLIMIT_AS, &space) == 0;
+    // RLIMIT_CORE=0 still invokes pipe core_pattern handlers (such as systemd-coredump).
+    // PR_SET_DUMPABLE=0 makes the kernel skip core dumping altogether and blocks ptrace and
+    // /proc/<pid>/mem from same-user processes; skipped under sanitizers because LeakSanitizer
+    // traces itself with ptrace.
+    if constexpr (!kSanitized) {
+        status.non_dumpable = ::prctl(PR_SET_DUMPABLE, 0UL, 0UL, 0UL, 0UL) == 0 &&
+                              ::prctl(PR_GET_DUMPABLE, 0UL, 0UL, 0UL, 0UL) == 0;
+    }
+    status.limited =
+        core_limited && files_limited && space_limited && (kSanitized || status.non_dumpable);
+    if (::prctl(PR_SET_NO_NEW_PRIVS, 1UL, 0UL, 0UL, 0UL) != 0) {
         status.error = "no_new_privs: " + std::error_code{errno, std::generic_category()}.message();
         return status;
     }
