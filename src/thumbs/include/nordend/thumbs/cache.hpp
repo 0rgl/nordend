@@ -45,6 +45,7 @@ enum class Source : std::uint8_t {
 
 struct Thumbnail {
     picture::Image image;  // upright, fits in pixels(size); empty when failed
+    Size size{Size::normal};
     // Original image size when known (Thumb::Image::Width / Height); 0 = unknown.
     std::uint32_t full_width{0};
     std::uint32_t full_height{0};
@@ -81,6 +82,11 @@ public:
     // was stopped stores nothing, not even a failure (one already made is still stored).
     [[nodiscard]] Thumbnail get(const std::filesystem::path& file, Size size,
                                 const std::function<bool()>& stopped = {}) const;
+
+    // Reads an already cached valid thumbnail for file (preferred size first, then larger sizes,
+    // then smaller ones) without ever generating a thumbnail, writing to the cache, or recording
+    // a failure marker. Returns Source::failed when none is valid or file is in a skipped folder.
+    [[nodiscard]] Thumbnail lookup(const std::filesystem::path& file, Size size) const;
 
     // Like get(), but never from the cache, and a remembered failure is tried again.
     [[nodiscard]] Thumbnail make(const std::filesystem::path& file, Size size) const;

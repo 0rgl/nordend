@@ -388,33 +388,45 @@ void InfoPane::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme:
     // the column.
     const float preview_width = bounds.width - (2.0F * kPadding);
     const float preview_left = bounds.x + kPadding;
+    const float box = std::min(preview_width, bounds.height * kMaxPreview);
+    const auto preview_size = [&] {
+        return thumbs::size_for(
+            static_cast<std::uint32_t>(std::lround(std::max(1.0F, box * renderer.scale()))));
+    };
+    const auto draw_thumbnail = [&](const ui::Texture& thumbnail) {
+        const float fit = box / static_cast<float>(std::max(thumbnail.width(), thumbnail.height()));
+        const float w = static_cast<float>(thumbnail.width()) * fit;
+        const float h = static_cast<float>(thumbnail.height()) * fit;
+        const ui::Rect rect{preview_left + ((preview_width - w) / 2.0F),
+                            out.y() + ((box - h) / 2.0F), w, h};
+        renderer.draw_shadow({rect.x, rect.y + 4.0F, rect.width, rect.height},
+                             ui::Corners::all(kRadius), 12.0F, palette.shadow.with_alpha(0.5F));
+        renderer.draw_image(thumbnail, rect, ui::Corners::all(kRadius));
+    };
+    const ui::Texture* video_thumbnail = nullptr;
+    if (single != nullptr && !single->is_directory() && kind == preview::Kind::info &&
+        thumbnails_ != nullptr && !in_archive && is_video_mime(mime, typed.mime)) {
+        video_thumbnail = thumbnails_->lookup(path, single->modified_ns, preview_size());
+    }
     if (single == nullptr) {
         icon("folder", palette.primary);
     } else if (kind == preview::Kind::image) {
         // A square as wide as the pane (at most half its height), always reserved: nothing
         // moves when the thumbnail arrives.
-        const float box = std::min(preview_width, bounds.height * kMaxPreview);
         const ui::Texture* thumbnail = nullptr;
         if (thumbnails_ != nullptr && !in_archive) {
-            thumbnail = thumbnails_->get(
-                path, single->modified_ns,
-                thumbs::size_for(static_cast<std::uint32_t>(std::lround(box * renderer.scale()))));
+            thumbnail = thumbnails_->get(path, single->modified_ns, preview_size());
         }
         if (thumbnail != nullptr) {
-            const float fit =
-                box / static_cast<float>(std::max(thumbnail->width(), thumbnail->height()));
-            const float w = static_cast<float>(thumbnail->width()) * fit;
-            const float h = static_cast<float>(thumbnail->height()) * fit;
-            const ui::Rect rect{preview_left + ((preview_width - w) / 2.0F),
-                                out.y() + ((box - h) / 2.0F), w, h};
-            renderer.draw_shadow({rect.x, rect.y + 4.0F, rect.width, rect.height},
-                                 ui::Corners::all(kRadius), 12.0F, palette.shadow.with_alpha(0.5F));
-            renderer.draw_image(*thumbnail, rect, ui::Corners::all(kRadius));
+            draw_thumbnail(*thumbnail);
         } else {
             icons.draw(renderer, fs::icon_name(mime, typed),
                        out.left() + ((out.width() - kIconSize) / 2.0F),
                        out.y() + ((box - kIconSize) / 2.0F), kIconSize, palette.on_surface_variant);
         }
+        out.skip(box + 18.0F);
+    } else if (video_thumbnail != nullptr) {
+        draw_thumbnail(*video_thumbnail);
         out.skip(box + 18.0F);
     } else if (summary != nullptr && summary->text && !summary->text->lines.empty()) {
         // The first lines on a small page.

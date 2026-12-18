@@ -6,7 +6,6 @@
 #include <charconv>
 #include <cstdlib>
 #include <fcntl.h>
-#include <fstream>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -41,6 +40,8 @@ constexpr std::string_view kShownHeightKey = "X-Nordend::Image::Height";
 constexpr std::string_view kVersionKey = "X-Nordend::Thumb::Version";
 constexpr std::string_view kVersionValue = "2";
 constexpr std::uint32_t kMaxOriginalSide = std::uint32_t{65535} * 4;
+// A cached thumbnail is at most 1024x1024 RGBA; bound reads against oversized foreign files.
+constexpr std::uint64_t kMaxCachedPngBytes = std::uint64_t{32} * 1024 * 1024;
 // Why a fail marker was written (the spec's X- extension keys). A marker without it, from an
 // older Nordend, may stand for a failure that passes: the file is tried once more.
 constexpr std::string_view kFailureKey = "X-Nordend::Failure";
@@ -76,19 +77,53 @@ std::optional<std::string_view> lasting(picture::Failure failure) {
     return std::nullopt;
 }
 
+// Reads exactly data.size() bytes.
+bool read_exactly(int fd, std::span<std::uint8_t> data) {
+    std::size_t done = 0;
+    while (done < data.size()) {
+        const ssize_t n = ::read(fd, data.data() + done, data.size() - done);
+        if (n < 0 && errno == EINTR) {
+            continue;
+        }
+        if (n <= 0) {
+            return false;
+        }
+        done += static_cast<std::size_t>(n);
+    }
+    return true;
+}
+
 std::vector<std::uint8_t> read_file(const std::filesystem::path& path) {
-    std::error_code error;
-    const std::uintmax_t size = std::filesystem::file_size(path, error);
-    if (error) {
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) {
         return {};
     }
-    std::vector<std::uint8_t> data(size);
-    std::ifstream file{path, std::ios::binary};
-    if (!file.read(reinterpret_cast<char*>(data.data()),  // NOLINT: bytes to char for read
-                   static_cast<std::streamsize>(size))) {
-        return {};
+    struct stat info{};
+    std::vector<std::uint8_t> data;
+    if (::fstat(fd, &info) == 0 && S_ISREG(info.st_mode) && info.st_size > 0 &&
+        std::cmp_less_equal(info.st_size, kMaxCachedPngBytes)) {
+        data.resize(static_cast<std::size_t>(info.st_size));
+        if (!read_exactly(fd, data)) {
+            data.clear();
+        }
     }
+    ::close(fd);
     return data;
+}
+
+// Requested size first, then larger (closest upward), then smaller (largest downward).
+std::array<Size, 4> lookup_order(Size size) noexcept {
+    switch (size) {
+        case Size::normal:
+            return {Size::normal, Size::large, Size::x_large, Size::xx_large};
+        case Size::large:
+            return {Size::large, Size::x_large, Size::xx_large, Size::normal};
+        case Size::x_large:
+            return {Size::x_large, Size::xx_large, Size::large, Size::normal};
+        case Size::xx_large:
+            break;
+    }
+    return {Size::xx_large, Size::x_large, Size::large, Size::normal};
 }
 
 struct Match {
@@ -219,19 +254,6 @@ bool store(const std::filesystem::path& target, const picture::Image& image, con
         ::unlink(temporary.c_str());
     }
     return ok;
-}
-
-// Reads exactly data.size() bytes.
-bool read_exactly(int fd, std::span<std::uint8_t> data) {
-    std::size_t done = 0;
-    while (done < data.size()) {
-        const ssize_t n = ::read(fd, data.data() + done, data.size() - done);
-        if (n <= 0) {
-            return false;
-        }
-        done += static_cast<std::size_t>(n);
-    }
-    return true;
 }
 
 // The Thumb::URI of the PNG at path: its chunks up to the image data are read, the rest is not.
@@ -436,6 +458,7 @@ Thumbnail Cache::get(const std::filesystem::path& file, Size size,
         std::string error;
         if (std::optional<picture::Image> stored = picture::decode_png(cached, error)) {
             return {.image = std::move(*stored),
+                    .size = size,
                     .full_width = match.full_width,
                     .full_height = match.full_height,
                     .shown_width = match.shown_width,
@@ -449,6 +472,50 @@ Thumbnail Cache::get(const std::filesystem::path& file, Size size,
         return failure("failed before, and unchanged since");
     }
     return make(file, size, true, info.st_mtime, stopped);
+}
+
+Thumbnail Cache::lookup(const std::filesystem::path& file, Size size) const {
+    struct stat info{};
+    if (::stat(file.c_str(), &info) != 0) {
+        return failure(std::error_code{errno, std::generic_category()}.message());
+    }
+    // The spec (6.1): a file that cannot be read gets nothing from the cache.
+    if (::access(file.c_str(), R_OK) != 0) {
+        return failure(std::error_code{errno, std::generic_category()}.message());
+    }
+    if (skipped(file)) {
+        return failure("in a skipped folder");
+    }
+    const std::filesystem::path relative = file.lexically_relative(root_);
+    if (!relative.empty() && *relative.begin() != "..") {
+        return failure("a thumbnail itself");
+    }
+    const std::string uri = file_uri(file);
+    const std::string name = md5_hex(uri) + ".png";
+    for (const Size candidate : lookup_order(size)) {
+        const std::vector<std::uint8_t> cached =
+            read_file(root_ / directory_name(candidate) / name);
+        if (cached.empty()) {
+            continue;
+        }
+        const Match match = matches(cached, uri, info.st_mtime);
+        // Require matching URI and MTime and reject stale entries even at normal size.
+        if (!match.ok || match.stale) {
+            continue;
+        }
+        std::string error;
+        if (std::optional<picture::Image> stored = picture::decode_png(cached, error)) {
+            return {.image = std::move(*stored),
+                    .size = candidate,
+                    .full_width = match.full_width,
+                    .full_height = match.full_height,
+                    .shown_width = match.shown_width,
+                    .shown_height = match.shown_height,
+                    .source = Source::cache,
+                    .error = {}};
+        }
+    }
+    return failure("not in cache");
 }
 
 Thumbnail Cache::make(const std::filesystem::path& file, Size size) const {
@@ -548,6 +615,7 @@ Thumbnail Cache::make(const std::filesystem::path& file, Size size, bool kept, s
                                 full_height, shown_width, shown_height));
     }
     return {.image = std::move(loaded.image),
+            .size = size,
             .full_width = full_width,
             .full_height = full_height,
             .shown_width = shown_width,

@@ -172,7 +172,10 @@ README's [What's next](../README.md#whats-next).
   preview is smaller than the sensor, and `X-Nordend::Thumb::Version` so pre-0.16.6 Nordend
   thumbnails without dimension keys are refreshed once at `large` and larger sizes while leaving
   grid (`normal`), 0.16.6 and other apps' thumbnails untouched), so they are made once for all of
-  them. Files that fail are remembered.
+  them. Files that fail are remembered. For `video/*` files, Nordend also displays valid thumbnails
+  already written to the shared cache by other applications (such as Nautilus, Thunar or Dolphin)
+  in the grid, info pane and Quick Look, falling back across cache sizes without ever generating
+  video thumbnails or writing failure markers.
   When a file goes to the trash, is deleted, renamed or moved, its thumbnails at its old place are
   removed from the cache, at every size and whichever app made them (KDE's too), and a folder's
   go with those of everything it held; they are made again when the file is shown.

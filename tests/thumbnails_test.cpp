@@ -16,6 +16,7 @@
 
 #include "nordend/core/event_loop.hpp"
 #include "nordend/core/worker_pool.hpp"
+#include "nordend/fs/mime.hpp"
 #include "nordend/picture/image.hpp"
 #include "nordend/picture/png.hpp"
 #include "nordend/thumbs/cache.hpp"
@@ -230,4 +231,201 @@ TEST_CASE(
     CHECK(raw.shown_width == 1616);
     CHECK(raw.shown_height == 1080);
     thumbnails.end_frame();
+}
+
+TEST_CASE("thumbnails: is_video_mime matches video/* only") {
+    nordend::test::TempDir dir;
+    const fs::path mime_dir = dir.path / "mime";
+    fs::create_directories(mime_dir);
+    std::ofstream{mime_dir / "aliases"} << "video/x-matroska video/matroska\n"
+                                        << "audio/x-matroska audio/matroska\n";
+    std::ofstream{mime_dir / "subclasses"} << "application/x-custom-video video/mp4\n"
+                                           << "audio/webm video/webm\n"
+                                           << "audio/x-m4r video/mp4\n";
+    std::ofstream{mime_dir / "globs2"} << "50:video/mp4:*.mp4\n"
+                                       << "50:video/matroska:*.mkv\n"
+                                       << "50:video/webm:*.webm\n"
+                                       << "50:application/x-custom-video:*.cvideo\n"
+                                       << "50:audio/mpeg:*.mp3\n"
+                                       << "50:audio/webm:*.weba\n"
+                                       << "50:audio/x-m4r:*.m4r\n"
+                                       << "50:image/png:*.png\n"
+                                       << "50:image/jpeg:*.jpg\n";
+
+    const auto db = nordend::fs::MimeDatabase::load({mime_dir});
+    CHECK(nordend::views::is_video_mime(*db, db->find("video/mp4")));
+    CHECK(nordend::views::is_video_mime(*db, db->find("video/x-matroska")));
+    CHECK(nordend::views::is_video_mime(*db, db->find("video/webm")));
+
+    CHECK_FALSE(nordend::views::is_video_mime(*db, db->find("application/x-custom-video")));
+    CHECK_FALSE(nordend::views::is_video_mime(*db, db->find("image/png")));
+    CHECK_FALSE(nordend::views::is_video_mime(*db, db->find("image/jpeg")));
+    CHECK_FALSE(nordend::views::is_video_mime(*db, db->find("audio/mpeg")));
+    CHECK_FALSE(nordend::views::is_video_mime(*db, db->find("audio/webm")));
+    CHECK_FALSE(nordend::views::is_video_mime(*db, db->find("audio/x-m4r")));
+    CHECK_FALSE(nordend::views::is_video_mime(*db, nordend::fs::kUnknownMime));
+    CHECK_FALSE(nordend::views::is_video_mime(*db, nordend::fs::MimeDatabase::kTextPlain));
+    CHECK_FALSE(nordend::views::is_video_mime(*db, nordend::fs::MimeDatabase::kDirectory));
+    CHECK_FALSE(nordend::views::is_video_mime(*db, nordend::fs::MimeDatabase::kZeroSize));
+}
+
+TEST_CASE("thumbnails: lookup() reads cache only, remembers misses per mtime, and never writes") {
+    std::unique_ptr<nordend::ui::Offscreen> gl;
+    try {
+        gl = std::make_unique<nordend::ui::Offscreen>(16, 16);
+    } catch (const std::runtime_error& error) {
+        MESSAGE("no offscreen OpenGL: " << error.what());
+        return;
+    }
+    nordend::test::TempDir dir;
+    const fs::path cache_root = dir.path / "cache";
+    const auto cache = std::make_shared<nordend::thumbs::Cache>(cache_root, "nordend-test");
+
+    const fs::path video_hit = dir.path / "hit.mp4";
+    const fs::path video_miss = dir.path / "miss.mkv";
+    const fs::path image_file = dir.path / "photo.png";
+    std::ofstream{video_hit, std::ios::binary} << "video bytes";
+    std::ofstream{video_miss, std::ios::binary} << "video bytes";
+    fs::copy_file(kData / "blocks.png", image_file);
+
+    const auto write_cached = [&](const fs::path& file, nordend::thumbs::Size size,
+                                  std::uint32_t width, std::uint32_t height) {
+        struct stat st{};
+        REQUIRE(::stat(file.c_str(), &st) == 0);
+        nordend::picture::Image img{.width = width, .height = height, .rgba = {}};
+        img.rgba.assign(std::size_t{width} * height * 4, 180);
+        const nordend::picture::PngText text{{"Thumb::URI", nordend::thumbs::file_uri(file)},
+                                             {"Thumb::MTime", std::to_string(st.st_mtime)},
+                                             {"Software", "GNOME::ThumbnailFactory"},
+                                             {"Thumb::Image::Width", "1920"},
+                                             {"Thumb::Image::Height", "1080"}};
+        const std::vector<std::uint8_t> png = nordend::picture::encode_png(img, text);
+        const fs::path target = cache->path_for(file, size);
+        fs::create_directories(target.parent_path());
+        std::ofstream{target, std::ios::binary}.write(
+            reinterpret_cast<const char*>(png.data()),  // NOLINT: bytes to chars
+            static_cast<std::streamsize>(png.size()));
+        return st.st_mtime;
+    };
+
+    const std::int64_t hit_mtime = write_cached(video_hit, nordend::thumbs::Size::large, 256, 144);
+
+    nordend::core::EventLoop loop;
+    nordend::core::WorkerPool pool{loop, 2};
+    int arrived = 0;
+    nordend::views::Thumbnails thumbnails{pool, cache, [&arrived] { ++arrived; }};
+    using nordend::thumbs::Size;
+
+    // Video without a cached thumbnail: one lookup, then misses stay remembered across frames.
+    CHECK(thumbnails.lookup(video_miss, 100, Size::normal) == nullptr);
+    thumbnails.end_frame();
+    REQUIRE(run_until(loop, [&arrived] { return arrived == 1; }));
+    CHECK_FALSE(thumbnails.loading());
+    CHECK_FALSE(fs::exists(cache_root / "fail"));
+    CHECK_FALSE(fs::exists(cache->path_for(video_miss, Size::normal)));
+
+    // Subsequent frames with the same (file, mtime, size) start no worker jobs.
+    for (int frame = 0; frame < 3; ++frame) {
+        CHECK(thumbnails.lookup(video_miss, 100, Size::normal) == nullptr);
+        CHECK_FALSE(thumbnails.loading());
+        thumbnails.end_frame();
+    }
+    CHECK(arrived == 1);
+
+    // Once a thumbnail appears and mtime changes, lookup reads it.
+    const std::int64_t miss_mtime = write_cached(video_miss, Size::normal, 128, 72);
+    CHECK(thumbnails.lookup(video_miss, 100, Size::normal) == nullptr);  // old mtime still cached
+    CHECK_FALSE(thumbnails.loading());
+    thumbnails.end_frame();
+    CHECK(thumbnails.lookup(video_miss, miss_mtime, Size::normal) == nullptr);
+    thumbnails.end_frame();
+    REQUIRE(run_until(loop, [&arrived] { return arrived == 2; }));
+    const nordend::ui::Texture* const miss_tex =
+        thumbnails.lookup(video_miss, miss_mtime, Size::normal);
+    REQUIRE(miss_tex != nullptr);
+    CHECK(miss_tex->width() == 128);
+    CHECK(miss_tex->height() == 72);
+    thumbnails.end_frame();
+
+    // Video with only a large cached thumbnail satisfies a normal lookup and reports Size::large
+    // through peek().
+    CHECK(thumbnails.lookup(video_hit, hit_mtime, Size::normal) == nullptr);
+    thumbnails.end_frame();
+    REQUIRE(run_until(loop, [&arrived] { return arrived == 3; }));
+    const nordend::ui::Texture* const hit_tex =
+        thumbnails.lookup(video_hit, hit_mtime, Size::normal);
+    REQUIRE(hit_tex != nullptr);
+    CHECK(hit_tex->width() == 256);
+    CHECK(hit_tex->height() == 144);
+    const auto peeked = thumbnails.peek(video_hit, hit_mtime);
+    REQUIRE(peeked.has_value());
+    const auto& ready = *peeked;  // NOLINT(bugprone-unchecked-optional-access): REQUIRE above
+    CHECK(ready.texture == hit_tex);
+    CHECK(ready.size == Size::large);
+    CHECK(ready.full_width == 1920);
+    CHECK(ready.full_height == 1080);
+    thumbnails.end_frame();
+
+    // Images continue through get() and generate cached thumbnails normally.
+    CHECK(thumbnails.get(image_file, 0, Size::normal) == nullptr);
+    thumbnails.end_frame();
+    REQUIRE(run_until(loop, [&arrived] { return arrived == 4; }));
+    CHECK(thumbnails.get(image_file, 0, Size::normal) != nullptr);
+    CHECK(fs::exists(cache->path_for(image_file, Size::normal)));
+    thumbnails.end_frame();
+}
+
+TEST_CASE("thumbnails: end_frame() evicts least recently used failed slots beyond cap") {
+    nordend::test::TempDir dir;
+    const auto cache = std::make_shared<nordend::thumbs::Cache>(dir.path / "cache", "nordend-test");
+    const std::array<fs::path, 3> videos{dir.path / "a.mp4", dir.path / "b.mp4",
+                                         dir.path / "c.mp4"};
+    for (const fs::path& file : videos) {
+        std::ofstream{file, std::ios::binary} << "video";
+    }
+
+    nordend::core::EventLoop loop;
+    nordend::core::WorkerPool pool{loop, 2};
+    int arrived = 0;
+    nordend::views::Thumbnails thumbnails{pool, cache, [&arrived] { ++arrived; },
+                                          nordend::views::Thumbnails::kUploadBytesPerFrame, 2};
+    using nordend::thumbs::Size;
+
+    // Frame 1: a misses.
+    CHECK(thumbnails.lookup(videos[0], 1, Size::normal) == nullptr);
+    thumbnails.end_frame();
+    REQUIRE(run_until(loop, [&arrived] { return arrived == 1; }));
+
+    // Frame 2: b misses (a is now older than b).
+    CHECK(thumbnails.lookup(videos[1], 1, Size::normal) == nullptr);
+    thumbnails.end_frame();
+    REQUIRE(run_until(loop, [&arrived] { return arrived == 2; }));
+    CHECK(thumbnails.usage().slots == 2);
+
+    // Frame 3: touch a so b becomes least recently used, and request c (3rd miss).
+    CHECK(thumbnails.lookup(videos[0], 1, Size::normal) == nullptr);
+    CHECK(thumbnails.lookup(videos[2], 1, Size::normal) == nullptr);
+    thumbnails.end_frame();
+    REQUIRE(run_until(loop, [&arrived] { return arrived == 3; }));
+
+    // Frame 4: draw only c (so a and b are eligible for eviction). b is oldest and gets evicted.
+    CHECK(thumbnails.lookup(videos[2], 1, Size::normal) == nullptr);
+    thumbnails.end_frame();
+    CHECK(thumbnails.usage().slots == 2);
+
+    // a and c are still remembered (no worker job); b was evicted and starts a new lookup.
+    CHECK(thumbnails.lookup(videos[0], 1, Size::normal) == nullptr);
+    CHECK(thumbnails.lookup(videos[2], 1, Size::normal) == nullptr);
+    CHECK_FALSE(thumbnails.loading());
+    CHECK(thumbnails.lookup(videos[1], 1, Size::normal) == nullptr);
+    CHECK(thumbnails.loading());
+    thumbnails.end_frame();
+    REQUIRE(run_until(loop, [&arrived] { return arrived == 4; }));
+
+    // Never evicts failed slots that were used in the current frame (all 3 used this frame).
+    CHECK(thumbnails.lookup(videos[0], 1, Size::normal) == nullptr);
+    CHECK(thumbnails.lookup(videos[1], 1, Size::normal) == nullptr);
+    CHECK(thumbnails.lookup(videos[2], 1, Size::normal) == nullptr);
+    thumbnails.end_frame();
+    CHECK(thumbnails.usage().slots == 3);
 }

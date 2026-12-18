@@ -21,11 +21,13 @@ std::string slot_key(const std::filesystem::path& file, std::int64_t modified_ns
 }  // namespace
 
 Thumbnails::Thumbnails(core::WorkerPool& pool, std::shared_ptr<const thumbs::Cache> cache,
-                       std::function<void()> redraw, std::size_t upload_bytes_per_frame)
+                       std::function<void()> redraw, std::size_t upload_bytes_per_frame,
+                       std::size_t max_failed_slots)
     : pool_{pool},
       cache_{std::move(cache)},
       redraw_{std::move(redraw)},
-      upload_budget_{upload_bytes_per_frame} {}
+      upload_budget_{upload_bytes_per_frame},
+      max_failed_slots_{max_failed_slots} {}
 
 Thumbnails::~Thumbnails() {
     *alive_ = false;
@@ -38,13 +40,33 @@ Thumbnails::~Thumbnails() {
 
 const ui::Texture* Thumbnails::get(const std::filesystem::path& file, std::int64_t modified_ns,
                                    thumbs::Size size) {
+    return fetch(file, modified_ns, size, false);
+}
+
+const ui::Texture* Thumbnails::lookup(const std::filesystem::path& file, std::int64_t modified_ns,
+                                      thumbs::Size size) {
+    return fetch(file, modified_ns, size, true);
+}
+
+const ui::Texture* Thumbnails::fetch(const std::filesystem::path& file, std::int64_t modified_ns,
+                                     thumbs::Size size, bool cache_only) {
     const std::string key = slot_key(file, modified_ns, size);
     auto [it, added] = slots_.try_emplace(key);
     Slot& slot = it->second;
     slot.used = frame_;
-    if (added) {
+    // A cache-only miss does not block a later get() if the entry is later recognised as an image.
+    const bool promote = !added && !cache_only && slot.cache_only && slot.failed;
+    if (added || promote) {
+        if (promote) {
+            --failed_slots_;
+        }
+        slot.failed = false;
+        slot.cache_only = cache_only;
+        slot.actual_size = size;
+
         struct Made {
             std::shared_ptr<picture::Image> pixels;
+            thumbs::Size size{thumbs::Size::normal};
             std::uint32_t full_width{0};
             std::uint32_t full_height{0};
             std::uint32_t shown_width{0};
@@ -56,12 +78,19 @@ const ui::Texture* Thumbnails::get(const std::filesystem::path& file, std::int64
             core::Priority::visible,
             // A job no longer asked for (end_frame) stops even mid-picture: its helper is let go
             // of, and the visible ones get the workers.
-            [cache = cache_, file, size](const core::CancelToken& token) {
-                thumbs::Thumbnail thumbnail =
-                    cache->get(file, size, [&token] { return token.cancelled(); });
+            [cache = cache_, file, size, cache_only](const core::CancelToken& token) {
+                thumbs::Thumbnail thumbnail;
+                if (cache_only) {
+                    if (!token.cancelled()) {
+                        thumbnail = cache->lookup(file, size);
+                    }
+                } else {
+                    thumbnail = cache->get(file, size, [&token] { return token.cancelled(); });
+                }
                 auto pixels = std::make_shared<picture::Image>(std::move(thumbnail.image));
                 picture::premultiply(*pixels);
                 return Made{.pixels = std::move(pixels),
+                            .size = thumbnail.size,
                             .full_width = thumbnail.full_width,
                             .full_height = thumbnail.full_height,
                             .shown_width = thumbnail.shown_width,
@@ -79,8 +108,10 @@ const ui::Texture* Thumbnails::get(const std::filesystem::path& file, std::int64
                 found->second.job.reset();
                 if (made.pixels->empty()) {
                     found->second.failed = true;
+                    ++failed_slots_;
                 } else {
                     found->second.pixels = std::move(made.pixels);
+                    found->second.actual_size = made.size;
                     found->second.full_width = made.full_width;
                     found->second.full_height = made.full_height;
                     found->second.shown_width = made.shown_width;
@@ -111,35 +142,43 @@ std::optional<Thumbnails::Ready> Thumbnails::peek(const std::filesystem::path& f
                                                   std::int64_t modified_ns) {
     static constexpr std::array<thumbs::Size, 4> kOrder{
         thumbs::Size::xx_large, thumbs::Size::x_large, thumbs::Size::large, thumbs::Size::normal};
+    Slot* best = nullptr;
     for (const thumbs::Size size : kOrder) {
         const auto it = slots_.find(slot_key(file, modified_ns, size));
-        if (it != slots_.end() && it->second.texture) {
-            it->second.used = frame_;
-            return Ready{.texture = it->second.texture.get(),
-                         .size = size,
-                         .full_width = it->second.full_width,
-                         .full_height = it->second.full_height,
-                         .shown_width = it->second.shown_width,
-                         .shown_height = it->second.shown_height};
+        if (it != slots_.end() && it->second.texture &&
+            (best == nullptr ||
+             thumbs::pixels(it->second.actual_size) > thumbs::pixels(best->actual_size))) {
+            best = &it->second;
         }
     }
-    return std::nullopt;
+    if (best == nullptr) {
+        return std::nullopt;
+    }
+    best->used = frame_;
+    return Ready{.texture = best->texture.get(),
+                 .size = best->actual_size,
+                 .full_width = best->full_width,
+                 .full_height = best->full_height,
+                 .shown_width = best->shown_width,
+                 .shown_height = best->shown_height};
 }
 
 void Thumbnails::end_frame() {
     // Not asked for this frame and still being made: no longer wanted.
-    for (auto it = slots_.begin(); it != slots_.end();) {
-        Slot& slot = it->second;
-        if (slot.used != frame_ && (slot.job || slot.pixels)) {
-            if (slot.job) {
-                slot.job->cancel();
-                --in_flight_;
+    if (in_flight_ > 0 || waiting_ > 0) {
+        for (auto it = slots_.begin(); it != slots_.end();) {
+            Slot& slot = it->second;
+            if (slot.used != frame_ && (slot.job || slot.pixels)) {
+                if (slot.job) {
+                    slot.job->cancel();
+                    --in_flight_;
+                } else {
+                    --waiting_;
+                }
+                it = slots_.erase(it);
             } else {
-                --waiting_;
+                ++it;
             }
-            it = slots_.erase(it);
-        } else {
-            ++it;
         }
     }
     // Over budget: drop the textures drawn longest ago (never this frame's).
@@ -158,6 +197,27 @@ void Thumbnails::end_frame() {
             const auto it = slots_.find(key);
             if (it != slots_.end() && it->second.texture) {
                 bytes_ -= it->second.texture->bytes();
+                slots_.erase(it);
+            }
+        }
+    }
+    // Over failed-slot cap: drop the oldest misses not asked for this frame.
+    if (failed_slots_ > max_failed_slots_) {
+        std::vector<std::pair<std::uint64_t, std::string>> by_age;
+        by_age.reserve(failed_slots_);
+        for (const auto& [key, slot] : slots_) {
+            if (slot.failed && slot.used != frame_) {
+                by_age.emplace_back(slot.used, key);
+            }
+        }
+        std::ranges::sort(by_age);
+        for (const auto& [used, key] : by_age) {
+            if (failed_slots_ <= max_failed_slots_) {
+                break;
+            }
+            const auto it = slots_.find(key);
+            if (it != slots_.end() && it->second.failed) {
+                --failed_slots_;
                 slots_.erase(it);
             }
         }

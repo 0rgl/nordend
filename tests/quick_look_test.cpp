@@ -2428,3 +2428,167 @@ TEST_CASE("quick look: delays uncertain thumbnails until kHoldLimit") {
     unblock("03_uncertain_peek.png");
     unblock("04_certain.png");
 }
+
+TEST_CASE(
+    "quick look: video uses cached large thumbnail and falls back to info card without writing") {
+    nordend::test::TempDir dir;
+    const fs::path work = dir.path / "work";
+    const fs::path cache_root = dir.path / "thumbnails";
+    const fs::path mime_dir = dir.path / "mime";
+    fs::create_directories(work);
+    fs::create_directories(mime_dir);
+    std::ofstream{mime_dir / "aliases"} << "video/x-matroska video/matroska\n";
+    std::ofstream{mime_dir / "globs2"} << "50:video/mp4:*.mp4\n"
+                                       << "50:video/matroska:*.mkv\n"
+                                       << "50:audio/mpeg:*.mp3\n";
+
+    const fs::path with_thumb = work / "01_clip.mp4";
+    const fs::path audio_file = work / "02_track.mp3";
+    const fs::path no_thumb = work / "03_empty_cache.mkv";
+    std::ofstream{with_thumb, std::ios::binary} << "video data";
+    std::ofstream{audio_file, std::ios::binary} << "audio data";
+    std::ofstream{no_thumb, std::ios::binary} << "video data";
+
+    const auto cache = std::make_shared<nordend::thumbs::Cache>(cache_root, "nordend-test");
+    const auto write_foreign_thumb = [&](const fs::path& file, nordend::thumbs::Size size,
+                                         std::uint32_t width, std::uint32_t height) {
+        struct stat st{};
+        REQUIRE(::stat(file.c_str(), &st) == 0);
+        nordend::picture::Image img{.width = width, .height = height, .rgba = {}};
+        img.rgba.resize(std::size_t{width} * height * 4);
+        for (std::size_t i = 0; i < img.rgba.size(); i += 4) {
+            img.rgba[i + 0] = 0;
+            img.rgba[i + 1] = 0;
+            img.rgba[i + 2] = 255;
+            img.rgba[i + 3] = 255;
+        }
+        const nordend::picture::PngText text{{"Thumb::URI", nordend::thumbs::file_uri(file)},
+                                             {"Thumb::MTime", std::to_string(st.st_mtime)},
+                                             {"Software", "GNOME::ThumbnailFactory"},
+                                             {"Thumb::Image::Width", "1920"},
+                                             {"Thumb::Image::Height", "1080"}};
+        const std::vector<std::uint8_t> png = nordend::picture::encode_png(img, text);
+        const fs::path target = cache->path_for(file, size);
+        fs::create_directories(target.parent_path());
+        std::ofstream{target, std::ios::binary}.write(
+            reinterpret_cast<const char*>(png.data()),  // NOLINT: bytes to chars
+            static_cast<std::streamsize>(png.size()));
+    };
+    write_foreign_thumb(with_thumb, nordend::thumbs::Size::large, 256, 144);
+    // Audio file has a cached PNG too, which Quick Look must ignore.
+    write_foreign_thumb(audio_file, nordend::thumbs::Size::large, 256, 144);
+
+    EventLoop loop;
+    WorkerPool pool{loop, 2};
+    nordend::fs::DirectoryWatcher watcher{loop};
+    const auto mime = nordend::fs::MimeDatabase::load({mime_dir});
+    auto folder = std::make_shared<nordend::views::Folder>(loop, pool, watcher, mime, work, [] {});
+    REQUIRE(run_until(loop, [&] { return !folder->model().loading(); }));
+    folder->sniff(0, 10);
+    REQUIRE(run_until(loop, [&] {
+        return std::ranges::all_of(folder->entries(), [&folder](const nordend::fs::Entry& entry) {
+            return folder->mime_of(entry) != nordend::fs::kUnknownMime;
+        });
+    }));
+
+    QuickLook look{loop, pool, mime, cache, [] {}};
+
+    // 1) Video with a cached large thumbnail loads its pixels (and metadata as before).
+    folder->set_cursor(0);  // 01_clip.mp4
+    look.open(folder, QuickLook::Clock::now());
+    REQUIRE(run_until(loop, [&] { return !look.loading(); }));
+    CHECK(look.usage().pixel_bytes == std::size_t{256} * 144 * 4);
+    REQUIRE(look.content() != nullptr);
+    CHECK(std::get_if<nordend::preview::Info>(look.content()) != nullptr);
+
+    // 2) Audio file never reads the thumbnail cache.
+    folder->set_cursor(1);  // 02_track.mp3
+    look.follow(folder, QuickLook::Clock::now());
+    REQUIRE(run_until(loop, [&] { return !look.loading(); }));
+    CHECK(std::get_if<nordend::preview::Info>(look.content()) != nullptr);
+
+    // 3) Video without a cached thumbnail keeps the info card and writes nothing to the cache.
+    folder->set_cursor(2);  // 03_empty_cache.mkv (neighbour is audio only)
+    look.follow(folder, QuickLook::Clock::now());
+    REQUIRE(run_until(loop, [&] { return !look.loading(); }));
+    CHECK(look.usage().pixel_bytes == 0);
+    CHECK(look.usage().texture_bytes == 0);
+    REQUIRE(look.content() != nullptr);
+    CHECK(std::get_if<nordend::preview::Info>(look.content()) != nullptr);
+    CHECK_FALSE(fs::exists(cache_root / "fail"));
+    CHECK_FALSE(fs::exists(cache->path_for(no_thumb, nordend::thumbs::Size::large)));
+
+    // 4) With offscreen OpenGL, drawing the cached video uploads its thumbnail texture (mipmaps
+    // included in Texture::bytes()) and caps magnification at 2x physical pixels.
+    constexpr std::int32_t width = 1000;
+    constexpr std::int32_t height = 700;
+    std::unique_ptr<nordend::ui::Offscreen> gl;
+    try {
+        gl = std::make_unique<nordend::ui::Offscreen>(width, height);
+    } catch (const std::runtime_error& error) {
+        MESSAGE("no offscreen OpenGL: " << error.what());
+        return;
+    }
+    nordend::ui::FontSystem fonts;
+    nordend::ui::Renderer renderer{fonts};
+    nordend::ui::IconSet icons{fonts};
+    // Constructed after gl so its textures are released before ~Offscreen() destroys the context.
+    QuickLook gl_look{loop, pool, mime, cache, [] {}};
+    folder->set_cursor(0);  // 01_clip.mp4
+    gl_look.open(folder, QuickLook::Clock::now() - 200ms);
+    REQUIRE(run_until(loop, [&] { return !gl_look.loading(); }));
+    renderer.begin_frame(width, height, 1.0F, {0.0F, 0.0F, 0.0F, 1.0F});
+    gl_look.draw(renderer, {0.0F, 0.0F, static_cast<float>(width), static_cast<float>(height)},
+                 nordend::theme::Palette{}, icons, QuickLook::Clock::now());
+    renderer.end_frame();
+    // ui::Texture::bytes() counts mipmaps (width * height * 4 * 4 / 3).
+    CHECK(gl_look.usage().texture_bytes == std::size_t{256} * 144 * 4 * 4 / 3);
+    CHECK(gl_look.usage().pixel_bytes == 0);
+    // Area is 936x592 centered around y=328 (GL y=372). At 2x cap, 256x144 draws 512x288
+    // (x in [244, 756]), not stretched across the whole area (x in [32, 968]).
+    std::array<std::uint8_t, 4> center{};
+    std::array<std::uint8_t, 4> outside{};
+    glReadPixels(width / 2, 372, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, center.data());
+    glReadPixels(120, 372, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, outside.data());
+    CHECK(center[0] < 15);
+    CHECK(center[1] < 15);
+    CHECK(center[2] > 240);
+    CHECK(outside[2] < 30);
+}
+
+TEST_CASE("quick look: video_thumbnail_rect caps magnification at 2x physical pixels") {
+    const nordend::ui::Rect big{32.0F, 32.0F, 1200.0F, 800.0F};
+    // 1x display: 256x144 caps at 512x288 logical (512x288 physical = 2x), centered in big.
+    const nordend::ui::Rect at_1x = QuickLook::video_thumbnail_rect(big, 256, 144, 1.0F);
+    CHECK(static_cast<double>(at_1x.width) == doctest::Approx(512.0));
+    CHECK(static_cast<double>(at_1x.height) == doctest::Approx(288.0));
+    CHECK(static_cast<double>(at_1x.x) == doctest::Approx(32.0 + ((1200.0 - 512.0) / 2.0)));
+    CHECK(static_cast<double>(at_1x.y) == doctest::Approx(32.0 + ((800.0 - 288.0) / 2.0)));
+
+    // 2x HiDPI display: 256x144 caps at 256x144 logical (512x288 physical = 2x).
+    const nordend::ui::Rect at_2x = QuickLook::video_thumbnail_rect(big, 256, 144, 2.0F);
+    CHECK(static_cast<double>(at_2x.width) == doctest::Approx(256.0));
+    CHECK(static_cast<double>(at_2x.height) == doctest::Approx(144.0));
+
+    // Fractional scale (1.5x): physical dimensions are still exactly 2x the thumbnail's pixels.
+    const nordend::ui::Rect at_15x = QuickLook::video_thumbnail_rect(big, 256, 144, 1.5F);
+    CHECK(static_cast<double>(at_15x.width) * 1.5 == doctest::Approx(512.0));
+    CHECK(static_cast<double>(at_15x.height) * 1.5 == doctest::Approx(288.0));
+
+    // Smaller area than 2x fits inside area while keeping aspect ratio.
+    const nordend::ui::Rect tight{0.0F, 0.0F, 400.0F, 300.0F};
+    const nordend::ui::Rect fitted = QuickLook::video_thumbnail_rect(tight, 256, 144, 1.0F);
+    CHECK(static_cast<double>(fitted.width) == doctest::Approx(400.0));
+    CHECK(static_cast<double>(fitted.height) == doctest::Approx(225.0));
+
+    // Thumbnail larger than area scales down to fit.
+    const nordend::ui::Rect shrunk = QuickLook::video_thumbnail_rect(tight, 1024, 576, 1.0F);
+    CHECK(static_cast<double>(shrunk.width) == doctest::Approx(400.0));
+    CHECK(static_cast<double>(shrunk.height) == doctest::Approx(225.0));
+
+    // Invalid inputs yield an empty rectangle.
+    CHECK(QuickLook::video_thumbnail_rect({}, 256, 144, 1.0F).empty());
+    CHECK(QuickLook::video_thumbnail_rect(big, 0, 144, 1.0F).empty());
+    CHECK(QuickLook::video_thumbnail_rect(big, 256, 0, 1.0F).empty());
+    CHECK(QuickLook::video_thumbnail_rect(big, 256, 144, 0.0F).empty());
+}

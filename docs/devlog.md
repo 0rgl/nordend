@@ -4,6 +4,37 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-18 — Cached video thumbnails from freedesktop cache (For #246)
+
+**Done**
+- Added read-only cache lookup `thumbs::Cache::lookup()` (`src/thumbs/include/nordend/thumbs/cache.hpp`,
+  `src/thumbs/src/cache.cpp`) with the same checks as `get()` (`stat`, `access(R_OK)`, `skipped`
+  folders, cache self-exclusion) and strict `Thumb::URI` + `Thumb::MTime` validation (no stale
+  entries even at `normal`). Checks the requested size first, then larger sizes upward and smaller
+  sizes downward, decoding PNGs via wuffs with a bounded `O_NOFOLLOW` regular-file read; never
+  generates thumbnails, writes PNGs, or creates `fail/` markers. Recorded the matched `Size` on
+  `thumbs::Thumbnail`.
+- Added inline `views::is_video_mime()` (matching the `video/` MIME prefix only) and
+  `views::Thumbnails::lookup()` (`src/views/include/nordend/views/thumbnails.hpp`,
+  `src/views/src/thumbnails.cpp`) without adding a new engine family in `data/engines`: runs
+  cache-only lookups on workers, remembers misses per `(file, modified_ns, size)` with an LRU cap
+  (`kMaxFailedSlots = 4096`), and skips the in-flight scan in `end_frame()` when idle.
+- Wired cached video thumbnails into `GridView` (`src/views/src/grid_view.cpp`), `InfoPane`
+  (`src/views/src/info_pane.cpp`, shown like an image when present and unchanged otherwise), and
+  `QuickLook` (`src/views/include/nordend/views/quick_look.hpp`, `src/views/src/quick_look.cpp`,
+  showing the `large` cached thumbnail as an image capped at 2x physical pixels via
+  `video_thumbnail_rect()` instead of the info card when available, sharing the `own`/`peek`/`held`
+  stage logic with `draw_image()` and keeping existing metadata and info card fallback). Archive
+  entries remain unchanged.
+- Added unit tests in `tests/thumbs_test.cpp`, `tests/thumbnails_test.cpp`, and
+  `tests/quick_look_test.cpp`, and updated `docs/features.md`.
+
+**Measured**
+- `Cache::lookup()` on 1 000 files in [benchmarks](benchmarks.md#video-thumbnails-from-the-shared-cache-0171):
+  a miss costs about 5 µs (four sizes tried), a hit 0.16-0.32 ms (PNG decode, on a worker).
+
+---
+
 ## 2026-12-18 — Glob patterns in Find Files (For #217)
 
 **Done**

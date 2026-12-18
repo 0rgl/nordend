@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -745,4 +746,245 @@ TEST_CASE("thumbs: Nordend version stamp regenerates pre-0.16.6 dimensionless la
         CHECK(cached_again.source == thumbs::Source::cache);
         CHECK(calls == 1);
     }
+}
+
+TEST_CASE("thumbs: lookup() reads valid cached PNGs with size fallback and never writes") {
+    TempDir dir;
+    const fs::path root = dir.path / "thumbnails";
+    thumbs::Cache cache{root, "nordend-test"};
+    const LoaderBack back;
+    std::atomic<int> loader_calls{0};
+    nordend::picture::set_loader([&loader_calls](const nordend::picture::LoadRequest& request) {
+        ++loader_calls;
+        return nordend::formats::image::load(request);
+    });
+
+    const auto tree_snapshot = [](const fs::path& base) {
+        std::vector<std::string> entries;
+        if (!fs::exists(base)) {
+            return entries;
+        }
+        for (const fs::directory_entry& item : fs::recursive_directory_iterator{base}) {
+            std::string entry = item.path().lexically_relative(base).string();
+            if (item.is_regular_file()) {
+                entry += ":" + std::to_string(item.file_size());
+            } else if (item.is_directory()) {
+                entry += '/';
+            }
+            entries.push_back(std::move(entry));
+        }
+        std::ranges::sort(entries);
+        return entries;
+    };
+
+    const auto write_cached = [&](const fs::path& file, thumbs::Size size, const std::string& uri,
+                                  std::int64_t mtime, std::uint32_t width, std::uint32_t height,
+                                  const nordend::picture::PngText& extra) {
+        nordend::picture::PngText text{{"Thumb::URI", uri},
+                                       {"Thumb::MTime", std::to_string(mtime)}};
+        text.insert(text.end(), extra.begin(), extra.end());
+        nordend::picture::Image img{.width = width, .height = height, .rgba = {}};
+        img.rgba.assign(std::size_t{width} * height * 4, 200);
+        const std::vector<std::uint8_t> png = nordend::picture::encode_png(img, text);
+        const fs::path target = cache.path_for(file, size);
+        fs::create_directories(target.parent_path());
+        std::ofstream{target, std::ios::binary}.write(
+            reinterpret_cast<const char*>(png.data()),  // NOLINT: bytes to chars
+            static_cast<std::streamsize>(png.size()));
+    };
+
+    const fs::path clip = dir.path / "clip.mp4";
+    std::ofstream{clip, std::ios::binary} << "not an image";
+    struct stat clip_stat{};
+    REQUIRE(::stat(clip.c_str(), &clip_stat) == 0);
+
+    // Cache directory does not exist yet: lookup fails without creating anything.
+    const thumbs::Thumbnail cold = cache.lookup(clip, thumbs::Size::large);
+    CHECK(cold.source == thumbs::Source::failed);
+    CHECK(cold.image.empty());
+    CHECK_FALSE(fs::exists(root));
+
+    // Missing source file: fails and writes nothing.
+    CHECK(cache.lookup(dir.path / "missing.mp4", thumbs::Size::large).source ==
+          thumbs::Source::failed);
+    CHECK_FALSE(fs::exists(root));
+
+    // Valid hit at requested size with original dimensions.
+    write_cached(clip, thumbs::Size::large, thumbs::file_uri(clip), clip_stat.st_mtime, 256, 144,
+                 {{"Software", "GNOME::ThumbnailFactory"},
+                  {"Thumb::Image::Width", "1920"},
+                  {"Thumb::Image::Height", "1080"}});
+    const std::vector<std::string> before_hits = tree_snapshot(root);
+    const thumbs::Thumbnail hit = cache.lookup(clip, thumbs::Size::large);
+    CHECK(hit.source == thumbs::Source::cache);
+    CHECK(hit.size == thumbs::Size::large);
+    CHECK(hit.image.width == 256);
+    CHECK(hit.image.height == 144);
+    CHECK(hit.full_width == 1920);
+    CHECK(hit.full_height == 1080);
+
+    // Wrong URI: rejected.
+    const fs::path bad_uri = dir.path / "bad_uri.mp4";
+    std::ofstream{bad_uri, std::ios::binary} << "video";
+    struct stat bad_uri_stat{};
+    REQUIRE(::stat(bad_uri.c_str(), &bad_uri_stat) == 0);
+    write_cached(bad_uri, thumbs::Size::large, thumbs::file_uri(clip), bad_uri_stat.st_mtime, 256,
+                 144, {{"Software", "tumbler"}});
+    CHECK(cache.lookup(bad_uri, thumbs::Size::large).source == thumbs::Source::failed);
+
+    // Wrong MTime (including normal): rejected.
+    const fs::path bad_mtime = dir.path / "bad_mtime.mp4";
+    std::ofstream{bad_mtime, std::ios::binary} << "video";
+    struct stat bad_mtime_stat{};
+    REQUIRE(::stat(bad_mtime.c_str(), &bad_mtime_stat) == 0);
+    write_cached(bad_mtime, thumbs::Size::normal, thumbs::file_uri(bad_mtime),
+                 bad_mtime_stat.st_mtime - 5, 128, 72, {{"Software", "tumbler"}});
+    CHECK(cache.lookup(bad_mtime, thumbs::Size::normal).source == thumbs::Source::failed);
+
+    // Stale pre-0.16.6 Nordend thumbnail without dimensions is rejected even at normal size.
+    const fs::path stale_normal = dir.path / "stale_normal.mp4";
+    std::ofstream{stale_normal, std::ios::binary} << "video";
+    struct stat stale_stat{};
+    REQUIRE(::stat(stale_normal.c_str(), &stale_stat) == 0);
+    write_cached(stale_normal, thumbs::Size::normal, thumbs::file_uri(stale_normal),
+                 stale_stat.st_mtime, 128, 72, {{"Software", "Nordend"}});
+    CHECK(cache.lookup(stale_normal, thumbs::Size::normal).source == thumbs::Source::failed);
+
+    // Size fallback: requested -> larger (closest upward) -> smaller (largest downward).
+    const fs::path multi = dir.path / "multi.mkv";
+    std::ofstream{multi, std::ios::binary} << "video";
+    struct stat multi_stat{};
+    REQUIRE(::stat(multi.c_str(), &multi_stat) == 0);
+    write_cached(multi, thumbs::Size::normal, thumbs::file_uri(multi), multi_stat.st_mtime, 128, 72,
+                 {{"Software", "tumbler"}});
+    write_cached(multi, thumbs::Size::x_large, thumbs::file_uri(multi), multi_stat.st_mtime, 512,
+                 288, {{"Software", "GNOME::ThumbnailFactory"}});
+    // Outdated large entry is skipped in favour of valid x-large.
+    write_cached(multi, thumbs::Size::large, thumbs::file_uri(multi), multi_stat.st_mtime - 10, 256,
+                 144, {{"Software", "tumbler"}});
+
+    const thumbs::Thumbnail from_large = cache.lookup(multi, thumbs::Size::large);
+    CHECK(from_large.source == thumbs::Source::cache);
+    CHECK(from_large.size == thumbs::Size::x_large);
+    CHECK(from_large.image.width == 512);
+    CHECK(from_large.image.height == 288);
+
+    const thumbs::Thumbnail from_normal = cache.lookup(multi, thumbs::Size::normal);
+    CHECK(from_normal.source == thumbs::Source::cache);
+    CHECK(from_normal.size == thumbs::Size::normal);
+    CHECK(from_normal.image.width == 128);
+
+    const thumbs::Thumbnail from_xxl = cache.lookup(multi, thumbs::Size::xx_large);
+    CHECK(from_xxl.source == thumbs::Source::cache);
+    CHECK(from_xxl.size == thumbs::Size::x_large);
+    CHECK(from_xxl.image.width == 512);
+
+    // Fallback to smaller when only normal exists.
+    const fs::path only_normal = dir.path / "small.mp4";
+    std::ofstream{only_normal, std::ios::binary} << "video";
+    struct stat small_stat{};
+    REQUIRE(::stat(only_normal.c_str(), &small_stat) == 0);
+    write_cached(only_normal, thumbs::Size::normal, thumbs::file_uri(only_normal),
+                 small_stat.st_mtime, 128, 72, {{"Software", "tumbler"}});
+    const thumbs::Thumbnail smaller_hit = cache.lookup(only_normal, thumbs::Size::large);
+    CHECK(smaller_hit.source == thumbs::Source::cache);
+    CHECK(smaller_hit.size == thumbs::Size::normal);
+    CHECK(smaller_hit.image.width == 128);
+
+    // Skipped folder returns nothing even with a valid cached PNG.
+    const fs::path vault = dir.path / "Vault";
+    fs::create_directories(vault);
+    const fs::path secret = vault / "secret.mp4";
+    std::ofstream{secret, std::ios::binary} << "video";
+    struct stat secret_stat{};
+    REQUIRE(::stat(secret.c_str(), &secret_stat) == 0);
+    write_cached(secret, thumbs::Size::large, thumbs::file_uri(secret), secret_stat.st_mtime, 256,
+                 144, {{"Software", "tumbler"}});
+
+    const std::vector<std::string> snapshot_before = tree_snapshot(root);
+    const std::vector<fs::path> skipped_folders{vault};
+    cache.set_skipped(skipped_folders);
+    CHECK(cache.lookup(secret, thumbs::Size::large).source == thumbs::Source::failed);
+    cache.set_skipped({});
+    CHECK(cache.lookup(secret, thumbs::Size::large).source == thumbs::Source::cache);
+
+    // Unreadable file returns nothing (spec 6.1).
+    if (::geteuid() != 0) {
+        fs::permissions(clip, fs::perms::none);
+        CHECK(cache.lookup(clip, thumbs::Size::large).source == thumbs::Source::failed);
+        fs::permissions(clip, fs::perms::owner_read | fs::perms::owner_write);
+        CHECK(cache.lookup(clip, thumbs::Size::large).source == thumbs::Source::cache);
+    }
+
+    // A file inside the cache root itself is never returned.
+    CHECK(cache.lookup(cache.path_for(clip, thumbs::Size::large), thumbs::Size::large).source ==
+          thumbs::Source::failed);
+
+    // Lookup never generated thumbnails, never wrote to the cache, and never created fail/.
+    CHECK(loader_calls == 0);
+    CHECK_FALSE(fs::exists(root / "fail"));
+    CHECK(tree_snapshot(root) == snapshot_before);
+    CHECK(before_hits.size() == 2);
+}
+
+TEST_CASE("thumbs: cache reads ignore symlinks and FIFOs without blocking") {
+    TempDir dir;
+    const fs::path root = dir.path / "thumbnails";
+    const thumbs::Cache cache{root, "nordend-test"};
+
+    // Symlink in cache pointing to a valid PNG file outside cache: neither lookup() nor get()
+    // reads it from cache.
+    const fs::path video = dir.path / "clip.mp4";
+    std::ofstream{video, std::ios::binary} << "video";
+    struct stat video_stat{};
+    REQUIRE(::stat(video.c_str(), &video_stat) == 0);
+
+    const fs::path real_png = dir.path / "target.png";
+    {
+        nordend::picture::Image img{.width = 4, .height = 4, .rgba = {}};
+        img.rgba.assign(std::size_t{4} * 4 * 4, 200);
+        const std::vector<std::uint8_t> png = nordend::picture::encode_png(
+            img, {{"Thumb::URI", thumbs::file_uri(video)},
+                  {"Thumb::MTime", std::to_string(video_stat.st_mtime)},
+                  {"Software", "GNOME::ThumbnailFactory"}});
+        std::ofstream{real_png, std::ios::binary}.write(
+            reinterpret_cast<const char*>(png.data()),  // NOLINT: bytes to chars
+            static_cast<std::streamsize>(png.size()));
+    }
+    const fs::path video_cache_path = cache.path_for(video, thumbs::Size::large);
+    fs::create_directories(video_cache_path.parent_path());
+    fs::create_symlink(real_png, video_cache_path);
+    CHECK(cache.lookup(video, thumbs::Size::large).source == thumbs::Source::failed);
+    CHECK(fs::is_symlink(video_cache_path));
+
+    // Same for get() on a real image: symlinked cache entry is ignored and image is decoded.
+    const fs::path photo = dir.path / "photo.png";
+    fs::copy_file(kData / "blocks.png", photo);
+    struct stat photo_stat{};
+    REQUIRE(::stat(photo.c_str(), &photo_stat) == 0);
+    const fs::path photo_target = dir.path / "photo_target.png";
+    {
+        nordend::picture::Image img{.width = 4, .height = 4, .rgba = {}};
+        img.rgba.assign(std::size_t{4} * 4 * 4, 150);
+        const std::vector<std::uint8_t> png = nordend::picture::encode_png(
+            img, {{"Thumb::URI", thumbs::file_uri(photo)},
+                  {"Thumb::MTime", std::to_string(photo_stat.st_mtime)},
+                  {"Software", "GNOME::ThumbnailFactory"}});
+        std::ofstream{photo_target, std::ios::binary}.write(
+            reinterpret_cast<const char*>(png.data()),  // NOLINT: bytes to chars
+            static_cast<std::streamsize>(png.size()));
+    }
+    const fs::path photo_cache_path = cache.path_for(photo, thumbs::Size::large);
+    fs::create_symlink(photo_target, photo_cache_path);
+    const thumbs::Thumbnail got_photo = cache.get(photo, thumbs::Size::large);
+    CHECK(got_photo.source == thumbs::Source::decoded);
+    CHECK(got_photo.image.width == 48);
+    CHECK(got_photo.image.height == 32);
+
+    // FIFO placed at a thumbnail cache path must not block lookup() or get().
+    const fs::path fifo_video = dir.path / "fifo.mp4";
+    std::ofstream{fifo_video, std::ios::binary} << "video";
+    const fs::path fifo_path = cache.path_for(fifo_video, thumbs::Size::large);
+    REQUIRE(::mkfifo(fifo_path.c_str(), 0600) == 0);
+    CHECK(cache.lookup(fifo_video, thumbs::Size::large).source == thumbs::Source::failed);
 }

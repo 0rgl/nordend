@@ -171,6 +171,32 @@ void draw_caption(ui::Renderer& renderer, const ui::Rect& area, const theme::Pal
                        palette.on_surface.with_alpha(fade), text_width_px, ui::Ellipsis::middle);
 }
 
+// A texture with Quick Look's rounded frame and drop shadow.
+void draw_framed(ui::Renderer& renderer, const ui::Texture& texture, const ui::Rect& rect,
+                 const theme::Palette& palette, float fade) {
+    if (!rect.empty()) {
+        renderer.draw_shadow(shifted_down(rect), ui::Corners::all(kRadius), 18.0F,
+                             palette.shadow.with_alpha(0.6F * fade));
+        renderer.draw_image(texture, rect, ui::Corners::all(kRadius), fade);
+    }
+}
+
+ui::Rect fitted_image_rect(const ui::Rect& area, std::uint32_t image_width,
+                           std::uint32_t image_height, float scale,
+                           float max_physical_scale) noexcept {
+    if (area.empty() || image_width == 0 || image_height == 0 || scale <= 0.0F) {
+        return {};
+    }
+    const auto width = static_cast<float>(image_width);
+    const auto height = static_cast<float>(image_height);
+    const float fit =
+        std::min({area.width / width, area.height / height, max_physical_scale / scale});
+    const float shown_width = width * fit;
+    const float shown_height = height * fit;
+    return {area.x + ((area.width - shown_width) / 2.0F),
+            area.y + ((area.height - shown_height) / 2.0F), shown_width, shown_height};
+}
+
 }  // namespace
 
 QuickLook::QuickLook(core::EventLoop& loop, core::WorkerPool& pool,
@@ -201,10 +227,17 @@ const preview::Provider& QuickLook::provider_of(const fs::Entry& entry) const {
     return preview::provider_for(*mime_, folder_->mime_of(entry));
 }
 
-// The provider is part of the key: an entry whose type becomes known (sniffed) gets a new slot.
+bool QuickLook::is_cached_video(const fs::Entry& entry) const {
+    return !entry.is_directory() && !folder_->is_archive() &&
+           provider_of(entry).kind() == preview::Kind::info &&
+           is_video_mime(*mime_, folder_->mime_of(entry));
+}
+
+// The provider (and cached-video eligibility) is part of the key: an entry whose type becomes
+// known (sniffed) gets a new slot.
 std::string QuickLook::key_of(const fs::Entry& entry) const {
-    return std::format("{}\n{}\n{}", folder_->path_of(entry).string(), entry.modified_ns,
-                       static_cast<int>(provider_of(entry).kind()));
+    return std::format("{}\n{}\n{}\n{}", folder_->path_of(entry).string(), entry.modified_ns,
+                       static_cast<int>(provider_of(entry).kind()), is_cached_video(entry) ? 1 : 0);
 }
 
 const ui::Texture* QuickLook::held_texture() const {
@@ -355,6 +388,7 @@ QuickLook::Slot& QuickLook::ensure(const fs::Entry& entry, bool current, bool sk
     Slot& slot = slots_[key];
     slot.path = folder_->path_of(entry);
     slot.kind = provider.kind();
+    slot.cached_video = is_cached_video(entry);
     std::optional<ArchiveSource> source;
     if (folder_->is_archive()) {
         const fs::DirectoryModel& model = folder_->model();
@@ -412,6 +446,16 @@ QuickLook::Slot& QuickLook::ensure(const fs::Entry& entry, bool current, bool sk
                 redraw_();
             });
     }
+
+    struct ReadyThumb {
+        std::shared_ptr<picture::Image> pixels;
+        thumbs::Size size{thumbs::Size::large};
+        std::uint32_t full_width{0};
+        std::uint32_t full_height{0};
+        std::uint32_t shown_width{0};
+        std::uint32_t shown_height{0};
+    };
+
     // The first stage of an image, while the sharp one is made: the thumbnail, usually cached
     // already.
     if (current && slot.kind == preview::Kind::image && thumbnails_ && !folder_->is_archive() &&
@@ -420,14 +464,6 @@ QuickLook::Slot& QuickLook::ensure(const fs::Entry& entry, bool current, bool sk
         if (skip_thumbnail) {
             slot.thumbnail_done = true;
         } else {
-            struct ReadyThumb {
-                std::shared_ptr<picture::Image> pixels;
-                std::uint32_t full_width{0};
-                std::uint32_t full_height{0};
-                std::uint32_t shown_width{0};
-                std::uint32_t shown_height{0};
-            };
-
             slot.thumbnail_job = pool_.submit(
                 core::Priority::visible,
                 [cache = thumbnails_, path = slot.path](const core::CancelToken& /*token*/) {
@@ -435,6 +471,7 @@ QuickLook::Slot& QuickLook::ensure(const fs::Entry& entry, bool current, bool sk
                     auto pixels = std::make_shared<picture::Image>(std::move(thumb.image));
                     picture::premultiply(*pixels);
                     return ReadyThumb{.pixels = std::move(pixels),
+                                      .size = thumb.size,
                                       .full_width = thumb.full_width,
                                       .full_height = thumb.full_height,
                                       .shown_width = thumb.shown_width,
@@ -453,12 +490,58 @@ QuickLook::Slot& QuickLook::ensure(const fs::Entry& entry, bool current, bool sk
                     arrived.thumbnail_done = true;
                     if (!arrived.content && !ready.pixels->empty()) {
                         arrived.thumbnail_pixels = std::move(ready.pixels);
+                        arrived.thumbnail_size = ready.size;
                         arrived.thumbnail_full_width = ready.full_width;
                         arrived.thumbnail_full_height = ready.full_height;
                         arrived.thumbnail_shown_width = ready.shown_width;
                         arrived.thumbnail_shown_height = ready.shown_height;
                     }
                     redraw_();  // none: the icon, if the image failed meanwhile
+                });
+        }
+    }
+    // Videos: read an existing freedesktop thumbnail (large preferred) without generating one.
+    if (slot.cached_video && !slot.thumbnail_job && !slot.thumbnail_done &&
+        !slot.thumbnail_pixels && !slot.thumbnail_texture) {
+        if (!thumbnails_ || folder_->is_archive()) {
+            slot.thumbnail_done = true;
+        } else {
+            slot.thumbnail_job = pool_.submit(
+                current ? core::Priority::visible : core::Priority::nearby,
+                [cache = thumbnails_, path = slot.path](const core::CancelToken& token) {
+                    if (token.cancelled()) {
+                        return ReadyThumb{};
+                    }
+                    thumbs::Thumbnail thumb = cache->lookup(path, thumbs::Size::large);
+                    auto pixels = std::make_shared<picture::Image>(std::move(thumb.image));
+                    picture::premultiply(*pixels);
+                    return ReadyThumb{.pixels = std::move(pixels),
+                                      .size = thumb.size,
+                                      .full_width = thumb.full_width,
+                                      .full_height = thumb.full_height,
+                                      .shown_width = thumb.shown_width,
+                                      .shown_height = thumb.shown_height};
+                },
+                [this, alive = alive_, key](ReadyThumb ready) {
+                    if (!*alive) {
+                        return;
+                    }
+                    const auto it = slots_.find(key);
+                    if (it == slots_.end()) {
+                        return;
+                    }
+                    Slot& arrived = it->second;
+                    arrived.thumbnail_job.reset();
+                    arrived.thumbnail_done = true;
+                    if (ready.pixels && !ready.pixels->empty()) {
+                        arrived.thumbnail_pixels = std::move(ready.pixels);
+                        arrived.thumbnail_size = ready.size;
+                        arrived.thumbnail_full_width = ready.full_width;
+                        arrived.thumbnail_full_height = ready.full_height;
+                        arrived.thumbnail_shown_width = ready.shown_width;
+                        arrived.thumbnail_shown_height = ready.shown_height;
+                    }
+                    redraw_();
                 });
         }
     }
@@ -537,8 +620,12 @@ void QuickLook::follow(std::shared_ptr<Folder> folder, Clock::time_point now) {
                                  thumbs::pixels(thumbs::Size::large));
         const bool has_certain_pixels =
             thumb_pixels_certain || (loaded != nullptr && !loaded->image.empty());
-        if (current.kind == preview::Kind::image && !has_certain_own && !peek_certain && coming &&
-            !has_certain_pixels && held_texture() != nullptr) {
+        const bool video_coming =
+            current.cached_video && !current.thumbnail_done && current.thumbnail_job.has_value();
+        if (((current.kind == preview::Kind::image && !has_certain_own && !peek_certain && coming &&
+              !has_certain_pixels) ||
+             video_coming) &&
+            held_texture() != nullptr) {
             if (!held_.holding) {
                 held_.holding = true;
                 held_.since = now;
@@ -890,7 +977,11 @@ bool QuickLook::animating(Clock::time_point now) const {
 
 bool QuickLook::loading() const {
     const auto it = slots_.find(shown_key_);
-    return it != slots_.end() && it->second.content_job.has_value();
+    if (it == slots_.end()) {
+        return false;
+    }
+    return it->second.content_job.has_value() ||
+           (it->second.cached_video && it->second.thumbnail_job.has_value());
 }
 
 const preview::Content* QuickLook::content() const {
@@ -932,6 +1023,11 @@ void QuickLook::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme
         preview_btn_ = {};
         source_btn_ = {};
         draw_image(renderer, area, palette, icons, *entry, slot, fade, now);
+    } else if (slot.cached_video &&
+               (slot.thumbnail_pixels || slot.thumbnail_texture || !slot.thumbnail_done)) {
+        preview_btn_ = {};
+        source_btn_ = {};
+        draw_video_thumbnail(renderer, area, palette, *entry, slot, fade, now);
     } else {
         release_held();
         const preview::Content* const shown = slot.content.get();
@@ -988,16 +1084,12 @@ void QuickLook::draw_notice(ui::Renderer& renderer, const ui::Rect& bounds,
 
 ui::Rect QuickLook::sharp_image_rect(const ui::Rect& area, std::uint32_t image_width,
                                      std::uint32_t image_height, float scale) noexcept {
-    if (area.empty() || image_width == 0 || image_height == 0 || scale <= 0.0F) {
-        return {};
-    }
-    const auto width = static_cast<float>(image_width);
-    const auto height = static_cast<float>(image_height);
-    const float fit = std::min({area.width / width, area.height / height, 1.0F / scale});
-    const float shown_width = width * fit;
-    const float shown_height = height * fit;
-    return {area.x + ((area.width - shown_width) / 2.0F),
-            area.y + ((area.height - shown_height) / 2.0F), shown_width, shown_height};
+    return fitted_image_rect(area, image_width, image_height, scale, 1.0F);
+}
+
+ui::Rect QuickLook::video_thumbnail_rect(const ui::Rect& area, std::uint32_t thumb_width,
+                                         std::uint32_t thumb_height, float scale) noexcept {
+    return fitted_image_rect(area, thumb_width, thumb_height, scale, 2.0F);
 }
 
 ui::Rect QuickLook::thumbnail_image_rect(const ui::Rect& area, std::uint32_t thumb_width,
@@ -1077,6 +1169,133 @@ QuickLook::ImageStage QuickLook::image_stage(bool has_own_texture, bool has_peek
     return ImageStage::blank;
 }
 
+ui::Rect QuickLook::held_rect(const ui::Rect& area, const ui::Texture& texture,
+                              float scale) const noexcept {
+    if (held_.video) {
+        return video_thumbnail_rect(area, texture.width(), texture.height(), scale);
+    }
+    if (held_.thumbnail) {
+        return thumbnail_image_rect(area, texture.width(), texture.height(), held_.full_width,
+                                    held_.full_height, scale, thumbs::pixels(held_.thumbnail_size),
+                                    held_.shown_width, held_.shown_height);
+    }
+    return sharp_image_rect(area, texture.width(), texture.height(), scale);
+}
+
+QuickLook::ImageStage QuickLook::draw_picture_stage(ui::Renderer& renderer, const ui::Rect& area,
+                                                    const theme::Palette& palette,
+                                                    const fs::Entry& entry,
+                                                    const PictureStageInput& input, float fade,
+                                                    Clock::time_point now) {
+    // While one is on its way, keep the last picture for up to kHoldLimit: neither the icon nor
+    // a blank frame flashes before the thumbnail or sharp image arrives. Uncertain thumbnails
+    // (full-size without dimension keys) wait until kHoldLimit has passed since the file changed.
+    const Thumbnails::Ready peek =
+        !input.has_certain_own && input.coming ? peek_thumbnail(entry) : Thumbnails::Ready{};
+    const bool peek_certain =
+        peek.texture != nullptr &&
+        (input.video || thumbnail_size_known(peek.texture->width(), peek.texture->height(),
+                                             peek.full_width, peek.full_height, peek.shown_width,
+                                             peek.shown_height, thumbs::pixels(peek.size)));
+    const bool has_uncertain_peek = peek.texture != nullptr && !peek_certain;
+    const ui::Texture* const previous = held_.holding ? held_texture() : nullptr;
+    const Clock::duration held_for = held_.holding ? (now - held_.since) : Clock::duration::zero();
+    const Clock::duration shown_for = now - shown_since_;
+    const ImageStage stage =
+        image_stage(input.has_certain_own, peek_certain, input.coming, previous != nullptr,
+                    held_for, input.has_uncertain_own, has_uncertain_peek, shown_for);
+    switch (stage) {
+        case ImageStage::own: {
+            if (held_.holding || held_.texture || hold_timer_ != 0) {
+                release_held();
+            }
+            ui::Rect rect;
+            if (input.video) {
+                rect = video_thumbnail_rect(area, input.own->width(), input.own->height(),
+                                            renderer.scale());
+            } else if (input.own_is_thumbnail) {
+                rect = thumbnail_image_rect(area, input.own->width(), input.own->height(),
+                                            input.full_width, input.full_height, renderer.scale(),
+                                            thumbs::pixels(input.thumbnail_size), input.shown_width,
+                                            input.shown_height);
+            } else {
+                rect = sharp_image_rect(area, input.own->width(), input.own->height(),
+                                        renderer.scale());
+            }
+            if (!rect.empty()) {
+                draw_framed(renderer, *input.own, rect, palette, fade);
+                const std::uint32_t full_w = input.own_is_thumbnail ? input.full_width : 0;
+                const std::uint32_t full_h = input.own_is_thumbnail ? input.full_height : 0;
+                const std::uint32_t shown_w = input.own_is_thumbnail ? input.shown_width : 0;
+                const std::uint32_t shown_h = input.own_is_thumbnail ? input.shown_height : 0;
+                const thumbs::Size thumb_size =
+                    input.own_is_thumbnail ? input.thumbnail_size : thumbs::Size::large;
+                if (held_.slot_key != shown_key_) {
+                    held_.slot_key = shown_key_;
+                }
+                if (held_.thumbnail != input.own_is_thumbnail || held_.video != input.video ||
+                    held_.thumbnail_size != thumb_size || held_.full_width != full_w ||
+                    held_.full_height != full_h || held_.shown_width != shown_w ||
+                    held_.shown_height != shown_h) {
+                    held_.thumbnail = input.own_is_thumbnail;
+                    held_.video = input.video;
+                    held_.thumbnail_size = thumb_size;
+                    held_.full_width = full_w;
+                    held_.full_height = full_h;
+                    held_.shown_width = shown_w;
+                    held_.shown_height = shown_h;
+                }
+            } else if (!held_.slot_key.empty()) {
+                release_held();
+            }
+            break;
+        }
+        case ImageStage::peek: {
+            if (held_.holding || held_.texture || hold_timer_ != 0 || !held_.slot_key.empty()) {
+                release_held();
+            }
+            if (peek.texture != nullptr) {
+                const ui::Rect rect =
+                    input.video
+                        ? video_thumbnail_rect(area, peek.texture->width(), peek.texture->height(),
+                                               renderer.scale())
+                        : thumbnail_image_rect(area, peek.texture->width(), peek.texture->height(),
+                                               peek.full_width, peek.full_height, renderer.scale(),
+                                               thumbs::pixels(peek.size), peek.shown_width,
+                                               peek.shown_height);
+                draw_framed(renderer, *peek.texture, rect, palette, fade);
+            }
+            break;
+        }
+        case ImageStage::held: {
+            if (previous != nullptr) {
+                draw_framed(renderer, *previous, held_rect(area, *previous, renderer.scale()),
+                            palette, fade);
+            }
+            break;
+        }
+        case ImageStage::blank:
+            if (held_.holding || held_.texture) {
+                release_held();
+            }
+            if ((input.has_uncertain_own || has_uncertain_peek) && shown_for < kHoldLimit) {
+                if (hold_timer_ == 0) {
+                    const auto elapsed = std::max(Clock::duration::zero(), shown_for);
+                    const auto wait =
+                        std::chrono::ceil<std::chrono::milliseconds>(kHoldLimit - elapsed);
+                    arm_hold_timer(std::max(std::chrono::milliseconds{1}, wait));
+                }
+            } else if (hold_timer_ != 0) {
+                release_held();
+            }
+            break;
+        case ImageStage::fallback:
+            release_held();
+            break;
+    }
+    return stage;
+}
+
 void QuickLook::draw_image(ui::Renderer& renderer, const ui::Rect& area,
                            const theme::Palette& palette, ui::IconSet& icons,
                            const fs::Entry& entry, Slot& slot, float fade, Clock::time_point now) {
@@ -1129,131 +1348,75 @@ void QuickLook::draw_image(ui::Renderer& renderer, const ui::Rect& area,
         thumbnail_size_known(slot.thumbnail_texture->width(), slot.thumbnail_texture->height(),
                              slot.thumbnail_full_width, slot.thumbnail_full_height,
                              slot.thumbnail_shown_width, slot.thumbnail_shown_height,
-                             thumbs::pixels(thumbs::Size::large));
+                             thumbs::pixels(slot.thumbnail_size));
     const bool has_certain_own = has_sharp || slot_thumb_certain;
     const bool has_uncertain_own = has_slot_thumb && !slot_thumb_certain;
-
-    // While one is on its way, keep the last picture for up to kHoldLimit: neither the icon nor
-    // a blank frame flashes before the thumbnail or sharp image arrives. Uncertain thumbnails
-    // (full-size without dimension keys) wait until kHoldLimit has passed since the file changed.
     const bool coming =
         slot.content_job.has_value() || (slot.thumbnail_job.has_value() && !slot.content);
-    const Thumbnails::Ready peek =
-        !has_certain_own && coming ? peek_thumbnail(entry) : Thumbnails::Ready{};
-    const bool peek_certain =
-        peek.texture != nullptr &&
-        thumbnail_size_known(peek.texture->width(), peek.texture->height(), peek.full_width,
-                             peek.full_height, peek.shown_width, peek.shown_height,
-                             thumbs::pixels(peek.size));
-    const bool has_uncertain_peek = peek.texture != nullptr && !peek_certain;
-    const ui::Texture* const previous = held_.holding ? held_texture() : nullptr;
-    const Clock::duration held_for = held_.holding ? (now - held_.since) : Clock::duration::zero();
-    const Clock::duration shown_for = now - shown_since_;
-    switch (image_stage(has_certain_own, peek_certain, coming, previous != nullptr, held_for,
-                        has_uncertain_own, has_uncertain_peek, shown_for)) {
-        case ImageStage::own: {
-            if (held_.holding || held_.texture || hold_timer_ != 0) {
-                release_held();
-            }
-            const bool is_thumbnail = texture != slot.image_texture.get();
-            const ui::Rect rect =
-                is_thumbnail
-                    ? thumbnail_image_rect(area, texture->width(), texture->height(),
-                                           slot.thumbnail_full_width, slot.thumbnail_full_height,
-                                           renderer.scale(), thumbs::pixels(thumbs::Size::large),
-                                           slot.thumbnail_shown_width, slot.thumbnail_shown_height)
-                    : sharp_image_rect(area, texture->width(), texture->height(), renderer.scale());
-            if (!rect.empty()) {
-                renderer.draw_shadow(shifted_down(rect), ui::Corners::all(kRadius), 18.0F,
-                                     palette.shadow.with_alpha(0.6F * fade));
-                renderer.draw_image(*texture, rect, ui::Corners::all(kRadius), fade);
-                const std::uint32_t full_w = is_thumbnail ? slot.thumbnail_full_width : 0;
-                const std::uint32_t full_h = is_thumbnail ? slot.thumbnail_full_height : 0;
-                const std::uint32_t shown_w = is_thumbnail ? slot.thumbnail_shown_width : 0;
-                const std::uint32_t shown_h = is_thumbnail ? slot.thumbnail_shown_height : 0;
-                if (held_.slot_key != shown_key_) {
-                    held_.slot_key = shown_key_;
-                }
-                if (held_.thumbnail != is_thumbnail || held_.full_width != full_w ||
-                    held_.full_height != full_h || held_.shown_width != shown_w ||
-                    held_.shown_height != shown_h) {
-                    held_.thumbnail = is_thumbnail;
-                    held_.full_width = full_w;
-                    held_.full_height = full_h;
-                    held_.shown_width = shown_w;
-                    held_.shown_height = shown_h;
-                }
-            } else if (!held_.slot_key.empty()) {
-                release_held();
-            }
-            break;
-        }
-        case ImageStage::peek: {
-            if (held_.holding || held_.texture || hold_timer_ != 0 || !held_.slot_key.empty()) {
-                release_held();
-            }
-            if (peek.texture == nullptr) {
-                break;
-            }
-            const ui::Rect rect = thumbnail_image_rect(
-                area, peek.texture->width(), peek.texture->height(), peek.full_width,
-                peek.full_height, renderer.scale(), thumbs::pixels(peek.size), peek.shown_width,
-                peek.shown_height);
-            if (!rect.empty()) {
-                renderer.draw_shadow(shifted_down(rect), ui::Corners::all(kRadius), 18.0F,
-                                     palette.shadow.with_alpha(0.6F * fade));
-                renderer.draw_image(*peek.texture, rect, ui::Corners::all(kRadius), fade);
-            }
-            break;
-        }
-        case ImageStage::held: {
-            const ui::Rect rect =
-                held_.thumbnail
-                    ? thumbnail_image_rect(area, previous->width(), previous->height(),
-                                           held_.full_width, held_.full_height, renderer.scale(),
-                                           thumbs::pixels(thumbs::Size::large), held_.shown_width,
-                                           held_.shown_height)
-                    : sharp_image_rect(area, previous->width(), previous->height(),
-                                       renderer.scale());
-            if (!rect.empty()) {
-                renderer.draw_shadow(shifted_down(rect), ui::Corners::all(kRadius), 18.0F,
-                                     palette.shadow.with_alpha(0.6F * fade));
-                renderer.draw_image(*previous, rect, ui::Corners::all(kRadius), fade);
-            }
-            break;
-        }
-        case ImageStage::blank:
-            if (held_.holding || held_.texture) {
-                release_held();
-            }
-            if ((has_uncertain_own || has_uncertain_peek) && shown_for < kHoldLimit) {
-                if (hold_timer_ == 0) {
-                    const auto elapsed = std::max(Clock::duration::zero(), shown_for);
-                    const auto wait =
-                        std::chrono::ceil<std::chrono::milliseconds>(kHoldLimit - elapsed);
-                    arm_hold_timer(std::max(std::chrono::milliseconds{1}, wait));
-                }
-            } else if (hold_timer_ != 0) {
-                release_held();
-            }
-            break;
-        case ImageStage::fallback: {
-            release_held();
-            // Nothing came (or it failed): the file's icon, and why when there is a reason.
-            fs::Entry typed = entry;
-            typed.mime = folder_->mime_of(entry);
-            const float x = area.x + ((area.width - kCardIcon) / 2.0F);
-            const float y = area.y + ((area.height - kCardIcon) / 2.0F);
-            icons.draw(renderer, fs::icon_name(*mime_, typed), x, y, kCardIcon,
-                       palette.on_surface_variant.with_alpha(fade));
-            if (loaded != nullptr && !loaded->error().empty()) {
-                draw_centered(renderer, translated(loaded->error()), area, y + kCardIcon + 16.0F,
-                              13.0F, palette.error.with_alpha(fade));
-            }
-            break;
+
+    const ImageStage stage =
+        draw_picture_stage(renderer, area, palette, entry,
+                           {.own = texture,
+                            .own_is_thumbnail = texture != slot.image_texture.get(),
+                            .video = false,
+                            .has_certain_own = has_certain_own,
+                            .has_uncertain_own = has_uncertain_own,
+                            .coming = coming,
+                            .thumbnail_size = slot.thumbnail_size,
+                            .full_width = slot.thumbnail_full_width,
+                            .full_height = slot.thumbnail_full_height,
+                            .shown_width = slot.thumbnail_shown_width,
+                            .shown_height = slot.thumbnail_shown_height},
+                           fade, now);
+    if (stage == ImageStage::fallback) {
+        // Nothing came (or it failed): the file's icon, and why when there is a reason.
+        fs::Entry typed = entry;
+        typed.mime = folder_->mime_of(entry);
+        const float x = area.x + ((area.width - kCardIcon) / 2.0F);
+        const float y = area.y + ((area.height - kCardIcon) / 2.0F);
+        icons.draw(renderer, fs::icon_name(*mime_, typed), x, y, kCardIcon,
+                   palette.on_surface_variant.with_alpha(fade));
+        if (loaded != nullptr && !loaded->error().empty()) {
+            draw_centered(renderer, translated(loaded->error()), area, y + kCardIcon + 16.0F, 13.0F,
+                          palette.error.with_alpha(fade));
         }
     }
     draw_caption(renderer, area, palette, caption, fade);
+}
+
+void QuickLook::draw_video_thumbnail(ui::Renderer& renderer, const ui::Rect& area,
+                                     const theme::Palette& palette, const fs::Entry& entry,
+                                     Slot& slot, float fade, Clock::time_point now) {
+    if (slot.thumbnail_pixels && !slot.thumbnail_texture) {
+        slot.thumbnail_texture = std::make_unique<ui::Texture>(slot.thumbnail_pixels->width,
+                                                               slot.thumbnail_pixels->height,
+                                                               slot.thumbnail_pixels->rgba);
+        slot.thumbnail_pixels.reset();
+    }
+    const bool has_own = slot.thumbnail_texture != nullptr;
+    const ImageStage stage =
+        draw_picture_stage(renderer, area, palette, entry,
+                           {.own = slot.thumbnail_texture.get(),
+                            .own_is_thumbnail = true,
+                            .video = true,
+                            .has_certain_own = has_own,
+                            .has_uncertain_own = false,
+                            .coming = !slot.thumbnail_done && slot.thumbnail_job.has_value(),
+                            .thumbnail_size = slot.thumbnail_size,
+                            .full_width = slot.thumbnail_full_width,
+                            .full_height = slot.thumbnail_full_height,
+                            .shown_width = slot.thumbnail_shown_width,
+                            .shown_height = slot.thumbnail_shown_height},
+                           fade, now);
+    if (stage != ImageStage::blank && stage != ImageStage::fallback) {
+        std::string caption = entry.name;
+        if (slot.thumbnail_full_width > 0 && slot.thumbnail_full_height > 0) {
+            caption +=
+                std::format("   {} × {}", slot.thumbnail_full_width, slot.thumbnail_full_height);
+        }
+        caption += "   " + format_size(entry.size);
+        draw_caption(renderer, area, palette, caption, fade);
+    }
 }
 
 void QuickLook::draw_text(ui::Renderer& renderer, const ui::Rect& area,
