@@ -1,7 +1,11 @@
 #include "nordend/portal/file_manager.hpp"
 
+#include <algorithm>
+#include <limits>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 
@@ -10,6 +14,8 @@
 #include "nordend/platform/dbus/reader.hpp"
 #include "nordend/platform/launcher.hpp"
 
+extern char** environ;  // NOLINT(readability-redundant-declaration): unistd.h hides it in C++
+
 namespace nordend::portal {
 namespace {
 
@@ -17,6 +23,61 @@ namespace dbus = platform::dbus;
 
 constexpr std::string_view kErrorInvalidArgs = "org.freedesktop.DBus.Error.InvalidArgs";
 constexpr std::string_view kErrorLimitsExceeded = "org.freedesktop.DBus.Error.LimitsExceeded";
+
+struct ArgvUsage {
+    std::size_t bytes{0};
+    bool oversized{false};
+};
+
+std::size_t add_saturated(std::size_t a, std::size_t b) noexcept {
+    if (b > std::numeric_limits<std::size_t>::max() - a) {
+        return std::numeric_limits<std::size_t>::max();
+    }
+    return a + b;
+}
+
+void account_entry(ArgvUsage& usage, std::string_view entry) noexcept {
+    if (entry.size() >= kMaxSingleArgBytes) {
+        usage.oversized = true;
+    }
+    const std::size_t item = add_saturated(entry.size(), 1 + sizeof(char*));
+    usage.bytes = add_saturated(usage.bytes, item);
+}
+
+ArgvUsage measure_list(const std::vector<std::string>& list) noexcept {
+    ArgvUsage usage{.bytes = sizeof(char*), .oversized = false};  // terminating nullptr
+    for (const std::string& entry : list) {
+        account_entry(usage, entry);
+    }
+    return usage;
+}
+
+// Measures argv together with the child environment platform::Launcher will build (current environ
+// with extra_env's keys replaced, plus extra_env) without copying environ strings.
+ArgvUsage measure_spawn(const std::vector<std::string>& argv,
+                        const std::vector<std::string>& extra_env) noexcept {
+    ArgvUsage usage = measure_list(argv);
+    usage.bytes = add_saturated(usage.bytes, sizeof(char*));  // envp terminating nullptr
+    const auto name_of = [](std::string_view variable) noexcept {
+        return variable.substr(0, variable.find('='));
+    };
+    for (char** variable = environ; variable != nullptr && *variable != nullptr; ++variable) {
+        const std::string_view own{*variable};
+        const bool replaced =
+            !extra_env.empty() &&
+            std::ranges::any_of(extra_env,
+                                [&, own_name = name_of(own)](const std::string& added) noexcept {
+                                    return name_of(added) == own_name;
+                                });
+        if (!replaced) {
+            account_entry(usage, own);
+        }
+    }
+    for (const std::string& added : extra_env) {
+        account_entry(usage, added);
+    }
+    return usage;
+}
 
 }  // namespace
 
@@ -91,6 +152,29 @@ std::vector<std::string> show_arguments(Show show, const std::vector<std::string
     return arguments;
 }
 
+std::size_t argv_budget() noexcept {
+    const long arg_max = ::sysconf(_SC_ARG_MAX);
+    if (std::cmp_less(arg_max, kFallbackArgvBudget)) {
+        return kFallbackArgvBudget / 2;
+    }
+    return static_cast<std::size_t>(arg_max) / 2;
+}
+
+std::size_t argv_bytes(const std::vector<std::string>& argv,
+                       const std::vector<std::string>& env) noexcept {
+    return add_saturated(measure_list(argv).bytes, measure_list(env).bytes);
+}
+
+bool argv_fits(const std::vector<std::string>& argv, const std::vector<std::string>& env,
+               std::size_t budget) noexcept {
+    const ArgvUsage args_usage = measure_list(argv);
+    const ArgvUsage env_usage = measure_list(env);
+    if (args_usage.oversized || env_usage.oversized) {
+        return false;
+    }
+    return add_saturated(args_usage.bytes, env_usage.bytes) <= budget;
+}
+
 struct FileManager::Impl {
     Impl(core::EventLoop& event_loop, dbus::ObjectServer& object_server,
          std::filesystem::path nordend)
@@ -141,18 +225,11 @@ struct FileManager::Impl {
     }
 
     // A call: nordend started with what it asks, the reply already on its way.
-    void show(const char* method, std::vector<std::string> argv, const std::string& startup_id) {
+    void show(const char* method, std::vector<std::string> argv, std::vector<std::string> env) {
         rest();
         if (argv.empty()) {
             log::info("file manager: {} with no local file, nothing to show", method);
             return;
-        }
-        argv.insert(argv.begin(), program.string());
-        std::vector<std::string> env;
-        if (!startup_id.empty()) {
-            env.reserve(2);
-            env.push_back("XDG_ACTIVATION_TOKEN=" + startup_id);
-            env.push_back("DESKTOP_STARTUP_ID=" + startup_id);
         }
         ++pending_launches;
         // After the method returns: the caller has its reply before anything is started.
@@ -200,16 +277,44 @@ FileManager::FileManager(core::EventLoop& loop, dbus::ObjectServer& server,
                         return;
                     }
                     std::vector<std::string> argv = show_arguments(what, parsed->uris);
+                    if (argv.empty()) {
+                        [[maybe_unused]] const auto sent = reply.reply();
+                        impl.show(name, {}, {});
+                        return;
+                    }
                     const std::size_t active = impl.pending_launches + impl.launcher.running();
-                    if (!argv.empty() && active >= kMaxPendingLaunches) {
+                    if (active >= kMaxPendingLaunches) {
                         log::warn("file manager: {} rejected (too many concurrent launches: {})",
                                   name, active);
                         [[maybe_unused]] const auto sent =
                             reply.error(kErrorLimitsExceeded, "too many concurrent launches");
                         return;
                     }
+                    std::vector<std::string> full_argv;
+                    full_argv.reserve(argv.size() + 1);
+                    full_argv.push_back(impl.program.string());
+                    for (std::string& arg : argv) {
+                        full_argv.push_back(std::move(arg));
+                    }
+                    std::vector<std::string> extra_env;
+                    if (!parsed->startup_id.empty()) {
+                        extra_env.reserve(2);
+                        extra_env.push_back("XDG_ACTIVATION_TOKEN=" + parsed->startup_id);
+                        extra_env.push_back("DESKTOP_STARTUP_ID=" + parsed->startup_id);
+                    }
+                    const ArgvUsage usage = measure_spawn(full_argv, extra_env);
+                    const std::size_t budget = argv_budget();
+                    if (usage.oversized || usage.bytes > budget) {
+                        log::warn(
+                            "file manager: {} rejected (too many files: {} URI(s), {} bytes, "
+                            "budget {})",
+                            name, parsed->uris.size(), usage.bytes, budget);
+                        [[maybe_unused]] const auto sent =
+                            reply.error(kErrorLimitsExceeded, "too many files");
+                        return;
+                    }
                     [[maybe_unused]] const auto sent = reply.reply();
-                    impl.show(name, std::move(argv), parsed->startup_id);
+                    impl.show(name, std::move(full_argv), std::move(extra_env));
                 },
         };
     };

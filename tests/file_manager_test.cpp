@@ -155,6 +155,60 @@ TEST_CASE("file manager: parse_show_call enforces untrusted caller limits") {
     CHECK_FALSE(parse_show({}, "bad\nline"));
 }
 
+TEST_CASE("file manager: argv_bytes and argv_fits enforce total and per-argument budgets") {
+    CHECK(portal::argv_budget() >= portal::kFallbackArgvBudget / 2);
+
+    // Empty lists still account for the terminating null pointers of argv[] and envp[].
+    CHECK(portal::argv_bytes({}, {}) == 2 * sizeof(char*));
+    CHECK(portal::argv_fits({}, {}, portal::kFallbackArgvBudget));
+    CHECK(portal::argv_fits({}, {}));
+
+    // Fitting list and exact boundary.
+    const Strings argv{"/usr/bin/nordend", "--reveal", "--", "/tmp/a.txt"};
+    const Strings env{"PATH=/usr/bin", "XDG_ACTIVATION_TOKEN=tok"};
+    std::size_t expected = 2 * sizeof(char*);
+    for (const std::string& s : argv) {
+        expected += s.size() + 1 + sizeof(char*);
+    }
+    for (const std::string& s : env) {
+        expected += s.size() + 1 + sizeof(char*);
+    }
+    CHECK(portal::argv_bytes(argv, env) == expected);
+    CHECK(portal::argv_fits(argv, env, expected));
+    CHECK(portal::argv_fits(argv, env));
+    CHECK_FALSE(portal::argv_fits(argv, env, expected - 1));
+
+    // Combined argv + env exceeding budget, including env-heavy cases.
+    Strings many_args;
+    many_args.reserve(34);
+    many_args.emplace_back("/usr/bin/nordend");
+    many_args.emplace_back("--");
+    for (std::size_t i = 0; i < 32; ++i) {
+        many_args.emplace_back("/" + std::string(4095, 'p'));
+    }
+    CHECK_FALSE(portal::argv_fits(many_args, {}, portal::kFallbackArgvBudget));
+
+    Strings large_env;
+    large_env.reserve(32);
+    for (std::size_t i = 0; i < 32; ++i) {
+        large_env.emplace_back("V=" + std::string(4094, 'e'));
+    }
+    CHECK_FALSE(portal::argv_fits(argv, large_env, portal::kFallbackArgvBudget));
+
+    // Single argument or env entry past Linux MAX_ARG_STRLEN (128 KiB including NUL) fails even
+    // when the total budget is much larger.
+    const std::size_t large_budget = std::size_t{4} << 20U;
+    CHECK(portal::argv_fits({"/usr/bin/nordend", std::string(portal::kMaxSingleArgBytes - 1, 'a')},
+                            {}, large_budget));
+    CHECK_FALSE(portal::argv_fits(
+        {"/usr/bin/nordend", std::string(portal::kMaxSingleArgBytes, 'a')}, {}, large_budget));
+    CHECK_FALSE(portal::argv_fits(
+        {"/usr/bin/nordend", std::string(portal::kMaxSingleArgBytes + 1, 'a')}, {}, large_budget));
+    CHECK_FALSE(portal::argv_fits({"/usr/bin/nordend"},
+                                  {"BIG=" + std::string(portal::kMaxSingleArgBytes, 'v')},
+                                  large_budget));
+}
+
 TEST_CASE("file manager: on the bus, each call answers at once and starts nordend once") {
     const int fds_before = count_open_fds();
     {
@@ -384,6 +438,124 @@ TEST_CASE("file manager: concurrent launch cap rejects calls past kMaxPendingLau
 
         // Remove the hold file so every launched helper exits cleanly right away.
         std::filesystem::remove(hold);
+        service->set_lost_handler({});
+        service->close();
+        client->set_lost_handler({});
+        client->close();
+    }
+    const int fds_after = count_open_fds();
+    if (fds_before >= 0 && fds_after >= 0) {
+        CHECK(fds_after == fds_before);
+    }
+}
+
+TEST_CASE("file manager: ShowItems over argv budget returns LimitsExceeded without launching") {
+    const std::size_t budget = portal::argv_budget();
+    const std::string long_uri = "file:///" + std::string(portal::kMaxUriBytes - 8, 'a');
+    REQUIRE(long_uri.size() == portal::kMaxUriBytes);
+    const std::size_t per_arg = (portal::kMaxUriBytes - 7) + 1 + sizeof(char*);
+    const std::size_t needed = (budget / per_arg) + 2;
+    if (needed > portal::kMaxShowUris) {
+        MESSAGE("argv_budget exceeds kMaxShowUris * kMaxUriBytes: skipped");
+        return;
+    }
+
+    const int fds_before = count_open_fds();
+    {
+        TempDir dir;
+        const std::filesystem::path socket = dir.path / "bus";
+        PrivateBus daemon{socket};
+        if (!daemon.running()) {
+            MESSAGE("no dbus-daemon: skipped");
+            return;
+        }
+        const std::filesystem::path calls = dir.path / "calls";
+        std::filesystem::create_directory(calls);
+        const std::filesystem::path program = dir.path / "nordend";
+        {
+            std::ofstream out{program};
+            out << R"(#!/bin/sh
+printf '%s\n' "$@" "token=$XDG_ACTIVATION_TOKEN" > ')"
+                << calls.string() << "'/$$\n";
+        }
+        std::filesystem::permissions(program, std::filesystem::perms::owner_all);
+
+        EventLoop loop;
+        const dbus::Address address{
+            .kind = dbus::AddressKind::unix_path,
+            .target = socket.string(),
+            .guid = {},
+        };
+        auto svc = dbus::Connection::connect(address);
+        REQUIRE(svc.has_value());
+        std::unique_ptr<dbus::Connection> service = std::move(*svc);
+        DbusLoop service_bus{loop, *service, "service"};
+        dbus::ObjectServer server{*service, [&service_bus] { service_bus.sync(); }};
+        portal::FileManager manager{loop, server, program};
+
+        const auto acquired =
+            dbus::request_name(*service, portal::kFileManagerName, dbus::kRequestNameDoNotQueue,
+                               dbus::Connection::Clock::now() + 5s);
+        REQUIRE(acquired.has_value());
+        REQUIRE(dbus::is_name_acquired(*acquired));
+        service_bus.sync();
+
+        auto cli = dbus::Connection::connect(address);
+        REQUIRE(cli.has_value());
+        std::unique_ptr<dbus::Connection> client = std::move(*cli);
+        DbusLoop client_bus{loop, *client, "client"};
+
+        struct CallOutcome {
+            bool done{false};
+            bool ok{false};
+            std::string error_name;
+            std::string error_message;
+        };
+
+        const auto send_items = [&](const Strings& uris, std::string_view token) {
+            auto outcome = std::make_shared<CallOutcome>();
+            const dbus::Writer body = build_show_body(uris, token);
+            const dbus::CallParams params{
+                .destination = portal::kFileManagerName,
+                .path = portal::kFileManagerPath,
+                .interface = portal::kFileManagerInterface,
+                .member = "ShowItems",
+            };
+            REQUIRE(client
+                        ->call(params, body,
+                               [outcome](std::expected<dbus::ReceivedMessage, dbus::CallError> r) {
+                                   outcome->done = true;
+                                   outcome->ok = r.has_value();
+                                   if (!r) {
+                                       outcome->error_name = r.error().name;
+                                       outcome->error_message = r.error().message;
+                                   }
+                               })
+                        .has_value());
+            client_bus.sync();
+            return outcome;
+        };
+
+        Strings oversized;
+        oversized.reserve(needed);
+        for (std::size_t i = 0; i < needed; ++i) {
+            oversized.push_back(long_uri);
+        }
+        const auto overflow = send_items(oversized, "");
+        REQUIRE(run_until(loop, [&] { return overflow->done; }));
+        CHECK_FALSE(overflow->ok);
+        CHECK(overflow->error_name == "org.freedesktop.DBus.Error.LimitsExceeded");
+        CHECK(overflow->error_message == "too many files");
+        CHECK(manager.started() == 0);
+        CHECK(finished_records(calls).empty());
+
+        const auto normal = send_items({"file:///tmp/ok.txt"}, "TOKEN-OK");
+        REQUIRE(run_until(loop, [&] {
+            return normal->done && manager.started() == 1 && finished_records(calls).size() == 1;
+        }));
+        CHECK(normal->ok);
+        CHECK(finished_records(calls) == Strings{"--reveal\n--\n/tmp/ok.txt\ntoken=TOKEN-OK\n"});
+
         service->set_lost_handler({});
         service->close();
         client->set_lost_handler({});
