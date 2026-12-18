@@ -4,6 +4,34 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-18 — FileManager1 argv budget
+
+**Done**
+- Added total `execve()` argv + environment budget checking to `org.freedesktop.FileManager1`
+  (`src/portal/include/nordend/portal/file_manager.hpp`, `src/portal/src/file_manager.cpp`),
+  closing the 2026-12-17 open point ("FileManager1 has no total budget for the size of its
+  arguments"):
+  - Pure `argv_bytes()` and `argv_fits()` count `strlen + 1 + sizeof(char*)` per argument (with the
+    program path at `argv[0]`) and per environment entry, plus the two terminating null pointers,
+    using saturating addition; the D-Bus handler measures `argv` together with the child
+    environment (`environ` scanned via `std::string_view` with the same key-replacement rules as
+    `platform::Launcher::spawn()`, plus `XDG_ACTIVATION_TOKEN` / `DESKTOP_STARTUP_ID`) in one
+    allocation-free pass that returns both the total byte size and whether any entry hits
+    `kMaxSingleArgBytes`.
+  - `argv_budget()` always uses half of `sysconf(_SC_ARG_MAX)`, falling back to half of
+    `kFallbackArgvBudget` (64 KiB, half of Linux's guaranteed 128 KiB minimum `ARG_MAX`) when
+    `sysconf` returns `<= 0` or less than `kFallbackArgvBudget`; any single argument or environment
+    entry whose length including NUL exceeds Linux's 128 KiB `MAX_ARG_STRLEN`
+    (`kMaxSingleArgBytes`) is also rejected.
+  - Checked in the D-Bus method handler before sending the reply: oversized calls log a warning
+    with the URI count, byte size, and budget, return `org.freedesktop.DBus.Error.LimitsExceeded`
+    (`"too many files"`), and never spawn `nordend`. Normal lists are unchanged.
+- Added unit tests for `argv_budget()` / `argv_bytes()` / `argv_fits()` and a private `dbus-daemon`
+  test for oversized `ShowItems` rejection followed by a normal call in
+  `tests/file_manager_test.cpp`.
+
+---
+
 ## 2026-12-18 — Cached video thumbnails from freedesktop cache (For #246)
 
 **Done**

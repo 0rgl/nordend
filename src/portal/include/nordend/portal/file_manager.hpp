@@ -33,6 +33,17 @@ inline constexpr std::size_t kMaxShowUris = 1024;
 inline constexpr std::size_t kMaxUriBytes = 4096;
 inline constexpr std::size_t kMaxStartupIdBytes = 1024;
 
+// Minimum ARG_MAX assumed when sysconf(_SC_ARG_MAX) returns -1 or a smaller value: Linux
+// guarantees at least 128 KiB (32 pages) for execve() arguments and environment. argv_budget()
+// always uses half of max(sysconf(_SC_ARG_MAX), kFallbackArgvBudget) (at least 64 KiB), leaving
+// headroom for the kernel's filename, stack accounting, and auxiliary vectors so Launcher::spawn()
+// does not fail with E2BIG after the D-Bus reply has already been sent.
+inline constexpr std::size_t kFallbackArgvBudget = std::size_t{128} << 10U;
+
+// Linux MAX_ARG_STRLEN (32 * 4 KiB pages): execve() rejects any single argv or envp string whose
+// length including its terminating NUL exceeds 128 KiB.
+inline constexpr std::size_t kMaxSingleArgBytes = std::size_t{128} << 10U;
+
 // The three methods, as nordend shows them.
 enum class Show : std::uint8_t {
     folders,     // ShowFolders: each folder opened
@@ -54,6 +65,21 @@ struct ParsedShowCall {
 // names a local file: nothing to start.
 [[nodiscard]] std::vector<std::string> show_arguments(Show show,
                                                       const std::vector<std::string>& uris);
+
+// Total argv + envp budget for launching nordend: always half of sysconf(_SC_ARG_MAX), or half of
+// kFallbackArgvBudget when sysconf returns <= 0 or less than kFallbackArgvBudget.
+[[nodiscard]] std::size_t argv_budget() noexcept;
+
+// Total execve() byte footprint of argv (starting with the program) and env: sum of
+// strlen + 1 + sizeof(char*) for every entry, plus the two terminating null pointers.
+[[nodiscard]] std::size_t argv_bytes(const std::vector<std::string>& argv,
+                                     const std::vector<std::string>& env) noexcept;
+
+// True when argv and env fit within budget and no single string exceeds kMaxSingleArgBytes
+// (including its terminating NUL).
+[[nodiscard]] bool argv_fits(const std::vector<std::string>& argv,
+                             const std::vector<std::string>& env,
+                             std::size_t budget = argv_budget()) noexcept;
 
 // org.freedesktop.FileManager1 on server at kFileManagerPath: each call answers at once
 // (Firefox gives up after a second, and opens the folder itself then) and starts program with
