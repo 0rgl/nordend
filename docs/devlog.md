@@ -4,6 +4,21 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-18 — Nordend 0.17.1
+
+**Done**
+- 0.17.1 released: globs in Find Files (#258), video thumbnails from the shared cache (#259),
+  the FileManager1 argv budget (#260), non-dumpable preview helpers (#261), Udisks and
+  SystemdMounts reconnecting after losing the system bus (#262). Version, spec, Debian
+  changelog, nordend-setup, README, CHANGELOG and features.md updated.
+- Review of the whole series before the release (Opus 5.5, high): cached thumbnails had no size
+  limit, SystemdMounts gave up when systemd was not yet back after a bus restart, a borrowed
+  error string in `on_bus_lost()`, and two comparisons to other programs; all fixed in #263. A
+  reported exponential `fnmatch` case was measured at 0.016 ms on 255-byte names and dropped.
+- All 15 fuzz targets ran 15 minutes on the series before #263 with no finding.
+
+---
+
 ## 2026-12-18 — Review fixes for 0.17.1
 
 **Done**

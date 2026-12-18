@@ -19,7 +19,7 @@
 %endif
 
 Name:           nordend
-Version:        0.17.0
+Version:        0.17.1
 Release:        1%{?dist}
 Summary:        Native Wayland file manager
 
@@ -155,6 +155,11 @@ test -x %{_vpath_builddir}/tests/nordend-tests
 %{_datadir}/zsh/site-functions/_nordend
 
 %changelog
+* Fri Dec 18 2026 0rgl <30941756+0rgl@users.noreply.github.com> - 0.17.1-1
+- Globs in Find Files; video thumbnails from the shared cache; Udisks and
+  systemd mounts reconnect after the system bus comes back; oversized
+  FileManager1 calls refused; preview helpers non-dumpable
+
 * Thu Dec 17 2026 0rgl <30941756+0rgl@users.noreply.github.com> - 0.17.0-1
 - Nordend's own D-Bus client instead of sdbus-c++; --activate focuses the
   running window; systemd .mount network shares guarded like fstab ones;
