@@ -4,6 +4,16 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-20 — Nordend in nixpkgs
+
+**Done**
+- NixOS/nixpkgs#597060 (`nordend: init at 0.17.1`) merged on 2026-12-19, with 0rgl as the
+  maintainer. README's Nix section now starts with the nixpkgs package (unstable channels
+  only; NixOS 26.11 does not have it) and keeps the flake for releases not yet in nixpkgs.
+- The website's "Get it" paragraph names the nixpkgs package.
+
+---
+
 ## 2026-12-18 — Nordend 0.17.1
 
 **Done**
