@@ -142,12 +142,23 @@ release; to have it at once, build from source.
 </details>
 
 <details>
-<summary><b>On NixOS and with Nix</b>: the flake, built on your machine</summary>
+<summary><b>On NixOS and with Nix</b>: the nixpkgs package, or the flake</summary>
 
-Nordend comes with a flake: [`flake.nix`](flake.nix), and the package in
-[`packaging/nix`](packaging/nix). It is not in nixpkgs, and there is no binary cache: Nix builds
-it on your machine, in a few minutes, its tests included. Since 0.5.1, for x86_64 Linux, tried
-on NixOS 26.05 with GNOME.
+Nordend is in nixpkgs as `nordend` since 0.17.1, on the unstable channels (`nixos-unstable`,
+`nixpkgs-unstable`); NixOS 26.11 and older do not have it. Hydra builds it, so it comes from the
+binary cache.
+
+```sh
+nix run nixpkgs#nordend           # try it
+nix profile add nixpkgs#nordend   # keep it (nix profile install in older Nix)
+```
+
+On NixOS following `nixos-unstable`, add `pkgs.nordend` to `environment.systemPackages`.
+
+A new release reaches nixpkgs once the package there is updated, and the channel a few days
+later. The flake in this repository has every release at once: [`flake.nix`](flake.nix), with
+the package in [`packaging/nix`](packaging/nix). Nix builds it on your machine, in a few
+minutes, its tests included. Since 0.5.1, for x86_64 Linux, tried on NixOS 26.05 with GNOME.
 
 ```sh
 nix run github:0rgl/nordend           # try it
