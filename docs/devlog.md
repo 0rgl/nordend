@@ -4,6 +4,50 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-21 — Lower memory use (Quick Look mipmaps, idle malloc_trim, fs::Entry layout)
+
+**Done**
+- Added an optional `ui::Mipmaps` parameter (`yes` default, `no` opt-out) to `ui::Texture::make()`
+  (`src/ui/include/nordend/ui/texture.hpp`, `src/ui/src/texture.cpp`):
+  - `Mipmaps::no` skips `glGenerateMipmap()`, sets `GL_TEXTURE_MIN_FILTER` to `GL_LINEAR`, and
+    reports exact base image bytes in `Texture::bytes()` instead of adding the ~1/3 mipmap overhead.
+  - Stored `mipmaps_` in the existing padding after `id_` so `sizeof(ui::Texture)` is unchanged.
+- Switched Quick Look's sharp image upload (`QuickLook::draw_image()` in
+  `src/views/src/quick_look.cpp`) to `ui::Mipmaps::no`: sharp previews are requested at the
+  preview area's physical pixel size and drawn at most 1:1 (`max_physical_scale = 1.0`). When
+  the window shrinks so the current sharp image would be drawn below 0.5x physical scale on
+  either axis, Quick Look debounces for 200 ms (`EventLoop` timer, lazy re-arm without per-frame
+  syscalls) and re-requests the current slot at the new size while keeping the existing sharp
+  texture on screen until the replacement arrives. Grid thumbnails, Quick Look thumbnails (drawn
+  up to 2x), and cached video thumbnails keep mipmaps.
+- Added `core::IdleTrim` (`src/core/include/nordend/core/memory.hpp`, `src/core/src/memory.cpp`):
+  - Coalesces memory-freeing events into a single deferred `EventLoop` timer (`2000 ms` quiet
+    window) calling `core::give_back_free_memory()` (`malloc_trim(0)`) on glibc only; on non-glibc
+    (musl) the default constructor is a no-op and never arms a timer.
+  - `note_activity()` postpones a pending trim while frames or input arrive without touching the
+    event loop on the hot path, so `malloc_trim(0)` never runs during drawing or input handling.
+  - Wired into `views::Browser` (`src/views/include/nordend/views/browser.hpp`,
+    `src/views/src/browser.cpp`) for closing Quick Look (`QuickLook::set_close_handler`), closing
+    a tab (`Browser::remove_tab`), and leaving a folder with at least 10 000 entries
+    (`Folder::set_destroy_handler` wired through `ColumnView`, `GridView`, and `DetailsView`).
+- Moved `fs::Entry::is_hidden` next to `is_link` (`src/fs/include/nordend/fs/entry.hpp`),
+  shrinking `sizeof(fs::Entry)` from 104 B to 96 B on x86_64 glibc/libstdc++ (checked with
+  `static_assert`).
+- Added unit tests in `tests/renderer_runs_test.cpp`, `tests/quick_look_test.cpp`, and
+  `tests/memory_test.cpp`, plus the measurement table skeleton in `docs/benchmarks.md`.
+
+**Decisions**
+- Visual inspection in the container showed noticeable aliasing when a Quick Look window with a
+  non-mipmapped sharp texture shrank by more than 2x. Reloading only the current slot after a
+  200 ms quiet debounce once physical scale drops below 0.5x keeps sharp images crisp after a
+  shrink without paying the ~1/3 mipmap cost, without flashing a thumbnail, and without
+  reloading neighbours or triggering on window growth.
+- Used lazy re-arm in `core::IdleTrim` and `QuickLook`'s resize debounce: activity updates a
+  timestamp without touching `timerfd` on every frame or pointer event, and the single timer
+  re-arms once for any remaining quiet window.
+
+---
+
 ## 2026-12-21 — Explicit software rendering mode (`--software` and `[render] software`)
 
 **Done**

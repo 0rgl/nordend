@@ -8,7 +8,11 @@
 #include <malloc.h>
 #include <map>
 #include <set>
+#include <stdexcept>
 #include <string_view>
+#include <utility>
+
+#include "nordend/core/log.hpp"
 
 namespace nordend::core {
 namespace {
@@ -238,6 +242,92 @@ void give_back_free_memory() {
 #ifdef __GLIBC__
     malloc_trim(0);
 #endif
+}
+
+IdleTrim::IdleTrim(EventLoop& loop, std::chrono::milliseconds delay)
+    : IdleTrim{loop, delay,
+#ifdef __GLIBC__
+               give_back_free_memory
+#else
+               {}
+#endif
+      } {
+}
+
+IdleTrim::IdleTrim(EventLoop& loop, std::chrono::milliseconds delay, std::function<void()> action,
+                   NowFn now)
+    : loop_{loop},
+      delay_{std::max(delay, std::chrono::milliseconds{1})},
+      action_{std::move(action)},
+      now_{now ? std::move(now) : NowFn{[] { return Clock::now(); }}} {}
+
+IdleTrim::~IdleTrim() { loop_.remove(timer_); }
+
+void IdleTrim::request() {
+    if (!action_) {
+        return;
+    }
+    request(now_());
+}
+
+void IdleTrim::request(TimePoint now) {
+    if (!action_) {
+        return;
+    }
+    if (!pending_ || now > last_activity_) {
+        last_activity_ = now;
+    }
+    pending_ = true;
+    if (timer_ == 0) {
+        arm(delay_);
+    }
+}
+
+void IdleTrim::note_activity(TimePoint now) {
+    if (!pending_) {
+        return;
+    }
+    if (now > last_activity_) {
+        last_activity_ = now;
+    }
+}
+
+void IdleTrim::note_activity() {
+    if (!pending_) {
+        return;
+    }
+    note_activity(now_());
+}
+
+void IdleTrim::arm(std::chrono::milliseconds wait) {
+    try {
+        auto callback = [this] { on_timer(); };
+        timer_ = arm_ ? arm_(wait, std::move(callback))
+                      : loop_.add_timer(wait, std::chrono::milliseconds{0}, std::move(callback));
+    } catch (const std::runtime_error& error) {
+        // Optional memory trim must not abort callers (e.g. ~Folder() or close paths) under EMFILE.
+        timer_ = 0;
+        pending_ = false;
+        log::warn("memory: idle trim timer failed: {}", error.what());
+    }
+}
+
+void IdleTrim::on_timer() {
+    timer_ = 0;
+    if (!pending_) {
+        return;
+    }
+    const TimePoint current = now_();
+    const TimePoint due = last_activity_ + delay_;
+    if (current < due) {
+        const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(due - current);
+        arm(std::clamp(remaining, std::chrono::milliseconds{1}, delay_));
+        return;
+    }
+    pending_ = false;
+    if (action_) {
+        action_();
+    }
 }
 
 }  // namespace nordend::core

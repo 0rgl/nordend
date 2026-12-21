@@ -170,6 +170,7 @@ Browser::Browser(core::EventLoop& loop, core::WorkerPool& pool, fs::DirectoryWat
                  std::shared_ptr<const thumbs::Cache> thumbnails)
     : loop_{loop},
       pool_{pool},
+      idle_trim_{loop},
       redraw_{redraw},
       set_cursor_{std::move(set_cursor)},
       thumbnail_cache_{thumbnails},
@@ -258,6 +259,11 @@ Browser::Browser(core::EventLoop& loop, core::WorkerPool& pool, fs::DirectoryWat
                  [this](fs::TransferId id, const fs::TransferRequest& request,
                         const fs::TransferResult& result) { transfer_done(id, request, result); }} {
     add_pane(0);
+    quick_look_.set_close_handler([this, alive = alive_] {
+        if (*alive) {
+            idle_trim_.request();
+        }
+    });
     palette_.set_chosen_handler([this](const std::string& id) {
         std::erase(palette_recent_, id);
         palette_recent_.insert(palette_recent_.begin(), id);
@@ -372,6 +378,11 @@ std::unique_ptr<Pane> Browser::make_pane(const Pane* from) {
         view.set_menu_handler([this](float x, float y) { open_menu(x, y, false); });
         view.set_drop_mark(&drop_mark_);
         view.set_cut_marks(&cut_marks_);
+        view.set_folder_release_handler([this, alive = alive_](std::size_t entries) {
+            if (*alive && entries >= kLargeFolderTrimThreshold) {
+                idle_trim_.request();
+            }
+        });
     };
     wire(added.columns);
     wire(added.grid);
@@ -481,6 +492,7 @@ void Browser::close_split() {
     } else {
         tab.secondary.reset();
     }
+    idle_trim_.request();
     tab.secondary_active = false;
     reset_split_drag();
     sync_pane_info(tab);
@@ -762,6 +774,7 @@ void Browser::remove_tab(std::size_t index, bool remember) {
         remember_closed(index);
     }
     tabs_.erase(tabs_.begin() + static_cast<std::ptrdiff_t>(index));
+    idle_trim_.request();
     if (active_ > index || active_ >= tabs_.size()) {
         --active_;  // the one after it takes its place, or the one before when it was the last
     }
@@ -4738,6 +4751,7 @@ void Browser::open_disk_usage(const std::filesystem::path& folder) {
 
 void Browser::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme::Palette& palette,
                    ui::IconSet& icons, Clock::time_point now) {
+    idle_trim_.note_activity();
     const float sidebar_width = sidebar_visible_ ? sidebar_.width_in(bounds.width) : 0.0F;
     sidebar_drawn_ = sidebar_width > 0.0F;
     info_pane_.forget_layout();  // drawn again below by the view that shows it
@@ -5014,6 +5028,7 @@ bool Browser::loading() const {
 }
 
 void Browser::pointer(const ui::PointerEvent& event, Clock::time_point now) {
+    idle_trim_.note_activity();
     const bool button = event.kind == ui::PointerEvent::Kind::press ||
                         event.kind == ui::PointerEvent::Kind::release;
     if (button) {
@@ -6029,6 +6044,7 @@ void Browser::show_drop_target(const std::optional<DropTarget>& target) {
 }
 
 void Browser::drop_event(const ui::DropEvent& event) {
+    idle_trim_.note_activity();
     using Kind = ui::DropEvent::Kind;
     drop_x_ = event.x;
     drop_y_ = event.y;
@@ -6881,6 +6897,7 @@ void Browser::view_pointer(const ui::PointerEvent& event, Clock::time_point now)
 std::shared_ptr<Folder> Browser::current_folder() const { return folder_of(pane()); }
 
 bool Browser::key(const ui::KeyEvent& event, Clock::time_point now) {
+    idle_trim_.note_activity();
     note_location();  // the cursor of the folder the key may leave
     const bool handled = take_key(event, now);
     note_location();

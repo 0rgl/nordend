@@ -45,10 +45,13 @@ class MarkdownView;
 class QuickLook {
 public:
     using Clock = ui::Scroller::Clock;
+    using NowFn = std::function<Clock::time_point()>;
 
     static constexpr float kTextLineHeight = 20.0F;  // a text page's line, logical pixels
     static constexpr std::chrono::milliseconds kNoticeTime{2500};
     static constexpr std::chrono::milliseconds kHoldLimit{150};
+    static constexpr std::chrono::milliseconds kResizeDebounce{200};
+    static constexpr float kDownscaleReloadThreshold = 0.5F;
 
     enum class ImageStage : std::uint8_t {
         own,
@@ -74,6 +77,9 @@ public:
     void open(std::shared_ptr<Folder> folder, Clock::time_point now);
     void close();
 
+    // Called once when close() transitions from open to closed, after slots are dropped.
+    void set_close_handler(std::function<void()> on_close) { on_close_ = std::move(on_close); }
+
     // After a GL context reset: forgets all GPU textures without glDeleteTextures and re-queues
     // any image/video preview whose CPU pixels were already released.
     void on_context_lost();
@@ -88,6 +94,12 @@ public:
     [[nodiscard]] bool notice_pending() const noexcept { return notice_timer_ != 0; }
 
     [[nodiscard]] bool hold_pending() const noexcept { return hold_timer_ != 0; }
+
+    [[nodiscard]] bool resize_pending() const noexcept { return resize_timer_ != 0; }
+
+    // Overrides resize debounce timing for tests.
+    void set_resize_debounce(std::chrono::milliseconds delay) noexcept;
+    void set_resize_clock(NowFn now);
 
     [[nodiscard]] bool is_open() const noexcept { return folder_ != nullptr; }
 
@@ -158,6 +170,13 @@ public:
                                                    std::uint32_t image_height,
                                                    float scale) noexcept;
 
+    // True when sharp_image_rect() would draw the image below kDownscaleReloadThreshold physical
+    // scale on either axis (sharp textures have no mipmaps, so >2x downscaling aliases).
+    [[nodiscard]] static bool needs_downscale_reload(const ui::Rect& area,
+                                                     std::uint32_t image_width,
+                                                     std::uint32_t image_height,
+                                                     float scale) noexcept;
+
     // Fitted rectangle for a cached video thumbnail (at most 2x its own pixels in physical
     // pixels).
     [[nodiscard]] static ui::Rect video_thumbnail_rect(const ui::Rect& area,
@@ -190,6 +209,12 @@ public:
     // Size of the sharp image of the shown entry once made (tests).
     [[nodiscard]] std::optional<std::pair<std::uint32_t, std::uint32_t>> image_size() const;
 
+    // Sharp GPU texture of the shown entry once uploaded; nullptr otherwise (tests).
+    [[nodiscard]] const ui::Texture* image_texture() const noexcept;
+
+    // Thumbnail GPU texture of the shown entry while shown; nullptr otherwise (tests).
+    [[nodiscard]] const ui::Texture* thumbnail_texture() const noexcept;
+
     // What it holds (the memory report): slots, GPU texture bytes, pixel bytes kept in memory.
     struct Usage {
         std::size_t slots{0};
@@ -206,6 +231,9 @@ private:
         bool cached_video{false};
         std::optional<core::CancelToken> thumbnail_job;
         std::optional<core::CancelToken> content_job;
+        std::uint64_t content_generation{0};
+        std::uint32_t requested_width{0};
+        std::uint32_t requested_height{0};
         std::shared_ptr<picture::Image> thumbnail_pixels;
         thumbs::Size thumbnail_size{thumbs::Size::large};
         std::uint32_t thumbnail_full_width{0};
@@ -217,6 +245,8 @@ private:
         std::unique_ptr<ui::Texture> thumbnail_texture;
         std::unique_ptr<ui::Texture> image_texture;
         bool image_upload_failed{false};
+        bool replace_image_texture{false};
+        bool resize_job_active{false};
         // When the content was asked for, and whether as the entry shown or a neighbour made in
         // advance: the debug log says how long it took (ROADMAP 7.6).
         Clock::time_point requested;
@@ -269,6 +299,14 @@ private:
     [[nodiscard]] Thumbnails::Ready peek_thumbnail(const fs::Entry& entry) const;
     void arm_hold_timer(std::chrono::milliseconds delay = kHoldLimit);
     void release_held();
+    void submit_content(const std::string& key, Slot& slot, const fs::Entry& entry, bool current,
+                        bool keep_existing);
+    [[nodiscard]] bool can_reload_for_resize(const Slot& slot, const ui::Rect& area,
+                                             float scale) const noexcept;
+    void note_resize(const ui::Rect& area, float scale, Slot& slot);
+    void arm_resize_timer(std::chrono::milliseconds wait);
+    void cancel_resize_timer();
+    void on_resize_timer();
     Slot& ensure(const fs::Entry& entry, bool current, bool skip_thumbnail = false);
     void drop(std::string_view key, Slot& slot);
     [[nodiscard]] ui::Rect held_rect(const ui::Rect& area, const ui::Texture& texture,
@@ -315,6 +353,7 @@ private:
     std::shared_ptr<const thumbs::Cache> thumbnails_;
     Thumbnails* prepared_{nullptr};
     std::function<void()> redraw_;
+    std::function<void()> on_close_;
     // NORDEND_QUICK_LOOK_NEIGHBOURS=0: neighbours are not made in advance (for measurements).
     bool neighbours_{true};
 
@@ -359,6 +398,17 @@ private:
     // The size images are made for: the last drawn image area, in physical pixels.
     std::uint32_t target_width_{2560};
     std::uint32_t target_height_{1440};
+    // Debounced reload of the current sharp image when the preview area shrinks below 0.5x scale.
+    core::EventLoop::SourceId resize_timer_{0};
+    std::chrono::milliseconds resize_debounce_{kResizeDebounce};
+    NowFn resize_now_{[] { return Clock::now(); }};
+    Clock::time_point resize_last_;
+    std::string resize_key_;
+    ui::Rect resize_area_{};
+    float resize_scale_{1.0F};
+    std::uint32_t resize_target_width_{0};
+    std::uint32_t resize_target_height_{0};
+    bool resize_pending_{false};
     std::string notice_;
     bool notice_error_{false};
     core::EventLoop::SourceId notice_timer_{0};

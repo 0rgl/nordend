@@ -194,7 +194,10 @@ README's [What's next](../README.md#whats-next).
   mounted under `/run/media` and `/media` (USB
   drives, SD cards, unlocked LUKS disks, VeraCrypt volumes) are kept out the same way unless
   `skip_removable = false`.
-- **Quick Look** (Space): the photo fills the window, raw files included. An ORF's sharp picture is on
+- **Quick Look** (Space): the photo fills the window, raw files included. Sharp images are sized to
+  the preview area without extra mipmap memory; shrinking the window to less than half the current
+  image's size reloads the shown picture cleanly at the new size once the resize settles, keeping
+  the previous sharp image on screen until the replacement arrives. An ORF's sharp picture is on
   screen about 100 ms after Space (its thumbnail at once, sized to the sharp picture's final
   dimensions when known, using the largest embedded preview's size for raw files, so small images
   and small raw previews do not flash stretched; full-size thumbnails without dimension keys wait

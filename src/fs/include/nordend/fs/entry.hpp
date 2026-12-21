@@ -15,6 +15,9 @@ struct Entry {
     std::string name;  // bytes as on disk: usually UTF-8, not guaranteed
     EntryKind kind{EntryKind::unknown};
     bool is_link{false};
+    // Hidden even without a leading dot (root-owned lost+found at a mount root). Kept next to
+    // is_link so it fits in the existing padding instead of adding 8 bytes at the end.
+    bool is_hidden{false};
     std::uint16_t mode{0};        // permission bits (07777); for a link, its target's
     std::uint64_t size{0};        // bytes; for a link, its target's
     std::int64_t modified_ns{0};  // mtime, nanoseconds since the epoch
@@ -28,8 +31,6 @@ struct Entry {
     // make_sort_key(name), made where the entry is read; made again when the name changes. Empty:
     // made at each comparison instead.
     std::string sort_key{};  // NOLINT(readability-redundant-member-init): GCC wants one
-    // Hidden even without a leading dot (root-owned lost+found at a mount root).
-    bool is_hidden{false};  // NOLINT(readability-redundant-member-init)
 
     [[nodiscard]] bool hidden() const noexcept {
         return is_hidden || (!name.empty() && name.front() == '.');
@@ -37,5 +38,9 @@ struct Entry {
 
     [[nodiscard]] bool is_directory() const noexcept { return kind == EntryKind::directory; }
 };
+
+#if defined(__x86_64__) && defined(__GLIBC__) && defined(__GLIBCXX__) && _GLIBCXX_USE_CXX11_ABI
+static_assert(sizeof(Entry) == 96);
+#endif
 
 }  // namespace nordend::fs

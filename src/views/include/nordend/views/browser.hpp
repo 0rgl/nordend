@@ -17,6 +17,7 @@
 #include "nordend/core/config.hpp"
 #include "nordend/core/event_loop.hpp"
 #include "nordend/core/i18n.hpp"
+#include "nordend/core/memory.hpp"
 #include "nordend/core/worker_pool.hpp"
 #include "nordend/fs/batch_rename.hpp"
 #include "nordend/fs/directory_model.hpp"
@@ -863,8 +864,15 @@ public:
 
     [[nodiscard]] std::size_t transfers_pending() const noexcept { return transfers_.pending(); }
 
+    // Leaving a folder with at least this many entries (shown + hidden) schedules an idle heap
+    // trim so freed listing and sort-key blocks return to the system.
+    static constexpr std::size_t kLargeFolderTrimThreshold = 10000;
+
     // What the views hold, as lines for the memory report (ROADMAP 6.3b).
     [[nodiscard]] std::vector<std::string> memory_lines() const;
+
+    // True when an idle malloc_trim(0) timer is scheduled (tests; always false without glibc).
+    [[nodiscard]] bool idle_trim_pending() const noexcept { return idle_trim_.pending(); }
 
     // After a GL context reset: drops cached GPU textures in Thumbnails and Quick Look so they
     // are recreated on the replacement context.
@@ -1273,6 +1281,7 @@ private:
 
     core::EventLoop& loop_;
     core::WorkerPool& pool_;
+    core::IdleTrim idle_trim_;
     std::function<void()> redraw_;
     std::optional<float> header_reserve_;  // set: Nordend's own header (set_window_header)
     ui::Rect header_{};                    // the header row, as last drawn; empty without one

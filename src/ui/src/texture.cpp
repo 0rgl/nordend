@@ -89,7 +89,7 @@ bool Texture::valid() const noexcept { return id_ != 0 && generation_ == context
 
 std::unique_ptr<Texture> Texture::make(std::uint32_t width, std::uint32_t height,
                                        std::span<const std::uint8_t> premultiplied_rgba,
-                                       std::uint32_t max_side) {
+                                       std::uint32_t max_side, Mipmaps mipmaps) {
     if (width == 0 || height == 0) {
         log::warn("texture: refusing {}x{} (empty dimensions)", width, height);
         return nullptr;
@@ -127,7 +127,9 @@ std::unique_ptr<Texture> Texture::make(std::uint32_t width, std::uint32_t height
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, static_cast<GLsizei>(width),
                  static_cast<GLsizei>(height), 0, GL_RGBA, GL_UNSIGNED_BYTE,
                  premultiplied_rgba.data());
-    glGenerateMipmap(GL_TEXTURE_2D);
+    if (mipmaps == Mipmaps::yes) {
+        glGenerateMipmap(GL_TEXTURE_2D);
+    }
     if (const GLenum error = drain_gl_errors(); error != GL_NO_ERROR) {
         glBindTexture(GL_TEXTURE_2D, 0);
         glDeleteTextures(1, &id);
@@ -138,15 +140,18 @@ std::unique_ptr<Texture> Texture::make(std::uint32_t width, std::uint32_t height
         }
         return nullptr;
     }
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    const GLint min_filter = mipmaps == Mipmaps::yes ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR;
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, min_filter);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    return std::make_unique<Texture>(Passkey{}, id, width, height);
+    return std::make_unique<Texture>(Passkey{}, id, width, height, mipmaps);
 }
 
-Texture::Texture(Passkey /*key*/, unsigned id, std::uint32_t width, std::uint32_t height) noexcept
+Texture::Texture(Passkey /*key*/, unsigned id, std::uint32_t width, std::uint32_t height,
+                 Mipmaps mipmaps) noexcept
     : id_{id},
+      mipmaps_{mipmaps},
       serial_{g_next_serial++},
       generation_{context_generation()},
       width_{width},
@@ -160,7 +165,7 @@ Texture::~Texture() {
 
 std::size_t Texture::bytes() const noexcept {
     const std::size_t base = std::size_t{width_} * height_ * 4;
-    return base + (base / 3);
+    return mipmaps_ == Mipmaps::yes ? base + (base / 3) : base;
 }
 
 }  // namespace nordend::ui

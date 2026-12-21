@@ -44,8 +44,12 @@ ColumnView::~ColumnView() {
 }
 
 std::unique_ptr<Column> ColumnView::make_column(const std::filesystem::path& directory) {
-    return make_column(std::make_shared<Folder>(loop_, pool_, watcher_, mime_, directory, redraw_,
-                                                show_hidden_, only_));
+    auto folder = std::make_shared<Folder>(loop_, pool_, watcher_, mime_, directory, redraw_,
+                                           show_hidden_, only_);
+    if (folder_release_) {
+        folder->set_destroy_handler(folder_release_);
+    }
+    return make_column(std::move(folder));
 }
 
 void ColumnView::set_only(fs::Listing::Only only) {

@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <format>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <sys/mman.h>
@@ -228,10 +229,19 @@ QuickLook::QuickLook(core::EventLoop& loop, core::WorkerPool& pool,
 QuickLook::~QuickLook() {
     *alive_ = false;
     loop_.remove(notice_timer_);
+    loop_.remove(resize_timer_);
     release_held();
     for (auto& [key, slot] : slots_) {
         drop(key, slot);
     }
+}
+
+void QuickLook::set_resize_debounce(std::chrono::milliseconds delay) noexcept {
+    resize_debounce_ = std::max(delay, std::chrono::milliseconds{1});
+}
+
+void QuickLook::set_resize_clock(NowFn now) {
+    resize_now_ = now ? std::move(now) : NowFn{[] { return Clock::now(); }};
 }
 
 const preview::Provider& QuickLook::provider_of(const fs::Entry& entry) const {
@@ -314,6 +324,8 @@ void QuickLook::drop(std::string_view key, Slot& slot) {
             job->reset();
         }
     }
+    slot.resize_job_active = false;
+    slot.replace_image_texture = false;
     if (!held_.slot_key.empty() && held_.slot_key == key) {
         if (held_.holding && !held_.texture) {
             held_.texture =
@@ -343,7 +355,9 @@ void QuickLook::open(std::shared_ptr<Folder> folder, Clock::time_point now) {
 }
 
 void QuickLook::close() {
+    const bool was_open = is_open();
     clear_notice();
+    cancel_resize_timer();
     release_held();
     text_bar_.reset();
     sideways_bar_.reset();
@@ -364,9 +378,13 @@ void QuickLook::close() {
     hovered_toggle_ = 0;
     markdown_view_.reset();
     redraw_();
+    if (was_open && on_close_) {
+        on_close_();
+    }
 }
 
 void QuickLook::on_context_lost() {
+    cancel_resize_timer();
     release_held();
     for (std::unique_ptr<ui::Texture>& texture : retired_) {
         if (texture) {
@@ -383,6 +401,8 @@ void QuickLook::on_context_lost() {
             slot.image_texture->abandon();
             slot.image_texture.reset();
         }
+        slot.replace_image_texture = false;
+        slot.resize_job_active = false;
         if (slot.kind == preview::Kind::image) {
             const auto* const loaded =
                 slot.content ? std::get_if<picture::Loaded>(slot.content.get()) : nullptr;
@@ -394,6 +414,10 @@ void QuickLook::on_context_lost() {
                 slot.content.reset();
                 slot.image_upload_failed = false;
                 slot.thumbnail_done = false;
+                if (!slot.content_job) {
+                    slot.requested_width = 0;
+                    slot.requested_height = 0;
+                }
             } else if (slot.thumbnail_done && !slot.thumbnail_pixels && !slot.content) {
                 slot.thumbnail_done = false;
             }
@@ -433,13 +457,14 @@ void QuickLook::clear_notice() {
     notice_error_ = false;
 }
 
-QuickLook::Slot& QuickLook::ensure(const fs::Entry& entry, bool current, bool skip_thumbnail) {
+void QuickLook::submit_content(const std::string& key, Slot& slot, const fs::Entry& entry,
+                               bool current, bool keep_existing) {
+    if (slot.content_job) {
+        slot.content_job->cancel();
+        slot.content_job.reset();
+    }
+    const std::uint64_t generation = ++slot.content_generation;
     const preview::Provider& provider = provider_of(entry);
-    const std::string key = key_of(entry);
-    Slot& slot = slots_[key];
-    slot.path = folder_->path_of(entry);
-    slot.kind = provider.kind();
-    slot.cached_video = is_cached_video(entry);
     std::optional<ArchiveSource> source;
     if (folder_->is_archive()) {
         const fs::DirectoryModel& model = folder_->model();
@@ -451,57 +476,195 @@ QuickLook::Slot& QuickLook::ensure(const fs::Entry& entry, bool current, bool sk
             source->entry = *found;
         }
     }
-    if (!slot.content && !slot.content_job) {
-        slot.requested = Clock::now();
-        slot.in_advance = !current;
+    slot.requested = Clock::now();
+    slot.in_advance = !current;
 
-        struct Made {
-            std::shared_ptr<preview::Content> content;
-            Clock::time_point started;
-            Clock::time_point made;
-        };
+    struct Made {
+        std::shared_ptr<preview::Content> content;
+        Clock::time_point started;
+        Clock::time_point made;
+    };
 
-        const std::uint32_t max_tex = ui::Texture::max_size();
-        const std::uint32_t req_width =
-            max_tex > 0 ? std::min(target_width_, max_tex) : target_width_;
-        const std::uint32_t req_height =
-            max_tex > 0 ? std::min(target_height_, max_tex) : target_height_;
-        slot.content_job = pool_.submit(
-            current ? core::Priority::visible : core::Priority::nearby,
-            [&provider, source = std::move(source),
-             request = preview::Request{.path = slot.path,
-                                        .mime = std::string{mime_->name(folder_->mime_of(entry))},
-                                        .width = req_width,
-                                        .height = req_height,
-                                        .types = mime_,
-                                        .shown = current}](const core::CancelToken& token) {
-                const Clock::time_point started = Clock::now();
-                auto content = std::make_shared<preview::Content>(
-                    source ? load_from_archive(provider, request, *source, token)
-                           : provider.load(request, token));
-                if (auto* loaded = std::get_if<picture::Loaded>(content.get())) {
-                    prepare_for_gpu(loaded->image, ui::Texture::max_size());
+    const std::uint32_t max_tex = ui::Texture::max_size();
+    const std::uint32_t req_width = max_tex > 0 ? std::min(target_width_, max_tex) : target_width_;
+    const std::uint32_t req_height =
+        max_tex > 0 ? std::min(target_height_, max_tex) : target_height_;
+    slot.requested_width = req_width;
+    slot.requested_height = req_height;
+    slot.resize_job_active = keep_existing;
+    slot.content_job = pool_.submit(
+        current ? core::Priority::visible : core::Priority::nearby,
+        [&provider, source = std::move(source),
+         request = preview::Request{.path = slot.path,
+                                    .mime = std::string{mime_->name(folder_->mime_of(entry))},
+                                    .width = req_width,
+                                    .height = req_height,
+                                    .types = mime_,
+                                    .shown = current}](const core::CancelToken& token) {
+            const Clock::time_point started = Clock::now();
+            auto content = std::make_shared<preview::Content>(
+                source ? load_from_archive(provider, request, *source, token)
+                       : provider.load(request, token));
+            if (auto* loaded = std::get_if<picture::Loaded>(content.get())) {
+                prepare_for_gpu(loaded->image, ui::Texture::max_size());
+            }
+            return Made{.content = std::move(content), .started = started, .made = Clock::now()};
+        },
+        [this, alive = alive_, key, generation, keep_existing](Made made) {
+            if (!*alive) {
+                return;
+            }
+            const auto it = slots_.find(key);
+            if (it == slots_.end()) {
+                return;
+            }
+            Slot& arrived = it->second;
+            if (arrived.content_generation != generation) {
+                return;  // superseded by a newer request (e.g. another shrink)
+            }
+            arrived.content_job.reset();
+            arrived.resize_job_active = false;
+            if (keep_existing && arrived.image_texture) {
+                const auto* const fresh =
+                    made.content ? std::get_if<picture::Loaded>(made.content.get()) : nullptr;
+                if (fresh == nullptr || fresh->image.empty() || fresh->image.rgba.empty()) {
+                    return;  // keep the existing sharp image if the resize reload failed
                 }
-                return Made{
-                    .content = std::move(content), .started = started, .made = Clock::now()};
-            },
-            [this, alive = alive_, key](Made made) {
-                if (!*alive) {
-                    return;
-                }
-                const auto it = slots_.find(key);
-                if (it == slots_.end()) {
-                    return;
-                }
-                Slot& arrived = it->second;
-                arrived.content_job.reset();
+                arrived.content = std::move(made.content);
+                arrived.replace_image_texture = true;
+            } else {
                 arrived.content = std::move(made.content);
                 arrived.image_upload_failed = false;
-                arrived.started = made.started;
-                arrived.made = made.made;
-                arrived.delivered = Clock::now();
-                redraw_();
-            });
+                arrived.replace_image_texture = false;
+            }
+            arrived.started = made.started;
+            arrived.made = made.made;
+            arrived.delivered = Clock::now();
+            redraw_();
+        });
+}
+
+bool QuickLook::can_reload_for_resize(const Slot& slot, const ui::Rect& area,
+                                      float scale) const noexcept {
+    if (slot.kind != preview::Kind::image || !slot.image_texture) {
+        return false;
+    }
+    if (!needs_downscale_reload(area, slot.image_texture->width(), slot.image_texture->height(),
+                                scale)) {
+        return false;
+    }
+    const std::uint32_t max_tex = ui::Texture::max_size();
+    const std::uint32_t req_width = max_tex > 0 ? std::min(target_width_, max_tex) : target_width_;
+    const std::uint32_t req_height =
+        max_tex > 0 ? std::min(target_height_, max_tex) : target_height_;
+    // Do not re-request when the current target is not smaller than the last request: prevents
+    // loops if a loader returns a larger image and skips window growth.
+    return slot.requested_width == 0 || slot.requested_height == 0 ||
+           req_width < slot.requested_width || req_height < slot.requested_height;
+}
+
+void QuickLook::note_resize(const ui::Rect& area, float scale, Slot& slot) {
+    if (slot.resize_job_active && slot.image_texture &&
+        !needs_downscale_reload(area, slot.image_texture->width(), slot.image_texture->height(),
+                                scale)) {
+        // Window grew back while a shrink reload was in flight: cancel it and keep the sharper
+        // texture so a smaller replacement cannot downgrade the larger view.
+        if (slot.content_job) {
+            slot.content_job->cancel();
+            slot.content_job.reset();
+        }
+        ++slot.content_generation;
+        slot.resize_job_active = false;
+        slot.requested_width = slot.image_texture->width();
+        slot.requested_height = slot.image_texture->height();
+    }
+    if (!can_reload_for_resize(slot, area, scale)) {
+        if (resize_pending_) {
+            cancel_resize_timer();
+        }
+        return;
+    }
+    const bool changed = !resize_pending_ || resize_key_ != shown_key_ ||
+                         resize_target_width_ != target_width_ ||
+                         resize_target_height_ != target_height_;
+    resize_area_ = area;
+    resize_scale_ = scale;
+    if (!changed) {
+        return;  // redraw at the same size (fade, notice, hover) must not extend the debounce
+    }
+    resize_key_ = shown_key_;
+    resize_target_width_ = target_width_;
+    resize_target_height_ = target_height_;
+    resize_last_ = resize_now_();
+    resize_pending_ = true;
+    if (resize_timer_ == 0) {
+        arm_resize_timer(resize_debounce_);
+    }
+}
+
+void QuickLook::arm_resize_timer(std::chrono::milliseconds wait) {
+    try {
+        resize_timer_ =
+            loop_.add_timer(wait, std::chrono::milliseconds{0}, [this] { on_resize_timer(); });
+    } catch (const std::runtime_error& error) {
+        resize_timer_ = 0;
+        resize_pending_ = false;
+        log::warn("quick look: resize timer failed: {}", error.what());
+    }
+}
+
+void QuickLook::cancel_resize_timer() {
+    if (resize_timer_ != 0) {
+        loop_.remove(resize_timer_);
+        resize_timer_ = 0;
+    }
+    resize_pending_ = false;
+    resize_key_.clear();
+    resize_target_width_ = 0;
+    resize_target_height_ = 0;
+}
+
+void QuickLook::on_resize_timer() {
+    resize_timer_ = 0;
+    if (!resize_pending_ || !is_open()) {
+        cancel_resize_timer();
+        return;
+    }
+    const Clock::time_point current = resize_now_();
+    const Clock::time_point due = resize_last_ + resize_debounce_;
+    if (current < due) {
+        const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(due - current);
+        arm_resize_timer(std::clamp(remaining, std::chrono::milliseconds{1}, resize_debounce_));
+        return;
+    }
+    const std::string key = resize_key_;
+    const ui::Rect area = resize_area_;
+    const float scale = resize_scale_;
+    cancel_resize_timer();
+    if (key != shown_key_) {
+        return;
+    }
+    const fs::Entry* const entry = folder_->cursor_entry();
+    const auto it = slots_.find(shown_key_);
+    if (entry == nullptr || it == slots_.end()) {
+        return;
+    }
+    Slot& slot = it->second;
+    if (!can_reload_for_resize(slot, area, scale)) {
+        return;
+    }
+    submit_content(shown_key_, slot, *entry, true, true);
+}
+
+QuickLook::Slot& QuickLook::ensure(const fs::Entry& entry, bool current, bool skip_thumbnail) {
+    const preview::Provider& provider = provider_of(entry);
+    const std::string key = key_of(entry);
+    Slot& slot = slots_[key];
+    slot.path = folder_->path_of(entry);
+    slot.kind = provider.kind();
+    slot.cached_video = is_cached_video(entry);
+    if (!slot.content && !slot.content_job) {
+        submit_content(key, slot, entry, current, false);
     }
 
     struct ReadyThumb {
@@ -626,6 +789,7 @@ void QuickLook::follow(std::shared_ptr<Folder> folder, Clock::time_point now) {
     const std::vector<fs::Entry>& entries = folder_->entries();
     const std::size_t index = *cursor;
     if (moved) {
+        cancel_resize_timer();
         shown_since_ = now;
         folder_->sniff(index == 0 ? 0 : index - 1, index + 2);
         text_scroller_.jump_to(0.0F);
@@ -1056,6 +1220,16 @@ std::optional<std::pair<std::uint32_t, std::uint32_t>> QuickLook::image_size() c
     return std::pair{loaded->image.width, loaded->image.height};
 }
 
+const ui::Texture* QuickLook::image_texture() const noexcept {
+    const auto it = slots_.find(shown_key_);
+    return it == slots_.end() ? nullptr : it->second.image_texture.get();
+}
+
+const ui::Texture* QuickLook::thumbnail_texture() const noexcept {
+    const auto it = slots_.find(shown_key_);
+    return it == slots_.end() ? nullptr : it->second.thumbnail_texture.get();
+}
+
 void QuickLook::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme::Palette& palette,
                      ui::IconSet& icons, Clock::time_point now) {
     retired_.clear();
@@ -1065,6 +1239,7 @@ void QuickLook::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme
     const fs::Entry* const entry = folder_->cursor_entry();
     const auto it = slots_.find(shown_key_);
     if (entry == nullptr || it == slots_.end()) {
+        cancel_resize_timer();
         release_held();
         retired_.clear();
         return;
@@ -1092,11 +1267,14 @@ void QuickLook::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme
         preview_btn_ = {};
         source_btn_ = {};
         draw_image(renderer, area, palette, icons, *entry, slot, fade, now);
+        note_resize(area, renderer.scale(), slot);
     } else if (slot.cached_video && (slot.thumbnail_texture || !slot.thumbnail_done)) {
+        cancel_resize_timer();
         preview_btn_ = {};
         source_btn_ = {};
         draw_video_thumbnail(renderer, area, palette, *entry, slot, fade, now);
     } else {
+        cancel_resize_timer();
         release_held();
         const preview::Content* const shown = slot.content.get();
         if (const auto* text = shown == nullptr ? nullptr : std::get_if<preview::Text>(shown)) {
@@ -1153,6 +1331,20 @@ void QuickLook::draw_notice(ui::Renderer& renderer, const ui::Rect& bounds,
 ui::Rect QuickLook::sharp_image_rect(const ui::Rect& area, std::uint32_t image_width,
                                      std::uint32_t image_height, float scale) noexcept {
     return fitted_image_rect(area, image_width, image_height, scale, 1.0F);
+}
+
+bool QuickLook::needs_downscale_reload(const ui::Rect& area, std::uint32_t image_width,
+                                       std::uint32_t image_height, float scale) noexcept {
+    if (area.empty() || image_width == 0 || image_height == 0 || scale <= 0.0F) {
+        return false;
+    }
+    const ui::Rect rect = sharp_image_rect(area, image_width, image_height, scale);
+    if (rect.empty()) {
+        return false;
+    }
+    const float scale_x = (rect.width * scale) / static_cast<float>(image_width);
+    const float scale_y = (rect.height * scale) / static_cast<float>(image_height);
+    return scale_x < kDownscaleReloadThreshold || scale_y < kDownscaleReloadThreshold;
 }
 
 ui::Rect QuickLook::video_thumbnail_rect(const ui::Rect& area, std::uint32_t thumb_width,
@@ -1368,15 +1560,43 @@ void QuickLook::draw_image(ui::Renderer& renderer, const ui::Rect& area,
                            const theme::Palette& palette, ui::IconSet& icons,
                            const fs::Entry& entry, Slot& slot, float fade, Clock::time_point now) {
     auto* const loaded = slot.content ? std::get_if<picture::Loaded>(slot.content.get()) : nullptr;
-    // Upload what arrived: the sharp image replaces the thumbnail. The pixels are on the GPU now:
-    // they go (the size stays, for the caption).
-    if (loaded != nullptr && !loaded->image.empty() && !loaded->image.rgba.empty() &&
-        !slot.image_texture && !slot.image_upload_failed) {
+    if (slot.replace_image_texture && slot.image_texture &&
+        !needs_downscale_reload(area, slot.image_texture->width(), slot.image_texture->height(),
+                                renderer.scale())) {
+        // Window grew back before a completed shrink reload was uploaded: drop the smaller pixels
+        // and restore requested bounds so a later shrink can trigger again.
+        if (loaded != nullptr) {
+            std::vector<std::uint8_t>{}.swap(loaded->image.rgba);
+            loaded->image.width = slot.image_texture->width();
+            loaded->image.height = slot.image_texture->height();
+        }
+        slot.replace_image_texture = false;
+        slot.requested_width = slot.image_texture->width();
+        slot.requested_height = slot.image_texture->height();
+    }
+    // Upload what arrived: the sharp image replaces the thumbnail (or an older oversized sharp
+    // image after a window shrink). The pixels are on the GPU now: they go (the size stays, for
+    // the caption).
+    const bool upload_sharp =
+        loaded != nullptr && !loaded->image.empty() && !loaded->image.rgba.empty() &&
+        ((!slot.image_texture && !slot.image_upload_failed) || slot.replace_image_texture);
+    if (upload_sharp) {
+        const bool replacing = slot.image_texture != nullptr;
         const Clock::time_point uploading = Clock::now();
-        slot.image_texture = ui::Texture::make(loaded->image.width, loaded->image.height,
-                                               loaded->image.rgba, renderer.max_texture_size());
+        // Sharp Quick Look images are requested at the preview area's physical size and drawn at
+        // most 1:1, so mipmaps would cost ~1/3 extra GPU memory without being sampled.
+        std::unique_ptr<ui::Texture> uploaded =
+            ui::Texture::make(loaded->image.width, loaded->image.height, loaded->image.rgba,
+                              renderer.max_texture_size(), ui::Mipmaps::no);
         std::vector<std::uint8_t>{}.swap(loaded->image.rgba);
-        if (slot.image_texture) {
+        slot.replace_image_texture = false;
+        slot.resize_job_active = false;
+        if (uploaded) {
+            if (slot.image_texture) {
+                retired_.push_back(std::move(slot.image_texture));
+            }
+            slot.image_texture = std::move(uploaded);
+            slot.image_upload_failed = false;
             slot.upload_ms = since(uploading);
             slot.drawn = Clock::now();
             slot.shown_logged = false;  // written by frame_shown(), with the whole path
@@ -1391,7 +1611,7 @@ void QuickLook::draw_image(ui::Renderer& renderer, const ui::Rect& area,
             slot.thumbnail_full_height = 0;
             slot.thumbnail_shown_width = 0;
             slot.thumbnail_shown_height = 0;
-        } else {
+        } else if (!replacing) {
             slot.image_upload_failed = true;
         }
     }

@@ -1,5 +1,6 @@
 #include "nordend/views/quick_look.hpp"
 
+#include <GLES3/gl3.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -2864,5 +2865,595 @@ TEST_CASE("quick look: refused thumbnail texture upload falls back cleanly witho
     }
     CHECK(thumb_calls.load() == 1);
     CHECK(sharp_calls.load() == 1);
+    CHECK(glGetError() == GL_NO_ERROR);
+}
+
+TEST_CASE("quick look: sharp image texture skips mipmaps while thumbnails keep them") {
+    constexpr std::int32_t width = 640;
+    constexpr std::int32_t height = 480;
+    std::unique_ptr<nordend::ui::Offscreen> gl;
+    try {
+        gl = std::make_unique<nordend::ui::Offscreen>(width, height);
+    } catch (const std::runtime_error& error) {
+        MESSAGE("no offscreen OpenGL: " << error.what());
+        return;
+    }
+
+    nordend::test::TempDir dir;
+    const fs::path work = dir.path / "work";
+    fs::create_directory(work);
+    const fs::path photo = work / "photo.png";
+    fs::copy_file(kData / "blocks.png", photo);
+
+    // Gate the sharp Quick Look load so the Quick Look thumbnail stage uploads first. Declared
+    // before WorkerPool so synchronization primitives and LoaderGuard outlive worker threads.
+    std::mutex gate_mutex;
+    std::condition_variable gate_cv;
+    bool release_sharp = false;
+
+    struct GateGuard {
+        std::mutex& mutex;
+        std::condition_variable& cv;
+        bool& release;
+
+        GateGuard(std::mutex& m, std::condition_variable& c, bool& r)
+            : mutex{m}, cv{c}, release{r} {}
+
+        GateGuard(const GateGuard&) = delete;
+        GateGuard& operator=(const GateGuard&) = delete;
+        GateGuard(GateGuard&&) = delete;
+        GateGuard& operator=(GateGuard&&) = delete;
+
+        ~GateGuard() {
+            {
+                const std::scoped_lock lock{mutex};
+                release = true;
+            }
+            cv.notify_all();
+        }
+    };
+
+    const LoaderGuard restore_loader;
+    nordend::picture::set_loader([&](const nordend::picture::LoadRequest& req) {
+        if (req.max_width > 256) {
+            std::unique_lock lock{gate_mutex};
+            gate_cv.wait_for(lock, 5s, [&] { return release_sharp; });
+        }
+        return nordend::formats::image::load(req);
+    });
+
+    const auto cache = std::make_shared<nordend::thumbs::Cache>(dir.path / "cache", "nordend-test");
+    EventLoop loop;
+    WorkerPool pool{loop, 2};
+    nordend::fs::DirectoryWatcher watcher{loop};
+    const auto mime = nordend::fs::MimeDatabase::load();
+
+    // Grid thumbnails keep mipmaps (GL_LINEAR_MIPMAP_LINEAR and 4/3 byte accounting).
+    int thumb_arrived = 0;
+    nordend::views::Thumbnails thumbnails{pool, cache, [&] { ++thumb_arrived; }};
+    REQUIRE(thumbnails.get(photo, 1, nordend::thumbs::Size::normal) == nullptr);
+    thumbnails.end_frame();
+    REQUIRE(run_until(loop, [&] { return thumb_arrived == 1; }));
+    const nordend::ui::Texture* const thumb =
+        thumbnails.get(photo, 1, nordend::thumbs::Size::normal);
+    REQUIRE(thumb != nullptr);
+    CHECK(thumb->has_mipmaps());
+    const std::size_t thumb_base = std::size_t{thumb->width()} * thumb->height() * 4;
+    CHECK(thumb->bytes() == thumb_base + (thumb_base / 3));
+    GLint min_filter = 0;
+    glBindTexture(GL_TEXTURE_2D, thumb->id());
+    glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, &min_filter);
+    CHECK(min_filter == GL_LINEAR_MIPMAP_LINEAR);
+    thumbnails.end_frame();
+
+    const GateGuard release_on_exit{gate_mutex, gate_cv, release_sharp};
+
+    Browser browser{loop, pool, watcher, mime, [] {}, [](nordend::ui::CursorShape /*shape*/) {},
+                    cache};
+    browser.open(work);
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+    browser.columns().column(0).folder().sniff(0, 10);
+    REQUIRE(run_until(loop, [&] {
+        const auto& folder = browser.columns().column(0).folder();
+        return !folder.entries().empty() &&
+               folder.mime_of(folder.entries()[0]) != nordend::fs::kUnknownMime &&
+               !browser.loading();
+    }));
+
+    nordend::ui::FontSystem fonts;
+    nordend::ui::Renderer renderer{fonts};
+    nordend::ui::IconSet icons{fonts};
+    nordend::ui::KeyEvent key;
+    key.keysym = XKB_KEY_Down;
+    browser.key(key, Browser::Clock::now());
+    key.keysym = XKB_KEY_space;
+    browser.key(key, Browser::Clock::now());
+    REQUIRE(run_until(loop, [&] { return browser.quick_look().usage().pixel_bytes > 0; }));
+
+    const auto draw_browser = [&] {
+        renderer.begin_frame(width, height, 1.0F, nordend::ui::Color::rgb(0x000000));
+        browser.draw(renderer, {0.0F, 0.0F, static_cast<float>(width), static_cast<float>(height)},
+                     nordend::theme::Palette{}, icons, Browser::Clock::now());
+        renderer.end_frame();
+    };
+
+    // Quick Look's thumbnail stage keeps mipmaps (GL_LINEAR_MIPMAP_LINEAR and 4/3 bytes).
+    draw_browser();
+    const nordend::ui::Texture* const ql_thumb = browser.quick_look().thumbnail_texture();
+    REQUIRE(ql_thumb != nullptr);
+    CHECK(browser.quick_look().image_texture() == nullptr);
+    CHECK(ql_thumb->has_mipmaps());
+    const std::size_t ql_thumb_base = std::size_t{ql_thumb->width()} * ql_thumb->height() * 4;
+    CHECK(ql_thumb->bytes() == ql_thumb_base + (ql_thumb_base / 3));
+    CHECK(browser.quick_look().usage().texture_bytes == ql_thumb_base + (ql_thumb_base / 3));
+    min_filter = 0;
+    glBindTexture(GL_TEXTURE_2D, ql_thumb->id());
+    glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, &min_filter);
+    CHECK(min_filter == GL_LINEAR_MIPMAP_LINEAR);
+
+    // Quick Look's sharp image skips mipmaps (GL_LINEAR and exact base byte accounting).
+    {
+        const std::scoped_lock lock{gate_mutex};
+        release_sharp = true;
+    }
+    gate_cv.notify_all();
+    REQUIRE(run_until(loop, [&] { return !browser.quick_look().loading(); }));
+
+    draw_browser();
+    const nordend::ui::Texture* const sharp = browser.quick_look().image_texture();
+    REQUIRE(sharp != nullptr);
+    CHECK(browser.quick_look().thumbnail_texture() == nullptr);
+    CHECK_FALSE(sharp->has_mipmaps());
+    const std::size_t sharp_base = std::size_t{sharp->width()} * sharp->height() * 4;
+    CHECK(sharp->bytes() == sharp_base);
+    CHECK(browser.quick_look().usage().texture_bytes == sharp_base);
+    min_filter = 0;
+    glBindTexture(GL_TEXTURE_2D, sharp->id());
+    glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, &min_filter);
+    CHECK(min_filter == GL_LINEAR);
+    CHECK(glGetError() == GL_NO_ERROR);
+}
+
+TEST_CASE("quick look: needs_downscale_reload checks 0.5x physical scale on both axes") {
+    using nordend::ui::Rect;
+    // 1:1 and exactly 0.5x stay as-is; strictly below 0.5x on either axis triggers reload.
+    CHECK_FALSE(QuickLook::needs_downscale_reload({0, 0, 1000, 800}, 1000, 800, 1.0F));
+    CHECK_FALSE(QuickLook::needs_downscale_reload({0, 0, 500, 400}, 1000, 800, 1.0F));
+    CHECK(QuickLook::needs_downscale_reload({0, 0, 499, 400}, 1000, 800, 1.0F));
+    CHECK(QuickLook::needs_downscale_reload({0, 0, 500, 399}, 1000, 800, 1.0F));
+
+    // Wide and tall images trigger when constrained on either axis.
+    CHECK(QuickLook::needs_downscale_reload({0, 0, 999, 900}, 2000, 500, 1.0F));
+    CHECK(QuickLook::needs_downscale_reload({0, 0, 900, 999}, 500, 2000, 1.0F));
+
+    // HiDPI scale is accounted for in physical pixels.
+    CHECK_FALSE(QuickLook::needs_downscale_reload({0, 0, 800, 600}, 2000, 1000, 1.5F));
+    CHECK(QuickLook::needs_downscale_reload({0, 0, 600, 600}, 2000, 1000, 1.5F));
+
+    // Small images (drawn 1:1) and empty inputs never trigger.
+    CHECK_FALSE(QuickLook::needs_downscale_reload({0, 0, 800, 600}, 100, 100, 1.0F));
+    CHECK_FALSE(QuickLook::needs_downscale_reload({0, 0, 0, 600}, 1000, 1000, 1.0F));
+    CHECK_FALSE(QuickLook::needs_downscale_reload({0, 0, 800, 600}, 0, 1000, 1.0F));
+    CHECK_FALSE(QuickLook::needs_downscale_reload({0, 0, 800, 600}, 1000, 1000, 0.0F));
+}
+
+TEST_CASE("quick look: shrinking below 0.5x reloads current sharp image after debounce") {
+    constexpr std::int32_t large_w = 1000;
+    constexpr std::int32_t large_h = 700;
+    std::unique_ptr<nordend::ui::Offscreen> gl;
+    try {
+        gl = std::make_unique<nordend::ui::Offscreen>(large_w, large_h);
+    } catch (const std::runtime_error& error) {
+        MESSAGE("no offscreen OpenGL: " << error.what());
+        return;
+    }
+
+    nordend::test::TempDir dir;
+    const fs::path work = dir.path / "work";
+    fs::create_directory(work);
+    fs::copy_file(kData / "blocks.png", work / "a.png");
+    fs::copy_file(kData / "blocks.png", work / "b.png");
+
+    // Synchronization primitives and LoaderGuard outlive WorkerPool.
+    std::mutex gate_mutex;
+    std::condition_variable gate_cv;
+    bool gate_second_a = true;
+    bool release_second_a = false;
+    std::atomic<int> a_loads{0};
+    std::atomic<int> b_loads{0};
+
+    struct GateGuard {
+        std::mutex& mutex;
+        std::condition_variable& cv;
+        bool& release;
+
+        GateGuard(std::mutex& m, std::condition_variable& c, bool& r)
+            : mutex{m}, cv{c}, release{r} {}
+
+        GateGuard(const GateGuard&) = delete;
+        GateGuard& operator=(const GateGuard&) = delete;
+        GateGuard(GateGuard&&) = delete;
+        GateGuard& operator=(GateGuard&&) = delete;
+
+        ~GateGuard() {
+            {
+                const std::scoped_lock lock{mutex};
+                release = true;
+            }
+            cv.notify_all();
+        }
+    };
+
+    const LoaderGuard restore_loader;
+    nordend::picture::set_loader([&](const nordend::picture::LoadRequest& req) {
+        const bool is_thumb = req.max_width == 256 && req.max_height == 256;
+        const std::string name = req.path.filename().string();
+        if (!is_thumb) {
+            if (name == "a.png") {
+                const int call = ++a_loads;
+                if (call == 2) {
+                    std::unique_lock lock{gate_mutex};
+                    if (gate_second_a) {
+                        gate_cv.wait_for(lock, 5s, [&] { return release_second_a; });
+                    }
+                }
+            } else if (name == "b.png") {
+                ++b_loads;
+            }
+        }
+        // Synthesize a 1200x800 source scaled to fit max_width x max_height.
+        constexpr float src_w = 1200.0F;
+        constexpr float src_h = 800.0F;
+        const float fit = std::min({static_cast<float>(req.max_width) / src_w,
+                                    static_cast<float>(req.max_height) / src_h, 1.0F});
+        const auto w = static_cast<std::uint32_t>(std::max(1.0F, std::round(src_w * fit)));
+        const auto h = static_cast<std::uint32_t>(std::max(1.0F, std::round(src_h * fit)));
+        nordend::picture::Loaded loaded;
+        loaded.image.width = w;
+        loaded.image.height = h;
+        loaded.image.rgba.assign(std::size_t{w} * h * 4, 200);
+        loaded.full_width = 1200;
+        loaded.full_height = 800;
+        return loaded;
+    });
+
+    const auto cache = std::make_shared<nordend::thumbs::Cache>(dir.path / "cache", "nordend-test");
+    EventLoop loop;
+    WorkerPool pool{loop, 2};
+    nordend::fs::DirectoryWatcher watcher{loop};
+    const auto mime = nordend::fs::MimeDatabase::load();
+    const GateGuard release_on_exit{gate_mutex, gate_cv, release_second_a};
+
+    const auto run_for = [&](std::chrono::milliseconds time) {
+        const auto stop = loop.add_timer(time, 0ms, [&loop] { loop.quit(0); });
+        loop.run();
+        loop.remove(stop);
+    };
+
+    auto folder = std::make_shared<nordend::views::Folder>(loop, pool, watcher, mime, work, [] {});
+    REQUIRE(run_until(loop, [&] { return !folder->model().loading(); }));
+    folder->sniff(0, 10);
+    REQUIRE(run_until(loop, [&] {
+        return std::ranges::all_of(folder->entries(), [&folder](const nordend::fs::Entry& entry) {
+            return folder->mime_of(entry) != nordend::fs::kUnknownMime;
+        });
+    }));
+
+    nordend::ui::FontSystem fonts;
+    nordend::ui::Renderer renderer{fonts};
+    nordend::ui::IconSet icons{fonts};
+    QuickLook look{loop, pool, mime, cache, [] {}};
+
+    const QuickLook::Clock::time_point t0 = QuickLook::Clock::now();
+    QuickLook::Clock::time_point fake_now = t0;
+    look.set_resize_debounce(15ms);
+    look.set_resize_clock([&] { return fake_now; });
+
+    const auto draw_at = [&](std::int32_t w, std::int32_t h) {
+        renderer.begin_frame(w, h, 1.0F, nordend::ui::Color::rgb(0x000000));
+        look.draw(renderer, {0.0F, 0.0F, static_cast<float>(w), static_cast<float>(h)},
+                  nordend::theme::Palette{}, icons, fake_now);
+        renderer.end_frame();
+    };
+
+    // Establish initial 1000x700 preview target, then open on a.png.
+    folder->set_cursor(0);
+    look.open(folder, fake_now);
+    REQUIRE(run_until(loop, [&] { return !look.loading() && b_loads.load() == 1; }));
+    draw_at(large_w, large_h);
+
+    const nordend::ui::Texture* const old_tex = look.image_texture();
+    REQUIRE(old_tex != nullptr);
+    const std::uint64_t old_serial = old_tex->serial();
+    CHECK(a_loads.load() == 1);
+    CHECK(b_loads.load() == 1);
+    CHECK_FALSE(look.resize_pending());
+    CHECK_FALSE(old_tex->has_mipmaps());
+
+    // A modest shrink (>= 0.5x scale) does not schedule a reload.
+    draw_at(760, 560);
+    CHECK_FALSE(look.resize_pending());
+    CHECK(a_loads.load() == 1);
+
+    // A burst of shrink frames below 0.5x coalesces into one debounced reload.
+    draw_at(460, 340);
+    CHECK(look.resize_pending());
+    fake_now += 5ms;
+    draw_at(400, 300);
+    fake_now += 5ms;
+    draw_at(360, 260);
+    CHECK(look.resize_pending());
+    CHECK(a_loads.load() == 1);
+    CHECK(look.image_texture() == old_tex);
+    CHECK(look.thumbnail_texture() == nullptr);
+
+    // Before debounce elapses on the injected clock, the reload must not start.
+    fake_now += 5ms;
+    run_for(30ms);
+    CHECK(look.resize_pending());
+    CHECK(a_loads.load() == 1);
+
+    // Once quiet for debounce, only the current slot (a.png) reloads; neighbour b.png stays
+    // untouched.
+    fake_now += 20ms;
+    REQUIRE(run_until(loop, [&] { return a_loads.load() == 2; }));
+    CHECK_FALSE(look.resize_pending());
+    CHECK(b_loads.load() == 1);
+    CHECK(look.loading());
+
+    // While the replacement is in flight, the old sharp texture stays on screen (no thumbnail
+    // flash).
+    draw_at(360, 260);
+    CHECK(look.image_texture() == old_tex);
+    CHECK(look.thumbnail_texture() == nullptr);
+
+    // Release the replacement and verify the swap to the smaller non-mipmapped texture.
+    {
+        const std::scoped_lock lock{gate_mutex};
+        release_second_a = true;
+    }
+    gate_cv.notify_all();
+    REQUIRE(run_until(loop, [&] { return !look.loading(); }));
+    draw_at(360, 260);
+
+    const nordend::ui::Texture* const new_tex = look.image_texture();
+    REQUIRE(new_tex != nullptr);
+    CHECK(new_tex->serial() != old_serial);
+    CHECK(new_tex->width() <= 296);
+    CHECK(new_tex->height() <= 152);
+    CHECK_FALSE(new_tex->has_mipmaps());
+    CHECK(look.thumbnail_texture() == nullptr);
+    CHECK_FALSE(look.resize_pending());
+    GLint min_filter = 0;
+    glBindTexture(GL_TEXTURE_2D, new_tex->id());
+    glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, &min_filter);
+    CHECK(min_filter == GL_LINEAR);
+
+    // Repeated draws at the same small size must not loop reloads.
+    for (int i = 0; i < 3; ++i) {
+        draw_at(360, 260);
+    }
+    fake_now += 40ms;
+    run_for(30ms);
+    CHECK(a_loads.load() == 2);
+    CHECK_FALSE(look.resize_pending());
+
+    // Growing the window back up does not reload.
+    draw_at(large_w, large_h);
+    fake_now += 40ms;
+    run_for(30ms);
+    CHECK(a_loads.load() == 2);
+    CHECK_FALSE(look.resize_pending());
+
+    // Switching slots before the resize timer fires cancels it without reloading b.png.
+    folder->set_cursor(1);
+    look.follow(folder, fake_now);
+    draw_at(360, 260);
+    CHECK(look.resize_pending());
+    folder->set_cursor(0);
+    look.follow(folder, fake_now);
+    CHECK_FALSE(look.resize_pending());
+    fake_now += 40ms;
+    run_for(30ms);
+    CHECK(b_loads.load() == 1);
+
+    // Closing Quick Look before the resize timer fires also cancels it without reloading b.png.
+    folder->set_cursor(1);
+    look.follow(folder, fake_now);
+    draw_at(360, 260);
+    CHECK(look.resize_pending());
+    look.close();
+    CHECK_FALSE(look.resize_pending());
+    fake_now += 40ms;
+    run_for(30ms);
+    CHECK(b_loads.load() == 1);
+
+    // GPU reset while a resize timer is pending cancels the timer and recovers cleanly.
+    {
+        const std::scoped_lock lock{gate_mutex};
+        gate_second_a = false;
+    }
+    folder->set_cursor(0);
+    look.open(folder, fake_now);
+    draw_at(large_w, large_h);
+    // Reset to large first, then open at large so a.png loads large, then shrink to arm timer.
+    look.close();
+    look.open(folder, fake_now);
+    REQUIRE(run_until(loop, [&] { return !look.loading(); }));
+    draw_at(large_w, large_h);
+    REQUIRE(look.image_texture() != nullptr);
+    draw_at(360, 260);
+    CHECK(look.resize_pending());
+
+    renderer.abandon_gl();
+    REQUIRE(gl->recreate());
+    renderer.recreate();
+    look.on_context_lost();
+    CHECK_FALSE(look.resize_pending());
+    REQUIRE(run_until(loop, [&] { return !look.loading(); }));
+    draw_at(360, 260);
+    REQUIRE(look.image_texture() != nullptr);
+    CHECK(look.image_texture()->width() <= 296);
+    CHECK(look.image_texture()->height() <= 152);
+    CHECK(glGetError() == GL_NO_ERROR);
+}
+
+TEST_CASE("quick look: growing back cancels in-flight shrink reload and drops late smaller image") {
+    constexpr std::int32_t large_w = 1000;
+    constexpr std::int32_t large_h = 700;
+    std::unique_ptr<nordend::ui::Offscreen> gl;
+    try {
+        gl = std::make_unique<nordend::ui::Offscreen>(large_w, large_h);
+    } catch (const std::runtime_error& error) {
+        MESSAGE("no offscreen OpenGL: " << error.what());
+        return;
+    }
+
+    nordend::test::TempDir dir;
+    const fs::path work = dir.path / "work";
+    fs::create_directory(work);
+    fs::copy_file(kData / "blocks.png", work / "a.png");
+
+    // Synchronization primitives and LoaderGuard outlive WorkerPool.
+    std::mutex gate_mutex;
+    std::condition_variable gate_cv;
+    bool release_second = false;
+    std::atomic<int> loads{0};
+
+    struct GateGuard {
+        std::mutex& mutex;
+        std::condition_variable& cv;
+        bool& release;
+
+        GateGuard(std::mutex& m, std::condition_variable& c, bool& r)
+            : mutex{m}, cv{c}, release{r} {}
+
+        GateGuard(const GateGuard&) = delete;
+        GateGuard& operator=(const GateGuard&) = delete;
+        GateGuard(GateGuard&&) = delete;
+        GateGuard& operator=(GateGuard&&) = delete;
+
+        ~GateGuard() {
+            {
+                const std::scoped_lock lock{mutex};
+                release = true;
+            }
+            cv.notify_all();
+        }
+    };
+
+    const LoaderGuard restore_loader;
+    nordend::picture::set_loader([&](const nordend::picture::LoadRequest& req) {
+        const int call = ++loads;
+        if (call == 2) {
+            std::unique_lock lock{gate_mutex};
+            gate_cv.wait_for(lock, 5s, [&] { return release_second; });
+        }
+        constexpr float src_w = 1200.0F;
+        constexpr float src_h = 800.0F;
+        const float fit = std::min({static_cast<float>(req.max_width) / src_w,
+                                    static_cast<float>(req.max_height) / src_h, 1.0F});
+        const auto w = static_cast<std::uint32_t>(std::max(1.0F, std::round(src_w * fit)));
+        const auto h = static_cast<std::uint32_t>(std::max(1.0F, std::round(src_h * fit)));
+        nordend::picture::Loaded loaded;
+        loaded.image.width = w;
+        loaded.image.height = h;
+        loaded.image.rgba.assign(std::size_t{w} * h * 4, 200);
+        loaded.full_width = 1200;
+        loaded.full_height = 800;
+        return loaded;
+    });
+
+    EventLoop loop;
+    WorkerPool pool{loop, 2};
+    nordend::fs::DirectoryWatcher watcher{loop};
+    const auto mime = nordend::fs::MimeDatabase::load();
+    const GateGuard release_on_exit{gate_mutex, gate_cv, release_second};
+
+    const auto run_for = [&](std::chrono::milliseconds time) {
+        const auto stop = loop.add_timer(time, 0ms, [&loop] { loop.quit(0); });
+        loop.run();
+        loop.remove(stop);
+    };
+
+    auto folder = std::make_shared<nordend::views::Folder>(loop, pool, watcher, mime, work, [] {});
+    REQUIRE(run_until(loop, [&] { return !folder->model().loading(); }));
+    folder->sniff(0, 10);
+    REQUIRE(run_until(loop, [&] {
+        return std::ranges::all_of(folder->entries(), [&folder](const nordend::fs::Entry& entry) {
+            return folder->mime_of(entry) != nordend::fs::kUnknownMime;
+        });
+    }));
+
+    nordend::ui::FontSystem fonts;
+    nordend::ui::Renderer renderer{fonts};
+    nordend::ui::IconSet icons{fonts};
+    QuickLook look{loop, pool, mime, nullptr, [] {}};
+
+    QuickLook::Clock::time_point fake_now = QuickLook::Clock::now();
+    look.set_resize_debounce(15ms);
+    look.set_resize_clock([&] { return fake_now; });
+
+    const auto draw_at = [&](std::int32_t w, std::int32_t h) {
+        renderer.begin_frame(w, h, 1.0F, nordend::ui::Color::rgb(0x000000));
+        look.draw(renderer, {0.0F, 0.0F, static_cast<float>(w), static_cast<float>(h)},
+                  nordend::theme::Palette{}, icons, fake_now);
+        renderer.end_frame();
+    };
+
+    folder->set_cursor(0);
+    look.open(folder, fake_now);
+    REQUIRE(run_until(loop, [&] { return !look.loading(); }));
+    draw_at(large_w, large_h);
+
+    const nordend::ui::Texture* const large_tex = look.image_texture();
+    REQUIRE(large_tex != nullptr);
+    const std::uint64_t large_serial = large_tex->serial();
+    const std::uint32_t large_tex_w = large_tex->width();
+    const std::uint32_t large_tex_h = large_tex->height();
+    CHECK(loads.load() == 1);
+
+    // Case 1: window grows back while the shrink reload is still in flight on a worker.
+    draw_at(360, 260);
+    CHECK(look.resize_pending());
+    fake_now += 20ms;
+    REQUIRE(run_until(loop, [&] { return loads.load() == 2; }));
+    CHECK(look.loading());
+
+    // Growing back cancels the in-flight reload and preserves the large sharp texture.
+    draw_at(large_w, large_h);
+    CHECK_FALSE(look.loading());
+    CHECK_FALSE(look.resize_pending());
+    {
+        const std::scoped_lock lock{gate_mutex};
+        release_second = true;
+    }
+    gate_cv.notify_all();
+    run_for(30ms);
+    draw_at(large_w, large_h);
+    REQUIRE(look.image_texture() != nullptr);
+    CHECK(look.image_texture()->serial() == large_serial);
+    CHECK(look.image_texture()->width() == large_tex_w);
+    CHECK(look.image_texture()->height() == large_tex_h);
+    CHECK(look.usage().pixel_bytes == 0);
+
+    // Case 2: shrink reload finishes and delivers its smaller pixels, then the window grows back
+    // before the next draw — draw_image() drops the smaller pixels without replacing the texture.
+    draw_at(360, 260);
+    CHECK(look.resize_pending());
+    fake_now += 20ms;
+    REQUIRE(run_until(loop, [&] { return loads.load() == 3 && !look.loading(); }));
+    CHECK(look.usage().pixel_bytes > 0);
+
+    draw_at(large_w, large_h);
+    REQUIRE(look.image_texture() != nullptr);
+    CHECK(look.image_texture()->serial() == large_serial);
+    CHECK(look.image_texture()->width() == large_tex_w);
+    CHECK(look.image_texture()->height() == large_tex_h);
+    CHECK(look.usage().pixel_bytes == 0);
+
+    // Requested bounds were restored to the preserved texture, so shrinking again arms reload.
+    draw_at(360, 260);
+    CHECK(look.resize_pending());
     CHECK(glGetError() == GL_NO_ERROR);
 }
