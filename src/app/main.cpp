@@ -35,6 +35,7 @@
 #include "nordend/core/i18n.hpp"
 #include "nordend/core/log.hpp"
 #include "nordend/core/memory.hpp"
+#include "nordend/core/spawn.hpp"
 #include "nordend/core/worker_pool.hpp"
 #include "nordend/engines/engines.hpp"
 #include "nordend/fs/directory_watcher.hpp"
@@ -322,8 +323,24 @@ std::string take_activation_token() {
     return token;
 }
 
+// Sets LIBGL_ALWAYS_SOFTWARE=1 for Nordend itself (never inherited by children unless it was
+// already set before startup) when --software or [render] software asks for CPU rendering.
+// Call before any thread starts and before EGL is initialized.
+nordend::app::SoftwareRenderSource apply_software_render(bool flag, bool config_software) {
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): startup, one thread
+    const bool env_software =
+        nordend::app::env_enables_software_render(std::getenv("LIBGL_ALWAYS_SOFTWARE"));
+    const nordend::app::SoftwareRenderSource source =
+        nordend::app::resolve_software_render(flag, config_software, env_software);
+    if (source == nordend::app::SoftwareRenderSource::flag ||
+        source == nordend::app::SoftwareRenderSource::config) {
+        core::set_process_only_env("LIBGL_ALWAYS_SOFTWARE", "1");
+    }
+    return source;
+}
+
 // --about: what Nordend runs on, one "Label: value" line each, to paste into a bug report.
-int print_about() {
+int print_about(nordend::app::SoftwareRenderSource software_source) {
     std::vector<platform::AboutLine> lines;
     const std::string_view commit = NORDEND_COMMIT;
     lines.push_back({.label = "Nordend",
@@ -347,9 +364,12 @@ int print_about() {
         const ui::Offscreen offscreen{1, 1};
         const auto* name = reinterpret_cast<const char*>(glGetString(GL_RENDERER));  // NOLINT
         if (name != nullptr && *name != '\0') {
-            lines.push_back({.label = "Graphics",
-                             .value = std::format("{} ({})", name,
-                                                  offscreen.robust() ? "robust" : "non-robust")});
+            std::string detail{offscreen.robust() ? "robust" : "non-robust"};
+            if (software_source != nordend::app::SoftwareRenderSource::none) {
+                detail += std::format(", software via {}",
+                                      nordend::app::software_render_source_label(software_source));
+            }
+            lines.push_back({.label = "Graphics", .value = std::format("{} ({})", name, detail)});
         }
     } catch (const std::exception& error) {
         lines.push_back({.label = "Graphics", .value = std::format("unknown ({})", error.what())});
@@ -501,8 +521,14 @@ int main(int argc, char** argv) {
         case nordend::app::Command::version:
             std::puts("nordend " NORDEND_VERSION);
             return 0;
-        case nordend::app::Command::about:
-            return print_about();
+        case nordend::app::Command::about: {
+            const std::filesystem::path path =
+                args.config_path.empty() ? core::default_config_path() : args.config_path;
+            const core::ConfigResult loaded = core::load_config(path);
+            const nordend::app::SoftwareRenderSource source =
+                apply_software_render(args.software, loaded.config.render.software);
+            return print_about(source);
+        }
         case nordend::app::Command::set_file_chooser:
             return change_file_chooser(true);
         case nordend::app::Command::unset_file_chooser:
@@ -585,6 +611,14 @@ int main(int argc, char** argv) {
         log::warn("sorting: the locale's collation is not installed, names sort as in C");
     }
     const core::Config& config = config_result.config;
+    // Still single-threaded: set LIBGL_ALWAYS_SOFTWARE before EGL initializes and before any
+    // worker thread reads the environment.
+    const nordend::app::SoftwareRenderSource software_source =
+        apply_software_render(args.software, config.render.software);
+    if (software_source != nordend::app::SoftwareRenderSource::none) {
+        log::info("render: software mode ({})",
+                  nordend::app::software_render_source_label(software_source));
+    }
 
     try {
         // Before any other thread exists, so every thread inherits the blocked signals.
@@ -767,9 +801,10 @@ int main(int argc, char** argv) {
         // which changes its terminal.
         std::unique_ptr<platform::Opener> opener;
         // config.toml is followed while Nordend runs: the double click, the corners, the text
-        // size and the terminal change at once, the font families at the next start (`config`
-        // keeps the ones in use).
+        // size and the terminal change at once, the font families and [render] software at the
+        // next start (`config` keeps the ones in use).
         std::unique_ptr<core::FileWatcher> config_watcher;
+        bool software_restart_logged = false;
         // The user's scripts in the context menu (issue #26), followed live; never in the file
         // chooser.
         std::unique_ptr<fs::ScriptsWatcher> scripts;
@@ -821,6 +856,10 @@ int main(int argc, char** argv) {
                 columns->set_sidebar_rules(sidebar_rules(fresh.sidebar));
             }
             give_actions(fresh);
+            if (!software_restart_logged && fresh.render.software != config.render.software) {
+                software_restart_logged = true;
+                log::info("config: [render] software takes effect at the next start");
+            }
         };
         // Writes state.toml as things change; the window's size is the one it has when neither
         // maximized, fullscreen nor tiled, so a maximized window comes back to it.
@@ -959,9 +998,18 @@ int main(int argc, char** argv) {
                                 lines.remove_prefix(std::min(end + 1, lines.size()));
                             }
                         });
-                    if (error ||
-                        !folder_chooser->start(self, {"--pick", "--folders", "--title",
-                                                      core::tr("Choose Folder"), start.string()})) {
+                    std::vector<std::string> chooser_args;
+                    chooser_args.reserve(args.software ? 7 : 6);
+                    chooser_args.emplace_back("--pick");
+                    chooser_args.emplace_back("--folders");
+                    chooser_args.emplace_back("--title");
+                    chooser_args.emplace_back(core::tr("Choose Folder"));
+                    if (args.software) {
+                        chooser_args.emplace_back("--software");
+                    }
+                    chooser_args.emplace_back("--");
+                    chooser_args.push_back(start.string());
+                    if (error || !folder_chooser->start(self, chooser_args)) {
                         folder_chooser.reset();
                         columns->show_message(core::tr("The folder chooser could not start"), true);
                     }

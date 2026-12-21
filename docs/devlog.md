@@ -4,6 +4,49 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-21 — Explicit software rendering mode (`--software` and `[render] software`)
+
+**Done**
+- Added `--software` CLI flag (`src/app/cli.hpp`, `src/app/cli.cpp`) and `[render] software = false`
+  config key (`src/core/include/nordend/core/config.hpp`, `src/core/src/config.cpp`):
+  - Precedence is `--software` > `[render] software` > external `LIBGL_ALWAYS_SOFTWARE`.
+  - When enabled by the flag or config, `main()` sets `LIBGL_ALWAYS_SOFTWARE=1` single-threaded
+    before `SignalFd`, `ui::Display`, `ui::EglContext`, and `core::WorkerPool` start.
+  - Explicit `--activate` fast path (and config-driven `activate_existing` hand-off) still exits
+    before reading GL or touching `LIBGL_ALWAYS_SOFTWARE`.
+  - Live reloads of `config.toml` log once when `[render] software` changed, noting it takes effect
+    at the next start.
+  - `nordend --about` reads the config (honoring `--config`), applies `--software` / `[render]
+    software` before creating its surfaceless `ui::Offscreen`, and appends where software mode
+    came from (`--software`, `[render] software`, or `LIBGL_ALWAYS_SOFTWARE`) to the `Graphics:`
+    line.
+  - The internal bookmark folder chooser (`nordend --pick --folders`) forwards `--software` when
+    the parent window was started with it.
+- Kept process-only environment overrides out of child processes in one place (`core::spawn` and
+  `core::spawn_clone` in `src/core/include/nordend/core/spawn.hpp`, `src/core/src/spawn.cpp`):
+  - `core::set_process_only_env()` sets the variable for Nordend itself and records whether it was
+    absent or had a different value before. Both `spawn_posix` and `spawn_clone` filter `envp` on
+    spawn (zero allocations when no overrides are active), covering `platform::Launcher` (Opener,
+    terminal, actions, scripts, FileManager1), `platform::ProgramOutput`, `platform::version_of`,
+    and `isolate::Helpers`.
+  - When `LIBGL_ALWAYS_SOFTWARE` was already set by the user before startup, children keep the
+    user's original value unchanged.
+- Updated `docs/config.example.toml`, shell completions (`data/completions/`), `README.md` (CLI
+  option list), and `docs/features.md`.
+- Added unit tests in `tests/config_test.cpp`, `tests/application_test.cpp`, `tests/spawn_test.cpp`,
+  and `tests/platform_test.cpp`.
+
+**Decisions**
+- Filtered child environments inside `core::spawn` / `core::spawn_clone` rather than only in
+  `platform::Launcher` so every child process path (including `ProgramOutput`, `about::version_of`,
+  and `isolate::Helpers`) obeys the same rule automatically, with a fast-path atomic flag so normal
+  GPU runs incur zero overhead.
+- Treated `--software` like `--config` in `parse_args()` (accepted alongside any command and applied
+  where GL is used: window modes and `--about`) so wrapper scripts or aliases with `--software` do
+  not break `--version` or `--check-config`.
+
+---
+
 ## 2026-12-21 — OpenGL ES context robustness and reset recovery
 
 **Done**

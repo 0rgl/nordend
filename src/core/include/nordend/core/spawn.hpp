@@ -1,6 +1,7 @@
 #pragma once
 
 #include <span>
+#include <string_view>
 #include <sys/types.h>
 #include <system_error>
 
@@ -42,5 +43,15 @@ std::error_code spawn(const SpawnOptions& options, Child& child);
 // As posix_spawn does it: clone with CLONE_VM and CLONE_VFORK on a stack of its own, only system
 // calls in the child, close_range for the rest. Any libc, Linux 5.9 or later.
 std::error_code spawn_clone(const SpawnOptions& options, Child& child);
+
+// Sets an environment variable for this process only (call while single-threaded, like setenv):
+// children started via spawn() or spawn_clone() do not inherit the change regardless of how their
+// envp was built — if the variable was absent before, it is omitted from their environment; if it
+// was already set, they keep its previous value. Returns true when the variable was absent before
+// and was set.
+bool set_process_only_env(std::string_view name, std::string_view value);
+
+// Drops overrides recorded by set_process_only_env() without modifying environ (for tests).
+void clear_process_only_env();
 
 }  // namespace nordend::core

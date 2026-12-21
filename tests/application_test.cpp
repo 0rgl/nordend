@@ -207,6 +207,79 @@ TEST_CASE("cli: --activate and --new-window reject conflicting modes and options
     CHECK_FALSE(parse({"--title", ""}).has_value());
 }
 
+TEST_CASE("cli: --software parsing and source precedence") {
+    {
+        const auto args = parse({});
+        REQUIRE(args.has_value());
+        CHECK_FALSE(args->software);
+    }
+    {
+        const auto args = parse({"--software"});
+        REQUIRE(args.has_value());
+        CHECK(args->command == app::Command::window);
+        CHECK(args->software);
+    }
+    {
+        const auto args = parse({"--software", "--about"});
+        REQUIRE(args.has_value());
+        CHECK(args->command == app::Command::about);
+        CHECK(args->software);
+    }
+    {
+        const auto args = parse({"--about", "--config", "/tmp/c.toml", "--software"});
+        REQUIRE(args.has_value());
+        CHECK(args->command == app::Command::about);
+        CHECK(args->config_path == "/tmp/c.toml");
+        CHECK(args->software);
+    }
+    {
+        const auto args = parse({"--software", "--activate", "/tmp/photos"});
+        REQUIRE(args.has_value());
+        CHECK(args->command == app::Command::window);
+        CHECK(args->software);
+        CHECK(args->activate);
+        CHECK(args->start_dir == "/tmp/photos");
+    }
+    {
+        const auto args = parse({"--software", "--pick", "--folders", "--", "-dash"});
+        REQUIRE(args.has_value());
+        CHECK(args->software);
+        CHECK(args->pick.asked);
+        CHECK(args->pick.pick.folders);
+        CHECK(args->start_dir == "-dash");
+    }
+
+    // Precedence: --software > [render] software > LIBGL_ALWAYS_SOFTWARE in environment.
+    using Source = app::SoftwareRenderSource;
+    CHECK(app::resolve_software_render(false, false, false) == Source::none);
+    CHECK(app::resolve_software_render(false, false, true) == Source::environment);
+    CHECK(app::resolve_software_render(false, true, false) == Source::config);
+    CHECK(app::resolve_software_render(false, true, true) == Source::config);
+    CHECK(app::resolve_software_render(true, false, false) == Source::flag);
+    CHECK(app::resolve_software_render(true, true, false) == Source::flag);
+    CHECK(app::resolve_software_render(true, false, true) == Source::flag);
+    CHECK(app::resolve_software_render(true, true, true) == Source::flag);
+
+    CHECK(app::software_render_source_label(Source::flag) == "--software");
+    CHECK(app::software_render_source_label(Source::config) == "[render] software");
+    CHECK(app::software_render_source_label(Source::environment) == "LIBGL_ALWAYS_SOFTWARE");
+    CHECK(app::software_render_source_label(Source::none).empty());
+
+    CHECK_FALSE(app::env_enables_software_render(nullptr));
+    CHECK_FALSE(app::env_enables_software_render(""));
+    CHECK_FALSE(app::env_enables_software_render("0"));
+    CHECK_FALSE(app::env_enables_software_render("false"));
+    CHECK_FALSE(app::env_enables_software_render("FALSE"));
+    CHECK_FALSE(app::env_enables_software_render("no"));
+    CHECK_FALSE(app::env_enables_software_render("n"));
+    CHECK(app::env_enables_software_render("1"));
+    CHECK(app::env_enables_software_render("true"));
+    CHECK(app::env_enables_software_render("TRUE"));
+    CHECK(app::env_enables_software_render("yes"));
+    CHECK(app::env_enables_software_render("Y"));
+    CHECK(app::env_enables_software_render("t"));
+}
+
 TEST_CASE("application: Open URI and platform_data validation") {
     SUBCASE("valid local file URIs") {
         const auto plain = platform::parse_open_uri("file:///tmp/photos");

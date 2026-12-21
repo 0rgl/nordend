@@ -4,7 +4,7 @@
 local -a options pick_options
 options=(
   '(- *)--version[print the version and exit]'
-  '(- *)--about[print what Nordend runs on and exit]'
+  '(--version --check-config --set-file-chooser --unset-file-chooser --set-file-manager --unset-file-manager --activate --new-window --test-scene --reveal --properties --pick 1)--about[print what Nordend runs on and exit]'
   '(- *)--set-file-chooser[make Nordend the file chooser and exit]'
   '(- *)--unset-file-chooser[give the file chooser back and exit]'
   '(- *)--set-file-manager[make "Show in Folder" open Nordend and exit]'
@@ -13,6 +13,7 @@ options=(
   '(--activate)--new-window[open a new window even when activate_existing is true]'
   '--config[read this file instead of config.toml]:config file:_files'
   '--check-config[report problems in the config file and exit]'
+  '--software[render on the CPU (Mesa llvmpipe) instead of the GPU]'
   '--test-scene[show the renderer test scene]'
   '(--properties)--reveal[show each path selected in its folder]'
   '(--reveal)--properties[the same as --reveal, with the details open]'

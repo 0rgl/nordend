@@ -2,7 +2,8 @@
 # Every key is optional; the values below are the defaults. A bad value is reported in the log
 # and keeps its default. Check a file without starting Nordend: nordend --check-config
 # Nordend reads the file again when it changes: background opacity, corners, double click, the
-# text size, the icon, the terminal and the actions at once, the font families at the next start.
+# text size, the icon, the terminal and the actions at once, the font families and [render]
+# software at the next start.
 #
 # Colours are not set here: Nordend follows your theme by itself (GTK's colours in
 # ~/.config/gtk-4.0/gtk.css, else the desktop's light or dark style and accent). For exact colours
@@ -115,6 +116,11 @@ tree = false
 # The same for the disks mounted under /run/media and /media: USB drives, SD cards, unlocked LUKS
 # disks, VeraCrypt volumes. false: their thumbnails go to the cache like the others. Read live.
 skip_removable = true
+
+[render]
+# Draw on the CPU through Mesa (llvmpipe) instead of the GPU. Slower; for machines without a
+# working GPU or when a GPU driver misbehaves. Read at start (`nordend --software` overrides it).
+software = false
 
 # Actions: entries of your own in the context menu, each running a program on the selected files.
 # None by default. An action shows only when every selected entry fits it: its kinds ("file",

@@ -750,6 +750,12 @@ void read_document(const toml::table& root, Reader& reader, Config& config) {
                 {{"follow_accent", [&](const toml::node& value, const std::string& path) {
                       reader.read_bool(value, path, config.icon.follow_accent);
                   }}});
+        } else if (key.str() == "render") {
+            reader.read_section(
+                node, "render",
+                {{"software", [&](const toml::node& value, const std::string& path) {
+                      reader.read_bool(value, path, config.render.software);
+                  }}});
         } else {
             reader.report(key.source(),
                           std::format("unknown section or key '{}'; ignored", key.str()));

@@ -2,10 +2,12 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <csignal>
 #include <cstdlib>
 #include <fcntl.h>
+#include <mutex>
 #include <sched.h>
 #include <spawn.h>
 #include <string>
@@ -15,6 +17,7 @@
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 #if defined(__SANITIZE_THREAD__)
@@ -33,6 +36,67 @@ namespace nordend::core {
 namespace {
 
 constexpr int kFirstClosed = 3;  // after stdin, stdout and stderr
+
+struct ChildEnvOverride {
+    std::string name;
+    bool had_value{false};
+    std::string original;  // "NAME=value" when had_value is true
+};
+
+struct ProcessOnlyEnvState {
+    std::atomic<bool> active{false};
+    std::mutex mutex;
+    std::vector<ChildEnvOverride> overrides;
+};
+
+ProcessOnlyEnvState& process_only_env() {
+    static ProcessOnlyEnvState state;
+    return state;
+}
+
+// Filters options.envp for a child process when Nordend set process-only variables: zero
+// allocation when no overrides are active.
+class FilteredEnv {
+public:
+    explicit FilteredEnv(char* const* input) : envp_{input} {
+        ProcessOnlyEnvState& state = process_only_env();
+        if (input == nullptr || !state.active.load(std::memory_order_acquire)) {
+            return;
+        }
+        {
+            const std::scoped_lock lock{state.mutex};
+            if (state.overrides.empty()) {
+                return;
+            }
+            overrides_ = state.overrides;
+        }
+        std::size_t count = 0;
+        while (input[count] != nullptr) {
+            ++count;
+        }
+        pointers_.reserve(count + 1);
+        for (std::size_t i = 0; i < count; ++i) {
+            char* const entry = input[i];
+            const std::string_view text{entry};
+            const std::string_view key = text.substr(0, text.find('='));
+            const auto found = std::ranges::find(overrides_, key, &ChildEnvOverride::name);
+            if (found == overrides_.end()) {
+                pointers_.push_back(entry);
+            } else if (found->had_value) {
+                pointers_.push_back(found->original.data());
+            }
+        }
+        pointers_.push_back(nullptr);
+        envp_ = pointers_.data();
+    }
+
+    [[nodiscard]] char* const* envp() const noexcept { return envp_; }
+
+private:
+    std::vector<ChildEnvOverride> overrides_;
+    std::vector<char*> pointers_;
+    char* const* envp_{nullptr};
+};
 
 // The targets from kFirstClosed on, sorted: the descriptors the child keeps above stderr.
 std::vector<int> kept_above_stderr(std::span<const ChildFd> fds) {
@@ -119,16 +183,18 @@ std::error_code spawn_posix(const SpawnOptions& options, Child& child) {
     if (error != 0) {
         return {error, std::generic_category()};
     }
+    const FilteredEnv filtered{options.envp};
+    char* const* const envp = filtered.envp();
     if (options.pidfd) {
         error = options.search_path ? pidfd_spawnp(&child.pidfd, options.program, &setup.actions,
-                                                   &setup.attr, options.argv, options.envp)
+                                                   &setup.attr, options.argv, envp)
                                     : pidfd_spawn(&child.pidfd, options.program, &setup.actions,
-                                                  &setup.attr, options.argv, options.envp);
+                                                  &setup.attr, options.argv, envp);
     } else {
         error = options.search_path ? posix_spawnp(&child.pid, options.program, &setup.actions,
-                                                   &setup.attr, options.argv, options.envp)
+                                                   &setup.attr, options.argv, envp)
                                     : posix_spawn(&child.pid, options.program, &setup.actions,
-                                                  &setup.attr, options.argv, options.envp);
+                                                  &setup.attr, options.argv, envp);
     }
     return {error, std::generic_category()};
 }
@@ -295,8 +361,11 @@ std::error_code spawn_clone(const SpawnOptions& options, Child& child) {
     if (options.program == nullptr || *options.program == '\0') {
         return std::make_error_code(std::errc::no_such_file_or_directory);
     }
-    const std::vector<int> kept = kept_above_stderr(options.fds);
-    const std::vector<std::string> paths = exec_paths(options);
+    const FilteredEnv filtered{options.envp};
+    SpawnOptions effective = options;
+    effective.envp = filtered.envp();
+    const std::vector<int> kept = kept_above_stderr(effective.fds);
+    const std::vector<std::string> paths = exec_paths(effective);
     std::vector<const char*> path_pointers;
     path_pointers.reserve(paths.size());
     for (const std::string& path : paths) {
@@ -315,7 +384,7 @@ std::error_code spawn_clone(const SpawnOptions& options, Child& child) {
     }
     const auto [read_end, write_end] = report;
     const ChildPlan plan{
-        .options = &options,
+        .options = &effective,
         .kept = kept.data(),
         .kept_count = kept.size(),
         .paths = path_pointers.data(),
@@ -378,6 +447,47 @@ std::error_code spawn_clone(const SpawnOptions& options, Child& child) {
     }
     child = options.pidfd ? Child{.pidfd = pidfd} : Child{.pid = pid};
     return {};
+}
+
+bool set_process_only_env(std::string_view name, std::string_view value) {
+    if (name.empty() || name.contains('=')) {
+        return false;
+    }
+    const std::string key{name};
+    const std::string val{value};
+    ProcessOnlyEnvState& state = process_only_env();
+    const std::scoped_lock lock{state.mutex};
+    const auto found = std::ranges::find(state.overrides, key, &ChildEnvOverride::name);
+    if (found != state.overrides.end()) {
+        // NOLINTNEXTLINE(concurrency-mt-unsafe): called while single-threaded at startup
+        if (::setenv(key.c_str(), val.c_str(), 1) != 0) {
+            return false;
+        }
+        return !found->had_value;
+    }
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): called while single-threaded at startup
+    const char* const existing = std::getenv(key.c_str());
+    const bool was_absent = (existing == nullptr);
+    if (!was_absent && std::string_view{existing} == val) {
+        return false;
+    }
+    // Capture before ::setenv(), which may reallocate environ and invalidate existing.
+    std::string original = was_absent ? std::string{} : (key + "=" + existing);
+    // NOLINTNEXTLINE(concurrency-mt-unsafe): called while single-threaded at startup
+    if (::setenv(key.c_str(), val.c_str(), 1) != 0) {
+        return false;
+    }
+    state.overrides.push_back(
+        {.name = key, .had_value = !was_absent, .original = std::move(original)});
+    state.active.store(true, std::memory_order_release);
+    return was_absent;
+}
+
+void clear_process_only_env() {
+    ProcessOnlyEnvState& state = process_only_env();
+    const std::scoped_lock lock{state.mutex};
+    state.overrides.clear();
+    state.active.store(false, std::memory_order_release);
 }
 
 }  // namespace nordend::core

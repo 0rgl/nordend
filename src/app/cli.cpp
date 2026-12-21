@@ -107,7 +107,60 @@ bool read_pick_option(std::span<const std::string_view> argv, std::size_t& i, Pi
     return true;
 }
 
+bool equals_ascii_lower(std::string_view text, std::string_view lower) noexcept {
+    if (text.size() != lower.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        char c = text[i];
+        if (c >= 'A' && c <= 'Z') {
+            c = static_cast<char>(c - 'A' + 'a');
+        }
+        if (c != lower[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
 }  // namespace
+
+bool env_enables_software_render(const char* value) noexcept {
+    if (value == nullptr || *value == '\0') {
+        return false;
+    }
+    const std::string_view text{value};
+    return text == "1" || equals_ascii_lower(text, "true") || equals_ascii_lower(text, "t") ||
+           equals_ascii_lower(text, "yes") || equals_ascii_lower(text, "y");
+}
+
+SoftwareRenderSource resolve_software_render(bool flag, bool config_software,
+                                             bool env_software) noexcept {
+    if (flag) {
+        return SoftwareRenderSource::flag;
+    }
+    if (config_software) {
+        return SoftwareRenderSource::config;
+    }
+    if (env_software) {
+        return SoftwareRenderSource::environment;
+    }
+    return SoftwareRenderSource::none;
+}
+
+std::string_view software_render_source_label(SoftwareRenderSource source) noexcept {
+    switch (source) {
+        case SoftwareRenderSource::flag:
+            return "--software";
+        case SoftwareRenderSource::config:
+            return "[render] software";
+        case SoftwareRenderSource::environment:
+            return "LIBGL_ALWAYS_SOFTWARE";
+        case SoftwareRenderSource::none:
+            break;
+    }
+    return {};
+}
 
 std::expected<CliArgs, std::string> parse_args(std::span<const std::string_view> argv) {
     CliArgs args;
@@ -204,6 +257,10 @@ std::expected<CliArgs, std::string> parse_args(std::span<const std::string_view>
         }
         if (!pick_error.empty()) {
             return std::unexpected(std::move(pick_error));
+        }
+        if (arg == "--software") {
+            args.software = true;
+            continue;
         }
         if (arg == "--test-scene") {
             args.test_scene = true;

@@ -1,6 +1,7 @@
 #include <cerrno>
 #include <chrono>
 #include <csignal>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -21,6 +22,7 @@
 #include "nordend/core/config.hpp"
 #include "nordend/core/event_loop.hpp"
 #include "nordend/core/file.hpp"
+#include "nordend/core/spawn.hpp"
 #include "nordend/core/worker_pool.hpp"
 #include "nordend/fs/entry.hpp"
 #include "nordend/fs/mime.hpp"
@@ -456,6 +458,73 @@ TEST_CASE("launcher: exit status, errors, a clean environment and signal mask") 
         launcher.spawn({"nordend-no-such-program"}, {}, {}, [](Launcher::Exit /*e*/) {});
     CHECK(error == std::errc::no_such_file_or_directory);
     CHECK(launcher.running() == 0);
+}
+
+TEST_CASE("launcher: children inherit LIBGL_ALWAYS_SOFTWARE only when set before startup") {
+    struct ScopedSoftwareEnv {
+        bool had_value{false};
+        std::string old_value;
+
+        explicit ScopedSoftwareEnv(const char* value) {
+            // NOLINTNEXTLINE(concurrency-mt-unsafe): single-threaded test
+            if (const char* const old = std::getenv("LIBGL_ALWAYS_SOFTWARE"); old != nullptr) {
+                had_value = true;
+                old_value = old;
+            }
+            if (value != nullptr) {
+                // NOLINTNEXTLINE(concurrency-mt-unsafe): single-threaded test
+                ::setenv("LIBGL_ALWAYS_SOFTWARE", value, 1);
+            } else {
+                // NOLINTNEXTLINE(concurrency-mt-unsafe): single-threaded test
+                ::unsetenv("LIBGL_ALWAYS_SOFTWARE");
+            }
+        }
+
+        ~ScopedSoftwareEnv() {
+            nordend::core::clear_process_only_env();
+            if (had_value) {
+                // NOLINTNEXTLINE(concurrency-mt-unsafe): single-threaded test
+                ::setenv("LIBGL_ALWAYS_SOFTWARE", old_value.c_str(), 1);
+            } else {
+                // NOLINTNEXTLINE(concurrency-mt-unsafe): single-threaded test
+                ::unsetenv("LIBGL_ALWAYS_SOFTWARE");
+            }
+        }
+
+        ScopedSoftwareEnv(const ScopedSoftwareEnv&) = delete;
+        ScopedSoftwareEnv& operator=(const ScopedSoftwareEnv&) = delete;
+        ScopedSoftwareEnv(ScopedSoftwareEnv&&) = delete;
+        ScopedSoftwareEnv& operator=(ScopedSoftwareEnv&&) = delete;
+    };
+
+    static constexpr const char* kProbe =
+        R"(if [ "${LIBGL_ALWAYS_SOFTWARE+x}" = x ]; then printf 'set:%s\n' "$LIBGL_ALWAYS_SOFTWARE" > out; else printf 'unset\n' > out; fi)";
+
+    SUBCASE("removed when set by Nordend") {
+        const ScopedSoftwareEnv guard{nullptr};
+        CHECK(nordend::core::set_process_only_env("LIBGL_ALWAYS_SOFTWARE", "1"));
+        TempDir dir;
+        EventLoop loop;
+        Launcher launcher{loop};
+        bool done = false;
+        REQUIRE_FALSE(launcher.spawn({"sh", "-c", kProbe}, dir.path, {},
+                                     [&](Launcher::Exit /*e*/) { done = true; }));
+        REQUIRE(run_until(loop, [&] { return done; }));
+        CHECK(read_file(dir.path / "out") == "unset\n");
+    }
+
+    SUBCASE("kept when set by the user before startup") {
+        const ScopedSoftwareEnv guard{"1"};
+        CHECK_FALSE(nordend::core::set_process_only_env("LIBGL_ALWAYS_SOFTWARE", "1"));
+        TempDir dir;
+        EventLoop loop;
+        Launcher launcher{loop};
+        bool done = false;
+        REQUIRE_FALSE(launcher.spawn({"sh", "-c", kProbe}, dir.path, {},
+                                     [&](Launcher::Exit /*e*/) { done = true; }));
+        REQUIRE(run_until(loop, [&] { return done; }));
+        CHECK(read_file(dir.path / "out") == "set:1\n");
+    }
 }
 
 TEST_CASE("opener: the files reach their application, and what happened is reported") {

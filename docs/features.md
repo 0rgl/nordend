@@ -11,6 +11,8 @@ README's [What's next](../README.md#whats-next).
   boxes, text, icons and images, using a robust EGL context (`LOSE_CONTEXT_ON_RESET`) when the
   driver supports it so a GPU reset rebuilds the context, shaders, glyph atlases and cached
   textures instead of leaving a broken window (closing cleanly if resets repeat within seconds).
+  On machines without a working GPU or with driver trouble, `nordend --software` or `[render]
+  software = true` switches drawing to Mesa's CPU renderer (`llvmpipe`).
   **No GTK, no Qt, no GLib.**
 - Its own project, at home on any Wayland desktop. It follows the desktop's theme by itself (GTK
   colours, the portal, Noctalia's palette), with Tabler's line icons in its colours. Its window
@@ -894,17 +896,21 @@ waits for them), so a grid of 100 MP photos peaks at about 1.2 GB in the helpers
   the active language's catalog is read, mapped from disk (about 50 KB); in English nothing is
   looked up at all. Numbers and dates are written as before.
 - `~/.config/nordend/config.toml`: font family, monospace font, text size, double-click time and distance,
-  the icon in the accent, the sidebar's folder tree, a view for each folder ([example](config.example.toml)). `nordend --check-config` reports every problem with its
+  the icon in the accent, the sidebar's folder tree, a view for each folder, and `[render] software`
+  to draw on the CPU through Mesa (`llvmpipe`) ([example](config.example.toml)). `nordend --check-config` reports every problem with its
   line.
 - Its options complete in bash, zsh and fish (installed with it; 0rgl's issue #39).
 - No settings window: the defaults are the system's fonts (fontconfig's `sans-serif` and
   `monospace`) and the desktop's colours, and the few settings live in the file.
   `config.toml` is followed while Nordend runs: the double click, the text size and the icon change at once,
-  the font families at the next start; a file with problems keeps the settings in use, with the problems in the log.
+  the font families and `[render] software` at the next start (a change to `[render] software` is logged once); a file with problems keeps the settings in use, with the problems in the log.
+  When Nordend enables software rendering itself (`--software` or `[render] software = true`), programs
+  launched from Nordend do not inherit `LIBGL_ALWAYS_SOFTWARE`; if the variable was already set in the
+  environment before startup, it is left untouched.
 - **`nordend --about`**: Nordend's version and commit, the distribution, the kernel, the
   desktop, the versions of Noctalia and Umbriel when they are running (asked of the very
   programs running, never of another copy) and the GPU (from a surfaceless OpenGL context,
-  noting whether it is robust), one
+  noting whether it is robust and, in software mode, where it came from), one
   "Label: value" line each, ready to paste into a bug report; and the engines found, with
   their programs.
 - Colors follow the user's theme with nothing to set up, as GTK apps do: GTK's named colours

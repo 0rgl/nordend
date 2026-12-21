@@ -118,6 +118,12 @@ struct Config {
         bool skip_removable{true};
     };
 
+    struct Render {
+        // Draw on the CPU through Mesa (llvmpipe) instead of the GPU; slower, for machines
+        // without a working GPU or when a GPU driver misbehaves. Read at start.
+        bool software{false};
+    };
+
     // A custom entry of the context menu ([[action]]): a program run on the selected entries,
     // shown only when every one of them passes the filters. Followed live.
     struct Action {
@@ -150,6 +156,7 @@ struct Config {
     Syntax syntax;
     Sidebar sidebar;
     Thumbnails thumbnails;
+    Render render;
     std::vector<Action> actions;  // in the file's order; a broken one is left out
 };
 
