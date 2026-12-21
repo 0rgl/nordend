@@ -37,8 +37,8 @@ _nordend() {
     done
 
     if [[ -z $only_paths && $cur == -* ]]; then
-        local options='--activate --new-window --config --check-config --test-scene --version
-            --about --reveal --properties --set-file-chooser --unset-file-chooser
+        local options='--activate --new-window --config --check-config --software --test-scene
+            --version --about --reveal --properties --set-file-chooser --unset-file-chooser
             --set-file-manager --unset-file-manager --pick --'
         if [[ -n $pick ]]; then
             options+=' --multiple --folders --title --accept-label --filter --glob --mime

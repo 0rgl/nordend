@@ -430,6 +430,13 @@ flowchart LR
   changes and again before the release that brings the change; real
   findings stay in the tests. PNG, JPEG and GIF go through
   [wuffs](https://github.com/google/wuffs), memory-safe by construction.
+- **The GPU never sees a file from outside.** Only Nordend's own shaders run on the GPU, and the
+  only pixels it gets have come through the caged `nordend-preview` helper and a size check
+  before upload. Where the driver supports it, the GL context survives a GPU reset: Nordend
+  rebuilds it instead of leaving a broken window. Without a working GPU, or when its driver
+  misbehaves, `nordend --software` (or `software = true` under `[render]` in `config.toml`)
+  draws with Mesa's CPU renderer, llvmpipe. That renderer runs inside the Nordend process, so it
+  is a fallback for a missing or faulty GPU, not an extra layer of isolation.
 - **Nothing is overwritten.** Renames use `RENAME_NOREPLACE`; copies are written under a hidden
   name and appear only when complete (on an rclone mount, under their own name, never renamed or
   replaced); extracting an archive can never write outside the folder you
@@ -512,8 +519,9 @@ portal offers them (GNOME, Plasma), else its own default palette.
 
 Every key, with its default, is in [docs/config.example.toml](docs/config.example.toml): copy it
 to `~/.config/nordend/config.toml`; `nordend --check-config` reports any problem. The command
-line: `nordend [DIR]`, `--activate`, `--new-window`, `--config FILE`, `--version`, `--about` (what
-Nordend runs on, for a bug report), and `--set-file-chooser` / `--unset-file-chooser`.
+line: `nordend [DIR]`, `--activate`, `--new-window`, `--config FILE`, `--software`, `--version`,
+`--about` (what Nordend runs on, for a bug report), and `--set-file-chooser` /
+`--unset-file-chooser`.
 
 ## Versions
 

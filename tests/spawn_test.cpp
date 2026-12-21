@@ -3,11 +3,13 @@
 #include <array>
 #include <cerrno>
 #include <csignal>
+#include <cstdlib>
 #include <fcntl.h>
 #include <functional>
 #include <string>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 #include <doctest/doctest.h>
@@ -145,16 +147,116 @@ void check_spawn(const Spawn& spawn) {
     }
 }
 
+struct ScopedEnv {
+    std::string name;
+    bool had_value{false};
+    std::string old_value;
+
+    ScopedEnv(std::string variable, const char* value) : name{std::move(variable)} {
+        // NOLINTNEXTLINE(concurrency-mt-unsafe): single-threaded test
+        if (const char* const old = std::getenv(name.c_str()); old != nullptr) {
+            had_value = true;
+            old_value = old;
+        }
+        if (value != nullptr) {
+            // NOLINTNEXTLINE(concurrency-mt-unsafe): single-threaded test
+            ::setenv(name.c_str(), value, 1);
+        } else {
+            // NOLINTNEXTLINE(concurrency-mt-unsafe): single-threaded test
+            ::unsetenv(name.c_str());
+        }
+    }
+
+    ~ScopedEnv() {
+        nordend::core::clear_process_only_env();
+        if (had_value) {
+            // NOLINTNEXTLINE(concurrency-mt-unsafe): single-threaded test
+            ::setenv(name.c_str(), old_value.c_str(), 1);
+        } else {
+            // NOLINTNEXTLINE(concurrency-mt-unsafe): single-threaded test
+            ::unsetenv(name.c_str());
+        }
+    }
+
+    ScopedEnv(const ScopedEnv&) = delete;
+    ScopedEnv& operator=(const ScopedEnv&) = delete;
+    ScopedEnv(ScopedEnv&&) = delete;
+    ScopedEnv& operator=(ScopedEnv&&) = delete;
+};
+
+void check_process_only_env(const Spawn& spawn) {
+    static constexpr const char* kVar = "LIBGL_ALWAYS_SOFTWARE";
+    static constexpr const char* kScript =
+        R"(if [ "${LIBGL_ALWAYS_SOFTWARE+x}" = x ]; then printf 'set:%s\n' "$LIBGL_ALWAYS_SOFTWARE"; else printf 'unset\n'; fi)";
+
+    SUBCASE("omitted from children when set by Nordend") {
+        const ScopedEnv env{kVar, nullptr};
+        CHECK(nordend::core::set_process_only_env(kVar, "1"));
+        // NOLINTNEXTLINE(concurrency-mt-unsafe): single-threaded test
+        const char* const in_parent = std::getenv(kVar);
+        REQUIRE(in_parent != nullptr);
+        CHECK(std::string_view{in_parent} == "1");
+
+        const Run done = run(spawn, kScript);
+        CHECK(done.error.value() == 0);
+        CHECK(done.status == 0);
+        CHECK(done.out == "unset\n");
+    }
+
+    SUBCASE("preserved for children when already set before startup") {
+        const ScopedEnv env{kVar, "1"};
+        CHECK_FALSE(nordend::core::set_process_only_env(kVar, "1"));
+
+        const Run done = run(spawn, kScript);
+        CHECK(done.error.value() == 0);
+        CHECK(done.status == 0);
+        CHECK(done.out == "set:1\n");
+    }
+
+    SUBCASE("restored to user's original value for children when overridden for Nordend") {
+        const ScopedEnv env{kVar, "0"};
+        CHECK_FALSE(nordend::core::set_process_only_env(kVar, "1"));
+        // NOLINTNEXTLINE(concurrency-mt-unsafe): single-threaded test
+        const char* const in_parent = std::getenv(kVar);
+        REQUIRE(in_parent != nullptr);
+        CHECK(std::string_view{in_parent} == "1");
+
+        const Run done = run(spawn, kScript);
+        CHECK(done.error.value() == 0);
+        CHECK(done.status == 0);
+        CHECK(done.out == "set:0\n");
+    }
+
+    SUBCASE("invalid names are ignored without affecting children") {
+        const ScopedEnv env{kVar, "1"};
+        CHECK_FALSE(nordend::core::set_process_only_env("", "1"));
+        CHECK_FALSE(nordend::core::set_process_only_env("BAD=NAME", "1"));
+
+        const Run done = run(spawn, kScript);
+        CHECK(done.error.value() == 0);
+        CHECK(done.status == 0);
+        CHECK(done.out == "set:1\n");
+    }
+}
+
 }  // namespace
 
 TEST_CASE("spawn: the program gets what it is given and nothing more") {
     check_spawn([](const nordend::core::SpawnOptions& options, nordend::core::Child& child) {
         return nordend::core::spawn(options, child);
     });
+    check_process_only_env(
+        [](const nordend::core::SpawnOptions& options, nordend::core::Child& child) {
+            return nordend::core::spawn(options, child);
+        });
 }
 
 TEST_CASE("spawn: the same with clone (musl's way)") {
     check_spawn([](const nordend::core::SpawnOptions& options, nordend::core::Child& child) {
         return nordend::core::spawn_clone(options, child);
     });
+    check_process_only_env(
+        [](const nordend::core::SpawnOptions& options, nordend::core::Child& child) {
+            return nordend::core::spawn_clone(options, child);
+        });
 }

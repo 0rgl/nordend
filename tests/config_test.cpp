@@ -49,6 +49,7 @@ void check_defaults(const Config& config) {
     CHECK(config.sidebar.drives_hidden.empty());
     CHECK(config.thumbnails.skip.empty());
     CHECK(config.thumbnails.skip_removable);
+    CHECK_FALSE(config.render.software);
     CHECK(config.actions.empty());
 }
 
@@ -126,6 +127,9 @@ places_order = ["downloads", "home"]
 places_hidden = ["music"]
 drives_order = ["/mnt/data"]
 drives_hidden = ["0F1E-2D3C"]
+
+[render]
+software = true
 )");
     CHECK(result.problems.empty());
     CHECK(result.config.font.family == "Inter:weight=medium");
@@ -144,6 +148,7 @@ drives_hidden = ["0F1E-2D3C"]
     CHECK(result.config.sidebar.places_hidden == std::vector<std::string>{"music"});
     CHECK(result.config.sidebar.drives_order == std::vector<std::string>{"/mnt/data"});
     CHECK(result.config.sidebar.drives_hidden == std::vector<std::string>{"0F1E-2D3C"});
+    CHECK(result.config.render.software);
 }
 
 TEST_CASE("dotted keys work like sections") {
@@ -674,4 +679,36 @@ TEST_CASE("syntax: colours as \"#rrggbb\", each optional; a bad one keeps the th
     for (const auto& colour : wrong.config.syntax.colours) {
         CHECK_FALSE(colour.has_value());
     }
+}
+
+TEST_CASE("render: software accepts true or false, rejects wrong types and unknown keys") {
+    CHECK_FALSE(parse("").config.render.software);
+
+    const auto enabled = parse("[render]\nsoftware = true\n");
+    CHECK(enabled.problems.empty());
+    CHECK(enabled.config.render.software);
+
+    const auto disabled = parse("[render]\nsoftware = false\n");
+    CHECK(disabled.problems.empty());
+    CHECK_FALSE(disabled.config.render.software);
+
+    const auto dotted = parse("render.software = true\n");
+    CHECK(dotted.problems.empty());
+    CHECK(dotted.config.render.software);
+
+    for (const std::string_view value : {"\"true\"", "1", "[]"}) {
+        const auto bad = parse("[render]\nsoftware = " + std::string{value} + "\n");
+        CAPTURE(value);
+        REQUIRE(bad.problems.size() == 1);
+        CHECK(contains(bad.problems[0], "'render.software' must be true or false"));
+        CHECK_FALSE(bad.config.render.software);
+    }
+
+    const auto unknown = parse("[render]\nbackend = \"cpu\"\n");
+    REQUIRE(unknown.problems.size() == 1);
+    CHECK(contains(unknown.problems[0], "unknown key 'render.backend'"));
+
+    const auto not_table = parse("render = true\n");
+    REQUIRE(not_table.problems.size() == 1);
+    CHECK(contains(not_table.problems[0], "'render' must be a section ([render])"));
 }

@@ -9,6 +9,7 @@ complete -c nordend -l activate -d 'Focus a running window (or open DIR in a tab
 complete -c nordend -l new-window -d 'Open a new window even when activate_existing is true'
 complete -c nordend -l config -r -F -d 'Read this file instead of config.toml'
 complete -c nordend -l check-config -d 'Report problems in the config file and exit'
+complete -c nordend -l software -d 'Render on the CPU (Mesa llvmpipe) instead of the GPU'
 complete -c nordend -l test-scene -d 'Show the renderer test scene'
 complete -c nordend -l version -d 'Print the version and exit'
 complete -c nordend -l about -d 'Print what Nordend runs on and exit'

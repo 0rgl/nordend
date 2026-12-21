@@ -13,8 +13,8 @@
 namespace nordend::app {
 
 inline constexpr const char* kUsage =
-    "usage: nordend [--activate | --new-window] [--config FILE] [--check-config] [--test-scene]\n"
-    "               [--version] [--about] [DIR]\n"
+    "usage: nordend [--activate | --new-window] [--config FILE] [--check-config] [--software]\n"
+    "               [--test-scene] [--version] [--about] [DIR]\n"
     "       nordend --pick [--multiple] [--folders] [--title TEXT] [--accept-label TEXT]\n"
     "               [--filter LABEL [--glob PATTERN]... [--mime TYPE]...]... [--current-filter N]\n"
     "               [--parent wayland:HANDLE] [DIR]\n"
@@ -40,6 +40,7 @@ inline constexpr const char* kUsage =
     "  --choice ID LABEL DEFAULT  an application's choice, its --option ID LABEL after it (none:\n"
     "                  a checkbox, true or false); printed as choice:ID=VALUE\n"
     "  --config FILE   read FILE instead of ~/.config/nordend/config.toml\n"
+    "  --software      render on the CPU (Mesa llvmpipe) instead of the GPU\n"
     "  --test-scene    show the renderer test scene instead of a folder\n"
     "  --check-config  report problems in the config file and exit (status 1 if any)\n"
     "  --version       print the version and exit\n"
@@ -76,6 +77,7 @@ struct CliArgs {
     std::filesystem::path start_dir;
     bool activate{false};
     bool new_window{false};
+    bool software{false};
     bool test_scene{false};
     // --reveal / --properties: the items to show selected in their folders (issue #16).
     bool reveal{false};
@@ -83,6 +85,23 @@ struct CliArgs {
     std::vector<std::filesystem::path> reveal_items;
     PickArgs pick;
 };
+
+enum class SoftwareRenderSource : std::uint8_t {
+    none,
+    flag,
+    config,
+    environment,
+};
+
+// True when LIBGL_ALWAYS_SOFTWARE has a Mesa-truthy value ("1", "true", "t", "yes", "y").
+[[nodiscard]] bool env_enables_software_render(const char* value) noexcept;
+
+// Precedence: --software > [render] software > LIBGL_ALWAYS_SOFTWARE already in the environment.
+[[nodiscard]] SoftwareRenderSource resolve_software_render(bool flag, bool config_software,
+                                                           bool env_software) noexcept;
+
+// Short label for --about and logs ("--software", "[render] software", "LIBGL_ALWAYS_SOFTWARE").
+[[nodiscard]] std::string_view software_render_source_label(SoftwareRenderSource source) noexcept;
 
 // Parses command-line arguments excluding argv[0]. Returns an error message on usage errors.
 [[nodiscard]] std::expected<CliArgs, std::string> parse_args(
