@@ -154,6 +154,13 @@ TEST_CASE("cli: --activate, --new-window, and valid combinations") {
         CHECK(args->config_path == "/tmp/c.toml");
         CHECK(args->start_dir == "-dash");
     }
+    CHECK_FALSE(parse({"--config", "/tmp/dir/"}).has_value());
+    CHECK_FALSE(parse({"--config", "/"}).has_value());
+    CHECK_FALSE(parse({"--config", ""}).has_value());
+    CHECK_FALSE(parse({"--config", "."}).has_value());
+    CHECK_FALSE(parse({"--config", ".."}).has_value());
+    CHECK_FALSE(parse({"--config", "/tmp/dir/."}).has_value());
+    CHECK_FALSE(parse({"--config", "/tmp/dir/.."}).has_value());
     {
         const auto args = parse({"--new-window", "/tmp"});
         REQUIRE(args.has_value());

@@ -900,13 +900,15 @@ waits for them), so a grid of 100 MP photos peaks at about 1.2 GB in the helpers
   looked up at all. Numbers and dates are written as before.
 - `~/.config/nordend/config.toml`: font family, monospace font, text size, double-click time and distance,
   the icon in the accent, the sidebar's folder tree, a view for each folder, and `[render] software`
-  to draw on the CPU through Mesa (`llvmpipe`) ([example](config.example.toml)). `nordend --check-config` reports every problem with its
-  line.
+  to draw on the CPU through Mesa (`llvmpipe`) ([example](config.example.toml)). Nordend never writes
+  to `config.toml`; scalar overrides belong in `~/.config/nordend/settings.toml` beside it (read after
+  `config.toml`, watched live, and removed on reset). `nordend --check-config` checks both files and
+  reports each problem with its file name and line.
 - Its options complete in bash, zsh and fish (installed with it; 0rgl's issue #39).
-- No settings window: the defaults are the system's fonts (fontconfig's `sans-serif` and
-  `monospace`) and the desktop's colours, and the few settings live in the file.
-  `config.toml` is followed while Nordend runs: the double click, the text size and the icon change at once,
-  the font families and `[render] software` at the next start (a change to `[render] software` is logged once); a file with problems keeps the settings in use, with the problems in the log.
+- `config.toml` and `settings.toml` are followed while Nordend runs: the double click, the text size
+  and the icon change at once, the font families and `[render] software` at the next start (a change
+  to `[render] software` is logged once); a broken `config.toml` keeps the settings in use, a broken
+  `settings.toml` keeps `config.toml`'s values, with the problems in the log.
   When Nordend enables software rendering itself (`--software` or `[render] software = true`), programs
   launched from Nordend do not inherit `LIBGL_ALWAYS_SOFTWARE`; if the variable was already set in the
   environment before startup, it is left untouched.

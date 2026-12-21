@@ -2,11 +2,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <format>
 #include <functional>
 #include <initializer_list>
+#include <iterator>
 #include <optional>
 #include <span>
 #include <string>
@@ -18,6 +20,7 @@
 
 #include "nordend/core/command_line.hpp"
 #include "nordend/core/file.hpp"
+#include "nordend/core/utf8.hpp"
 
 namespace nordend::core {
 namespace {
@@ -59,6 +62,15 @@ std::string lower_case(std::string_view text) {
     return out;
 }
 
+bool has_control_char(std::string_view text) noexcept {
+    return std::ranges::any_of(text, [](char c) {
+        const auto byte = static_cast<unsigned char>(c);
+        return byte < 0x20U || byte == 0x7FU;
+    });
+}
+
+constexpr std::size_t kMaxSettingsOverlayBytes = std::size_t{1024} * 1024;
+
 class Reader {
 public:
     // A key inside a section and how to read its value.
@@ -67,7 +79,10 @@ public:
         std::function<void(const toml::node& node, const std::string& path)> read;
     };
 
-    explicit Reader(std::string_view source) : source_{source} {}
+    explicit Reader(std::string_view source, bool overlay = false)
+        : source_{source}, overlay_{overlay} {}
+
+    [[nodiscard]] bool overlay() const noexcept { return overlay_; }
 
     void report(const toml::source_region& where, std::string_view what) {
         problems_.push_back({where.begin, std::format("{}:{}:{}: {}", source_, where.begin.line,
@@ -114,6 +129,14 @@ public:
         }
         for (const auto& [key, value] : *table) {
             const std::string path = std::format("{}.{}", section, key.str());
+            if (overlay_) {
+                if (const ConfigKey* meta = find_config_key(section, key.str());
+                    meta != nullptr && !meta->scalar) {
+                    report(key.source(),
+                           std::format("'{}' is only allowed in config.toml; ignored", path));
+                    continue;
+                }
+            }
             bool known = false;
             for (const Field& field : fields) {
                 if (key.str() == field.name) {
@@ -130,23 +153,26 @@ public:
 
     // "#rrggbb", either case.
     void read_hex(const toml::node& node, const std::string& path, const ConfigKey& key,
-                  std::optional<std::uint32_t>& out) {
+                  std::optional<std::uint32_t>& out, bool* updated = nullptr) {
+        const std::string kept =
+            out ? std::format("\"#{:06x}\"", *out) : std::string{"the theme's"};
         const auto* value = node.as_string();
         if (value == nullptr) {
-            report(node.source(), std::format("'{}' must be a colour \"#rrggbb\", got {}; using "
-                                              "the theme's",
-                                              path, type_name(node)));
+            report(node.source(), std::format("'{}' must be a colour \"#rrggbb\", got {}; using {}",
+                                              path, type_name(node), kept));
             return;
         }
         const std::string_view text = value->get();
         std::uint32_t rgb = 0;
         if (key.parse_color(text, rgb)) {
             out = rgb;
+            if (updated != nullptr) {
+                *updated = true;
+            }
             return;
         }
-        report(node.source(), std::format("'{}': \"{}\" is not a colour \"#rrggbb\"; using the "
-                                          "theme's",
-                                          path, text));
+        report(node.source(),
+               std::format(R"('{}': "{}" is not a colour "#rrggbb"; using {})", path, text, kept));
     }
 
     void read_string(const toml::node& node, const std::string& path, std::string& out) {
@@ -173,6 +199,12 @@ public:
         }
         if (!key.accepts_string(value->get())) {
             report(node.source(), std::format("'{}' must not be empty; using \"{}\"", path, out));
+            return;
+        }
+        if (overlay_ && (!valid_utf8(value->get()) || has_control_char(value->get()))) {
+            report(
+                node.source(),
+                std::format("'{}' must not contain control characters; using \"{}\"", path, out));
             return;
         }
         out = value->get();
@@ -331,6 +363,7 @@ private:
     };
 
     std::string_view source_;
+    bool overlay_{false};
     std::vector<Problem> problems_;
 };
 
@@ -610,7 +643,9 @@ void take_old_drive_names(Reader& reader, const toml::node& sidebar,
     }
 }
 
-void read_document(const toml::table& root, Reader& reader, Config& config) {
+void read_document(const toml::table& root, Reader& reader, Config& config,
+                   std::array<bool, Config::Syntax::kKeys.size()>& syntax_touched,
+                   bool& background_touched) {
     static_assert(config_section_count() == 12);
 
     for (const auto& [key, node] : root) {
@@ -705,60 +740,72 @@ void read_document(const toml::table& root, Reader& reader, Config& config) {
                                   }}});
         } else if (section == config_key(ConfigKeyId::syntax_keyword).section) {
             Config::Syntax& syntax = config.syntax;
-            const auto colour = [&reader](ConfigKeyId id, std::optional<std::uint32_t>& out) {
-                return [&reader, id, &out](const toml::node& value, const std::string& path) {
-                    reader.read_hex(value, path, config_key(id), out);
+            const auto colour = [&reader](ConfigKeyId id, std::optional<std::uint32_t>& out,
+                                          bool& touched) {
+                return [&reader, id, &out, &touched](const toml::node& value,
+                                                     const std::string& path) {
+                    reader.read_hex(value, path, config_key(id), out, &touched);
                 };
             };
-            reader.read_section(node, section,
-                                {{config_key(ConfigKeyId::syntax_keyword).name,
-                                  colour(ConfigKeyId::syntax_keyword, syntax.colours.at(0))},
-                                 {config_key(ConfigKeyId::syntax_type).name,
-                                  colour(ConfigKeyId::syntax_type, syntax.colours.at(1))},
-                                 {config_key(ConfigKeyId::syntax_string).name,
-                                  colour(ConfigKeyId::syntax_string, syntax.colours.at(2))},
-                                 {config_key(ConfigKeyId::syntax_number).name,
-                                  colour(ConfigKeyId::syntax_number, syntax.colours.at(3))},
-                                 {config_key(ConfigKeyId::syntax_comment).name,
-                                  colour(ConfigKeyId::syntax_comment, syntax.colours.at(4))},
-                                 {config_key(ConfigKeyId::syntax_function).name,
-                                  colour(ConfigKeyId::syntax_function, syntax.colours.at(5))},
-                                 {config_key(ConfigKeyId::syntax_added).name,
-                                  colour(ConfigKeyId::syntax_added, syntax.colours.at(6))},
-                                 {config_key(ConfigKeyId::syntax_removed).name,
-                                  colour(ConfigKeyId::syntax_removed, syntax.colours.at(7))},
-                                 {config_key(ConfigKeyId::syntax_background).name,
-                                  colour(ConfigKeyId::syntax_background, syntax.background)}});
+            reader.read_section(
+                node, section,
+                {{config_key(ConfigKeyId::syntax_keyword).name,
+                  colour(ConfigKeyId::syntax_keyword, syntax.colours.at(0), syntax_touched.at(0))},
+                 {config_key(ConfigKeyId::syntax_type).name,
+                  colour(ConfigKeyId::syntax_type, syntax.colours.at(1), syntax_touched.at(1))},
+                 {config_key(ConfigKeyId::syntax_string).name,
+                  colour(ConfigKeyId::syntax_string, syntax.colours.at(2), syntax_touched.at(2))},
+                 {config_key(ConfigKeyId::syntax_number).name,
+                  colour(ConfigKeyId::syntax_number, syntax.colours.at(3), syntax_touched.at(3))},
+                 {config_key(ConfigKeyId::syntax_comment).name,
+                  colour(ConfigKeyId::syntax_comment, syntax.colours.at(4), syntax_touched.at(4))},
+                 {config_key(ConfigKeyId::syntax_function).name,
+                  colour(ConfigKeyId::syntax_function, syntax.colours.at(5), syntax_touched.at(5))},
+                 {config_key(ConfigKeyId::syntax_added).name,
+                  colour(ConfigKeyId::syntax_added, syntax.colours.at(6), syntax_touched.at(6))},
+                 {config_key(ConfigKeyId::syntax_removed).name,
+                  colour(ConfigKeyId::syntax_removed, syntax.colours.at(7), syntax_touched.at(7))},
+                 {config_key(ConfigKeyId::syntax_background).name,
+                  colour(ConfigKeyId::syntax_background, syntax.background, background_touched)}});
         } else if (section == config_key(ConfigKeyId::sidebar_tree).section) {
             Config::Sidebar& sidebar = config.sidebar;
-            std::vector<std::string> old_order;
-            std::vector<std::string> old_hidden;
-            const auto names = [&](std::span<const std::string_view> allowed,
-                                   std::vector<std::string>& out) {
-                return [&reader, allowed, &out](const toml::node& value, const std::string& path) {
-                    reader.read_names(value, path, allowed, out);
+            if (reader.overlay()) {
+                reader.read_section(node, section,
+                                    {{config_key(ConfigKeyId::sidebar_tree).name,
+                                      [&](const toml::node& value, const std::string& path) {
+                                          reader.read_bool(value, path, sidebar.tree);
+                                      }}});
+            } else {
+                std::vector<std::string> old_order;
+                std::vector<std::string> old_hidden;
+                const auto names = [&](std::span<const std::string_view> allowed,
+                                       std::vector<std::string>& out) {
+                    return
+                        [&reader, allowed, &out](const toml::node& value, const std::string& path) {
+                            reader.read_names(value, path, allowed, out);
+                        };
                 };
-            };
-            reader.read_section(node, section,
-                                {{config_key(ConfigKeyId::sidebar_tree).name,
-                                  [&](const toml::node& value, const std::string& path) {
-                                      reader.read_bool(value, path, sidebar.tree);
-                                  }},
-                                 {config_key(ConfigKeyId::sidebar_places_order).name,
-                                  names(kPlaceNames, sidebar.places_order)},
-                                 {config_key(ConfigKeyId::sidebar_places_hidden).name,
-                                  names(kPlaceNames, sidebar.places_hidden)},
-                                 {config_key(ConfigKeyId::sidebar_drives_order).name,
-                                  names({}, sidebar.drives_order)},
-                                 {config_key(ConfigKeyId::sidebar_drives_hidden).name,
-                                  names({}, sidebar.drives_hidden)},
-                                 // Their names before 0.14.2, when Drives was Devices.
-                                 {"devices_order", names({}, old_order)},
-                                 {"devices_hidden", names({}, old_hidden)}});
-            report_both(reader, node, "places");
-            report_both(reader, node, "drives");
-            report_both(reader, node, "devices");
-            take_old_drive_names(reader, node, old_order, old_hidden, sidebar);
+                reader.read_section(node, section,
+                                    {{config_key(ConfigKeyId::sidebar_tree).name,
+                                      [&](const toml::node& value, const std::string& path) {
+                                          reader.read_bool(value, path, sidebar.tree);
+                                      }},
+                                     {config_key(ConfigKeyId::sidebar_places_order).name,
+                                      names(kPlaceNames, sidebar.places_order)},
+                                     {config_key(ConfigKeyId::sidebar_places_hidden).name,
+                                      names(kPlaceNames, sidebar.places_hidden)},
+                                     {config_key(ConfigKeyId::sidebar_drives_order).name,
+                                      names({}, sidebar.drives_order)},
+                                     {config_key(ConfigKeyId::sidebar_drives_hidden).name,
+                                      names({}, sidebar.drives_hidden)},
+                                     // Their names before 0.14.2, when Drives was Devices.
+                                     {"devices_order", names({}, old_order)},
+                                     {"devices_hidden", names({}, old_hidden)}});
+                report_both(reader, node, "places");
+                report_both(reader, node, "drives");
+                report_both(reader, node, "devices");
+                take_old_drive_names(reader, node, old_order, old_hidden, sidebar);
+            }
         } else if (section == config_key(ConfigKeyId::thumbnails_skip).section) {
             reader.read_section(
                 node, section,
@@ -798,6 +845,11 @@ void read_document(const toml::table& root, Reader& reader, Config& config) {
                       reader.read_bool(value, path, config.thumbnails.skip_removable);
                   }}});
         } else if (section == config_key(ConfigKeyId::action).section) {
+            if (reader.overlay()) {
+                reader.report(key.source(),
+                              std::format("'{}' is only allowed in config.toml; ignored", section));
+                continue;
+            }
             const toml::array* actions = node.as_array();
             if (actions == nullptr) {
                 reader.report(node.source(),
@@ -844,34 +896,94 @@ std::filesystem::path default_config_path() {
     return {};
 }
 
-ConfigResult parse_config(std::string_view text, std::string_view source, Config base) {
+std::filesystem::path settings_overlay_path(const std::filesystem::path& config_path) {
+    if (config_path.empty() || !config_path.has_filename()) {
+        return {};
+    }
+    const std::filesystem::path name = config_path.filename();
+    if (name == "." || name == "..") {
+        return {};
+    }
+    return config_path.parent_path() / "settings.toml";
+}
+
+std::filesystem::path default_settings_path() {
+    return settings_overlay_path(default_config_path());
+}
+
+ConfigResult parse_config(std::string_view text, std::string_view source, Config base,
+                          ConfigMode mode) {
+    const bool overlay = mode == ConfigMode::overlay;
     ConfigResult result;
     result.config = std::move(base);
-    Reader reader{source};
+    if (overlay) {
+        result.overlay_present = true;
+    } else {
+        result.config_present = true;
+    }
+    Reader reader{source, overlay};
+    std::array<bool, Config::Syntax::kKeys.size()> syntax_touched{};
+    bool background_touched = false;
     toml::table root;
     try {
         root = toml::parse(text, source);
         result.from_file = true;
-        read_document(root, reader, result.config);
+        result.from_overlay = overlay;
+        read_document(root, reader, result.config, syntax_touched, background_touched);
+        if (overlay) {
+            result.syntax_colour_from_overlay = syntax_touched;
+            result.syntax_background_from_overlay = background_touched;
+        }
     } catch (const toml::parse_error& e) {
-        reader.report(e.source(), std::format("{}; the whole file is ignored, using defaults",
-                                              e.description()));
+        reader.report(e.source(),
+                      std::format("{}; the whole file is ignored, {}", e.description(),
+                                  overlay ? "config.toml values kept" : "using defaults"));
     }
     result.problems = reader.take_problems();
+    if (overlay) {
+        result.overlay_problems = result.problems.size();
+    }
     return result;
 }
 
 ConfigResult load_config(const std::filesystem::path& path) {
+    ConfigResult result;
     const TextFile file = read_text_file(path);
-    if (!file.exists) {
-        return {};
+    if (file.status != TextFileStatus::missing) {
+        result.config_present = true;
+        if (file.status != TextFileStatus::ok) {
+            result.problems.push_back(
+                std::format("{}: {}; using defaults", path.string(), file.error));
+            return result;
+        }
+        result = parse_config(file.text, path.string());
     }
-    if (!file.error.empty()) {
-        ConfigResult result;
-        result.problems.push_back(std::format("{}: {}; using defaults", path.string(), file.error));
+    const std::filesystem::path overlay_path = settings_overlay_path(path);
+    if (overlay_path.empty() || overlay_path == path) {
         return result;
     }
-    return parse_config(file.text, path.string());
+    const TextFile overlay_file = read_text_file(overlay_path, kMaxSettingsOverlayBytes);
+    if (overlay_file.status == TextFileStatus::missing) {
+        return result;
+    }
+    result.overlay_present = true;
+    if (overlay_file.status != TextFileStatus::ok) {
+        result.problems.push_back(std::format("{}: {}; config.toml values kept",
+                                              overlay_path.string(), overlay_file.error));
+        result.overlay_problems = 1;
+        return result;
+    }
+    ConfigResult overlaid =
+        parse_config(overlay_file.text, overlay_path.string(), result.config, ConfigMode::overlay);
+    result.config = std::move(overlaid.config);
+    result.from_overlay = overlaid.from_file;
+    result.overlay_problems = overlaid.problems.size();
+    result.syntax_colour_from_overlay = overlaid.syntax_colour_from_overlay;
+    result.syntax_background_from_overlay = overlaid.syntax_background_from_overlay;
+    result.problems.insert(result.problems.end(),
+                           std::make_move_iterator(overlaid.problems.begin()),
+                           std::make_move_iterator(overlaid.problems.end()));
+    return result;
 }
 
 }  // namespace nordend::core

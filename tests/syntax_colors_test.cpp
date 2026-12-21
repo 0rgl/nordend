@@ -143,6 +143,11 @@ TEST_CASE("syntax colours: --check-config notes the given colours below 4.5:1") 
     REQUIRE(syntax_contrast_notes(palette, chosen).size() == 1);
     CHECK(
         syntax_contrast_notes(palette, chosen)[0].starts_with("syntax.comment #5c6370 on #11112d"));
+
+    const auto entries = nordend::theme::syntax_contrast_entries(palette, chosen);
+    REQUIRE(entries.size() == 1);
+    CHECK(entries.at(0).index == 4);
+    CHECK(entries.at(0).text.starts_with("syntax.comment #5c6370 on #11112d"));
 }
 
 TEST_CASE("syntax colours: Theme paints them into its palette, [syntax] followed live") {

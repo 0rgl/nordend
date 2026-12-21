@@ -5,6 +5,10 @@
 # text size, the icon, the terminal and the actions at once, the font families and [render]
 # software at the next start.
 #
+# Nordend never modifies config.toml. Scalar overrides saved from the settings panel go into
+# settings.toml beside this file (read after config.toml, watched live, and checked by
+# nordend --check-config). Removing settings.toml drops all overrides.
+#
 # Colours are not set here: Nordend follows your theme by itself (GTK's colours in
 # ~/.config/gtk-4.0/gtk.css, else the desktop's light or dark style and accent). For exact colours
 # instead, put a colors.toml next to this file; it overrides everything and is read live:

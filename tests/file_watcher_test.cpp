@@ -295,3 +295,160 @@ TEST_CASE("watchers: with no inotify instance left, they are made and stay quiet
     CHECK(events > 0);
     folders->unwatch(id);
 }
+
+TEST_CASE("file watcher: watches config.toml and settings.toml together") {
+    const TempDir dir;
+    EventLoop loop;
+    int calls = 0;
+    const FileWatcher watcher{loop, dir.path,
+                              std::vector<std::string>{"config.toml", "settings.toml"},
+                              [&] { ++calls; }, 20ms};
+
+    // Creating settings.toml fires once.
+    dir.write("settings.toml", "[sidebar]\ntree = true\n");
+    run_for(loop, 150ms);
+    CHECK(calls == 1);
+
+    // Atomic replacement of settings.toml fires once.
+    const std::filesystem::path tmp = dir.write(".settings.toml.tmp", "[sidebar]\ntree = false\n");
+    run_for(loop, 80ms);
+    std::filesystem::rename(tmp, dir.path / "settings.toml");
+    run_for(loop, 150ms);
+    CHECK(calls == 2);
+
+    // Simultaneous edits to both files coalesce into a single callback.
+    dir.write("config.toml", "[font]\nsize = 14\n");
+    dir.write("settings.toml", "[font]\nsize = 16\n");
+    run_for(loop, 150ms);
+    CHECK(calls == 3);
+
+    // Removing settings.toml fires once; unrelated files are ignored.
+    std::filesystem::remove(dir.path / "settings.toml");
+    run_for(loop, 150ms);
+    CHECK(calls == 4);
+
+    dir.write("other.toml", "x = 1\n");
+    run_for(loop, 150ms);
+    CHECK(calls == 4);
+}
+
+TEST_CASE("file watcher: empty name list creates no watch and no directory") {
+    const TempDir dir;
+    const int before = inotify_instances();
+    EventLoop loop;
+    const std::filesystem::path absent = dir.path / "never_created";
+    {
+        const FileWatcher empty_list{loop, absent, std::vector<std::string>{}, [] {}, 20ms};
+        const FileWatcher blank_name{loop, absent, std::vector<std::string>{""}, [] {}, 20ms};
+        CHECK_FALSE(std::filesystem::exists(absent));
+        CHECK(inotify_instances() == before);
+    }
+}
+
+TEST_CASE("file watcher: settle is measured from the last event (lazy re-arm)") {
+    const TempDir dir;
+    EventLoop loop;
+    int calls = 0;
+    const auto start = std::chrono::steady_clock::now();
+    std::chrono::steady_clock::time_point fired{};
+    const FileWatcher watcher{loop, dir.path / "settings.toml",
+                              [&] {
+                                  ++calls;
+                                  fired = std::chrono::steady_clock::now();
+                              },
+                              60ms};
+
+    dir.write("settings.toml", "a = 1\n");
+    loop.add_timer(35ms, 0ms, [&] { dir.write("settings.toml", "a = 2\n"); });
+    run_for(loop, 220ms);
+    CHECK(calls == 1);
+    CHECK(fired - start >= 90ms);
+}
+
+TEST_CASE("config watcher: follows symlink targets in other directories and updates on reload") {
+    namespace fs = std::filesystem;
+    const TempDir dir;
+    fs::create_directories(dir.path / "cfg");
+    fs::create_directories(dir.path / "dots1");
+    fs::create_directories(dir.path / "dots2");
+
+    const fs::path target1 = dir.write("dots1/settings.toml", "[sidebar]\ntree = true\n");
+    const fs::path target2 = dir.write("dots2/settings.toml", "[sidebar]\ntree = false\n");
+    const fs::path cfg_file = dir.write("cfg/config.toml", "[font]\nsize = 14\n");
+    const fs::path ovl_link = dir.path / "cfg" / "settings.toml";
+    fs::create_symlink("../dots1/settings.toml", ovl_link);
+
+    EventLoop loop;
+    int calls = 0;
+    const nordend::core::ConfigWatcher watcher{loop, cfg_file, [&] { ++calls; }, 20ms};
+
+    // Editing the symlink target directly in another directory triggers a reload.
+    dir.write("dots1/settings.toml", "[sidebar]\ntree = false\n");
+    run_for(loop, 150ms);
+    CHECK(calls == 1);
+
+    // Retargeting the symlink to another directory refreshes target watches after reload.
+    fs::remove(ovl_link);
+    fs::create_symlink("../dots2/settings.toml", ovl_link);
+    run_for(loop, 150ms);
+    CHECK(calls == 2);
+
+    // Now edits to dots2/settings.toml trigger reloads, while dots1 no longer does.
+    dir.write("dots1/settings.toml", "[sidebar]\ntree = true\n");
+    run_for(loop, 150ms);
+    CHECK(calls == 2);
+
+    dir.write("dots2/settings.toml", "[sidebar]\ntree = true\n");
+    run_for(loop, 150ms);
+    CHECK(calls == 3);
+    static_cast<void>(target1);
+    static_cast<void>(target2);
+}
+
+TEST_CASE(
+    "config watcher: recovers symlink target watch after directory removal and self-destroy") {
+    namespace fs = std::filesystem;
+    const TempDir dir;
+    fs::create_directories(dir.path / "cfg");
+    fs::create_directories(dir.path / "dots");
+    dir.write("dots/settings.toml", "[sidebar]\ntree = true\n");
+    const fs::path cfg_file = dir.write("cfg/config.toml", "[font]\nsize = 14\n");
+    const fs::path ovl_link = dir.path / "cfg" / "settings.toml";
+    fs::create_symlink("../dots/settings.toml", ovl_link);
+
+    EventLoop loop;
+    int calls = 0;
+    auto watcher =
+        std::make_unique<nordend::core::ConfigWatcher>(loop, cfg_file, [&] { ++calls; }, 20ms);
+
+    // Removing the target directory drops its watch (IN_IGNORED, watch_ = -1).
+    fs::remove_all(dir.path / "dots");
+    run_for(loop, 100ms);
+
+    // Recreating the target directory and triggering a reload re-establishes the target watch.
+    fs::create_directories(dir.path / "dots");
+    dir.write("dots/settings.toml", "[sidebar]\ntree = false\n");
+    dir.write("cfg/config.toml", "[font]\nsize = 15\n");
+    run_for(loop, 150ms);
+    const int after_reload = calls;
+    CHECK(after_reload >= 1);
+
+    dir.write("dots/settings.toml", "[sidebar]\ntree = true\n");
+    run_for(loop, 150ms);
+    CHECK(calls == after_reload + 1);
+
+    // Destroying ConfigWatcher inside its own callback must be safe (no use-after-free).
+    watcher.reset();
+    int destroyed_calls = 0;
+    watcher = std::make_unique<nordend::core::ConfigWatcher>(
+        loop, cfg_file,
+        [&] {
+            ++destroyed_calls;
+            watcher.reset();
+        },
+        20ms);
+    dir.write("cfg/config.toml", "[font]\nsize = 16\n");
+    run_for(loop, 150ms);
+    CHECK(destroyed_calls == 1);
+    CHECK(watcher == nullptr);
+}

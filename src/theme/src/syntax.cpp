@@ -93,10 +93,10 @@ void paint_code(Palette& palette, const core::Config::Syntax& chosen) {
     palette.syntax = syntax_colors(palette, chosen);
 }
 
-std::vector<std::string> syntax_contrast_notes(const Palette& palette,
-                                               const core::Config::Syntax& chosen) {
+std::vector<SyntaxContrastNote> syntax_contrast_entries(const Palette& palette,
+                                                        const core::Config::Syntax& chosen) {
     const Color page = code_background(palette, chosen).with_alpha(1.0F);
-    std::vector<std::string> notes;
+    std::vector<SyntaxContrastNote> notes;
     for (std::size_t i = 0; i < kSyntaxColors; ++i) {
         const std::optional<std::uint32_t>& given = chosen.colours.at(i);
         if (!given) {
@@ -104,11 +104,24 @@ std::vector<std::string> syntax_contrast_notes(const Palette& palette,
         }
         const float ratio = contrast(Color::rgb(*given), page);
         if (ratio < kReadable) {
-            notes.push_back(std::format(
-                "syntax.{} #{:06x} on #{:06x}: contrast {:.1f}:1, below "
-                "{:.1f}:1",
-                core::Config::Syntax::kKeys.at(i), *given, hex(page), ratio, kReadable));
+            SyntaxContrastNote entry;
+            entry.index = i;
+            entry.text =
+                std::format("syntax.{} #{:06x} on #{:06x}: contrast {:.1f}:1, below {:.1f}:1",
+                            core::Config::Syntax::kKeys.at(i), *given, hex(page), ratio, kReadable);
+            notes.push_back(std::move(entry));
         }
+    }
+    return notes;
+}
+
+std::vector<std::string> syntax_contrast_notes(const Palette& palette,
+                                               const core::Config::Syntax& chosen) {
+    std::vector<SyntaxContrastNote> entries = syntax_contrast_entries(palette, chosen);
+    std::vector<std::string> notes;
+    notes.reserve(entries.size());
+    for (SyntaxContrastNote& entry : entries) {
+        notes.push_back(std::move(entry.text));
     }
     return notes;
 }

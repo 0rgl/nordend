@@ -4,8 +4,10 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "nordend/core/event_loop.hpp"
 
@@ -28,6 +30,7 @@ namespace nordend::core {
 class FileWatcher {
 public:
     using Handler = std::function<void()>;
+    using Clock = std::chrono::steady_clock;
 
     static constexpr std::chrono::milliseconds kDefaultSettle{50};
 
@@ -39,6 +42,10 @@ public:
     FileWatcher(EventLoop& loop, const std::filesystem::path& file, Handler handler,
                 std::chrono::milliseconds settle = kDefaultSettle,
                 Directory directory = Directory::create);
+    FileWatcher(EventLoop& loop, const std::filesystem::path& folder,
+                std::vector<std::string> names, Handler handler,
+                std::chrono::milliseconds settle = kDefaultSettle,
+                Directory directory = Directory::create);
     ~FileWatcher();
 
     FileWatcher(const FileWatcher&) = delete;
@@ -46,19 +53,61 @@ public:
     FileWatcher(FileWatcher&&) = delete;
     FileWatcher& operator=(FileWatcher&&) = delete;
 
+    // True while an inotify watch is active for this watcher's directory.
+    [[nodiscard]] bool watching() const noexcept { return watch_ >= 0; }
+
 private:
     class Shared;  // the loop's inotify instance
 
-    // Something happened to name_, or events were lost: the handler runs once things settle.
+    // Something happened to names_, or events were lost: the handler runs settle_ after the last.
     void changed();
+    void arm(std::chrono::milliseconds wait);
+    void on_timer();
 
     EventLoop& loop_;
-    std::string name_;  // file name inside the watched directory
+    std::vector<std::string> names_;  // file names inside the watched directory
     Handler handler_;
     std::chrono::milliseconds settle_;
     std::shared_ptr<Shared> shared_;
     int watch_{-1};                 // the directory's watch descriptor in shared_
     EventLoop::SourceId timer_{0};  // 0 = no change pending
+    Clock::time_point last_event_;
+};
+
+// Follows config.toml and settings.toml beside it. When either file is a symbolic link pointing
+// into another directory, watches that target directory too (recomputed after every reload), and
+// coalesces events across all watched directories onto one settle timer.
+class ConfigWatcher {
+public:
+    using Handler = FileWatcher::Handler;
+    using Clock = FileWatcher::Clock;
+
+    ConfigWatcher(EventLoop& loop, std::filesystem::path config_path, Handler handler,
+                  std::chrono::milliseconds settle = FileWatcher::kDefaultSettle);
+    ~ConfigWatcher();
+
+    ConfigWatcher(const ConfigWatcher&) = delete;
+    ConfigWatcher& operator=(const ConfigWatcher&) = delete;
+    ConfigWatcher(ConfigWatcher&&) = delete;
+    ConfigWatcher& operator=(ConfigWatcher&&) = delete;
+
+private:
+    void on_event();
+    void arm(std::chrono::milliseconds wait);
+    void on_timer();
+    void sync_symlink_targets();
+
+    EventLoop& loop_;
+    std::filesystem::path config_path_;
+    std::filesystem::path overlay_path_;
+    std::filesystem::path main_dir_;
+    Handler handler_;
+    std::chrono::milliseconds settle_;
+    std::unique_ptr<FileWatcher> main_watcher_;
+    std::map<std::filesystem::path, std::vector<std::string>> target_specs_;
+    std::vector<std::unique_ptr<FileWatcher>> target_watchers_;
+    EventLoop::SourceId timer_{0};
+    Clock::time_point last_event_;
 };
 
 }  // namespace nordend::core

@@ -444,16 +444,37 @@ int check_config(const std::filesystem::path& path, const core::ConfigResult& re
         log::set_level(log::Level::warn);         // the palette's problems, not where it came from
     }
     const theme::Theme theme{theme::default_colors_path()};
-    for (const std::string& note :
-         theme::syntax_contrast_notes(theme.palette(), result.config.syntax)) {
-        std::fprintf(stderr, "%s: %s\n", path.c_str(), note.c_str());
+    const std::filesystem::path overlay_path = core::settings_overlay_path(path);
+    for (const theme::SyntaxContrastNote& note :
+         theme::syntax_contrast_entries(theme.palette(), result.config.syntax)) {
+        const bool from_overlay = result.syntax_colour_from_overlay.at(note.index) ||
+                                  result.syntax_background_from_overlay;
+        const std::filesystem::path& source =
+            from_overlay && !overlay_path.empty() ? overlay_path : path;
+        std::fprintf(stderr, "%s: %s\n", source.c_str(), note.text.c_str());
     }
-    if (!result.problems.empty()) {
-        std::printf("%s: %zu problem(s)\n", path.c_str(), result.problems.size());
-        return 1;
+    if (!result.overlay_present) {
+        if (!result.problems.empty()) {
+            std::printf("%s: %zu problem(s)\n", path.c_str(), result.problems.size());
+            return 1;
+        }
+        std::printf("%s: %s\n", path.c_str(),
+                    result.from_file ? "ok" : "not found, defaults in use");
+        return 0;
     }
-    std::printf("%s: %s\n", path.c_str(), result.from_file ? "ok" : "not found, defaults in use");
-    return 0;
+    const std::size_t config_problems = result.problems.size() - result.overlay_problems;
+    if (config_problems > 0) {
+        std::printf("%s: %zu problem(s)\n", path.c_str(), config_problems);
+    } else {
+        std::printf("%s: %s\n", path.c_str(),
+                    result.from_file ? "ok" : "not found, defaults in use");
+    }
+    if (result.overlay_problems > 0) {
+        std::printf("%s: %zu problem(s)\n", overlay_path.c_str(), result.overlay_problems);
+    } else {
+        std::printf("%s: ok\n", overlay_path.c_str());
+    }
+    return result.problems.empty() ? 0 : 1;
 }
 
 // The frames the scrollbars want to fade out (views::ScrollBar::set_wake()): one timer, for the
@@ -599,8 +620,13 @@ int main(int argc, char** argv) {
 
     core::init_translations();
     log::info("nordend {}", NORDEND_VERSION);
-    if (config_result.from_file) {
+    if (config_result.from_file && config_result.from_overlay) {
+        log::info("config: {} + {}", config_path.string(),
+                  core::settings_overlay_path(config_path).string());
+    } else if (config_result.from_file) {
         log::info("config: {}", config_path.string());
+    } else if (config_result.from_overlay) {
+        log::info("config: {}", core::settings_overlay_path(config_path).string());
     } else {
         log::info("config: {} not used, defaults in use", config_path.string());
     }
@@ -800,10 +826,10 @@ int main(int argc, char** argv) {
         // Files open with their default applications (ROADMAP 6.1); before the config's watcher,
         // which changes its terminal.
         std::unique_ptr<platform::Opener> opener;
-        // config.toml is followed while Nordend runs: the double click, the corners, the text
-        // size and the terminal change at once, the font families and [render] software at the
-        // next start (`config` keeps the ones in use).
-        std::unique_ptr<core::FileWatcher> config_watcher;
+        // config.toml and settings.toml are followed while Nordend runs: the double click, the
+        // corners, the text size and the terminal change at once, the font families and [render]
+        // software at the next start (`config` keeps the ones in use).
+        std::unique_ptr<core::ConfigWatcher> config_watcher;
         bool software_restart_logged = false;
         // The user's scripts in the context menu (issue #26), followed live; never in the file
         // chooser.
@@ -1339,16 +1365,27 @@ int main(int argc, char** argv) {
             renderer.draw_text(last_key, 32.0F, bounds.bottom() - 32.0F, 14.0F, palette.tertiary);
         });
         if (!config_path.empty()) {
-            config_watcher = std::make_unique<core::FileWatcher>(loop, config_path, [&] {
+            config_watcher = std::make_unique<core::ConfigWatcher>(loop, config_path, [&] {
                 const core::ConfigResult fresh = core::load_config(config_path);
                 for (const std::string& problem : fresh.problems) {
                     log::warn("config: {}", problem);
                 }
-                if (!fresh.from_file && !fresh.problems.empty()) {
+                if ((fresh.config_present && !fresh.from_file) ||
+                    (!fresh.from_file && fresh.overlay_present && !fresh.from_overlay)) {
                     log::warn("config: keeping the settings in use");
                     return;
                 }
-                log::info("config: reloaded {}", config_path.string());
+                const std::filesystem::path overlay_path = core::settings_overlay_path(config_path);
+                if (fresh.from_file && fresh.from_overlay) {
+                    log::info("config: reloaded {} + {}", config_path.string(),
+                              overlay_path.string());
+                } else if (fresh.from_file) {
+                    log::info("config: reloaded {}", config_path.string());
+                } else if (fresh.from_overlay) {
+                    log::info("config: reloaded {}", overlay_path.string());
+                } else {
+                    log::info("config: reloaded defaults ({} not used)", config_path.string());
+                }
                 apply_config(fresh.config);
             });
         }
