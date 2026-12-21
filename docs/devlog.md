@@ -4,6 +4,46 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-21 — Configuration key table (`core::ConfigKey`)
+
+**Done**
+- Added a static `constexpr` configuration key table (`src/core/include/nordend/core/config_keys.hpp`,
+  `src/core/src/config_keys.cpp`) covering all 33 documented entries of `config.toml` (32 keys
+  across 11 sections plus the `[[action]]` table array):
+  - Each entry stores its section, key name, value type (`boolean`, `integer`, `floating`,
+    `enumeration`, `string`, `color`, `string_array`, `table_array`), default value, numeric bounds
+    and step (with `double` bounds/step for floating keys) or allowed enum values, whether it
+    applies live or at the next start, whether it is scalar (for the upcoming settings overlay and
+    panel), whether it is optional/unset by default (`terminal.program` and `[syntax]`), and a
+    one-line English description.
+  - Added compile-time validation of table invariants (entry count matching `ConfigKeyId::count`,
+    contiguous section blocks, unique `(section, name)` pairs, bounds/step/optional/enum
+    consistency, alignment with `Config::Syntax::kKeys`), validation helpers (`accepts_int()`,
+    `accepts_float()`, `accepts_string()`, `parse_color()`, `accepts_color()`, `enum_index()`,
+    `enum_value()`), and linear lookup helpers (`config_keys()`, `find_config_key()`,
+    `has_config_section()`, `config_section_count()`), with zero startup allocations.
+- Switched `core::Config` defaults (`src/core/include/nordend/core/config.hpp`) and the TOML
+  document reader (`src/core/src/config.cpp`) to draw section names, key names, defaults (including
+  `Config::Window::kDefaultTitleBar`), numeric bounds, string/hex-colour validation, and enum values
+  from the table without changing any parsed result or `--check-config` diagnostic output. `read_enum`
+  now preserves the existing value on error (matching `read_bool`/`read_int`/`read_string`) and
+  `parse_config()` accepts an optional `Config base` parameter.
+- Added tests in `tests/config_test.cpp` verifying 1:1 parity between the key table,
+  `docs/config.example.toml`, and `core::Config{}`, section contiguity, numeric steps, `double`
+  fractional bounds, string/colour/range/enum validator parity with the parser, and enum
+  preservation when parsing onto a non-default base `Config`.
+
+**Decisions**
+- Kept legacy compatibility aliases (`[sidebar]` `devices_order` and `devices_hidden`), custom path
+  filtering for `[thumbnails] skip`, and per-entry `[[action]]` validation (`read_action` /
+  `read_action_exec`) hand-written in `src/core/src/config.cpp` rather than turning the parser into
+  a generic engine.
+- Stored scalar defaults directly in trivially copyable `constexpr` fields without `std::optional`
+  or `std::variant` so the table stays in `.rodata` and avoids GCC `-O3` `-Wmaybe-uninitialized`
+  warnings.
+
+---
+
 ## 2026-12-21 — Lower memory use (Quick Look mipmaps, idle malloc_trim, fs::Entry layout)
 
 **Done**

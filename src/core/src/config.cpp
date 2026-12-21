@@ -1,7 +1,6 @@
 #include "nordend/core/config.hpp"
 
 #include <algorithm>
-#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -130,7 +129,7 @@ public:
     }
 
     // "#rrggbb", either case.
-    void read_hex(const toml::node& node, const std::string& path,
+    void read_hex(const toml::node& node, const std::string& path, const ConfigKey& key,
                   std::optional<std::uint32_t>& out) {
         const auto* value = node.as_string();
         if (value == nullptr) {
@@ -141,12 +140,9 @@ public:
         }
         const std::string_view text = value->get();
         std::uint32_t rgb = 0;
-        if (text.size() == 7 && text.front() == '#') {
-            const auto [end, error] = std::from_chars(text.data() + 1, text.data() + 7, rgb, 16);
-            if (error == std::errc{} && end == text.data() + 7) {
-                out = rgb;
-                return;
-            }
+        if (key.parse_color(text, rgb)) {
+            out = rgb;
+            return;
         }
         report(node.source(), std::format("'{}': \"{}\" is not a colour \"#rrggbb\"; using the "
                                           "theme's",
@@ -161,6 +157,21 @@ public:
             return;
         }
         if (value->get().empty()) {
+            report(node.source(), std::format("'{}' must not be empty; using \"{}\"", path, out));
+            return;
+        }
+        out = value->get();
+    }
+
+    void read_string(const toml::node& node, const std::string& path, const ConfigKey& key,
+                     std::string& out) {
+        const auto* value = node.as_string();
+        if (value == nullptr) {
+            report(node.source(), std::format("'{}' must be a string, got {}; using \"{}\"", path,
+                                              type_name(node), out));
+            return;
+        }
+        if (!key.accepts_string(value->get())) {
             report(node.source(), std::format("'{}' must not be empty; using \"{}\"", path, out));
             return;
         }
@@ -241,18 +252,42 @@ public:
         out = value->get();
     }
 
-    void read_opacity(const toml::node& node, const std::string& path, float& out) {
+    void read_enum(const toml::node& node, const std::string& path, const ConfigKey& key,
+                   std::size_t& out) {
+        const std::string_view current =
+            out < key.enum_values.size() ? key.enum_value(out) : key.default_string;
+        std::string choice{current};
+        read_string(node, path, choice);
+        if (const std::size_t index = key.enum_index(choice); index != std::string_view::npos) {
+            out = index;
+            return;
+        }
+        std::string choices;
+        std::size_t i = 0;
+        for (const std::string_view allowed : key.enum_values) {
+            if (i > 0) {
+                choices += (i + 1 == key.enum_values.size()) ? " or " : ", ";
+            }
+            choices += std::format("\"{}\"", allowed);
+            ++i;
+        }
+        report(node.source(), std::format("'{}' must be {}; using \"{}\"", path, choices, current));
+    }
+
+    void read_opacity(const toml::node& node, const std::string& path, const ConfigKey& key,
+                      float& out) {
         const auto value = node.value<double>();
-        if (!value || !std::isfinite(*value) || *value < 0.0 || *value > 1.0) {
+        if (!value || !std::isfinite(*value) || !key.accepts_float(*value)) {
             report(node.source(),
-                   std::format("'{}' must be a number between 0 and 1; using {}", path, out));
+                   std::format("'{}' must be a number between {:g} and {:g}; using {}", path,
+                               key.float_min, key.float_max, out));
             return;
         }
         out = static_cast<float>(*value);
     }
 
-    // An integer or a decimal number between min and max.
-    void read_number(const toml::node& node, const std::string& path, double min, double max,
+    // An integer or a decimal number between the key's bounds.
+    void read_number(const toml::node& node, const std::string& path, const ConfigKey& key,
                      float& out) {
         const auto value = node.value<double>();
         if (!value || !std::isfinite(*value)) {
@@ -260,10 +295,10 @@ public:
                                               type_name(node), out));
             return;
         }
-        if (*value < min || *value > max) {
+        if (!key.accepts_float(*value)) {
             report(node.source(),
                    std::format("'{}' must be between {:g} and {:g}, got {:g}; using {:g}", path,
-                               min, max, *value, out));
+                               key.float_min, key.float_max, *value, out));
             return;
         }
         out = static_cast<float>(*value);
@@ -283,6 +318,10 @@ public:
             return;
         }
         out = static_cast<int>(number);
+    }
+
+    void read_int(const toml::node& node, const std::string& path, const ConfigKey& key, int& out) {
+        read_int(node, path, key.int_min, key.int_max, out);
     }
 
 private:
@@ -572,103 +611,125 @@ void take_old_drive_names(Reader& reader, const toml::node& sidebar,
 }
 
 void read_document(const toml::table& root, Reader& reader, Config& config) {
+    static_assert(config_section_count() == 12);
+
     for (const auto& [key, node] : root) {
-        if (key.str() == "font") {
-            reader.read_section(node, "font",
-                                {{"family",
-                                  [&](const toml::node& value, const std::string& path) {
-                                      reader.read_string(value, path, config.font.family);
-                                  }},
-                                 {"monospace",
-                                  [&](const toml::node& value, const std::string& path) {
-                                      reader.read_string(value, path, config.font.monospace);
-                                  }},
-                                 {"size", [&](const toml::node& value, const std::string& path) {
-                                      reader.read_number(value, path, 8.0, 32.0, config.font.size);
-                                  }}});
-        } else if (key.str() == "pointer") {
+        const std::string_view section = key.str();
+        if (section == config_key(ConfigKeyId::font_family).section) {
             reader.read_section(
-                node, "pointer",
-                {{"double_click_ms",
+                node, section,
+                {{config_key(ConfigKeyId::font_family).name,
                   [&](const toml::node& value, const std::string& path) {
-                      reader.read_int(value, path, 100, 2000, config.pointer.double_click_ms);
+                      reader.read_string(value, path, config_key(ConfigKeyId::font_family),
+                                         config.font.family);
                   }},
-                 {"double_click_distance", [&](const toml::node& value, const std::string& path) {
-                      reader.read_int(value, path, 0, 50, config.pointer.double_click_distance);
+                 {config_key(ConfigKeyId::font_monospace).name,
+                  [&](const toml::node& value, const std::string& path) {
+                      reader.read_string(value, path, config_key(ConfigKeyId::font_monospace),
+                                         config.font.monospace);
+                  }},
+                 {config_key(ConfigKeyId::font_size).name,
+                  [&](const toml::node& value, const std::string& path) {
+                      reader.read_number(value, path, config_key(ConfigKeyId::font_size),
+                                         config.font.size);
                   }}});
-        } else if (key.str() == "window") {
+        } else if (section == config_key(ConfigKeyId::pointer_double_click_ms).section) {
             reader.read_section(
-                node, "window",
-                {{"title_bar",
+                node, section,
+                {{config_key(ConfigKeyId::pointer_double_click_ms).name,
                   [&](const toml::node& value, const std::string& path) {
-                      std::string choice{"integrated"};  // also what a wrong type keeps
-                      reader.read_string(value, path, choice);
-                      if (choice == "integrated") {
-                          config.window.title_bar = Config::Window::TitleBar::integrated;
-                      } else if (choice == "compositor") {
-                          config.window.title_bar = Config::Window::TitleBar::compositor;
-                      } else {
-                          reader.report(value.source(),
-                                        std::format("'{}' must be \"integrated\" or "
-                                                    "\"compositor\"; using \"integrated\"",
-                                                    path));
-                      }
+                      reader.read_int(value, path, config_key(ConfigKeyId::pointer_double_click_ms),
+                                      config.pointer.double_click_ms);
                   }},
-                 {"background_opacity",
+                 {config_key(ConfigKeyId::pointer_double_click_distance).name,
                   [&](const toml::node& value, const std::string& path) {
-                      reader.read_opacity(value, path, config.window.background_opacity);
-                  }},
-                 {"corner_radius",
+                      reader.read_int(value, path,
+                                      config_key(ConfigKeyId::pointer_double_click_distance),
+                                      config.pointer.double_click_distance);
+                  }}});
+        } else if (section == config_key(ConfigKeyId::window_title_bar).section) {
+            reader.read_section(
+                node, section,
+                {{config_key(ConfigKeyId::window_title_bar).name,
                   [&](const toml::node& value, const std::string& path) {
-                      reader.read_int(value, path, 0, 24, config.window.corner_radius);
+                      std::size_t index =
+                          config.window.title_bar == Config::Window::TitleBar::compositor ? 1 : 0;
+                      reader.read_enum(value, path, config_key(ConfigKeyId::window_title_bar),
+                                       index);
+                      config.window.title_bar = index == 1 ? Config::Window::TitleBar::compositor
+                                                           : Config::Window::TitleBar::integrated;
                   }},
-                 {"activate_existing", [&](const toml::node& value, const std::string& path) {
+                 {config_key(ConfigKeyId::window_background_opacity).name,
+                  [&](const toml::node& value, const std::string& path) {
+                      reader.read_opacity(value, path,
+                                          config_key(ConfigKeyId::window_background_opacity),
+                                          config.window.background_opacity);
+                  }},
+                 {config_key(ConfigKeyId::window_corner_radius).name,
+                  [&](const toml::node& value, const std::string& path) {
+                      reader.read_int(value, path, config_key(ConfigKeyId::window_corner_radius),
+                                      config.window.corner_radius);
+                  }},
+                 {config_key(ConfigKeyId::window_activate_existing).name,
+                  [&](const toml::node& value, const std::string& path) {
                       reader.read_bool(value, path, config.window.activate_existing);
                   }}});
-        } else if (key.str() == "terminal") {
-            reader.read_section(node, "terminal",
-                                {{"program",
+        } else if (section == config_key(ConfigKeyId::terminal_program).section) {
+            reader.read_section(node, section,
+                                {{config_key(ConfigKeyId::terminal_program).name,
                                   [&](const toml::node& value, const std::string& path) {
-                                      reader.read_string(value, path, config.terminal.program);
+                                      reader.read_string(value, path,
+                                                         config_key(ConfigKeyId::terminal_program),
+                                                         config.terminal.program);
                                   }},
-                                 {"args", [&](const toml::node& value, const std::string& path) {
+                                 {config_key(ConfigKeyId::terminal_args).name,
+                                  [&](const toml::node& value, const std::string& path) {
                                       reader.read_strings(value, path, config.terminal.args);
                                   }}});
-        } else if (key.str() == "open") {
-            reader.read_section(
-                node, "open", {{"programs", [&](const toml::node& value, const std::string& path) {
-                                    reader.read_bool(value, path, config.open.programs);
-                                }}});
-        } else if (key.str() == "view") {
-            reader.read_section(node, "view",
-                                {{"per_folder",
+        } else if (section == config_key(ConfigKeyId::open_programs).section) {
+            reader.read_section(node, section,
+                                {{config_key(ConfigKeyId::open_programs).name,
+                                  [&](const toml::node& value, const std::string& path) {
+                                      reader.read_bool(value, path, config.open.programs);
+                                  }}});
+        } else if (section == config_key(ConfigKeyId::view_per_folder).section) {
+            reader.read_section(node, section,
+                                {{config_key(ConfigKeyId::view_per_folder).name,
                                   [&](const toml::node& value, const std::string& path) {
                                       reader.read_bool(value, path, config.view.per_folder);
                                   }},
-                                 {"scrollbar_always_visible",
+                                 {config_key(ConfigKeyId::view_scrollbar_always_visible).name,
                                   [&](const toml::node& value, const std::string& path) {
                                       reader.read_bool(value, path,
                                                        config.view.scrollbar_always_visible);
                                   }}});
-        } else if (key.str() == "syntax") {
+        } else if (section == config_key(ConfigKeyId::syntax_keyword).section) {
             Config::Syntax& syntax = config.syntax;
-            const auto colour = [&reader](std::optional<std::uint32_t>& out) {
-                return [&reader, &out](const toml::node& value, const std::string& path) {
-                    reader.read_hex(value, path, out);
+            const auto colour = [&reader](ConfigKeyId id, std::optional<std::uint32_t>& out) {
+                return [&reader, id, &out](const toml::node& value, const std::string& path) {
+                    reader.read_hex(value, path, config_key(id), out);
                 };
             };
-            const auto& keys = Config::Syntax::kKeys;
-            reader.read_section(node, "syntax",
-                                {{keys[0], colour(syntax.colours[0])},
-                                 {keys[1], colour(syntax.colours[1])},
-                                 {keys[2], colour(syntax.colours[2])},
-                                 {keys[3], colour(syntax.colours[3])},
-                                 {keys[4], colour(syntax.colours[4])},
-                                 {keys[5], colour(syntax.colours[5])},
-                                 {keys[6], colour(syntax.colours[6])},
-                                 {keys[7], colour(syntax.colours[7])},
-                                 {"background", colour(syntax.background)}});
-        } else if (key.str() == "sidebar") {
+            reader.read_section(node, section,
+                                {{config_key(ConfigKeyId::syntax_keyword).name,
+                                  colour(ConfigKeyId::syntax_keyword, syntax.colours.at(0))},
+                                 {config_key(ConfigKeyId::syntax_type).name,
+                                  colour(ConfigKeyId::syntax_type, syntax.colours.at(1))},
+                                 {config_key(ConfigKeyId::syntax_string).name,
+                                  colour(ConfigKeyId::syntax_string, syntax.colours.at(2))},
+                                 {config_key(ConfigKeyId::syntax_number).name,
+                                  colour(ConfigKeyId::syntax_number, syntax.colours.at(3))},
+                                 {config_key(ConfigKeyId::syntax_comment).name,
+                                  colour(ConfigKeyId::syntax_comment, syntax.colours.at(4))},
+                                 {config_key(ConfigKeyId::syntax_function).name,
+                                  colour(ConfigKeyId::syntax_function, syntax.colours.at(5))},
+                                 {config_key(ConfigKeyId::syntax_added).name,
+                                  colour(ConfigKeyId::syntax_added, syntax.colours.at(6))},
+                                 {config_key(ConfigKeyId::syntax_removed).name,
+                                  colour(ConfigKeyId::syntax_removed, syntax.colours.at(7))},
+                                 {config_key(ConfigKeyId::syntax_background).name,
+                                  colour(ConfigKeyId::syntax_background, syntax.background)}});
+        } else if (section == config_key(ConfigKeyId::sidebar_tree).section) {
             Config::Sidebar& sidebar = config.sidebar;
             std::vector<std::string> old_order;
             std::vector<std::string> old_hidden;
@@ -678,15 +739,19 @@ void read_document(const toml::table& root, Reader& reader, Config& config) {
                     reader.read_names(value, path, allowed, out);
                 };
             };
-            reader.read_section(node, "sidebar",
-                                {{"tree",
+            reader.read_section(node, section,
+                                {{config_key(ConfigKeyId::sidebar_tree).name,
                                   [&](const toml::node& value, const std::string& path) {
                                       reader.read_bool(value, path, sidebar.tree);
                                   }},
-                                 {"places_order", names(kPlaceNames, sidebar.places_order)},
-                                 {"places_hidden", names(kPlaceNames, sidebar.places_hidden)},
-                                 {"drives_order", names({}, sidebar.drives_order)},
-                                 {"drives_hidden", names({}, sidebar.drives_hidden)},
+                                 {config_key(ConfigKeyId::sidebar_places_order).name,
+                                  names(kPlaceNames, sidebar.places_order)},
+                                 {config_key(ConfigKeyId::sidebar_places_hidden).name,
+                                  names(kPlaceNames, sidebar.places_hidden)},
+                                 {config_key(ConfigKeyId::sidebar_drives_order).name,
+                                  names({}, sidebar.drives_order)},
+                                 {config_key(ConfigKeyId::sidebar_drives_hidden).name,
+                                  names({}, sidebar.drives_hidden)},
                                  // Their names before 0.14.2, when Drives was Devices.
                                  {"devices_order", names({}, old_order)},
                                  {"devices_hidden", names({}, old_hidden)}});
@@ -694,10 +759,10 @@ void read_document(const toml::table& root, Reader& reader, Config& config) {
             report_both(reader, node, "drives");
             report_both(reader, node, "devices");
             take_old_drive_names(reader, node, old_order, old_hidden, sidebar);
-        } else if (key.str() == "thumbnails") {
+        } else if (section == config_key(ConfigKeyId::thumbnails_skip).section) {
             reader.read_section(
-                node, "thumbnails",
-                {{"skip",
+                node, section,
+                {{config_key(ConfigKeyId::thumbnails_skip).name,
                   [&](const toml::node& value, const std::string& path) {
                       // A bad entry is left out alone: the others still keep their folders out.
                       const toml::array* array = value.as_array();
@@ -728,37 +793,38 @@ void read_document(const toml::table& root, Reader& reader, Config& config) {
                       }
                       config.thumbnails.skip = std::move(folders);
                   }},
-                 {"skip_removable", [&](const toml::node& value, const std::string& path) {
+                 {config_key(ConfigKeyId::thumbnails_skip_removable).name,
+                  [&](const toml::node& value, const std::string& path) {
                       reader.read_bool(value, path, config.thumbnails.skip_removable);
                   }}});
-        } else if (key.str() == "action") {
+        } else if (section == config_key(ConfigKeyId::action).section) {
             const toml::array* actions = node.as_array();
             if (actions == nullptr) {
                 reader.report(node.source(),
-                              std::format("'action' must be a list of tables ([[action]]), got {}; "
+                              std::format("'{}' must be a list of tables ([[{}]]), got {}; "
                                           "ignored",
-                                          type_name(node)));
+                                          section, section, type_name(node)));
                 continue;
             }
             std::size_t number = 0;
             for (const toml::node& action : *actions) {
                 read_action(action, ++number, reader, config);
             }
-        } else if (key.str() == "icon") {
-            reader.read_section(
-                node, "icon",
-                {{"follow_accent", [&](const toml::node& value, const std::string& path) {
-                      reader.read_bool(value, path, config.icon.follow_accent);
-                  }}});
-        } else if (key.str() == "render") {
-            reader.read_section(
-                node, "render",
-                {{"software", [&](const toml::node& value, const std::string& path) {
-                      reader.read_bool(value, path, config.render.software);
-                  }}});
+        } else if (section == config_key(ConfigKeyId::icon_follow_accent).section) {
+            reader.read_section(node, section,
+                                {{config_key(ConfigKeyId::icon_follow_accent).name,
+                                  [&](const toml::node& value, const std::string& path) {
+                                      reader.read_bool(value, path, config.icon.follow_accent);
+                                  }}});
+        } else if (section == config_key(ConfigKeyId::render_software).section) {
+            reader.read_section(node, section,
+                                {{config_key(ConfigKeyId::render_software).name,
+                                  [&](const toml::node& value, const std::string& path) {
+                                      reader.read_bool(value, path, config.render.software);
+                                  }}});
         } else {
             reader.report(key.source(),
-                          std::format("unknown section or key '{}'; ignored", key.str()));
+                          std::format("unknown section or key '{}'; ignored", section));
         }
     }
 }
@@ -778,8 +844,9 @@ std::filesystem::path default_config_path() {
     return {};
 }
 
-ConfigResult parse_config(std::string_view text, std::string_view source) {
+ConfigResult parse_config(std::string_view text, std::string_view source, Config base) {
     ConfigResult result;
+    result.config = std::move(base);
     Reader reader{source};
     toml::table root;
     try {

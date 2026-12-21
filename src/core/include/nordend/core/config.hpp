@@ -8,6 +8,8 @@
 #include <string_view>
 #include <vector>
 
+#include "nordend/core/config_keys.hpp"
+
 // User settings from config.toml. Every key is optional: a missing key keeps its default, a bad
 // value (wrong type, out of range) is reported and keeps its default, an unknown key is reported
 // and ignored, and a file that does not parse is ignored as a whole. Reading a config never fails.
@@ -21,10 +23,11 @@ inline constexpr std::array<std::string_view, 9> kPlaceNames{"home",      "deskt
 
 struct Config {
     struct Font {
-        static constexpr float kUsualSize = 13.0F;  // the interface's text, as drawn at zoom 1
+        static constexpr float kUsualSize =
+            config_key(ConfigKeyId::font_size).default_float;  // interface text, as drawn at zoom 1
 
-        std::string family{"sans-serif"};  // fontconfig pattern, e.g. "Inter" or "Inter:weight=500"
-        std::string monospace{"monospace"};  // text previews, e.g. "JetBrains Mono"
+        std::string family{config_key(ConfigKeyId::font_family).default_string};
+        std::string monospace{config_key(ConfigKeyId::font_monospace).default_string};
         // The usual text size in logical pixels (8-32); everything else follows in proportion:
         // the other text, rows, paddings, icons. Followed live.
         float size{kUsualSize};
@@ -34,14 +37,15 @@ struct Config {
     };
 
     struct Pointer {
-        int double_click_ms{400};      // presses closer in time count as a double click
-        int double_click_distance{4};  // ... and closer than this, in logical pixels
+        int double_click_ms{config_key(ConfigKeyId::pointer_double_click_ms).default_int};
+        int double_click_distance =
+            config_key(ConfigKeyId::pointer_double_click_distance).default_int;
     };
 
     struct Icon {
         // Nordend's icon in the desktop's accent, written to ~/.local/share/icons (ROADMAP 9.2);
         // false takes it away and leaves the installed one.
-        bool follow_accent{true};
+        bool follow_accent{config_key(ConfigKeyId::icon_follow_accent).default_bool};
     };
 
     struct Window {
@@ -49,43 +53,60 @@ struct Config {
             integrated,  // Nordend's own header: the sidebar to the top, the path and the buttons
             compositor,  // the compositor's title bar, where it draws one
         };
-        TitleBar title_bar{TitleBar::integrated};  // read at start
-        float background_opacity{1.0F};  // background only; foreground content stays solid
+        static_assert(config_key(ConfigKeyId::window_title_bar).enum_values.size() == 2 &&
+                      config_key(ConfigKeyId::window_title_bar).enum_value(0) == "integrated" &&
+                      config_key(ConfigKeyId::window_title_bar).enum_value(1) == "compositor");
+        static constexpr TitleBar kDefaultTitleBar =
+            config_key(ConfigKeyId::window_title_bar)
+                        .enum_index(config_key(ConfigKeyId::window_title_bar).default_string) == 1
+                ? TitleBar::compositor
+                : TitleBar::integrated;
+        TitleBar title_bar{kDefaultTitleBar};  // read at start
+        float background_opacity{config_key(ConfigKeyId::window_background_opacity).default_float};
         // The window's corners, in logical pixels (0-24; 0 = square), where Nordend draws its
         // own frame; followed live.
-        int corner_radius{12};
+        int corner_radius{config_key(ConfigKeyId::window_corner_radius).default_int};
         // Launching nordend [DIR] hands off to a running window (as --activate) instead of
         // opening a new one; --new-window opens a new window anyway. Read at start.
-        bool activate_existing{false};
+        bool activate_existing{config_key(ConfigKeyId::window_activate_existing).default_bool};
     };
 
     struct Terminal {
         // The terminal "Open in Terminal" and Terminal=true applications use, tried before
         // $TERMINAL; empty: $TERMINAL, xdg-terminal-exec, then the known ones. Followed live.
-        std::string program;
+        std::string program{config_key(ConfigKeyId::terminal_program).default_string};
         std::vector<std::string> args;  // its own options, before the command
     };
 
     struct Open {
         // Enter on a program (an ELF executable or AppImage that may run) starts it; false:
         // Nordend never starts one, programs open as any other file. Followed live.
-        bool programs{true};
+        bool programs{config_key(ConfigKeyId::open_programs).default_bool};
     };
 
     struct View {
         // A view and a sort order chosen in a folder are remembered for it (in state.toml) and
         // come back when it is opened again; other folders take the ones chosen last. Followed
         // live.
-        bool per_folder{false};
+        bool per_folder{config_key(ConfigKeyId::view_per_folder).default_bool};
         // The scrollbars stay in sight; else they show while scrolled or under the pointer and
         // fade out a second after. Followed live.
-        bool scrollbar_always_visible{false};
+        bool scrollbar_always_visible =
+            config_key(ConfigKeyId::view_scrollbar_always_visible).default_bool;
     };
 
     struct Syntax {
         // Its keys, in text::Style's order.
         static constexpr std::array<std::string_view, 8> kKeys{
-            "keyword", "type", "string", "number", "comment", "function", "added", "removed"};
+            config_key(ConfigKeyId::syntax_keyword).name,
+            config_key(ConfigKeyId::syntax_type).name,
+            config_key(ConfigKeyId::syntax_string).name,
+            config_key(ConfigKeyId::syntax_number).name,
+            config_key(ConfigKeyId::syntax_comment).name,
+            config_key(ConfigKeyId::syntax_function).name,
+            config_key(ConfigKeyId::syntax_added).name,
+            config_key(ConfigKeyId::syntax_removed).name,
+        };
 
         // Colours of source code in Quick Look and the info pane, "#rrggbb" as 0xRRGGBB, drawn
         // as written; one not given comes from the palette, made to read on the background.
@@ -99,7 +120,7 @@ struct Config {
     struct Sidebar {
         // A folder tree under the places: a chevron unfolds a folder's subfolders, read on a
         // worker one level at a time. Followed live.
-        bool tree{false};
+        bool tree{config_key(ConfigKeyId::sidebar_tree).default_bool};
         // Places by name (kPlaceNames, kept in lower case) and drives by file system UUID or
         // mount point ("filesystem" for the root's entry): the listed ones first, in this order,
         // the hidden ones left out. A name in both lists stays visible. Followed live.
@@ -115,13 +136,13 @@ struct Config {
         std::vector<std::string> skip;
         // The same for the disks mounted under /run/media and /media: USB drives, SD cards,
         // unlocked LUKS disks, VeraCrypt volumes. Followed live.
-        bool skip_removable{true};
+        bool skip_removable{config_key(ConfigKeyId::thumbnails_skip_removable).default_bool};
     };
 
     struct Render {
         // Draw on the CPU through Mesa (llvmpipe) instead of the GPU; slower, for machines
         // without a working GPU or when a GPU driver misbehaves. Read at start.
-        bool software{false};
+        bool software{config_key(ConfigKeyId::render_software).default_bool};
     };
 
     // A custom entry of the context menu ([[action]]): a program run on the selected entries,
@@ -171,8 +192,9 @@ struct ConfigResult {
 // neither variable is set.
 [[nodiscard]] std::filesystem::path default_config_path();
 
-// Parses TOML text. source names the file in problem messages.
-[[nodiscard]] ConfigResult parse_config(std::string_view text, std::string_view source);
+// Parses TOML text on top of base (defaults when omitted). source names the file in problems.
+[[nodiscard]] ConfigResult parse_config(std::string_view text, std::string_view source,
+                                        Config base = {});
 
 // Reads and parses a file. A missing file is not a problem: defaults, from_file = false.
 [[nodiscard]] ConfigResult load_config(const std::filesystem::path& path);
