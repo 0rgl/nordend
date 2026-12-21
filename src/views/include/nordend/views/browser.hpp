@@ -866,6 +866,10 @@ public:
     // What the views hold, as lines for the memory report (ROADMAP 6.3b).
     [[nodiscard]] std::vector<std::string> memory_lines() const;
 
+    // After a GL context reset: drops cached GPU textures in Thumbnails and Quick Look so they
+    // are recreated on the replacement context.
+    void on_context_lost();
+
 private:
     // Where a drop at (x, y) goes: a folder, and how it is marked.
     struct DropTarget {

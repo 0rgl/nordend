@@ -4,6 +4,57 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-21 — OpenGL ES context robustness and reset recovery
+
+**Done**
+- Added shared EGL robustness and reset-recovery helpers (`src/ui/src/egl_robustness.hpp`) used
+  by both `ui::EglContext` (`src/ui/src/egl_context.cpp`) and `ui::Offscreen`
+  (`src/ui/src/offscreen.cpp`):
+  - Requests robust buffer access and `LOSE_CONTEXT_ON_RESET` only when the EGL display advertises
+    `EGL_EXT_create_context_robustness`, using EGL 1.5 core tokens
+    (`EGL_CONTEXT_OPENGL_ROBUST_ACCESS`, `EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY` =
+    `EGL_LOSE_CONTEXT_ON_RESET`) on EGL 1.5+ and the `_EXT` tokens on EGL 1.4. If robust context
+    creation fails, logs a debug message and falls back to the plain OpenGL ES 3.0 attribute list;
+    without the extension, creation is unchanged with zero extra cost.
+  - Resolves `glGetGraphicsResetStatusKHR` (via `GL_KHR_robustness`) or
+    `glGetGraphicsResetStatusEXT` (via `GL_EXT_robustness`) with `eglGetProcAddress` once the
+    context is current.
+- Added per-frame reset detection and recovery in `ui::Window` (`src/ui/src/window.cpp`):
+  - Queries `glGetGraphicsResetStatus` once per frame right after `eglSwapBuffers` (and handles
+    `EGL_CONTEXT_LOST` from `eglMakeCurrent` and `eglSwapBuffers`). In Mesa, `GetGraphicsResetStatus`
+    returns `GLenum` and is marshalled synchronously under `glthread`, so it calls
+    `_mesa_glthread_finish()`, which is already drained by `eglSwapBuffers` (`dri_flush`) and
+    queries kernel reset status without waiting on the GPU.
+  - On reset, invalidates the process-wide `ui::Texture` context epoch
+    (`Texture::advance_context_generation()`), abandons `Renderer`'s programs, VAOs, VBOs and glyph
+    atlases without calling `glDelete*` in the replacement context, recreates the `EGLContext`,
+    `wl_egl_window`, `EGLSurface` and `Renderer`, notifies `views::Browser::on_context_lost()` so
+    `Thumbnails` and `QuickLook` forget old textures and reload visible entries, and redraws
+    immediately.
+  - Caps recovery to 3 attempts within a 10 s sliding window (`ui::ResetLimiter` /
+    `ui::ResetRecovery`). Exceeding the limit or failing to recreate abandons GL handles, logs an
+    error (including the count of pending transfers stopped), and exits the event loop cleanly.
+- Updated startup logging (`GL: renderer | version (robust|non-robust)`) and `nordend --about`
+  (`Graphics: renderer (robust|non-robust)`). `nordend-snapshot` also queries
+  `offscreen.graphics_reset_status()` once per rendered frame so `--bench` exercises the per-frame
+  check.
+- Added offscreen EGL tests in `tests/gl_robustness_test.cpp` using a reset-status injection hook
+  on `ui::Offscreen`, covering extension matching, sliding-window rate limiting, renderer and
+  glyph-atlas recreation, safe destruction of stale `ui::Texture` handles without deleting reused
+  texture IDs in the new context, `Thumbnails` and `QuickLook` texture reload after context loss,
+  repeated resets within the limit, and clean fatal handling once the limit is exceeded.
+- Updated `docs/features.md`.
+
+**Decisions**
+- Used `EGL_EXT_create_context_robustness` as the capability gate (with EGL 1.5 core tokens on
+  EGL 1.5+ and `_EXT` tokens on EGL 1.4), avoiding `EGL_KHR_create_context` whose robustness flags
+  are invalid for OpenGL ES (`EGL_BAD_ATTRIBUTE`).
+- On fatal context loss after exceeding the retry limit, Nordend logs any active transfers and
+  quits instead of opening the quit-confirmation modal, because that dialog requires a working
+  OpenGL renderer and would otherwise block shutdown invisibly.
+
+---
+
 ## 2026-12-21 — Unified UTF-8 validation and Open With in archives
 
 **Done**

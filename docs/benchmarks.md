@@ -287,6 +287,26 @@ system bus), headless Weston `--use-gl` at 2560x1440, a folder of 200 empty file
 memory stay the same within noise; the newer build also carries the rclone and D-Bus code added
 since `cea59c4`, which accounts for part of the larger binaries.
 
+### 2026-12-21: robust GL context
+
+Release builds (GCC) of `758c320` and of the robustness branch, RX 9070 XT (radeonsi, Mesa
+26.2.7), in the `nordend-test-weston` container. Start: headless Weston `--use-gl` at 2560x1440,
+a folder of 200 empty files, `nordend-bench-start -n 20` after 3 warm-up runs. Frames:
+`nordend-snapshot --columns DIR --keys Ctrl+3 --bench 600 out.ppm 1440 810 2` on 10 000 empty
+files (2880x1620), 3 runs each; the robust build queries `glGetGraphicsResetStatus` every frame.
+
+| | plain context | robust context |
+|---|---|---|
+| `egl` (median of 20) | 12.2 ms | 12.3 ms |
+| first frame shown (median of 20) | 25.8 ms | 26.7 ms |
+| folder shown (median of 20) | 42.5 ms | 43.4 ms |
+| frame median / p95 (3 runs) | 0.23-0.24 / 0.28-0.29 ms | 0.23 / 0.27 ms |
+| Anonymous after 2 s (3 runs) | 20 572-20 588 kB | 20 568-20 600 kB |
+| PSS after 2 s (3 runs) | 57 870-60 230 kB | 57 076-59 408 kB |
+
+Start, frames and memory stay the same within noise (the minimum first frame was 23.7 and
+24.0 ms).
+
 ## Renaming plans (0.13.7)
 
 `nordend-bench-rename COUNT...`: a folder of COUNT raw photos named in memory, each with its

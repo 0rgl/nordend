@@ -25,6 +25,13 @@ public:
 
     [[nodiscard]] EGLContext context() const noexcept { return context_; }
 
+    // True when EGL created the context with robust buffer access and LOSE_CONTEXT_ON_RESET.
+    [[nodiscard]] bool robust() const noexcept { return robust_; }
+
+    // Destroys the current EGL context and creates a fresh one on the same display and config
+    // after a graphics reset. Returns false if EGL cannot create a replacement context.
+    [[nodiscard]] bool recreate();
+
     // eglSwapBuffersWithDamageKHR (or EXT): rects as x, y from the bottom, width, height. Null
     // when the driver has neither.
     using SwapWithDamage = EGLBoolean (*)(EGLDisplay, EGLSurface, const EGLint*, EGLint);
@@ -34,7 +41,10 @@ public:
 private:
     EGLDisplay display_;
     EGLConfig config_{nullptr};
-    EGLContext context_{nullptr};
+    EGLContext context_{EGL_NO_CONTEXT};
+    EGLint major_{0};
+    EGLint minor_{0};
+    bool robust_{false};
     SwapWithDamage swap_with_damage_{nullptr};
 };
 

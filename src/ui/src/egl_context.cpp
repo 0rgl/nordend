@@ -1,12 +1,11 @@
 #include "nordend/ui/egl_context.hpp"
 
 #include <EGL/eglext.h>
-#include <algorithm>
 #include <array>
 #include <format>
 #include <stdexcept>
-#include <string_view>
 
+#include "egl_robustness.hpp"
 #include "nordend/core/log.hpp"
 
 namespace nordend::ui {
@@ -16,18 +15,6 @@ namespace {
     throw std::runtime_error{std::format("{} failed (EGL error 0x{:04x})", what, eglGetError())};
 }
 
-// Whether the space-separated list names extension exactly.
-bool has_extension(const char* list, std::string_view extension) {
-    for (std::string_view rest{list != nullptr ? list : ""}; !rest.empty();) {
-        const std::size_t end = std::min(rest.find(' '), rest.size());
-        if (rest.substr(0, end) == extension) {
-            return true;
-        }
-        rest.remove_prefix(std::min(end + 1, rest.size()));
-    }
-    return false;
-}
-
 }  // namespace
 
 EglContext::EglContext(const Display& display)
@@ -35,18 +22,16 @@ EglContext::EglContext(const Display& display)
     if (display_ == EGL_NO_DISPLAY) {
         throw_egl("eglGetPlatformDisplay");
     }
-    EGLint major = 0;
-    EGLint minor = 0;
-    if (eglInitialize(display_, &major, &minor) != EGL_TRUE) {
+    if (eglInitialize(display_, &major_, &minor_) != EGL_TRUE) {
         throw_egl("eglInitialize");
     }
-    log::debug("EGL {}.{} ({})", major, minor, eglQueryString(display_, EGL_VENDOR));
+    log::debug("EGL {}.{} ({})", major_, minor_, eglQueryString(display_, EGL_VENDOR));
     // Tells the compositor which part of a frame changed (Renderer::damage).
     const char* const extensions = eglQueryString(display_, EGL_EXTENSIONS);
-    if (has_extension(extensions, "EGL_KHR_swap_buffers_with_damage")) {
+    if (has_egl_extension(extensions, "EGL_KHR_swap_buffers_with_damage")) {
         swap_with_damage_ = reinterpret_cast<SwapWithDamage>(  // NOLINT: EGL's own way
             eglGetProcAddress("eglSwapBuffersWithDamageKHR"));
-    } else if (has_extension(extensions, "EGL_EXT_swap_buffers_with_damage")) {
+    } else if (has_egl_extension(extensions, "EGL_EXT_swap_buffers_with_damage")) {
         swap_with_damage_ = reinterpret_cast<SwapWithDamage>(  // NOLINT: EGL's own way
             eglGetProcAddress("eglSwapBuffersWithDamageEXT"));
     }
@@ -75,22 +60,45 @@ EglContext::EglContext(const Display& display)
         throw_egl("eglChooseConfig (ARGB8888, OpenGL ES 3)");
     }
 
-    // clang-format off
-    static constexpr std::array<EGLint, 5> kContextAttribs{
-        EGL_CONTEXT_MAJOR_VERSION, 3,
-        EGL_CONTEXT_MINOR_VERSION, 0,
-        EGL_NONE};
-    // clang-format on
-    context_ = eglCreateContext(display_, config_, EGL_NO_CONTEXT, kContextAttribs.data());
+    const ContextCreateResult created =
+        create_gles3_context(display_, config_, major_, minor_, extensions);
+    context_ = created.context;
+    robust_ = created.robust;
     if (context_ == EGL_NO_CONTEXT) {
         eglTerminate(display_);
         throw_egl("eglCreateContext (OpenGL ES 3.0)");
     }
 }
 
+bool EglContext::recreate() {
+    eglMakeCurrent(display_, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    if (context_ != EGL_NO_CONTEXT) {
+        eglDestroyContext(display_, context_);
+        context_ = EGL_NO_CONTEXT;
+    }
+    robust_ = false;
+    if (eglBindAPI(EGL_OPENGL_ES_API) != EGL_TRUE) {
+        log::error("EGL: eglBindAPI failed during context recreate (0x{:04x})", eglGetError());
+        return false;
+    }
+    const char* const extensions = eglQueryString(display_, EGL_EXTENSIONS);
+    const ContextCreateResult created =
+        create_gles3_context(display_, config_, major_, minor_, extensions);
+    context_ = created.context;
+    robust_ = created.robust;
+    if (context_ == EGL_NO_CONTEXT) {
+        log::error("EGL: eglCreateContext failed during context recreate (0x{:04x})",
+                   eglGetError());
+        return false;
+    }
+    return true;
+}
+
 EglContext::~EglContext() {
     eglMakeCurrent(display_, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-    eglDestroyContext(display_, context_);
+    if (context_ != EGL_NO_CONTEXT) {
+        eglDestroyContext(display_, context_);
+    }
     eglTerminate(display_);
     eglReleaseThread();
 }

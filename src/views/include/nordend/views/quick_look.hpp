@@ -74,6 +74,10 @@ public:
     void open(std::shared_ptr<Folder> folder, Clock::time_point now);
     void close();
 
+    // After a GL context reset: forgets all GPU textures without glDeleteTextures and re-queues
+    // any image/video preview whose CPU pixels were already released.
+    void on_context_lost();
+
     void show_notice(std::string text, bool error = false,
                      std::chrono::milliseconds time = kNoticeTime);
 
