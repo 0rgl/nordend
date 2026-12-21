@@ -116,6 +116,9 @@ public:
 
     [[nodiscard]] FontSystem& fonts() noexcept { return fonts_; }
 
+    // GL_MAX_TEXTURE_SIZE queried once when the renderer was created on the current context.
+    [[nodiscard]] std::uint32_t max_texture_size() const noexcept;
+
     // GPU bytes of the glyph atlases made by every Renderer in the process: one per window, and
     // each window is a process of its own (the memory report).
     [[nodiscard]] static std::size_t atlas_bytes() noexcept;

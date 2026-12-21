@@ -156,7 +156,10 @@ README's [What's next](../README.md#whats-next).
   cannot open a file, reach the network, start a program or signal another one, or make memory
   executable (issue #70), has at most 4 GiB of memory, and marks itself non-dumpable
   (`PR_SET_DUMPABLE`) so crashes skip core dumps and same-user processes cannot inspect it
-  through `ptrace` or `/proc`. They start when a picture is first needed (at most one per
+  through `ptrace` or `/proc`. Before uploading pixels to OpenGL, Nordend checks dimensions and
+  buffer length against `GL_MAX_TEXTURE_SIZE`, scales oversized images down on a worker thread,
+  and treats rejected uploads or GPU out-of-memory as a missing preview without retrying every
+  frame. They start when a picture is first needed (at most one per
   worker), give their memory back after a quiet second, and Nordend closes them after 30 s
   without work.
 - **Engines described by manifests:** each reader program (an *engine*; `nordend-preview` is the

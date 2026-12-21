@@ -107,12 +107,13 @@ add_executable(nordend-tests
 target_link_libraries(nordend-tests PRIVATE nordend::core nordend::theme nordend::fs nordend::views nordend::picture nordend::formats nordend::formats::image nordend::formats::text nordend::formats::archive nordend::formats::document nordend::archive nordend::text nordend::thumbs nordend::preview nordend::engines nordend::isolate nordend::platform nordend::platform::dbus nordend::portal nordend_cli doctest::doctest nordend::warnings)
 
 # The helper protocol's private header, for its tests; the image family's private readers (TIFF,
-# DNG, lossless JPEG), the document XML parser, MarkdownView, and platform's ReconnectBackoff, for
-# theirs.
+# DNG, lossless JPEG), the document XML parser, MarkdownView, GlyphAtlas, and platform's
+# ReconnectBackoff, for theirs.
 target_include_directories(nordend-tests PRIVATE ${PROJECT_SOURCE_DIR}/src/isolate/src
                                                  ${PROJECT_SOURCE_DIR}/src/formats/image/src
                                                  ${PROJECT_SOURCE_DIR}/src/formats/document/src
                                                  ${PROJECT_SOURCE_DIR}/src/platform/src
+                                                 ${PROJECT_SOURCE_DIR}/src/ui/src
                                                  ${PROJECT_SOURCE_DIR}/src/views/src)
 # The archive tests deflate their own zips with zlib.
 target_link_libraries(nordend-tests PRIVATE PkgConfig::ZLIB)

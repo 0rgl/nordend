@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <span>
 
 namespace nordend::ui {
@@ -11,10 +12,35 @@ namespace nordend::ui {
 // transparent pixels into the edges (picture::premultiply, on a worker). Requires the GL context to
 // be current for construction and destruction, like the Renderer: create textures while drawing.
 class Texture {
+    struct Passkey {
+        explicit Passkey() = default;
+    };
+
 public:
-    // premultiplied_rgba: width * height * 4 bytes, rows top to bottom.
-    Texture(std::uint32_t width, std::uint32_t height,
-            std::span<const std::uint8_t> premultiplied_rgba);
+    // premultiplied_rgba: width * height * 4 bytes, rows top to bottom. max_side overrides the
+    // cached GL_MAX_TEXTURE_SIZE when non-zero (passed from Renderer). Returns nullptr (and logs
+    // one warning) when dimensions are zero or exceed the limit, width * height * 4 overflows or
+    // does not match premultiplied_rgba.size(), or GL reports an error during upload.
+    [[nodiscard]] static std::unique_ptr<Texture> make(
+        std::uint32_t width, std::uint32_t height, std::span<const std::uint8_t> premultiplied_rgba,
+        std::uint32_t max_side = 0);
+
+    // True when width > 0, height > 0, width * height * 4 does not overflow size_t, and bytes
+    // equals that product.
+    [[nodiscard]] static bool valid_rgba_size(std::uint32_t width, std::uint32_t height,
+                                              std::size_t bytes) noexcept;
+
+    // Reads GL_MAX_TEXTURE_SIZE from the current GL context and updates the worker snapshot.
+    // Call once after a GL context becomes current.
+    static std::uint32_t refresh_max_size() noexcept;
+
+    // Updates the cached GL_MAX_TEXTURE_SIZE snapshot directly (e.g. restoring on Offscreen exit).
+    static void set_max_size(std::uint32_t limit) noexcept;
+
+    // Snapshot of GL_MAX_TEXTURE_SIZE for workers (0 before a context is active). Thread-safe.
+    [[nodiscard]] static std::uint32_t max_size() noexcept;
+
+    Texture(Passkey key, unsigned id, std::uint32_t width, std::uint32_t height) noexcept;
     ~Texture();
 
     Texture(const Texture&) = delete;
