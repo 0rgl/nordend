@@ -1,6 +1,7 @@
 add_library(nordend_core
     src/command_line.cpp
     src/config.cpp
+    src/config_keys.cpp
     src/event_loop.cpp
     src/file.cpp
     src/file_watcher.cpp

@@ -1,22 +1,38 @@
 #include "nordend/core/config.hpp"
 
+#include <algorithm>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <format>
+#include <initializer_list>
+#include <limits>
+#include <map>
+#include <set>
 #include <string>
 #include <string_view>
 #include <sys/stat.h>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 #include <doctest/doctest.h>
 
+#include "nordend/core/config_keys.hpp"
 #include "nordend/core/file.hpp"
 #include "temp_dir.hpp"
 
 using nordend::core::Config;
+using nordend::core::config_key;
+using nordend::core::config_keys;
+using nordend::core::config_section_count;
+using nordend::core::ConfigKey;
+using nordend::core::ConfigKeyId;
+using nordend::core::ConfigKeyType;
 using nordend::core::ConfigResult;
 using nordend::core::default_config_path;
+using nordend::core::find_config_key;
+using nordend::core::has_config_section;
 using nordend::core::load_config;
 using nordend::core::parse_config;
 using nordend::core::read_text_file;
@@ -711,4 +727,511 @@ TEST_CASE("render: software accepts true or false, rejects wrong types and unkno
     const auto not_table = parse("render = true\n");
     REQUIRE(not_table.problems.size() == 1);
     CHECK(contains(not_table.problems[0], "'render' must be a section ([render])"));
+}
+
+namespace {
+
+bool is_key_identifier(std::string_view text) {
+    return !text.empty() && std::ranges::all_of(text, [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+    });
+}
+
+// Extracts every (section, name) pair declared in docs/config.example.toml (both active lines and
+// commented "# key = ..." examples, plus "# [[action]]" as ("action", "")). The mapped bool is
+// true when the key is active (uncommented) in the example file.
+std::map<std::pair<std::string, std::string>, bool> extract_example_keys(std::string_view text) {
+    std::map<std::pair<std::string, std::string>, bool> found;
+    std::string section;
+    bool in_table_array = false;
+    std::size_t pos = 0;
+    while (pos <= text.size()) {
+        const std::size_t end = text.find('\n', pos);
+        std::string_view line =
+            end == std::string_view::npos ? text.substr(pos) : text.substr(pos, end - pos);
+        if (!line.empty() && line.back() == '\r') {
+            line.remove_suffix(1);
+        }
+        if (line.starts_with('[') && !line.starts_with("[[") && line.ends_with(']')) {
+            const std::string_view name = line.substr(1, line.size() - 2);
+            if (is_key_identifier(name)) {
+                section = std::string{name};
+                in_table_array = false;
+            }
+        } else if (line.starts_with("# [[") && line.ends_with("]]")) {
+            const std::string_view name = line.substr(4, line.size() - 6);
+            if (is_key_identifier(name)) {
+                section = std::string{name};
+                in_table_array = true;
+                found.emplace(std::pair{section, std::string{}}, false);
+            }
+        } else if (!section.empty() && !in_table_array) {
+            bool active = false;
+            std::string_view body = line;
+            if (line.starts_with("# ")) {
+                body.remove_prefix(2);
+            } else if (!line.empty() && line.front() != '#') {
+                active = true;
+            } else {
+                body = {};
+            }
+            if (const std::size_t eq = body.find(" = "); eq != std::string_view::npos) {
+                const std::string_view key = body.substr(0, eq);
+                if (is_key_identifier(key)) {
+                    found.emplace(std::pair{section, std::string{key}}, active);
+                }
+            }
+        }
+        if (end == std::string_view::npos) {
+            break;
+        }
+        pos = end + 1;
+    }
+    return found;
+}
+
+}  // namespace
+
+TEST_CASE("config keys table matches config.example.toml and Config defaults") {
+    const TextFile raw = read_text_file(NORDEND_EXAMPLE_CONFIG);
+    REQUIRE(raw.exists);
+    REQUIRE(raw.error.empty());
+
+    const ConfigResult example_result = load_config(NORDEND_EXAMPLE_CONFIG);
+    REQUIRE(example_result.from_file);
+    CHECK(example_result.problems.empty());
+
+    const auto example_keys = extract_example_keys(raw.text);
+    const auto table = config_keys();
+
+    for (const auto& [pair, active] : example_keys) {
+        CAPTURE(pair.first);
+        CAPTURE(pair.second);
+        CAPTURE(active);
+        CHECK(find_config_key(pair.first, pair.second) != nullptr);
+        CHECK(has_config_section(pair.first));
+    }
+    CHECK(example_keys.size() == table.size());
+    CHECK(table.size() == static_cast<std::size_t>(ConfigKeyId::count));
+    CHECK(config_section_count() == 12);
+
+    // Entries belonging to the same section form one contiguous block.
+    std::set<std::string_view> finished_sections;
+    std::string_view current_section;
+    for (const ConfigKey& key : table) {
+        if (key.section != current_section) {
+            if (!current_section.empty()) {
+                finished_sections.insert(current_section);
+            }
+            CHECK_FALSE(finished_sections.contains(key.section));
+            current_section = key.section;
+        }
+    }
+
+    const Config defaults;
+    const Config& example = example_result.config;
+
+    for (const ConfigKey& key : table) {
+        CAPTURE(key.section);
+        CAPTURE(key.name);
+        const auto it = example_keys.find({std::string{key.section}, std::string{key.name}});
+        REQUIRE(it != example_keys.end());
+        CHECK(find_config_key(key.section, key.name) == &key);
+        CHECK(has_config_section(key.section));
+
+        const bool expect_active = key.scalar && !key.optional;
+        CHECK(it->second == expect_active);
+
+        switch (key.id) {
+            case ConfigKeyId::font_family:
+                CHECK(defaults.font.family == key.default_string);
+                CHECK(example.font.family == key.default_string);
+                CHECK_FALSE(key.optional);
+                CHECK_FALSE(key.live);
+                break;
+            case ConfigKeyId::font_monospace:
+                CHECK(defaults.font.monospace == key.default_string);
+                CHECK(example.font.monospace == key.default_string);
+                CHECK_FALSE(key.optional);
+                CHECK_FALSE(key.live);
+                break;
+            case ConfigKeyId::font_size:
+                CHECK(defaults.font.size == key.default_float);
+                CHECK(example.font.size == key.default_float);
+                CHECK_FALSE(key.optional);
+                CHECK(key.live);
+                break;
+            case ConfigKeyId::pointer_double_click_ms:
+                CHECK(defaults.pointer.double_click_ms == key.default_int);
+                CHECK(example.pointer.double_click_ms == key.default_int);
+                CHECK_FALSE(key.optional);
+                CHECK(key.live);
+                break;
+            case ConfigKeyId::pointer_double_click_distance:
+                CHECK(defaults.pointer.double_click_distance == key.default_int);
+                CHECK(example.pointer.double_click_distance == key.default_int);
+                CHECK_FALSE(key.optional);
+                CHECK(key.live);
+                break;
+            case ConfigKeyId::window_title_bar:
+                CHECK(defaults.window.title_bar == Config::Window::kDefaultTitleBar);
+                CHECK(defaults.window.title_bar == Config::Window::TitleBar::integrated);
+                CHECK(example.window.title_bar == Config::Window::TitleBar::integrated);
+                CHECK(key.default_string == "integrated");
+                CHECK(key.enum_value(0) == "integrated");
+                CHECK(key.enum_value(1) == "compositor");
+                CHECK(key.enum_value(2).empty());
+                CHECK_FALSE(key.optional);
+                CHECK_FALSE(key.live);
+                break;
+            case ConfigKeyId::window_background_opacity:
+                CHECK(defaults.window.background_opacity == key.default_float);
+                CHECK(example.window.background_opacity == key.default_float);
+                CHECK_FALSE(key.optional);
+                CHECK(key.live);
+                break;
+            case ConfigKeyId::window_corner_radius:
+                CHECK(defaults.window.corner_radius == key.default_int);
+                CHECK(example.window.corner_radius == key.default_int);
+                CHECK_FALSE(key.optional);
+                CHECK(key.live);
+                break;
+            case ConfigKeyId::window_activate_existing:
+                CHECK(defaults.window.activate_existing == key.default_bool);
+                CHECK(example.window.activate_existing == key.default_bool);
+                CHECK_FALSE(key.optional);
+                CHECK_FALSE(key.live);
+                break;
+            case ConfigKeyId::icon_follow_accent:
+                CHECK(defaults.icon.follow_accent == key.default_bool);
+                CHECK(example.icon.follow_accent == key.default_bool);
+                CHECK_FALSE(key.optional);
+                CHECK(key.live);
+                break;
+            case ConfigKeyId::terminal_program:
+                CHECK(defaults.terminal.program == key.default_string);
+                CHECK(example.terminal.program == key.default_string);
+                CHECK(key.optional);
+                CHECK(key.live);
+                break;
+            case ConfigKeyId::terminal_args:
+                CHECK(defaults.terminal.args.empty());
+                CHECK(example.terminal.args.empty());
+                CHECK_FALSE(key.scalar);
+                CHECK_FALSE(key.optional);
+                CHECK(key.live);
+                break;
+            case ConfigKeyId::open_programs:
+                CHECK(defaults.open.programs == key.default_bool);
+                CHECK(example.open.programs == key.default_bool);
+                CHECK_FALSE(key.optional);
+                CHECK(key.live);
+                break;
+            case ConfigKeyId::view_per_folder:
+                CHECK(defaults.view.per_folder == key.default_bool);
+                CHECK(example.view.per_folder == key.default_bool);
+                CHECK_FALSE(key.optional);
+                CHECK(key.live);
+                break;
+            case ConfigKeyId::view_scrollbar_always_visible:
+                CHECK(defaults.view.scrollbar_always_visible == key.default_bool);
+                CHECK(example.view.scrollbar_always_visible == key.default_bool);
+                CHECK_FALSE(key.optional);
+                CHECK(key.live);
+                break;
+            case ConfigKeyId::syntax_keyword:
+                CHECK_FALSE(defaults.syntax.colours.at(0).has_value());
+                CHECK_FALSE(example.syntax.colours.at(0).has_value());
+                CHECK(key.optional);
+                CHECK(key.live);
+                break;
+            case ConfigKeyId::syntax_type:
+                CHECK_FALSE(defaults.syntax.colours.at(1).has_value());
+                CHECK_FALSE(example.syntax.colours.at(1).has_value());
+                CHECK(key.optional);
+                CHECK(key.live);
+                break;
+            case ConfigKeyId::syntax_string:
+                CHECK_FALSE(defaults.syntax.colours.at(2).has_value());
+                CHECK_FALSE(example.syntax.colours.at(2).has_value());
+                CHECK(key.optional);
+                CHECK(key.live);
+                break;
+            case ConfigKeyId::syntax_number:
+                CHECK_FALSE(defaults.syntax.colours.at(3).has_value());
+                CHECK_FALSE(example.syntax.colours.at(3).has_value());
+                CHECK(key.optional);
+                CHECK(key.live);
+                break;
+            case ConfigKeyId::syntax_comment:
+                CHECK_FALSE(defaults.syntax.colours.at(4).has_value());
+                CHECK_FALSE(example.syntax.colours.at(4).has_value());
+                CHECK(key.optional);
+                CHECK(key.live);
+                break;
+            case ConfigKeyId::syntax_function:
+                CHECK_FALSE(defaults.syntax.colours.at(5).has_value());
+                CHECK_FALSE(example.syntax.colours.at(5).has_value());
+                CHECK(key.optional);
+                CHECK(key.live);
+                break;
+            case ConfigKeyId::syntax_added:
+                CHECK_FALSE(defaults.syntax.colours.at(6).has_value());
+                CHECK_FALSE(example.syntax.colours.at(6).has_value());
+                CHECK(key.optional);
+                CHECK(key.live);
+                break;
+            case ConfigKeyId::syntax_removed:
+                CHECK_FALSE(defaults.syntax.colours.at(7).has_value());
+                CHECK_FALSE(example.syntax.colours.at(7).has_value());
+                CHECK(key.optional);
+                CHECK(key.live);
+                break;
+            case ConfigKeyId::syntax_background:
+                CHECK_FALSE(defaults.syntax.background.has_value());
+                CHECK_FALSE(example.syntax.background.has_value());
+                CHECK(key.optional);
+                CHECK(key.live);
+                break;
+            case ConfigKeyId::sidebar_tree:
+                CHECK(defaults.sidebar.tree == key.default_bool);
+                CHECK(example.sidebar.tree == key.default_bool);
+                CHECK_FALSE(key.optional);
+                CHECK(key.live);
+                break;
+            case ConfigKeyId::sidebar_places_order:
+                CHECK(defaults.sidebar.places_order.empty());
+                CHECK(example.sidebar.places_order.empty());
+                CHECK_FALSE(key.scalar);
+                CHECK_FALSE(key.optional);
+                CHECK(key.live);
+                break;
+            case ConfigKeyId::sidebar_places_hidden:
+                CHECK(defaults.sidebar.places_hidden.empty());
+                CHECK(example.sidebar.places_hidden.empty());
+                CHECK_FALSE(key.scalar);
+                CHECK_FALSE(key.optional);
+                CHECK(key.live);
+                break;
+            case ConfigKeyId::sidebar_drives_order:
+                CHECK(defaults.sidebar.drives_order.empty());
+                CHECK(example.sidebar.drives_order.empty());
+                CHECK_FALSE(key.scalar);
+                CHECK_FALSE(key.optional);
+                CHECK(key.live);
+                break;
+            case ConfigKeyId::sidebar_drives_hidden:
+                CHECK(defaults.sidebar.drives_hidden.empty());
+                CHECK(example.sidebar.drives_hidden.empty());
+                CHECK_FALSE(key.scalar);
+                CHECK_FALSE(key.optional);
+                CHECK(key.live);
+                break;
+            case ConfigKeyId::thumbnails_skip:
+                CHECK(defaults.thumbnails.skip.empty());
+                CHECK(example.thumbnails.skip.empty());
+                CHECK_FALSE(key.scalar);
+                CHECK_FALSE(key.optional);
+                CHECK(key.live);
+                break;
+            case ConfigKeyId::thumbnails_skip_removable:
+                CHECK(defaults.thumbnails.skip_removable == key.default_bool);
+                CHECK(example.thumbnails.skip_removable == key.default_bool);
+                CHECK_FALSE(key.optional);
+                CHECK(key.live);
+                break;
+            case ConfigKeyId::render_software:
+                CHECK(defaults.render.software == key.default_bool);
+                CHECK(example.render.software == key.default_bool);
+                CHECK_FALSE(key.optional);
+                CHECK_FALSE(key.live);
+                break;
+            case ConfigKeyId::action:
+                CHECK(defaults.actions.empty());
+                CHECK(example.actions.empty());
+                CHECK_FALSE(key.scalar);
+                CHECK_FALSE(key.optional);
+                CHECK(key.live);
+                break;
+            case ConfigKeyId::count:
+                FAIL("sentinel ConfigKeyId::count must not appear in table");
+                break;
+        }
+    }
+
+    CHECK(find_config_key("unknown", "key") == nullptr);
+    CHECK(find_config_key("font", "unknown") == nullptr);
+    CHECK(find_config_key("sidebar", "devices_order") == nullptr);
+    CHECK(find_config_key("sidebar", "devices_hidden") == nullptr);
+    CHECK_FALSE(has_config_section("colours"));
+}
+
+TEST_CASE("config keys table validators, steps, ranges and enums match the parser") {
+    std::size_t checked_ints = 0;
+    std::size_t checked_floats = 0;
+    std::size_t checked_enums = 0;
+    std::size_t checked_strings = 0;
+    std::size_t checked_colors = 0;
+
+    for (const ConfigKey& key : config_keys()) {
+        CAPTURE(key.section);
+        CAPTURE(key.name);
+
+        if (key.type == ConfigKeyType::integer) {
+            ++checked_ints;
+            CHECK(key.int_step > 0);
+            CHECK(key.int_step <= key.int_max - key.int_min);
+            CHECK(key.float_step == 0.0);
+            for (const std::int64_t ok : {
+                     static_cast<std::int64_t>(key.int_min),
+                     static_cast<std::int64_t>(key.default_int),
+                     static_cast<std::int64_t>(key.int_max),
+                 }) {
+                CHECK(key.accepts_int(ok));
+                const std::string doc = std::format("[{}]\n{} = {}\n", key.section, key.name, ok);
+                CHECK(parse(doc).problems.empty());
+            }
+            for (const std::int64_t bad : {
+                     static_cast<std::int64_t>(key.int_min) - 1,
+                     static_cast<std::int64_t>(key.int_max) + 1,
+                 }) {
+                CHECK_FALSE(key.accepts_int(bad));
+                const std::string doc = std::format("[{}]\n{} = {}\n", key.section, key.name, bad);
+                CHECK(parse(doc).problems.size() == 1);
+            }
+        } else if (key.type == ConfigKeyType::floating) {
+            ++checked_floats;
+            CHECK(key.int_step == 0);
+            CHECK(key.float_step > 0.0);
+            CHECK(key.float_step <= key.float_max - key.float_min);
+            for (const double ok : {
+                     key.float_min,
+                     static_cast<double>(key.default_float),
+                     key.float_max,
+                 }) {
+                CHECK(key.accepts_float(ok));
+                const std::string doc = std::format("[{}]\n{} = {:g}\n", key.section, key.name, ok);
+                CHECK(parse(doc).problems.empty());
+            }
+            for (const double bad : {
+                     key.float_min - 0.1,
+                     key.float_max + 0.1,
+                 }) {
+                CHECK_FALSE(key.accepts_float(bad));
+                const std::string doc =
+                    std::format("[{}]\n{} = {:g}\n", key.section, key.name, bad);
+                CHECK(parse(doc).problems.size() == 1);
+            }
+            CHECK_FALSE(key.accepts_float(std::numeric_limits<double>::quiet_NaN()));
+            CHECK_FALSE(key.accepts_float(std::numeric_limits<double>::infinity()));
+            CHECK_FALSE(key.accepts_float(-std::numeric_limits<double>::infinity()));
+            for (const std::string_view special : {"nan", "inf", "-inf"}) {
+                const std::string doc =
+                    std::format("[{}]\n{} = {}\n", key.section, key.name, special);
+                CHECK(parse(doc).problems.size() == 1);
+            }
+        } else if (key.type == ConfigKeyType::enumeration) {
+            ++checked_enums;
+            CHECK(key.int_step == 0);
+            CHECK(key.float_step == 0.0);
+            for (const std::string_view ok : key.enum_values) {
+                CHECK(key.enum_index(ok) != std::string_view::npos);
+                const std::string doc =
+                    std::format("[{}]\n{} = \"{}\"\n", key.section, key.name, ok);
+                CHECK(parse(doc).problems.empty());
+            }
+            for (const std::string_view bad : {"", "unknown", "INTEGRATED"}) {
+                CHECK(key.enum_index(bad) == std::string_view::npos);
+                const std::string doc =
+                    std::format("[{}]\n{} = \"{}\"\n", key.section, key.name, bad);
+                CHECK(parse(doc).problems.size() == 1);
+            }
+        } else if (key.type == ConfigKeyType::string) {
+            ++checked_strings;
+            CHECK(key.int_step == 0);
+            CHECK(key.float_step == 0.0);
+            CHECK(key.accepts_string("value"));
+            CHECK(parse(std::format("[{}]\n{} = \"value\"\n", key.section, key.name))
+                      .problems.empty());
+            CHECK_FALSE(key.accepts_string(""));
+            CHECK(parse(std::format("[{}]\n{} = \"\"\n", key.section, key.name)).problems.size() ==
+                  1);
+        } else if (key.type == ConfigKeyType::color) {
+            ++checked_colors;
+            CHECK(key.int_step == 0);
+            CHECK(key.float_step == 0.0);
+            for (const auto& [hex, expected] :
+                 std::initializer_list<std::pair<std::string_view, std::uint32_t>>{
+                     {"#000000", 0x000000U},
+                     {"#C678dd", 0xC678DDU},
+                     {"#ffffff", 0xFFFFFFU},
+                 }) {
+                std::uint32_t rgb = 0;
+                CHECK(key.accepts_color(hex));
+                CHECK(key.parse_color(hex, rgb));
+                CHECK(rgb == expected);
+                CHECK(parse(std::format("[{}]\n{} = \"{}\"\n", key.section, key.name, hex))
+                          .problems.empty());
+            }
+            for (const std::string_view bad :
+                 {"", "#12345", "98c379", "#gg0000", "#61afef80", "#+12345", "#-12345"}) {
+                std::uint32_t rgb = 0x123456U;
+                CHECK_FALSE(key.accepts_color(bad));
+                CHECK_FALSE(key.parse_color(bad, rgb));
+                CHECK(rgb == 0x123456U);
+                CHECK(parse(std::format("[{}]\n{} = \"{}\"\n", key.section, key.name, bad))
+                          .problems.size() == 1);
+            }
+        } else {
+            CHECK(key.int_step == 0);
+            CHECK(key.float_step == 0.0);
+        }
+    }
+
+    CHECK(checked_ints == 3);
+    CHECK(checked_floats == 2);
+    CHECK(checked_enums == 1);
+    CHECK(checked_strings == 3);
+    CHECK(checked_colors == 9);
+
+    CHECK(config_key(ConfigKeyId::font_size).float_step == 0.5);
+    CHECK(config_key(ConfigKeyId::window_background_opacity).float_step == 0.05);
+    CHECK(config_key(ConfigKeyId::pointer_double_click_ms).int_step == 50);
+    CHECK(config_key(ConfigKeyId::pointer_double_click_distance).int_step == 1);
+    CHECK(config_key(ConfigKeyId::window_corner_radius).int_step == 1);
+}
+
+TEST_CASE("config keys table: double float bounds and overlay enum preservation") {
+    static_assert(std::is_same_v<decltype(ConfigKey::float_min), double>);
+    static_assert(std::is_same_v<decltype(ConfigKey::float_max), double>);
+    static_assert(std::is_same_v<decltype(ConfigKey::float_step), double>);
+
+    // Non-binary fractional bounds must not reject their exact double boundary values.
+    constexpr ConfigKey fractional =
+        ConfigKey::make_float(ConfigKeyId::font_size, "test", "ratio", 0.5F, 0.1, 0.9, 0.1, true,
+                              "Fractional range test");
+    CHECK(fractional.accepts_float(0.1));
+    CHECK(fractional.accepts_float(0.9));
+    CHECK_FALSE(fractional.accepts_float(0.0999));
+    CHECK_FALSE(fractional.accepts_float(0.9001));
+
+    // Overlaying a bad enum value preserves the prior Config value (as read_bool/int/string do).
+    Config base;
+    base.window.title_bar = Config::Window::TitleBar::compositor;
+    for (const std::string_view bad : {
+             "[window]\ntitle_bar = \"none\"\n",
+             "[window]\ntitle_bar = 3\n",
+             "[window]\ntitle_bar = \"\"\n",
+         }) {
+        CAPTURE(bad);
+        const ConfigResult result = parse_config(bad, "overlay.toml", base);
+        REQUIRE(result.problems.size() == 1);
+        CHECK(contains(result.problems.at(0), "; using \"compositor\""));
+        CHECK(result.config.window.title_bar == Config::Window::TitleBar::compositor);
+    }
+
+    const ConfigResult overridden =
+        parse_config("[window]\ntitle_bar = \"integrated\"\n", "overlay.toml", base);
+    CHECK(overridden.problems.empty());
+    CHECK(overridden.config.window.title_bar == Config::Window::TitleBar::integrated);
 }
