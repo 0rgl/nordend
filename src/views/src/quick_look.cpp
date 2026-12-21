@@ -25,6 +25,7 @@
 #include "nordend/core/log.hpp"
 #include "nordend/fs/icon.hpp"
 #include "nordend/picture/image.hpp"
+#include "nordend/picture/scale.hpp"
 #include "nordend/views/format.hpp"
 
 namespace nordend::views {
@@ -100,6 +101,16 @@ preview::Content load_from_archive(const preview::Provider& provider, preview::R
 // Milliseconds from then to now.
 double since(QuickLook::Clock::time_point then) {
     return std::chrono::duration<double, std::milli>(QuickLook::Clock::now() - then).count();
+}
+
+// Downscales an oversized image on a worker before premultiplying so GPU upload never refuses it.
+void prepare_for_gpu(picture::Image& image, std::uint32_t max_texture_size) {
+    if (max_texture_size > 0 &&
+        (image.width > max_texture_size || image.height > max_texture_size) &&
+        ui::Texture::valid_rgba_size(image.width, image.height, image.rgba.size())) {
+        image = picture::scale_to_fit(image, max_texture_size, max_texture_size);
+    }
+    picture::premultiply(image);
 }
 
 constexpr float kMargin = 32.0F;         // around the image
@@ -410,13 +421,18 @@ QuickLook::Slot& QuickLook::ensure(const fs::Entry& entry, bool current, bool sk
             Clock::time_point made;
         };
 
+        const std::uint32_t max_tex = ui::Texture::max_size();
+        const std::uint32_t req_width =
+            max_tex > 0 ? std::min(target_width_, max_tex) : target_width_;
+        const std::uint32_t req_height =
+            max_tex > 0 ? std::min(target_height_, max_tex) : target_height_;
         slot.content_job = pool_.submit(
             current ? core::Priority::visible : core::Priority::nearby,
             [&provider, source = std::move(source),
              request = preview::Request{.path = slot.path,
                                         .mime = std::string{mime_->name(folder_->mime_of(entry))},
-                                        .width = target_width_,
-                                        .height = target_height_,
+                                        .width = req_width,
+                                        .height = req_height,
                                         .types = mime_,
                                         .shown = current}](const core::CancelToken& token) {
                 const Clock::time_point started = Clock::now();
@@ -424,7 +440,7 @@ QuickLook::Slot& QuickLook::ensure(const fs::Entry& entry, bool current, bool sk
                     source ? load_from_archive(provider, request, *source, token)
                            : provider.load(request, token));
                 if (auto* loaded = std::get_if<picture::Loaded>(content.get())) {
-                    picture::premultiply(loaded->image);
+                    prepare_for_gpu(loaded->image, ui::Texture::max_size());
                 }
                 return Made{
                     .content = std::move(content), .started = started, .made = Clock::now()};
@@ -440,6 +456,7 @@ QuickLook::Slot& QuickLook::ensure(const fs::Entry& entry, bool current, bool sk
                 Slot& arrived = it->second;
                 arrived.content_job.reset();
                 arrived.content = std::move(made.content);
+                arrived.image_upload_failed = false;
                 arrived.started = made.started;
                 arrived.made = made.made;
                 arrived.delivered = Clock::now();
@@ -469,7 +486,7 @@ QuickLook::Slot& QuickLook::ensure(const fs::Entry& entry, bool current, bool sk
                 [cache = thumbnails_, path = slot.path](const core::CancelToken& /*token*/) {
                     thumbs::Thumbnail thumb = cache->get(path, thumbs::Size::large);
                     auto pixels = std::make_shared<picture::Image>(std::move(thumb.image));
-                    picture::premultiply(*pixels);
+                    prepare_for_gpu(*pixels, ui::Texture::max_size());
                     return ReadyThumb{.pixels = std::move(pixels),
                                       .size = thumb.size,
                                       .full_width = thumb.full_width,
@@ -514,7 +531,7 @@ QuickLook::Slot& QuickLook::ensure(const fs::Entry& entry, bool current, bool sk
                     }
                     thumbs::Thumbnail thumb = cache->lookup(path, thumbs::Size::large);
                     auto pixels = std::make_shared<picture::Image>(std::move(thumb.image));
-                    picture::premultiply(*pixels);
+                    prepare_for_gpu(*pixels, ui::Texture::max_size());
                     return ReadyThumb{.pixels = std::move(pixels),
                                       .size = thumb.size,
                                       .full_width = thumb.full_width,
@@ -619,7 +636,8 @@ void QuickLook::follow(std::shared_ptr<Folder> folder, Clock::time_point now) {
                                  current.thumbnail_shown_width, current.thumbnail_shown_height,
                                  thumbs::pixels(thumbs::Size::large));
         const bool has_certain_pixels =
-            thumb_pixels_certain || (loaded != nullptr && !loaded->image.empty());
+            thumb_pixels_certain ||
+            (!current.image_upload_failed && loaded != nullptr && !loaded->image.empty());
         const bool video_coming =
             current.cached_video && !current.thumbnail_done && current.thumbnail_job.has_value();
         if (((current.kind == preview::Kind::image && !has_certain_own && !peek_certain && coming &&
@@ -1016,15 +1034,25 @@ void QuickLook::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme
     renderer.fill_rect(bounds, palette.scrim.with_alpha(0.78F * fade));
     const ui::Rect area{bounds.x + kMargin, bounds.y + kMargin, bounds.width - (2.0F * kMargin),
                         bounds.height - (2.0F * kMargin) - kCaptionHeight};
-    // Images are made for this area, in physical pixels (from the next one on).
+    // Images are made for this area, in physical pixels (from the next one on), capped to the
+    // GPU texture limit.
     target_width_ = static_cast<std::uint32_t>(std::max(1.0F, area.width * renderer.scale()));
     target_height_ = static_cast<std::uint32_t>(std::max(1.0F, area.height * renderer.scale()));
+    if (const std::uint32_t max_tex = renderer.max_texture_size(); max_tex > 0) {
+        target_width_ = std::min(target_width_, max_tex);
+        target_height_ = std::min(target_height_, max_tex);
+    }
+    if (slot.cached_video && slot.thumbnail_pixels && !slot.thumbnail_texture) {
+        slot.thumbnail_texture =
+            ui::Texture::make(slot.thumbnail_pixels->width, slot.thumbnail_pixels->height,
+                              slot.thumbnail_pixels->rgba, renderer.max_texture_size());
+        slot.thumbnail_pixels.reset();
+    }
     if (slot.kind == preview::Kind::image) {
         preview_btn_ = {};
         source_btn_ = {};
         draw_image(renderer, area, palette, icons, *entry, slot, fade, now);
-    } else if (slot.cached_video &&
-               (slot.thumbnail_pixels || slot.thumbnail_texture || !slot.thumbnail_done)) {
+    } else if (slot.cached_video && (slot.thumbnail_texture || !slot.thumbnail_done)) {
         preview_btn_ = {};
         source_btn_ = {};
         draw_video_thumbnail(renderer, area, palette, *entry, slot, fade, now);
@@ -1302,32 +1330,37 @@ void QuickLook::draw_image(ui::Renderer& renderer, const ui::Rect& area,
     auto* const loaded = slot.content ? std::get_if<picture::Loaded>(slot.content.get()) : nullptr;
     // Upload what arrived: the sharp image replaces the thumbnail. The pixels are on the GPU now:
     // they go (the size stays, for the caption).
-    if (loaded != nullptr && !loaded->image.empty() && !slot.image_texture) {
+    if (loaded != nullptr && !loaded->image.empty() && !slot.image_texture &&
+        !slot.image_upload_failed) {
         const Clock::time_point uploading = Clock::now();
-        slot.image_texture = std::make_unique<ui::Texture>(
-            loaded->image.width, loaded->image.height, loaded->image.rgba);
+        slot.image_texture = ui::Texture::make(loaded->image.width, loaded->image.height,
+                                               loaded->image.rgba, renderer.max_texture_size());
         std::vector<std::uint8_t>{}.swap(loaded->image.rgba);
-        slot.upload_ms = since(uploading);
-        slot.drawn = Clock::now();
-        slot.shown_logged = false;  // written by frame_shown(), with the whole path
-        log::debug("quick look: {} {}x{} drawn {:.1f} ms after it was asked for{}", entry.name,
-                   loaded->image.width, loaded->image.height, since(slot.requested),
-                   slot.in_advance ? " (made in advance, as a neighbour)" : "");
-        if (slot.thumbnail_texture) {
-            retired_.push_back(std::move(slot.thumbnail_texture));
+        if (slot.image_texture) {
+            slot.upload_ms = since(uploading);
+            slot.drawn = Clock::now();
+            slot.shown_logged = false;  // written by frame_shown(), with the whole path
+            log::debug("quick look: {} {}x{} drawn {:.1f} ms after it was asked for{}", entry.name,
+                       loaded->image.width, loaded->image.height, since(slot.requested),
+                       slot.in_advance ? " (made in advance, as a neighbour)" : "");
+            if (slot.thumbnail_texture) {
+                retired_.push_back(std::move(slot.thumbnail_texture));
+            }
+            slot.thumbnail_pixels.reset();
+            slot.thumbnail_full_width = 0;
+            slot.thumbnail_full_height = 0;
+            slot.thumbnail_shown_width = 0;
+            slot.thumbnail_shown_height = 0;
+        } else {
+            slot.image_upload_failed = true;
         }
-        slot.thumbnail_pixels.reset();
-        slot.thumbnail_full_width = 0;
-        slot.thumbnail_full_height = 0;
-        slot.thumbnail_shown_width = 0;
-        slot.thumbnail_shown_height = 0;
     }
     if (slot.thumbnail_pixels && !slot.image_texture) {
-        slot.thumbnail_texture = std::make_unique<ui::Texture>(slot.thumbnail_pixels->width,
-                                                               slot.thumbnail_pixels->height,
-                                                               slot.thumbnail_pixels->rgba);
+        slot.thumbnail_texture =
+            ui::Texture::make(slot.thumbnail_pixels->width, slot.thumbnail_pixels->height,
+                              slot.thumbnail_pixels->rgba, renderer.max_texture_size());
         slot.thumbnail_pixels.reset();
-        if (!slot.thumbnail_logged) {
+        if (slot.thumbnail_texture && !slot.thumbnail_logged) {
             slot.thumbnail_logged = true;
             log::debug("quick look: {} thumbnail on screen {:.1f} ms after the image was asked for",
                        entry.name, since(slot.requested));
@@ -1387,12 +1420,6 @@ void QuickLook::draw_image(ui::Renderer& renderer, const ui::Rect& area,
 void QuickLook::draw_video_thumbnail(ui::Renderer& renderer, const ui::Rect& area,
                                      const theme::Palette& palette, const fs::Entry& entry,
                                      Slot& slot, float fade, Clock::time_point now) {
-    if (slot.thumbnail_pixels && !slot.thumbnail_texture) {
-        slot.thumbnail_texture = std::make_unique<ui::Texture>(slot.thumbnail_pixels->width,
-                                                               slot.thumbnail_pixels->height,
-                                                               slot.thumbnail_pixels->rgba);
-        slot.thumbnail_pixels.reset();
-    }
     const bool has_own = slot.thumbnail_texture != nullptr;
     const ImageStage stage =
         draw_picture_stage(renderer, area, palette, entry,

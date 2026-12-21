@@ -4,6 +4,52 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-21 — GPU texture and glyph-atlas bounds checks
+
+**Done**
+- Replaced the unchecked `ui::Texture` constructor with `ui::Texture::make()`
+  (`src/ui/include/nordend/ui/texture.hpp`, `src/ui/src/texture.cpp`) using a private passkey so
+  callers handle upload refusal without exceptions on the draw loop:
+  - Validates `width > 0`, `height > 0`, overflow-safe `width * height * 4 == premultiplied_rgba.size()`,
+    and `width, height <= GL_MAX_TEXTURE_SIZE` before `glTexImage2D`.
+  - Queries `GL_MAX_TEXTURE_SIZE` once per context via `ui::Texture::refresh_max_size()` (called
+    from `ui::Offscreen` and `ui::Renderer` creation), passing the renderer's limit directly to
+    `ui::Texture::make()` where available and keeping an atomic snapshot for worker threads;
+    `ui::Offscreen` restores the previous snapshot on destruction so tests stay order-independent.
+  - Drains `glGetError()` once after `glTexImage2D` and `glGenerateMipmap`, deleting the texture
+    handle and returning `nullptr` with one `log::warn` on `GL_OUT_OF_MEMORY` or any other GL error.
+  - Computes `Texture::bytes()` as `base + (base / 3)` to avoid an intermediate `* 4` overflow on
+    32-bit `size_t`.
+- Extracted `ui::GlyphAtlas` (`src/ui/src/glyph_atlas.hpp`) from `src/ui/src/renderer.cpp`:
+  - `insert()` rejects `width <= 0`, `height <= 0`, `pixels == nullptr`, buffer sizes smaller than
+    `width * height * texel_bytes`, and dimensions exceeding the atlas without signed overflow or
+    mutating cursor state on failure.
+  - Clamps `max_size` to `min(kAtlasMaxSize, GL_MAX_TEXTURE_SIZE)` and `start_size` to
+    `min(kAtlasStartSize, max_size)`, binds its own texture before `glTexParameteri`, drains GL
+    errors on `allocate()`, resets `size_` if fallback allocation fails, and logs OOM once per
+    failure.
+- Updated upload callers (`src/views/src/thumbnails.cpp`, `src/views/include/nordend/views/quick_look.hpp`,
+  `src/views/src/quick_look.cpp`):
+  - `Thumbnails::fetch()` remembers a `nullptr` texture upload as a failed slot (covered by
+    `max_failed_slots_`), counts only succeeded uploads toward the per-frame upload budget, and
+    never retries or warns on subsequent frames.
+  - `QuickLook` caps requested dimensions to `GL_MAX_TEXTURE_SIZE`, downscales any image still
+    exceeding `GL_MAX_TEXTURE_SIZE` on the worker with `picture::scale_to_fit()` before
+    `picture::premultiply()` (same guard in `Thumbnails::fetch()`), passes `renderer.max_texture_size()`
+    to `ui::Texture::make()`, records `image_upload_failed` so rejected uploads fall back cleanly
+    without retrying every frame, and drops failed video thumbnail uploads straight to the info
+    card on the same frame.
+- Added offscreen EGL unit tests in `tests/renderer_runs_test.cpp`, `tests/thumbnails_test.cpp`,
+  and `tests/quick_look_test.cpp` covering zero dimensions, under/oversized pixel buffers,
+  `size_t` overflow in `width * height * 4`, dimensions exceeding `GL_MAX_TEXTURE_SIZE`,
+  `Offscreen` snapshot restoration, invalid glyph bitmaps, shelf preservation on failed `insert()`,
+  zero-sized atlas binding isolation, atlas clamping, non-retrying `nullptr` handling in
+  `Thumbnails` and `QuickLook` (sharp image and thumbnail), and worker-side downscaling of
+  oversized images.
+- Updated `docs/features.md`.
+
+---
+
 ## 2026-12-21 — Set Default Application (For #241)
 
 **Done**

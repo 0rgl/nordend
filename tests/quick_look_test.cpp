@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -114,6 +115,20 @@ struct Fixture {
     using Size = std::optional<std::pair<std::uint32_t, std::uint32_t>>;
 
     Size image_size() { return browser.quick_look().image_size(); }
+};
+
+struct LoaderGuard {
+    LoaderGuard() = default;
+    LoaderGuard(const LoaderGuard&) = delete;
+    LoaderGuard& operator=(const LoaderGuard&) = delete;
+    LoaderGuard(LoaderGuard&&) = delete;
+    LoaderGuard& operator=(LoaderGuard&&) = delete;
+
+    ~LoaderGuard() {
+        nordend::picture::set_loader([](const nordend::picture::LoadRequest& request) {
+            return nordend::formats::image::load(request);
+        });
+    }
 };
 
 }  // namespace
@@ -2591,4 +2606,263 @@ TEST_CASE("quick look: video_thumbnail_rect caps magnification at 2x physical pi
     CHECK(QuickLook::video_thumbnail_rect(big, 0, 144, 1.0F).empty());
     CHECK(QuickLook::video_thumbnail_rect(big, 256, 0, 1.0F).empty());
     CHECK(QuickLook::video_thumbnail_rect(big, 256, 144, 0.0F).empty());
+}
+
+TEST_CASE("quick look: refused texture upload draws fallback and does not retry every frame") {
+    constexpr std::int32_t width = 640;
+    constexpr std::int32_t height = 480;
+    std::unique_ptr<nordend::ui::Offscreen> gl;
+    try {
+        gl = std::make_unique<nordend::ui::Offscreen>(width, height);
+    } catch (const std::runtime_error& error) {
+        MESSAGE("no offscreen OpenGL: " << error.what());
+        return;
+    }
+    nordend::test::TempDir dir;
+    fs::copy_file(kData / "blocks.png", dir.path / "bad.png");
+
+    std::atomic<int> calls{0};
+    const LoaderGuard restore_loader;
+
+    nordend::picture::set_loader([&calls](const nordend::picture::LoadRequest& /*request*/) {
+        ++calls;
+        nordend::picture::Loaded loaded;
+        // Truncated pixel buffer: width * height * 4 is 4096, buffer has 4 bytes.
+        loaded.image.width = 32;
+        loaded.image.height = 32;
+        loaded.image.rgba = {255, 0, 0, 255};
+        loaded.full_width = 32;
+        loaded.full_height = 32;
+        return loaded;
+    });
+
+    EventLoop loop;
+    WorkerPool pool{loop, 2};
+    nordend::fs::DirectoryWatcher watcher{loop};
+    const auto mime = nordend::fs::MimeDatabase::load();
+    auto folder =
+        std::make_shared<nordend::views::Folder>(loop, pool, watcher, mime, dir.path, [] {});
+    REQUIRE(run_until(loop, [&] { return !folder->model().loading(); }));
+    folder->sniff(0, 10);
+    REQUIRE(run_until(loop, [&] {
+        return std::ranges::all_of(folder->entries(), [&folder](const nordend::fs::Entry& entry) {
+            return folder->mime_of(entry) != nordend::fs::kUnknownMime;
+        });
+    }));
+
+    nordend::ui::FontSystem fonts;
+    nordend::ui::Renderer renderer{fonts};
+    nordend::ui::IconSet icons{fonts};
+    QuickLook look{loop, pool, mime, nullptr, [] {}};
+    folder->set_cursor(0);
+    look.open(folder, QuickLook::Clock::now() - 200ms);
+    REQUIRE(run_until(loop, [&] { return !look.loading(); }));
+
+    const nordend::ui::Rect bounds{0.0F, 0.0F, static_cast<float>(width),
+                                   static_cast<float>(height)};
+    const nordend::theme::Palette palette{};
+    for (int frame = 0; frame < 4; ++frame) {
+        renderer.begin_frame(width, height, 1.0F, {0.0F, 0.0F, 0.0F, 1.0F});
+        look.draw(renderer, bounds, palette, icons, QuickLook::Clock::now());
+        renderer.end_frame();
+        CHECK(look.usage().texture_bytes == 0);
+        CHECK(look.usage().pixel_bytes == 0);
+    }
+    CHECK(calls.load() == 1);
+    std::array<std::uint8_t, 4> center{};
+    glReadPixels(width / 2, height / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, center.data());
+    const bool drew_red_image = center[0] > 240 && center[1] < 15 && center[2] < 15;
+    CHECK_FALSE(drew_red_image);
+    CHECK(glGetError() == GL_NO_ERROR);
+}
+
+TEST_CASE("quick look: oversized image is downscaled on a worker before GPU upload") {
+    constexpr std::int32_t width = 640;
+    constexpr std::int32_t height = 480;
+    std::unique_ptr<nordend::ui::Offscreen> gl;
+    try {
+        gl = std::make_unique<nordend::ui::Offscreen>(width, height);
+    } catch (const std::runtime_error& error) {
+        MESSAGE("no offscreen OpenGL: " << error.what());
+        return;
+    }
+    const std::uint32_t max_side = nordend::ui::Texture::max_size();
+    REQUIRE(max_side > 0);
+    if (max_side > 65536U) {
+        return;
+    }
+
+    nordend::test::TempDir dir;
+    fs::copy_file(kData / "blocks.png", dir.path / "wide.png");
+
+    std::atomic<std::uint32_t> seen_max_width{0};
+    std::atomic<std::uint32_t> seen_max_height{0};
+    const LoaderGuard restore_loader;
+
+    nordend::picture::set_loader([max_side, &seen_max_width,
+                                  &seen_max_height](const nordend::picture::LoadRequest& req) {
+        seen_max_width.store(req.max_width);
+        seen_max_height.store(req.max_height);
+        nordend::picture::Loaded loaded;
+        // Even when a loader ignores max_width, the worker downscales before upload.
+        loaded.image.width = max_side + 64;
+        loaded.image.height = 4;
+        loaded.image.rgba.assign(std::size_t{loaded.image.width} * loaded.image.height * 4, 220);
+        loaded.full_width = loaded.image.width;
+        loaded.full_height = loaded.image.height;
+        return loaded;
+    });
+
+    EventLoop loop;
+    WorkerPool pool{loop, 2};
+    nordend::fs::DirectoryWatcher watcher{loop};
+    const auto mime = nordend::fs::MimeDatabase::load();
+    auto folder =
+        std::make_shared<nordend::views::Folder>(loop, pool, watcher, mime, dir.path, [] {});
+    REQUIRE(run_until(loop, [&] { return !folder->model().loading(); }));
+    folder->sniff(0, 10);
+    REQUIRE(run_until(loop, [&] {
+        return std::ranges::all_of(folder->entries(), [&folder](const nordend::fs::Entry& entry) {
+            return folder->mime_of(entry) != nordend::fs::kUnknownMime;
+        });
+    }));
+
+    nordend::ui::FontSystem fonts;
+    nordend::ui::Renderer renderer{fonts};
+    nordend::ui::IconSet icons{fonts};
+    QuickLook look{loop, pool, mime, nullptr, [] {}};
+    folder->set_cursor(0);
+    look.open(folder, QuickLook::Clock::now() - 200ms);
+    REQUIRE(run_until(loop, [&] { return !look.loading(); }));
+
+    CHECK(seen_max_width.load() <= max_side);
+    CHECK(seen_max_height.load() <= max_side);
+
+    const nordend::ui::Rect bounds{0.0F, 0.0F, static_cast<float>(width),
+                                   static_cast<float>(height)};
+    renderer.begin_frame(width, height, 1.0F, {0.0F, 0.0F, 0.0F, 1.0F});
+    look.draw(renderer, bounds, nordend::theme::Palette{}, icons, QuickLook::Clock::now());
+    renderer.end_frame();
+    CHECK(look.usage().texture_bytes > 0);
+    CHECK(look.usage().pixel_bytes == 0);
+    CHECK(glGetError() == GL_NO_ERROR);
+}
+
+TEST_CASE("quick look: refused thumbnail texture upload falls back cleanly without retrying") {
+    constexpr std::int32_t width = 640;
+    constexpr std::int32_t height = 480;
+    std::unique_ptr<nordend::ui::Offscreen> gl;
+    try {
+        gl = std::make_unique<nordend::ui::Offscreen>(width, height);
+    } catch (const std::runtime_error& error) {
+        MESSAGE("no offscreen OpenGL: " << error.what());
+        return;
+    }
+    nordend::test::TempDir dir;
+    const fs::path work = dir.path / "work";
+    fs::create_directories(work);
+    fs::copy_file(kData / "blocks.png", work / "bad_thumb.png");
+
+    std::atomic<int> thumb_calls{0};
+    std::atomic<int> sharp_calls{0};
+    std::mutex gate_mutex;
+    std::condition_variable gate_cv;
+    bool release_sharp = false;
+
+    struct GateGuard {
+        std::mutex& mutex;
+        std::condition_variable& cv;
+        bool& release;
+
+        GateGuard(std::mutex& m, std::condition_variable& c, bool& r)
+            : mutex{m}, cv{c}, release{r} {}
+
+        GateGuard(const GateGuard&) = delete;
+        GateGuard& operator=(const GateGuard&) = delete;
+        GateGuard(GateGuard&&) = delete;
+        GateGuard& operator=(GateGuard&&) = delete;
+
+        ~GateGuard() {
+            {
+                const std::scoped_lock lock{mutex};
+                release = true;
+            }
+            cv.notify_all();
+        }
+    };
+
+    const LoaderGuard restore_loader;
+
+    nordend::picture::set_loader([&](const nordend::picture::LoadRequest& req) {
+        nordend::picture::Loaded loaded;
+        if (req.max_width <= 256) {
+            ++thumb_calls;
+            // Truncated thumbnail buffer: 16x16 expects 1024 bytes, buffer has 4.
+            loaded.image.width = 16;
+            loaded.image.height = 16;
+            loaded.image.rgba = {255, 0, 0, 255};
+            loaded.full_width = 16;
+            loaded.full_height = 16;
+        } else {
+            ++sharp_calls;
+            std::unique_lock lock{gate_mutex};
+            gate_cv.wait_for(lock, 5s, [&] { return release_sharp; });
+            loaded.failure = nordend::picture::Failure::too_large;
+        }
+        return loaded;
+    });
+
+    const auto cache = std::make_shared<nordend::thumbs::Cache>(dir.path / "cache", "nordend-test");
+    const std::array<fs::path, 1> skipped{work};
+    cache->set_skipped(skipped);
+
+    EventLoop loop;
+    WorkerPool pool{loop, 2};
+    nordend::fs::DirectoryWatcher watcher{loop};
+    const auto mime = nordend::fs::MimeDatabase::load();
+    auto folder = std::make_shared<nordend::views::Folder>(loop, pool, watcher, mime, work, [] {});
+    REQUIRE(run_until(loop, [&] { return !folder->model().loading(); }));
+    folder->sniff(0, 10);
+    REQUIRE(run_until(loop, [&] {
+        return std::ranges::all_of(folder->entries(), [&folder](const nordend::fs::Entry& entry) {
+            return folder->mime_of(entry) != nordend::fs::kUnknownMime;
+        });
+    }));
+
+    nordend::ui::FontSystem fonts;
+    nordend::ui::Renderer renderer{fonts};
+    nordend::ui::IconSet icons{fonts};
+    QuickLook look{loop, pool, mime, cache, [] {}};
+    const GateGuard release_on_exit{gate_mutex, gate_cv, release_sharp};
+    folder->set_cursor(0);
+    look.open(folder, QuickLook::Clock::now() - 200ms);
+    // Wait until the malformed thumbnail pixels arrive before releasing the sharp job.
+    REQUIRE(run_until(loop, [&] { return look.usage().pixel_bytes == 4; }));
+
+    const nordend::ui::Rect bounds{0.0F, 0.0F, static_cast<float>(width),
+                                   static_cast<float>(height)};
+    const nordend::theme::Palette palette{};
+    renderer.begin_frame(width, height, 1.0F, {0.0F, 0.0F, 0.0F, 1.0F});
+    look.draw(renderer, bounds, palette, icons, QuickLook::Clock::now());
+    renderer.end_frame();
+    CHECK(look.usage().texture_bytes == 0);
+    CHECK(look.usage().pixel_bytes == 0);
+
+    {
+        const std::scoped_lock lock{gate_mutex};
+        release_sharp = true;
+    }
+    gate_cv.notify_all();
+    REQUIRE(run_until(loop, [&] { return !look.loading(); }));
+
+    for (int frame = 0; frame < 3; ++frame) {
+        renderer.begin_frame(width, height, 1.0F, {0.0F, 0.0F, 0.0F, 1.0F});
+        look.draw(renderer, bounds, palette, icons, QuickLook::Clock::now());
+        renderer.end_frame();
+        CHECK(look.usage().texture_bytes == 0);
+        CHECK(look.usage().pixel_bytes == 0);
+    }
+    CHECK(thumb_calls.load() == 1);
+    CHECK(sharp_calls.load() == 1);
+    CHECK(glGetError() == GL_NO_ERROR);
 }

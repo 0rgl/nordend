@@ -1,6 +1,8 @@
 #include "nordend/views/thumbnails.hpp"
 
+#include <GLES3/gl3.h>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -16,11 +18,14 @@
 
 #include "nordend/core/event_loop.hpp"
 #include "nordend/core/worker_pool.hpp"
+#include "nordend/formats/image/load.hpp"
 #include "nordend/fs/mime.hpp"
 #include "nordend/picture/image.hpp"
+#include "nordend/picture/load.hpp"
 #include "nordend/picture/png.hpp"
 #include "nordend/thumbs/cache.hpp"
 #include "nordend/ui/offscreen.hpp"
+#include "nordend/ui/texture.hpp"
 #include "temp_dir.hpp"
 
 namespace fs = std::filesystem;
@@ -44,6 +49,20 @@ bool run_until(nordend::core::EventLoop& loop, const std::function<bool()>& done
     loop.remove(watchdog);
     return ok;
 }
+
+struct LoaderGuard {
+    LoaderGuard() = default;
+    LoaderGuard(const LoaderGuard&) = delete;
+    LoaderGuard& operator=(const LoaderGuard&) = delete;
+    LoaderGuard(LoaderGuard&&) = delete;
+    LoaderGuard& operator=(LoaderGuard&&) = delete;
+
+    ~LoaderGuard() {
+        nordend::picture::set_loader([](const nordend::picture::LoadRequest& request) {
+            return nordend::formats::image::load(request);
+        });
+    }
+};
 
 }  // namespace
 
@@ -428,4 +447,109 @@ TEST_CASE("thumbnails: end_frame() evicts least recently used failed slots beyon
     CHECK(thumbnails.lookup(videos[2], 1, Size::normal) == nullptr);
     thumbnails.end_frame();
     CHECK(thumbnails.usage().slots == 3);
+}
+
+TEST_CASE("thumbnails: refused texture upload is remembered and not retried every frame") {
+    std::unique_ptr<nordend::ui::Offscreen> gl;
+    try {
+        gl = std::make_unique<nordend::ui::Offscreen>(16, 16);
+    } catch (const std::runtime_error& error) {
+        MESSAGE("no offscreen OpenGL: " << error.what());
+        return;
+    }
+    nordend::test::TempDir dir;
+    const fs::path file = dir.path / "bad.png";
+    fs::copy_file(kData / "blocks.png", file);
+
+    std::atomic<int> calls{0};
+    const LoaderGuard restore_loader;
+
+    nordend::picture::set_loader([&calls](const nordend::picture::LoadRequest& /*request*/) {
+        ++calls;
+        nordend::picture::Loaded loaded;
+        // Truncated pixel buffer: width * height * 4 is 1024, buffer has 4 bytes.
+        loaded.image.width = 16;
+        loaded.image.height = 16;
+        loaded.image.rgba = {255, 0, 0, 255};
+        return loaded;
+    });
+
+    const auto cache = std::make_shared<nordend::thumbs::Cache>(dir.path / "cache", "nordend-test");
+    const std::array<fs::path, 1> skipped{dir.path};
+    cache->set_skipped(skipped);
+    nordend::core::EventLoop loop;
+    nordend::core::WorkerPool pool{loop, 2};
+    int arrived = 0;
+    nordend::views::Thumbnails thumbnails{pool, cache, [&arrived] { ++arrived; }};
+
+    CHECK(thumbnails.get(file, 0, nordend::thumbs::Size::normal) == nullptr);
+    thumbnails.end_frame();
+    REQUIRE(run_until(loop, [&arrived] { return arrived == 1; }));
+
+    // Upload fails cleanly, clears pixels, and marks the slot failed.
+    CHECK(thumbnails.get(file, 0, nordend::thumbs::Size::normal) == nullptr);
+    thumbnails.end_frame();
+    CHECK_FALSE(thumbnails.loading());
+    CHECK(thumbnails.usage().textures == 0);
+    CHECK(thumbnails.usage().pixel_bytes == 0);
+    CHECK(thumbnails.texture_bytes() == 0);
+    CHECK(calls.load() == 1);
+
+    // Subsequent frames neither retry the worker nor attempt another upload.
+    for (int frame = 0; frame < 3; ++frame) {
+        CHECK(thumbnails.get(file, 0, nordend::thumbs::Size::normal) == nullptr);
+        thumbnails.end_frame();
+        CHECK_FALSE(thumbnails.loading());
+    }
+    CHECK(calls.load() == 1);
+    CHECK(arrived == 1);
+    CHECK(glGetError() == GL_NO_ERROR);
+}
+
+TEST_CASE("thumbnails: oversized image is scaled down on a worker before GPU upload") {
+    std::unique_ptr<nordend::ui::Offscreen> gl;
+    try {
+        gl = std::make_unique<nordend::ui::Offscreen>(16, 16);
+    } catch (const std::runtime_error& error) {
+        MESSAGE("no offscreen OpenGL: " << error.what());
+        return;
+    }
+    const std::uint32_t max_side = nordend::ui::Texture::max_size();
+    REQUIRE(max_side > 0);
+    if (max_side > 65536U) {
+        return;
+    }
+
+    nordend::test::TempDir dir;
+    const fs::path file = dir.path / "wide.png";
+    fs::copy_file(kData / "blocks.png", file);
+
+    const LoaderGuard restore_loader;
+
+    nordend::picture::set_loader([max_side](const nordend::picture::LoadRequest& /*request*/) {
+        nordend::picture::Loaded loaded;
+        loaded.image.width = max_side + 64;
+        loaded.image.height = 4;
+        loaded.image.rgba.assign(std::size_t{loaded.image.width} * loaded.image.height * 4, 200);
+        return loaded;
+    });
+
+    const auto cache = std::make_shared<nordend::thumbs::Cache>(dir.path / "cache", "nordend-test");
+    const std::array<fs::path, 1> skipped{dir.path};
+    cache->set_skipped(skipped);
+    nordend::core::EventLoop loop;
+    nordend::core::WorkerPool pool{loop, 2};
+    int arrived = 0;
+    nordend::views::Thumbnails thumbnails{pool, cache, [&arrived] { ++arrived; }};
+
+    CHECK(thumbnails.get(file, 0, nordend::thumbs::Size::normal) == nullptr);
+    thumbnails.end_frame();
+    REQUIRE(run_until(loop, [&arrived] { return arrived == 1; }));
+
+    const nordend::ui::Texture* const tex = thumbnails.get(file, 0, nordend::thumbs::Size::normal);
+    REQUIRE(tex != nullptr);
+    CHECK(tex->width() <= max_side);
+    CHECK(tex->height() <= max_side);
+    thumbnails.end_frame();
+    CHECK(glGetError() == GL_NO_ERROR);
 }

@@ -22,11 +22,15 @@ public:
     Offscreen(Offscreen&&) = delete;
     Offscreen& operator=(Offscreen&&) = delete;
 
+    [[nodiscard]] std::uint32_t max_texture_size() const noexcept { return max_texture_size_; }
+
 private:
     EGLDisplay display_;
     EGLContext context_{EGL_NO_CONTEXT};
     GLuint color_{0};
     GLuint fbo_{0};
+    std::uint32_t previous_max_texture_size_{0};
+    std::uint32_t max_texture_size_{0};
 };
 
 }  // namespace nordend::ui

@@ -5,6 +5,8 @@
 #include <utility>
 #include <vector>
 
+#include "nordend/picture/scale.hpp"
+
 namespace nordend::views {
 namespace {
 
@@ -88,6 +90,12 @@ const ui::Texture* Thumbnails::fetch(const std::filesystem::path& file, std::int
                     thumbnail = cache->get(file, size, [&token] { return token.cancelled(); });
                 }
                 auto pixels = std::make_shared<picture::Image>(std::move(thumbnail.image));
+                const std::uint32_t max_tex = ui::Texture::max_size();
+                if (max_tex > 0 && (pixels->width > max_tex || pixels->height > max_tex) &&
+                    ui::Texture::valid_rgba_size(pixels->width, pixels->height,
+                                                 pixels->rgba.size())) {
+                    *pixels = picture::scale_to_fit(*pixels, max_tex, max_tex);
+                }
                 picture::premultiply(*pixels);
                 return Made{.pixels = std::move(pixels),
                             .size = thumbnail.size,
@@ -123,17 +131,23 @@ const ui::Texture* Thumbnails::fetch(const std::filesystem::path& file, std::int
         return nullptr;
     }
     if (slot.pixels) {
+        const std::size_t pixel_bytes = slot.pixels->rgba.size();
         // A frame uploads up to its budget (at least one): the rest waits for the next frame.
-        if (uploaded_ > 0 && uploaded_ + slot.pixels->rgba.size() > upload_budget_) {
+        if (uploaded_ > 0 && uploaded_ + pixel_bytes > upload_budget_) {
             redraw_();
             return nullptr;
         }
-        uploaded_ += slot.pixels->rgba.size();
-        slot.texture = std::make_unique<ui::Texture>(slot.pixels->width, slot.pixels->height,
-                                                     slot.pixels->rgba);
-        bytes_ += slot.texture->bytes();
+        slot.texture =
+            ui::Texture::make(slot.pixels->width, slot.pixels->height, slot.pixels->rgba);
         slot.pixels.reset();
         --waiting_;
+        if (slot.texture) {
+            uploaded_ += pixel_bytes;
+            bytes_ += slot.texture->bytes();
+        } else if (!slot.failed) {
+            slot.failed = true;
+            ++failed_slots_;
+        }
     }
     return slot.texture.get();
 }

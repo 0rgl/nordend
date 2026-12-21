@@ -4,6 +4,8 @@
 #include <array>
 #include <stdexcept>
 
+#include "nordend/ui/texture.hpp"
+
 namespace nordend::ui {
 
 Offscreen::Offscreen(std::int32_t width, std::int32_t height)
@@ -38,9 +40,12 @@ Offscreen::Offscreen(std::int32_t width, std::int32_t height)
         eglTerminate(display_);
         throw std::runtime_error{"framebuffer incomplete"};
     }
+    previous_max_texture_size_ = Texture::max_size();
+    max_texture_size_ = Texture::refresh_max_size();
 }
 
 Offscreen::~Offscreen() {
+    Texture::set_max_size(previous_max_texture_size_);
     glDeleteFramebuffers(1, &fbo_);
     glDeleteRenderbuffers(1, &color_);
     eglMakeCurrent(display_, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);

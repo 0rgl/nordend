@@ -212,6 +212,7 @@ private:
         std::shared_ptr<preview::Content> content;  // once made (for images, the sharp stage)
         std::unique_ptr<ui::Texture> thumbnail_texture;
         std::unique_ptr<ui::Texture> image_texture;
+        bool image_upload_failed{false};
         // When the content was asked for, and whether as the entry shown or a neighbour made in
         // advance: the debug log says how long it took (ROADMAP 7.6).
         Clock::time_point requested;
