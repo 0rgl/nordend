@@ -24,6 +24,7 @@
 
 #include "nordend/core/file.hpp"
 #include "nordend/core/log.hpp"
+#include "nordend/core/utf8.hpp"
 
 namespace nordend::views {
 namespace {
@@ -165,45 +166,6 @@ const char* word_of(const std::array<std::pair<const char*, T>, N>& words, T val
 }
 
 }  // namespace
-
-// No stray, overlong or surrogate sequences.
-bool valid_utf8(std::string_view text) {
-    std::size_t i = 0;
-    while (i < text.size()) {
-        const auto lead = static_cast<unsigned char>(text[i]);
-        std::size_t length = 1;
-        std::uint32_t point = lead;
-        if (lead >= 0xF0U && lead <= 0xF4U) {
-            length = 4;
-            point = lead & 0x07U;
-        } else if (lead >= 0xE0U) {
-            length = 3;
-            point = lead & 0x0FU;
-        } else if (lead >= 0xC2U && lead <= 0xDFU) {
-            length = 2;
-            point = lead & 0x1FU;
-        } else if (lead >= 0x80U) {
-            return false;
-        }
-        if (i + length > text.size()) {
-            return false;
-        }
-        for (std::size_t k = 1; k < length; ++k) {
-            const auto next = static_cast<unsigned char>(text[i + k]);
-            if ((next & 0xC0U) != 0x80U) {
-                return false;
-            }
-            point = (point << 6U) | (next & 0x3FU);
-        }
-        constexpr std::array<std::uint32_t, 5> least{0, 0, 0x80, 0x800, 0x10000};
-        if (point < least.at(length) || point > 0x10FFFFU ||
-            (point >= 0xD800U && point <= 0xDFFFU)) {
-            return false;
-        }
-        i += length;
-    }
-    return true;
-}
 
 std::filesystem::path default_state_path() {
     const char* xdg = std::getenv("XDG_STATE_HOME");  // NOLINT(concurrency-mt-unsafe)
@@ -591,7 +553,7 @@ std::string format_state(const State& s) {
     const auto flag = [](bool value) { return value ? "true" : "false"; };
     std::string recent;
     for (std::size_t i = 0; i < s.palette_recent.size() && i < State::kMaxRecent; ++i) {
-        if (valid_utf8(s.palette_recent[i])) {
+        if (core::valid_utf8(s.palette_recent[i])) {
             recent +=
                 std::format("{}{}", recent.empty() ? "" : ", ", toml_string(s.palette_recent[i]));
         }
@@ -599,7 +561,7 @@ std::string format_state(const State& s) {
     const auto names = [](const std::vector<std::string>& list) {
         std::string out;
         for (std::size_t i = 0; i < list.size() && i < State::kMaxSidebarNames; ++i) {
-            if (valid_utf8(list[i])) {
+            if (core::valid_utf8(list[i])) {
                 out += std::format("{}{}", out.empty() ? "" : ", ", toml_string(list[i]));
             }
         }
@@ -610,7 +572,7 @@ std::string format_state(const State& s) {
         const State::Tab& tab = s.tabs[i];
         const std::string folder = tab.folder.string();
         const std::string root = tab.root.string();
-        if (!valid_utf8(folder) || !valid_utf8(root) || !valid_utf8(tab.cursor)) {
+        if (!core::valid_utf8(folder) || !core::valid_utf8(root) || !core::valid_utf8(tab.cursor)) {
             continue;  // TOML holds only UTF-8: a tab on such a name is not remembered
         }
         tabs += std::format("\n[[tab]]\nfolder = {}\nmode = \"{}\"\n", toml_string(folder),
@@ -630,8 +592,8 @@ std::string format_state(const State& s) {
         if (tab.split) {
             const std::string split_folder = tab.split->folder.string();
             const std::string split_root = tab.split->root.string();
-            if (valid_utf8(split_folder) && valid_utf8(split_root) &&
-                valid_utf8(tab.split->cursor)) {
+            if (core::valid_utf8(split_folder) && core::valid_utf8(split_root) &&
+                core::valid_utf8(tab.split->cursor)) {
                 tabs += std::format("split_folder = {}\nsplit_mode = \"{}\"\n",
                                     toml_string(split_folder), word_of(kModes, tab.split->mode));
                 if (!split_root.empty()) {
@@ -663,7 +625,7 @@ std::string format_state(const State& s) {
     std::string views;
     for (const State::FolderView& view : s.folder_views.list()) {
         const std::string folder = view.folder.string();
-        if (!valid_utf8(folder)) {
+        if (!core::valid_utf8(folder)) {
             continue;
         }
         views += std::format("\n[[folder_view]]\nfolder = {}\nmode = \"{}\"\nsort = \"{}\"\n",

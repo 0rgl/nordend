@@ -23,6 +23,7 @@
 #include <zlib.h>
 
 #include "nordend/core/i18n.hpp"
+#include "nordend/core/utf8.hpp"
 #include "nordend/fs/operations.hpp"
 #include "nordend/fs/places.hpp"
 
@@ -52,35 +53,6 @@ struct Item {
     struct stat info{};
     std::string link;  // a symbolic link's target
 };
-
-[[nodiscard]] bool valid_utf8(std::string_view text) {
-    std::size_t i = 0;
-    while (i < text.size()) {
-        const auto c = static_cast<unsigned char>(text[i]);
-        std::size_t extra = 0;
-        if (c < 0x80) {
-            extra = 0;
-        } else if ((c & 0xE0U) == 0xC0 && c >= 0xC2) {
-            extra = 1;
-        } else if ((c & 0xF0U) == 0xE0) {
-            extra = 2;
-        } else if ((c & 0xF8U) == 0xF0 && c <= 0xF4) {
-            extra = 3;
-        } else {
-            return false;
-        }
-        if (extra >= text.size() - i) {
-            return extra == 0;
-        }
-        for (std::size_t k = 1; k <= extra; ++k) {
-            if ((static_cast<unsigned char>(text[i + k]) & 0xC0U) != 0x80) {
-                return false;
-            }
-        }
-        i += extra + 1;
-    }
-    return true;
-}
 
 // The archive's bytes, through a buffer, counted.
 class Out {
@@ -472,7 +444,7 @@ private:
             std::tie(central.date, central.time) = dos_time(central.mtime);
             central.external =
                 (static_cast<std::uint32_t>(item.info.st_mode) << 16U) | (folder ? 0x10U : 0U);
-            central.flags = valid_utf8(central.name) ? 0x0800 : 0;
+            central.flags = core::valid_utf8(central.name) ? 0x0800 : 0;
             central.local = out.offset();
             const bool file = !folder && !link;
             central.zip64 = file && std::cmp_greater_equal(item.info.st_size, kZip64Above);

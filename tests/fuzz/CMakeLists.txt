@@ -85,3 +85,9 @@ add_executable(nordend-fuzz-dbus-export fuzz_dbus_export.cpp)
 target_link_libraries(nordend-fuzz-dbus-export
     PRIVATE nordend::portal nordend::platform::dbus nordend::warnings)
 target_link_options(nordend-fuzz-dbus-export PRIVATE -fsanitize=fuzzer)
+
+# UTF-8 validator (0.18.0): core::valid_utf8 against an independent reference and C.UTF-8 mbrtowc.
+add_executable(nordend-fuzz-utf8 fuzz_utf8.cpp)
+target_include_directories(nordend-fuzz-utf8 PRIVATE ${PROJECT_SOURCE_DIR}/src/core/include)
+target_link_libraries(nordend-fuzz-utf8 PRIVATE nordend::warnings)
+target_link_options(nordend-fuzz-utf8 PRIVATE -fsanitize=fuzzer)

@@ -1,8 +1,6 @@
 #include "nordend/platform/applications.hpp"
 
 #include <algorithm>
-#include <array>
-#include <cstdint>
 #include <filesystem>
 #include <system_error>
 #include <unordered_set>
@@ -10,48 +8,11 @@
 
 #include "nordend/core/file.hpp"
 #include "nordend/core/i18n.hpp"
+#include "nordend/core/utf8.hpp"
 #include "nordend/platform/exec.hpp"
 
 namespace nordend::platform {
 namespace {
-
-bool valid_utf8(std::string_view text) {
-    std::size_t i = 0;
-    while (i < text.size()) {
-        const auto lead = static_cast<unsigned char>(text[i]);
-        std::size_t length = 1;
-        std::uint32_t point = lead;
-        if (lead >= 0xF0U && lead <= 0xF4U) {
-            length = 4;
-            point = lead & 0x07U;
-        } else if (lead >= 0xE0U && lead <= 0xEFU) {
-            length = 3;
-            point = lead & 0x0FU;
-        } else if (lead >= 0xC2U && lead <= 0xDFU) {
-            length = 2;
-            point = lead & 0x1FU;
-        } else if (lead >= 0x80U) {
-            return false;
-        }
-        if (i + length > text.size()) {
-            return false;
-        }
-        for (std::size_t k = 1; k < length; ++k) {
-            const auto next = static_cast<unsigned char>(text[i + k]);
-            if ((next & 0xC0U) != 0x80U) {
-                return false;
-            }
-            point = (point << 6U) | (next & 0x3FU);
-        }
-        constexpr std::array<std::uint32_t, 5> least{0, 0, 0x80U, 0x800U, 0x10000U};
-        if (point < least.at(length) || point > 0x10FFFFU ||
-            (point >= 0xD800U && point <= 0xDFFFU)) {
-            return false;
-        }
-        i += length;
-    }
-    return true;
-}
 
 bool valid_desktop_id(std::string_view id) {
     if (id.empty() || id.front() == ' ' || id.back() == ' ') {
@@ -64,7 +25,7 @@ bool valid_desktop_id(std::string_view id) {
             return false;
         }
     }
-    return valid_utf8(id);
+    return core::valid_utf8(id);
 }
 
 bool valid_mime_type(std::string_view mime) {
@@ -80,7 +41,7 @@ bool valid_mime_type(std::string_view mime) {
             return false;
         }
     }
-    return valid_utf8(mime);
+    return core::valid_utf8(mime);
 }
 
 std::string escape_list_item(std::string_view item) {
@@ -373,7 +334,7 @@ std::expected<std::string, std::string> with_default(std::string_view text, std:
     if (text.contains('\0')) {
         return std::unexpected(std::string{core::tr("mimeapps.list contains a NUL byte")});
     }
-    if (!valid_utf8(text)) {
+    if (!core::valid_utf8(text)) {
         return std::unexpected(std::string{core::tr("mimeapps.list is not valid UTF-8")});
     }
     if (!valid_mime_type(mime)) {

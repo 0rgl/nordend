@@ -4,6 +4,43 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-21 — Unified UTF-8 validation and Open With in archives
+
+**Done**
+- Added header-only `core::valid_utf8()` (`src/core/include/nordend/core/utf8.hpp`) checking
+  RFC 3629 UTF-8 (no overlong encodings, UTF-16 surrogates, or code points above U+10FFFF) with
+  an 8-byte ASCII fast path and `std::string_view` / `std::span<const std::uint8_t>` overloads.
+- Replaced duplicate UTF-8 validators with `core::valid_utf8()`:
+  - `views::State` and `views::Browser` (`src/views/include/nordend/views/state.hpp`,
+    `src/views/src/state.cpp`, `src/views/src/browser.cpp`): fixed a missing upper bound on
+    `lead >= 0xE0U` that accepted `0xF5..0xFF` lead bytes and could write invalid UTF-8 to
+    `state.toml`.
+  - `fs::run_compress()` (`src/fs/src/compress.cpp`): fixed missing checks for 3/4-byte overlong
+    sequences, surrogates, and code points above U+10FFFF when setting the ZIP UTF-8 flag.
+  - `platform::with_default()` (`src/platform/src/applications.cpp`).
+  - `platform::dbus` (`src/platform/dbus/src/wire.cpp`, `src/platform/dbus/src/match.cpp`,
+    `src/platform/dbus/CMakeLists.txt`): unified D-Bus string and match-rule validation through
+    `wire::is_valid_string()` (`!text.contains('\0') && core::valid_utf8(text)`).
+  - Isolated format helpers (`src/formats/document/src/output.cpp`,
+    `src/formats/archive/src/zip.cpp`), reusing their existing `src/core/include` header path.
+- Hid **Open With…** in the command palette inside archives (`src/views/src/browser_palette.cpp`),
+  matching the context menu: `open_with_palette()` passed virtual archive paths directly to
+  `Opener::open()` without extracting a copy, failing with `ENOTDIR`/`ENOENT` on `chdir` or
+  handing a nonexistent path to the target application.
+- Added unit tests (`tests/utf8_test.cpp`, `tests/state_test.cpp`,
+  `tests/command_palette_test.cpp`) and a `nordend-fuzz-utf8` target
+  (`tests/fuzz/fuzz_utf8.cpp`, `tests/fuzz/CMakeLists.txt`) checking `core::valid_utf8()` against
+  an independent RFC 3629 decoder and `mbrtowc` in `C.UTF-8`.
+
+**Decisions**
+- Kept `core::valid_utf8()` header-only in `nordend/core/utf8.hpp` so `nordend_platform_dbus`,
+  `nordend_formats_document`, and `nordend_formats_archive` share it without linking
+  `nordend::core`.
+- Left `formats::text::utf8_prefix()` (`src/formats/text/src/read.cpp`) separate because it
+  returns the valid prefix length before a truncated trailing sequence rather than a boolean.
+
+---
+
 ## 2026-12-21 — GPU texture and glyph-atlas bounds checks
 
 **Done**
