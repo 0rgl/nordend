@@ -495,6 +495,12 @@ README's [What's next](../README.md#whats-next).
     from `gio mime` on all 1 232 types and aliases), the default one first, and opens every
     selected file with the one chosen (on a folder: the applications for folders, such as an
     editor, and the selected folders);
+  - **Set Default Application…** at the end of Open With and in the command palette lists the
+    same applications for the file's type (with the current default marked) and updates the
+    canonical MIME key under `[Default Applications]` in `$XDG_CONFIG_HOME/mimeapps.list`,
+    keeping other sections, key order, comments, blank lines, line endings, permissions and
+    symbolic links intact; hidden for folders, mixed-type selections, the trash, archives and
+    `--pick`;
   - **actions of your own** (`[[action]]` in `config.toml`, like Thunar's custom actions): a name
     and a command run on the selected files (Exec's quoting and field codes, `%d` for the folder
     shown, or a list of words where a code counts only as a whole word), shown after Open With
@@ -563,7 +569,8 @@ README's [What's next](../README.md#whats-next).
   order ("pa co" finds Copy Path); the matched letters show in the accent. With nothing typed, the
   ten most recently used come first, remembered in `state.toml`. ↑ ↓ and Page Up/Down move, Enter
   runs, Escape or Ctrl+K again closes; the mouse works too. Each item goes the same way as its key
-  or menu item, so they never differ. "Open With…" lists the applications in the palette itself.
+  or menu item, so they never differ. "Open With…" and "Set Default Application…" list the
+  applications in the palette itself.
 - **Find files** (Ctrl+F): the same card, on every file and folder under the folder you are in,
   at any depth. They are listed once, nearest first, on a worker (273 000 entries in under half a
   second), and what you type is matched against their paths on all the workers, a new letter

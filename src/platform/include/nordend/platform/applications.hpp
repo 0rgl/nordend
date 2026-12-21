@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <expected>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -98,5 +99,30 @@ private:
     std::vector<Dir> dirs_;
     std::string path_;  // $PATH, for TryExec and Exec
 };
+
+// Maximum size of $XDG_CONFIG_HOME/mimeapps.list accepted when updating a default application.
+inline constexpr std::size_t kMaxMimeAppsBytes = 1U << 20U;
+
+// Rewrites text (a mimeapps.list file) so desktop_id is the first entry for mime in
+// [Default Applications], keeping the rest of the file byte for byte. With a database, mime is
+// canonicalized (aliases resolved) so the stored key matches Applications::default_for(). Refuses
+// NUL bytes, invalid UTF-8, or malformed mime / desktop_id values.
+[[nodiscard]] std::expected<std::string, std::string> with_default(
+    std::string_view text, std::string_view mime, std::string_view desktop_id,
+    const fs::MimeDatabase* database = nullptr);
+
+// Sets desktop_id as the default application for mime in $XDG_CONFIG_HOME/mimeapps.list
+// (environment.config_dirs.front()), never desktop-specific or data-dir lists. Writes atomically
+// and preserves existing permissions and symbolic links.
+[[nodiscard]] std::expected<void, std::string> set_default_application(
+    const Environment& environment, std::string_view mime, std::string_view desktop_id,
+    const fs::MimeDatabase* database = nullptr);
+
+// The filename (e.g. "hyprland-mimeapps.list") of a desktop-specific list in $XDG_CONFIG_HOME
+// that sets an installed default for mime ahead of mimeapps.list; empty when none overrides it.
+[[nodiscard]] std::string overriding_desktop_mimeapps(const Environment& environment,
+                                                      std::string_view mime,
+                                                      const Applications& apps,
+                                                      const fs::MimeDatabase& database);
 
 }  // namespace nordend::platform

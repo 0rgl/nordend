@@ -4,6 +4,49 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-21 — Set Default Application (For #241)
+
+**Done**
+- Added **Set Default Application…** to the end of the Open With submenu and next to Open With…
+  in the command palette (silovaa's issue #241):
+  - Pure formatter `platform::with_default()` and I/O helper `platform::set_default_application()`
+    (`src/platform/include/nordend/platform/applications.hpp`,
+    `src/platform/src/applications.cpp`): validates the MIME type, desktop ID (rejecting empty
+    strings, control characters, `;`, `=`, `[`, `]`, `\`, `/`, edge spaces and invalid UTF-8) and
+    existing file text (NUL bytes, invalid UTF-8, 1 MiB read limit via `core::read_text_file`);
+    canonicalizes MIME aliases against `MimeDatabase`; updates only the first matching key in
+    `[Default Applications]` (selected ID first, remaining entries preserved without duplicates,
+    trailing `;`) while keeping all other sections, key order, comments, blank lines and LF/CRLF
+    line endings byte for byte; writes atomically to `$XDG_CONFIG_HOME/mimeapps.list` through
+    `core::write_file_atomically()` (preserving permissions and following symlink chains without
+    replacing the link).
+  - `platform::Opener::choices()` and `platform::Opener::set_default()`
+    (`src/platform/include/nordend/platform/opener.hpp`, `src/platform/src/opener.cpp`):
+    `choices()` returns the detected canonical MIME type alongside candidate applications so
+    `set_default()` saves that exact type without re-sniffing the file; saves are serialized in a
+    loop-thread FIFO queue (one write at a time); after saving, `default_for()` is checked and if
+    a higher-priority `<desktop>-mimeapps.list` in `$XDG_CONFIG_HOME` still overrides the choice,
+    the status bar message names that file without modifying it.
+  - `views::Browser` (`src/views/include/nordend/views/browser.hpp`,
+    `src/views/src/browser.cpp`, `src/views/src/browser_palette.cpp`, `src/app/main.cpp`): reuses
+    the command palette as the picker (instant when launched from Open With because the loaded
+    choices are passed straight through), shows the target MIME type in the prompt and marks the
+    current default; hidden in `--pick`, the trash, archives, on folders and on mixed-type
+    selections.
+  - Added unit tests in `tests/platform_test.cpp`, `tests/context_menu_test.cpp` and
+    `tests/command_palette_test.cpp`, refreshed `po/nordend.pot`, and updated `docs/features.md`.
+
+**Decisions**
+- Reused the command palette (matching `open_with_palette()`) rather than adding a new dialog:
+  filtering, keyboard navigation, Enter to confirm and Escape to cancel already match Open With.
+- Hid the action on folders (Open With handles `inode/directory`, but Enter in Nordend always
+  navigates into a folder and rewriting `inode/directory` changes the desktop-wide file manager)
+  and on mixed-type selections (single-type multi-file selections remain active).
+- Left `core::write_file_atomically()` unchanged because it already preserves existing file modes
+  and atomically updates the resolved target of symlink chains while keeping the symlink intact.
+
+---
+
 ## 2026-12-20 — Nordend in nixpkgs
 
 **Done**

@@ -881,24 +881,29 @@ int main(int argc, char** argv) {
             }
             columns->set_open_with_handlers(
                 [&](const std::filesystem::path& directory, fs::Entry entry,
-                    std::function<void(std::vector<views::Browser::AppChoice>)> done) {
-                    opener->choices(
-                        directory, std::move(entry),
-                        [done = std::move(done)](std::vector<platform::AppChoice> found) {
-                            std::vector<views::Browser::AppChoice> apps;
-                            apps.reserve(found.size());
-                            for (platform::AppChoice& app : found) {
-                                apps.push_back({.id = std::move(app.id),
-                                                .name = std::move(app.name),
-                                                .is_default = app.is_default});
-                            }
-                            done(std::move(apps));
-                        });
+                    std::function<void(views::Browser::AppChoices)> done) {
+                    opener->choices(directory, std::move(entry),
+                                    [done = std::move(done)](platform::AppChoices found) {
+                                        views::Browser::AppChoices out;
+                                        out.mime = std::move(found.mime);
+                                        out.apps.reserve(found.apps.size());
+                                        for (platform::AppChoice& app : found.apps) {
+                                            out.apps.push_back({.id = std::move(app.id),
+                                                                .name = std::move(app.name),
+                                                                .is_default = app.is_default});
+                                        }
+                                        done(std::move(out));
+                                    });
                 },
                 [&](const std::filesystem::path& directory, std::vector<fs::Entry> files,
                     std::string app_id) {
                     opener->open(directory, std::move(files), std::move(app_id));
                 });
+            if (!pick) {
+                columns->set_default_app_handler([&](std::string mime_type, std::string app_id) {
+                    opener->set_default(std::move(mime_type), std::move(app_id));
+                });
+            }
             columns->set_terminal_handler(
                 [&](const std::filesystem::path& directory) { opener->open_terminal(directory); });
             give_actions(config);
