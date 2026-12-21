@@ -327,6 +327,41 @@ TEST_CASE("texture: make refuses empty, mismatched, overflowing and oversized bu
     CHECK(ui::Texture::max_size() == before_max);
 }
 
+TEST_CASE("texture: mipmaps option controls min filter and reported byte size") {
+    const std::unique_ptr<ui::Offscreen> gl = offscreen(16, 16);
+    if (!gl) {
+        return;
+    }
+    const std::uint32_t max_side = gl->max_texture_size();
+    const std::vector<std::uint8_t> pixels(std::size_t{4} * 2 * 4, 200);
+
+    const std::unique_ptr<ui::Texture> with_mips = ui::Texture::make(4, 2, pixels, max_side);
+    REQUIRE(with_mips != nullptr);
+    CHECK(with_mips->has_mipmaps());
+    CHECK(with_mips->bytes() == std::size_t{4} * 2 * 4 * 4 / 3);
+    GLint min_filter = 0;
+    GLint mag_filter = 0;
+    glBindTexture(GL_TEXTURE_2D, with_mips->id());
+    glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, &min_filter);
+    glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, &mag_filter);
+    CHECK(min_filter == GL_LINEAR_MIPMAP_LINEAR);
+    CHECK(mag_filter == GL_LINEAR);
+
+    const std::unique_ptr<ui::Texture> without_mips =
+        ui::Texture::make(4, 2, pixels, max_side, ui::Mipmaps::no);
+    REQUIRE(without_mips != nullptr);
+    CHECK_FALSE(without_mips->has_mipmaps());
+    CHECK(without_mips->bytes() == std::size_t{4} * 2 * 4);
+    min_filter = 0;
+    mag_filter = 0;
+    glBindTexture(GL_TEXTURE_2D, without_mips->id());
+    glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, &min_filter);
+    glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, &mag_filter);
+    CHECK(min_filter == GL_LINEAR);
+    CHECK(mag_filter == GL_LINEAR);
+    CHECK(glGetError() == GL_NO_ERROR);
+}
+
 TEST_CASE("glyph atlas: insert refuses invalid bitmaps and respects max texture size") {
     const std::unique_ptr<ui::Offscreen> gl = offscreen(16, 16);
     if (!gl) {

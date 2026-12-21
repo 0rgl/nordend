@@ -17,6 +17,26 @@ again. Newest results first in each section; the [devlog](devlog.md) tells the s
 
 ## DESIGN targets (ROADMAP 7.6)
 
+### 2026-12-21: Quick Look without mipmaps, idle `malloc_trim`, compact `fs::Entry`
+
+Measured in the rootless podman `fedora:45` container (`nordend-test:f45`, `/dev/dri`, RX 9070 XT,
+radeonsi), `main` (58b18da) against the branch, `nordend-snapshot --memory [--trim]`, median of 3
+runs; GPU memory is `drm-memory-vram` / `drm-memory-gtt` from fdinfo. Photos are 6000×4000 and
+3000×2000 JPEGs.
+
+| Scenario | RSS / anon before | RSS / anon after | VRAM / GTT before | VRAM / GTT after |
+|---|---:|---:|---:|---:|
+| Quick Look, 6000×4000 photo in a 3840×2160 window (`--keys space --walk 20`) | 183.9 / 115.5 MB | 182.9 / 115.5 MB | 178.9 / 111.7 MB | 113.2 / 111.7 MB |
+| The same with `--trim` (what the idle trim gives back) | 170.9 / 102.4 MB | 170.8 / 102.4 MB | 178.9 / 111.7 MB | 113.2 / 111.7 MB |
+| Grid of 40 photos with thumbnails (`--keys Ctrl+2 --walk 60 --trim`) | 105.5 / 36.8 MB | 105.5 / 36.9 MB | 54.0 / 46.2 MB | 54.0 / 46.2 MB |
+| 100 000 files in the column view (`pl_PL.UTF-8`) | 132.2 / 64.9 MB | 130.7 / 63.3 MB | 43.6 / 39.9 MB | 43.6 / 39.9 MB |
+
+Quick Look's textures drop from 32 MB to 24 MB by Nordend's own count; the driver gives back 66 MB
+of VRAM, as mipmap generation also kept its own buffers. `malloc_trim` returns about 13 MB after
+Quick Look; the app now does that by itself after 2 s without input or frames, which the snapshot
+tool does not wait for, so the `--trim` row stands for it. The 8 bytes saved per `fs::Entry` show
+as 1.6 MB in a folder of 100 000 files.
+
 ### 2026-12-02: measured on the current machine (Fedora 45 container)
 
 All measurements run inside rootless podman `fedora:45` containers (`nordend-test:f45` and

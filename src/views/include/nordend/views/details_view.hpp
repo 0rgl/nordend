@@ -155,6 +155,10 @@ public:
 
     void set_info_pane(InfoPane* info_pane) noexcept { info_pane_ = info_pane; }
 
+    void set_folder_release_handler(std::function<void(std::size_t)> handler) {
+        folder_release_ = std::move(handler);
+    }
+
     [[nodiscard]] bool info_visible() const noexcept { return info_visible_; }
 
 private:
@@ -191,6 +195,7 @@ private:
     std::function<void()> redraw_;
     std::function<void()> open_;
     std::function<void(float, float)> menu_;
+    std::function<void(std::size_t)> folder_release_;
     EditSlot* edit_{nullptr};
     const CutMarks* cut_{nullptr};
     std::function<void(ui::CursorShape)> set_cursor_;

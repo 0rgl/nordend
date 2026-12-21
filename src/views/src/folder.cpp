@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <exception>
 #include <fnmatch.h>
 #include <format>
 #include <iterator>
@@ -9,6 +10,8 @@
 #include <sys/stat.h>
 #include <utility>
 #include <vector>
+
+#include "nordend/core/log.hpp"
 
 namespace nordend::views {
 namespace {
@@ -33,7 +36,16 @@ Folder::Folder(core::EventLoop& loop, core::WorkerPool& pool, fs::DirectoryWatch
     model_.open(std::move(directory));
 }
 
-Folder::~Folder() { *alive_ = false; }
+Folder::~Folder() {
+    *alive_ = false;
+    if (on_destroy_) {
+        try {
+            on_destroy_(entries().size() + hidden_count());
+        } catch (const std::exception& error) {
+            log::warn("folder: destroy handler failed: {}", error.what());
+        }
+    }
+}
 
 const fs::Entry* Folder::cursor_entry() const {
     return cursor_index_ ? &entries()[*cursor_index_] : nullptr;

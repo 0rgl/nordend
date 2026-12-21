@@ -76,6 +76,12 @@ public:
     // entry changes. One handler: the view that owns the Folder's place sets it.
     void set_changed_handler(std::function<void()> changed) { changed_ = std::move(changed); }
 
+    // Called from ~Folder() with the total entry count (shown + hidden) just before the listing
+    // is freed, so the browser can schedule an idle heap trim after leaving a large folder.
+    void set_destroy_handler(std::function<void(std::size_t)> on_destroy) {
+        on_destroy_ = std::move(on_destroy);
+    }
+
     [[nodiscard]] const std::filesystem::path& path() const noexcept { return model_.path(); }
 
     [[nodiscard]] const fs::DirectoryModel& model() const noexcept { return model_; }
@@ -247,6 +253,7 @@ private:
     std::shared_ptr<const fs::MimeDatabase> mime_;
     std::function<void()> redraw_;
     std::function<void()> changed_;
+    std::function<void(std::size_t)> on_destroy_;
     fs::DirectoryModel model_;
 
     std::string cursor_name_;                  // empty: no cursor

@@ -146,6 +146,10 @@ public:
 
     void set_info_pane(InfoPane* info_pane) noexcept { info_pane_ = info_pane; }
 
+    void set_folder_release_handler(std::function<void(std::size_t)> handler) {
+        folder_release_ = std::move(handler);
+    }
+
     // The column and row at a window point, as last drawn; nullopt off the columns (a divider,
     // the info pane, outside).
     [[nodiscard]] std::optional<ViewHit> hit(float x, float y) const;
@@ -215,6 +219,7 @@ private:
     std::function<void()> redraw_;
     std::function<void()> open_;
     std::function<void(float, float)> menu_;
+    std::function<void(std::size_t)> folder_release_;
     EditSlot* edit_{nullptr};
     const CutMarks* cut_{nullptr};
     const DropMark* drop_{nullptr};

@@ -1,13 +1,27 @@
 #include "nordend/core/memory.hpp"
 
+#include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
+#include <functional>
+#include <memory>
+#include <stdexcept>
 #include <string>
 #include <sys/mman.h>
 #include <vector>
+#include <xkbcommon/xkbcommon-keysyms.h>
 
 #include <doctest/doctest.h>
+
+#include "nordend/core/event_loop.hpp"
+#include "nordend/core/worker_pool.hpp"
+#include "nordend/fs/directory_watcher.hpp"
+#include "nordend/fs/mime.hpp"
+#include "nordend/views/browser.hpp"
+#include "nordend/views/folder.hpp"
+#include "temp_dir.hpp"
 
 namespace {
 
@@ -96,5 +110,282 @@ TEST_CASE("memory: large blocks go back to the system once freed") {
     CHECK(after.heap_free < before.heap_free + (std::size_t{4} << 20U));    // nothing kept free
     CHECK(after.heap_mmapped <= before.heap_mmapped);                       // each unmapped
     CHECK(after.heap_arena < before.heap_arena + (std::size_t{4} << 20U));  // none in the heap
+#endif
+}
+
+TEST_CASE("idle trim: coalesces a burst into one call and defers while active") {
+    using namespace std::chrono_literals;
+    using nordend::core::EventLoop;
+    using nordend::core::IdleTrim;
+
+    const auto run_for = [](EventLoop& loop, std::chrono::milliseconds time) {
+        const auto stop = loop.add_timer(time, 0ms, [&loop] { loop.quit(0); });
+        loop.run();
+        loop.remove(stop);
+    };
+    const auto run_until = [](EventLoop& loop, const std::function<bool()>& done) {
+        bool ok = false;
+        const auto poll = loop.add_timer(1ms, 1ms, [&] {
+            if (done()) {
+                ok = true;
+                loop.quit(0);
+            }
+        });
+        const auto watchdog = loop.add_timer(5s, 0ms, [&loop] { loop.quit(1); });
+        loop.run();
+        loop.remove(poll);
+        loop.remove(watchdog);
+        return ok;
+    };
+
+    CHECK(IdleTrim::kDefaultDelay == 2s);
+
+    EventLoop loop;
+    const IdleTrim::TimePoint t0 = IdleTrim::Clock::now();
+    IdleTrim::TimePoint fake_now = t0;
+    int runs = 0;
+
+    SUBCASE("a burst of requests fires once after the quiet window") {
+        IdleTrim trim{loop, 15ms, [&] { ++runs; }, [&] { return fake_now; }};
+        trim.request(t0);
+        trim.request(t0 + 2ms);
+        trim.request(t0 + 5ms);
+        CHECK(trim.pending());
+        CHECK(runs == 0);
+
+        // Before last_activity + delay (t0 + 20ms) on the injected clock, the timer re-arms
+        // without calling the trim action.
+        fake_now = t0 + 10ms;
+        run_for(loop, 30ms);
+        CHECK(runs == 0);
+        CHECK(trim.pending());
+
+        // Once the quiet window has elapsed, it fires once and disarms.
+        fake_now = t0 + 25ms;
+        REQUIRE(run_until(loop, [&] { return runs == 1; }));
+        CHECK_FALSE(trim.pending());
+        run_for(loop, 30ms);
+        CHECK(runs == 1);
+
+        // A later request arms again and fires once more.
+        trim.request(fake_now);
+        CHECK(trim.pending());
+        fake_now += 20ms;
+        REQUIRE(run_until(loop, [&] { return runs == 2; }));
+        CHECK_FALSE(trim.pending());
+    }
+
+    SUBCASE("activity during the window postpones trim until quiet") {
+        IdleTrim trim{loop, 15ms, [&] { ++runs; }, [&] { return fake_now; }};
+        trim.request(t0);
+        int ticks = 0;
+        EventLoop::SourceId activity = 0;
+        activity = loop.add_timer(5ms, 5ms, [&] {
+            fake_now += 5ms;
+            trim.note_activity(fake_now);
+            CHECK(runs == 0);
+            CHECK(trim.pending());
+            if (++ticks == 5) {
+                loop.remove(activity);
+                loop.quit(0);
+            }
+        });
+        const auto watchdog = loop.add_timer(5s, 0ms, [&loop] { loop.quit(1); });
+        loop.run();
+        loop.remove(watchdog);
+        CHECK(ticks == 5);
+        CHECK(runs == 0);
+        CHECK(trim.pending());
+
+        fake_now += 20ms;
+        REQUIRE(run_until(loop, [&] { return runs == 1; }));
+        CHECK_FALSE(trim.pending());
+    }
+
+    SUBCASE("activity without a request never arms, and destruction cancels a pending timer") {
+        {
+            IdleTrim trim{loop, 15ms, [&] { ++runs; }, [&] { return fake_now; }};
+            trim.note_activity(t0);
+            CHECK_FALSE(trim.pending());
+            fake_now = t0 + 30ms;
+            run_for(loop, 25ms);
+            CHECK(runs == 0);
+
+            trim.request(fake_now);
+            CHECK(trim.pending());
+            fake_now += 30ms;
+        }
+        // Destroyed before the timer fired: the removed timer never runs.
+        run_for(loop, 30ms);
+        CHECK(runs == 0);
+    }
+
+    SUBCASE("empty action is a no-op") {
+        IdleTrim trim{loop, 15ms, {}, [&] { return fake_now; }};
+        trim.request(t0);
+        CHECK_FALSE(trim.pending());
+        trim.note_activity(t0 + 5ms);
+        CHECK_FALSE(trim.pending());
+    }
+
+    SUBCASE("timer creation failure skips trim without throwing") {
+        IdleTrim trim{loop, 15ms, [&] { ++runs; }, [&] { return fake_now; }};
+        int arm_attempts = 0;
+        trim.set_arm_override(
+            [&](std::chrono::milliseconds /*wait*/,
+                const std::function<void()>& /*callback*/) -> EventLoop::SourceId {
+                ++arm_attempts;
+                throw std::runtime_error{"timerfd_create: Too many open files"};
+            });
+        trim.request(t0);
+        CHECK(arm_attempts == 1);
+        CHECK_FALSE(trim.pending());
+        CHECK(runs == 0);
+
+        // Failure while re-arming during activity also clears pending without throwing.
+        bool fail_next = false;
+        trim.set_arm_override([&](std::chrono::milliseconds wait,
+                                  std::function<void()> callback) -> EventLoop::SourceId {
+            ++arm_attempts;
+            if (fail_next) {
+                throw std::runtime_error{"timerfd_create: Too many open files"};
+            }
+            return loop.add_timer(wait, 0ms, std::move(callback));
+        });
+        trim.request(t0);
+        CHECK(trim.pending());
+        fail_next = true;
+        fake_now = t0 + 5ms;
+        trim.note_activity(fake_now);
+        REQUIRE(run_until(loop, [&] { return !trim.pending(); }));
+        CHECK(arm_attempts == 3);
+        CHECK(runs == 0);
+
+        // Once arming succeeds again, a later request runs normally.
+        trim.set_arm_override({});
+        trim.request(fake_now);
+        CHECK(trim.pending());
+        fake_now += 20ms;
+        REQUIRE(run_until(loop, [&] { return runs == 1; }));
+        CHECK_FALSE(trim.pending());
+    }
+}
+
+TEST_CASE("idle trim: browser schedules trim on quick look close, tab close and folder release") {
+    using namespace std::chrono_literals;
+    using nordend::core::EventLoop;
+    using nordend::core::WorkerPool;
+    using nordend::views::Browser;
+
+    const auto run_until = [](EventLoop& loop, const std::function<bool()>& done) {
+        bool ok = false;
+        const auto poll = loop.add_timer(1ms, 1ms, [&] {
+            if (done()) {
+                ok = true;
+                loop.quit(0);
+            }
+        });
+        const auto watchdog = loop.add_timer(5s, 0ms, [&loop] { loop.quit(1); });
+        loop.run();
+        loop.remove(poll);
+        loop.remove(watchdog);
+        return ok;
+    };
+
+    const nordend::test::TempDir dir;
+    const std::filesystem::path small_a = dir.path / "a";
+    const std::filesystem::path small_b = dir.path / "b";
+    std::filesystem::create_directory(small_a);
+    std::filesystem::create_directory(small_b);
+    std::ofstream{small_a / "one.txt"} << "one";
+    std::ofstream{small_a / "two.txt"} << "two";
+    std::ofstream{small_a / ".hidden"} << "dot";
+    std::ofstream{small_b / "other.txt"} << "other";
+
+    EventLoop loop;
+    WorkerPool pool{loop, 2};
+    nordend::fs::DirectoryWatcher watcher{loop};
+    const auto mime = nordend::fs::MimeDatabase::load();
+
+    // Folder reports total entries (shown + hidden) on destruction.
+    std::size_t released_entries = 0;
+    {
+        auto folder = std::make_shared<nordend::views::Folder>(
+            loop, pool, watcher, mime, small_a, [] {}, false);
+        folder->set_destroy_handler([&](std::size_t count) { released_entries = count; });
+        REQUIRE(run_until(loop, [&] { return !folder->model().loading(); }));
+        CHECK(folder->entries().size() == 2);
+        CHECK(folder->hidden_count() == 1);
+    }
+    CHECK(released_entries == 3);
+
+    // A throwing destroy handler never escapes ~Folder().
+    bool destroy_called = false;
+    {
+        auto folder = std::make_shared<nordend::views::Folder>(
+            loop, pool, watcher, mime, small_a, [] {}, false);
+        folder->set_destroy_handler([&](std::size_t /*count*/) {
+            destroy_called = true;
+            throw std::runtime_error{"boom"};
+        });
+        REQUIRE(run_until(loop, [&] { return !folder->model().loading(); }));
+    }
+    CHECK(destroy_called);
+
+    // Leaving a small folder does not schedule a trim.
+    Browser browser{loop, pool, watcher, mime, [] {}, [](nordend::ui::CursorShape /*shape*/) {}};
+    browser.open(small_a);
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+    browser.open(small_b);
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+    CHECK_FALSE(browser.idle_trim_pending());
+
+    // Closing an open Quick Look schedules a trim (glibc only).
+    nordend::ui::KeyEvent key;
+    key.keysym = XKB_KEY_Down;
+    browser.key(key, Browser::Clock::now());
+    key.keysym = XKB_KEY_space;
+    browser.key(key, Browser::Clock::now());
+    REQUIRE(browser.quick_look().is_open());
+    CHECK_FALSE(browser.idle_trim_pending());
+    key.keysym = XKB_KEY_Escape;
+    browser.key(key, Browser::Clock::now());
+    CHECK_FALSE(browser.quick_look().is_open());
+#ifdef __GLIBC__
+    CHECK(browser.idle_trim_pending());
+#else
+    CHECK_FALSE(browser.idle_trim_pending());
+#endif
+
+    // Closing a tab schedules a trim (glibc only).
+    Browser tab_browser{loop, pool,  watcher,
+                        mime, [] {}, [](nordend::ui::CursorShape /*shape*/) {}};
+    tab_browser.open(small_a);
+    REQUIRE(run_until(loop, [&] { return !tab_browser.loading(); }));
+    tab_browser.new_tab();
+    REQUIRE(run_until(loop, [&] { return !tab_browser.loading(); }));
+    CHECK_FALSE(tab_browser.idle_trim_pending());
+    tab_browser.close_tab(1);
+#ifdef __GLIBC__
+    CHECK(tab_browser.idle_trim_pending());
+#else
+    CHECK_FALSE(tab_browser.idle_trim_pending());
+#endif
+
+    // Closing a split pane schedules a trim (glibc only).
+    Browser split_browser{loop, pool,  watcher,
+                          mime, [] {}, [](nordend::ui::CursorShape /*shape*/) {}};
+    split_browser.open(small_a);
+    REQUIRE(run_until(loop, [&] { return !split_browser.loading(); }));
+    split_browser.toggle_split();
+    REQUIRE(split_browser.is_split());
+    REQUIRE(run_until(loop, [&] { return !split_browser.loading(); }));
+    CHECK_FALSE(split_browser.idle_trim_pending());
+    split_browser.close_split();
+    CHECK_FALSE(split_browser.is_split());
+#ifdef __GLIBC__
+    CHECK(split_browser.idle_trim_pending());
+#else
+    CHECK_FALSE(split_browser.idle_trim_pending());
 #endif
 }

@@ -87,8 +87,12 @@ void DetailsView::show(std::shared_ptr<Folder> folder) {
 }
 
 void DetailsView::open(const std::filesystem::path& directory) {
-    show(std::make_shared<Folder>(loop_, pool_, watcher_, mime_, directory, redraw_, show_hidden_,
-                                  only_));
+    auto folder = std::make_shared<Folder>(loop_, pool_, watcher_, mime_, directory, redraw_,
+                                           show_hidden_, only_);
+    if (folder_release_) {
+        folder->set_destroy_handler(folder_release_);
+    }
+    show(std::move(folder));
 }
 
 std::optional<ViewHit> DetailsView::hit(float x, float y) const {
