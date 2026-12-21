@@ -90,24 +90,30 @@ void touch_link(const std::filesystem::path& path) {
     }
     if (::rename(temporary.c_str(), path.c_str()) != 0) {
         ::unlink(temporary.c_str());
+        return;
     }
+    const std::error_code ignored = sync_directory(path.parent_path());
+    static_cast<void>(ignored);
 }
 
 // The regular file open at fd, to its end (which may have moved since fstat), at most
 // max_bytes.
 TextFile read_open_file(int fd, std::size_t max_bytes) {
-    TextFile result{.exists = true, .text = {}, .error = {}};
+    TextFile result{.exists = true, .text = {}, .error = {}, .status = TextFileStatus::ok};
     struct stat info{};
     if (::fstat(fd, &info) != 0) {
         result.error = last_error().message();
+        result.status = TextFileStatus::read_error;
         return result;
     }
     if (!S_ISREG(info.st_mode)) {
         result.error = "not a regular file";
+        result.status = TextFileStatus::not_regular;
         return result;
     }
     if (std::cmp_greater(info.st_size, max_bytes)) {
         result.error = std::format("larger than {} bytes", max_bytes);
+        result.status = TextFileStatus::too_large;
         return result;
     }
     std::string text;
@@ -120,6 +126,7 @@ TextFile read_open_file(int fd, std::size_t max_bytes) {
         }
         if (read < 0) {
             result.error = "read error";
+            result.status = TextFileStatus::read_error;
             return result;
         }
         if (read == 0) {
@@ -127,6 +134,7 @@ TextFile read_open_file(int fd, std::size_t max_bytes) {
         }
         if (static_cast<std::size_t>(read) > max_bytes - text.size()) {
             result.error = std::format("larger than {} bytes", max_bytes);
+            result.status = TextFileStatus::too_large;
             return result;
         }
         text.append(chunk.data(), static_cast<std::size_t>(read));
@@ -139,6 +147,30 @@ TextFile read_open_file(int fd, std::size_t max_bytes) {
 
 std::error_code make_private_folders(const std::filesystem::path& folder) {
     return make_folders(folder);
+}
+
+std::error_code sync_directory(const std::filesystem::path& folder) {
+    const std::filesystem::path dir = folder.empty() ? std::filesystem::path{"."} : folder;
+    const int fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) {
+        return last_error();
+    }
+    int saved_errno = 0;
+    for (;;) {
+        if (::fsync(fd) == 0) {
+            break;
+        }
+        if (errno != EINTR) {
+            saved_errno = errno;
+            break;
+        }
+    }
+    ::close(fd);
+    if (saved_errno == 0 || saved_errno == EINVAL || saved_errno == EROFS ||
+        saved_errno == EOPNOTSUPP) {
+        return {};
+    }
+    return {saved_errno, std::generic_category()};
 }
 
 std::string file_uri(const std::filesystem::path& absolute) {
@@ -216,10 +248,18 @@ std::error_code write_file_atomically(const std::filesystem::path& given, std::s
         ::unlink(temporary.c_str());
         return why;
     }
+    const std::error_code dir_sync = sync_directory(path.parent_path());
     if (link && options.through_links) {
         touch_link(given);
     }
-    return {};
+    return dir_sync;
+}
+
+std::error_code remove_file_atomically(const std::filesystem::path& path) {
+    if (::unlink(path.c_str()) != 0) {
+        return errno == ENOENT ? std::error_code{} : last_error();
+    }
+    return sync_directory(path.parent_path());
 }
 
 TextFile read_text_file(const std::filesystem::path& path, std::size_t max_bytes) {
@@ -230,7 +270,10 @@ TextFile read_text_file(const std::filesystem::path& path, std::size_t max_bytes
         return {};
     }
     if (fd < 0) {
-        return {.exists = true, .text = {}, .error = "cannot open: " + last_error().message()};
+        return {.exists = true,
+                .text = {},
+                .error = "cannot open: " + last_error().message(),
+                .status = TextFileStatus::open_error};
     }
     TextFile result = read_open_file(fd, max_bytes);
     ::close(fd);

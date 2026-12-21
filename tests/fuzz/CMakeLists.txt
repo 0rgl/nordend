@@ -91,3 +91,8 @@ add_executable(nordend-fuzz-utf8 fuzz_utf8.cpp)
 target_include_directories(nordend-fuzz-utf8 PRIVATE ${PROJECT_SOURCE_DIR}/src/core/include)
 target_link_libraries(nordend-fuzz-utf8 PRIVATE nordend::warnings)
 target_link_options(nordend-fuzz-utf8 PRIVATE -fsanitize=fuzzer)
+
+# Settings overlay (0.18.0): parse overlay onto a base Config, serialize and re-parse.
+add_executable(nordend-fuzz-settings fuzz_settings.cpp)
+target_link_libraries(nordend-fuzz-settings PRIVATE nordend::core nordend::warnings)
+target_link_options(nordend-fuzz-settings PRIVATE -fsanitize=fuzzer)

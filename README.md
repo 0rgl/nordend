@@ -518,7 +518,9 @@ portal offers them (GNOME, Plasma), else its own default palette.
 ### Configuration
 
 Every key, with its default, is in [docs/config.example.toml](docs/config.example.toml): copy it
-to `~/.config/nordend/config.toml`; `nordend --check-config` reports any problem. The command
+to `~/.config/nordend/config.toml`; `nordend --check-config` reports any problem in `config.toml`
+and in the optional `settings.toml` overlay beside it (where Nordend keeps scalar overrides without
+touching `config.toml`). The command
 line: `nordend [DIR]`, `--activate`, `--new-window`, `--config FILE`, `--software`, `--version`,
 `--about` (what Nordend runs on, for a bug report), and `--set-file-chooser` /
 `--unset-file-chooser`.

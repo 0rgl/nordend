@@ -13,12 +13,15 @@
 #include <poll.h>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <sys/inotify.h>
+#include <sys/stat.h>
 #include <system_error>
 #include <unistd.h>
 #include <utility>
 #include <vector>
 
+#include "nordend/core/config.hpp"
 #include "nordend/core/log.hpp"
 
 namespace nordend::core {
@@ -183,8 +186,11 @@ private:
                 if ((event.mask & IN_IGNORED) != 0U) {
                     // The kernel may give the number to another directory later: let go of it.
                     for (FileWatcher* watcher : it->second) {
+                        const std::string_view first =
+                            watcher->names_.empty() ? std::string_view{"(none)"}
+                                                    : std::string_view{watcher->names_.front()};
                         log::warn("file watcher: directory of {} gone, changes no longer followed",
-                                  watcher->name_);
+                                  first);
                         watcher->watch_ = -1;
                     }
                     watches_.erase(it);
@@ -194,7 +200,7 @@ private:
                     continue;
                 }
                 for (FileWatcher* watcher : it->second) {
-                    if (watcher->name_ == name) {
+                    if (std::ranges::find(watcher->names_, name) != watcher->names_.end()) {
                         touched.push_back(watcher);
                     }
                 }
@@ -220,32 +226,185 @@ private:
 
 FileWatcher::FileWatcher(EventLoop& loop, const std::filesystem::path& file, Handler handler,
                          std::chrono::milliseconds settle, Directory directory)
-    : loop_{loop},
-      name_{file.filename().string()},
-      handler_{std::move(handler)},
-      settle_{settle},
-      shared_{Shared::of(loop)} {
-    const std::filesystem::path folder = file.parent_path();
+    : FileWatcher{loop,
+                  file.parent_path(),
+                  std::vector<std::string>{file.filename().string()},
+                  std::move(handler),
+                  settle,
+                  directory} {}
+
+FileWatcher::FileWatcher(EventLoop& loop, const std::filesystem::path& folder,
+                         std::vector<std::string> names, Handler handler,
+                         std::chrono::milliseconds settle, Directory directory)
+    : loop_{loop}, names_{std::move(names)}, handler_{std::move(handler)}, settle_{settle} {
+    std::erase_if(names_, [](const std::string& name) { return name.empty(); });
+    if (names_.empty()) {
+        return;
+    }
+    shared_ = Shared::of(loop);
+    const std::filesystem::path watched = folder.empty() ? std::filesystem::path{"."} : folder;
     if (directory == Directory::create) {
         std::error_code error;
-        std::filesystem::create_directories(folder, error);
+        std::filesystem::create_directories(watched, error);
     }
-    watch_ = shared_->add(folder, this);
+    watch_ = shared_->add(watched, this);
 }
 
 FileWatcher::~FileWatcher() {
     loop_.remove(timer_);
-    shared_->remove(watch_, this);
+    if (shared_) {
+        shared_->remove(watch_, this);
+    }
 }
 
 void FileWatcher::changed() {
-    if (timer_ != 0) {
-        return;  // a pending timer already covers this change
-    }
-    timer_ = loop_.add_timer(settle_, std::chrono::milliseconds{0}, [this] {
-        timer_ = 0;
+    if (settle_ <= std::chrono::milliseconds{0}) {
         handler_();
-    });
+        return;
+    }
+    last_event_ = Clock::now();
+    if (timer_ != 0) {
+        return;  // lazy re-arm: on_timer() extends when last_event_ moved
+    }
+    arm(settle_);
+}
+
+void FileWatcher::arm(std::chrono::milliseconds wait) {
+    const std::chrono::milliseconds clamped = std::max(wait, std::chrono::milliseconds{1});
+    timer_ = loop_.add_timer(clamped, std::chrono::milliseconds{0}, [this] { on_timer(); });
+}
+
+void FileWatcher::on_timer() {
+    timer_ = 0;
+    const Clock::time_point now = Clock::now();
+    const Clock::time_point due = last_event_ + settle_;
+    if (now < due) {
+        const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(due - now);
+        arm(std::clamp(remaining, std::chrono::milliseconds{1},
+                       std::max(settle_, std::chrono::milliseconds{1})));
+        return;
+    }
+    handler_();
+}
+
+ConfigWatcher::ConfigWatcher(EventLoop& loop, std::filesystem::path config_path, Handler handler,
+                             std::chrono::milliseconds settle)
+    : loop_{loop},
+      config_path_{std::move(config_path)},
+      overlay_path_{settings_overlay_path(config_path_)},
+      handler_{std::move(handler)},
+      settle_{settle} {
+    if (config_path_.empty() || !config_path_.has_filename()) {
+        return;
+    }
+    const std::string config_name = config_path_.filename().string();
+    if (config_name == "." || config_name == "..") {
+        return;
+    }
+    const std::filesystem::path parent = config_path_.parent_path();
+    main_dir_ = parent.empty() ? std::filesystem::path{"."} : parent;
+    std::vector<std::string> watched;
+    watched.push_back(config_name);
+    if (!overlay_path_.empty() && overlay_path_.filename() != config_path_.filename()) {
+        watched.push_back(overlay_path_.filename().string());
+    }
+    // Zero settle on the inner watchers so events flow straight into ConfigWatcher's single lazy
+    // re-arm timer (coalescing symlink + target events without extra timerfd syscalls).
+    main_watcher_ = std::make_unique<FileWatcher>(
+        loop_, main_dir_, std::move(watched), [this] { on_event(); }, std::chrono::milliseconds{0});
+    sync_symlink_targets();
+}
+
+ConfigWatcher::~ConfigWatcher() { loop_.remove(timer_); }
+
+void ConfigWatcher::on_event() {
+    last_event_ = Clock::now();
+    if (timer_ != 0) {
+        return;
+    }
+    arm(settle_);
+}
+
+void ConfigWatcher::arm(std::chrono::milliseconds wait) {
+    const std::chrono::milliseconds clamped = std::max(wait, std::chrono::milliseconds{1});
+    timer_ = loop_.add_timer(clamped, std::chrono::milliseconds{0}, [this] { on_timer(); });
+}
+
+void ConfigWatcher::on_timer() {
+    timer_ = 0;
+    const Clock::time_point now = Clock::now();
+    const Clock::time_point due = last_event_ + settle_;
+    if (now < due) {
+        const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(due - now);
+        arm(std::clamp(remaining, std::chrono::milliseconds{1},
+                       std::max(settle_, std::chrono::milliseconds{1})));
+        return;
+    }
+    // Refresh target watches before calling handler_(), which may destroy this ConfigWatcher.
+    sync_symlink_targets();
+    handler_();
+}
+
+void ConfigWatcher::sync_symlink_targets() {
+    std::error_code main_err;
+    const std::filesystem::path canonical_main = std::filesystem::canonical(main_dir_, main_err);
+    const std::filesystem::path effective_main = main_err ? main_dir_ : canonical_main;
+
+    std::map<std::filesystem::path, std::vector<std::string>> wanted;
+    const auto inspect = [&](const std::filesystem::path& path) {
+        if (path.empty()) {
+            return;
+        }
+        struct stat info{};
+        if (::lstat(path.c_str(), &info) != 0 || !S_ISLNK(info.st_mode)) {
+            return;
+        }
+        std::error_code error;
+        const std::filesystem::path target = std::filesystem::canonical(path, error);
+        if (error || !target.has_filename()) {
+            return;
+        }
+        const std::filesystem::path target_dir = target.parent_path();
+        if (target_dir.empty() || target_dir == effective_main) {
+            return;
+        }
+        std::vector<std::string>& names = wanted[target_dir];
+        const std::string filename = target.filename().string();
+        if (std::ranges::find(names, filename) == names.end()) {
+            names.push_back(filename);
+        }
+    };
+
+    inspect(config_path_);
+    if (!overlay_path_.empty() && overlay_path_ != config_path_) {
+        inspect(overlay_path_);
+    }
+    for (auto& [dir, names] : wanted) {
+        std::ranges::sort(names);
+    }
+    const bool all_active =
+        target_watchers_.size() == target_specs_.size() &&
+        std::ranges::all_of(target_watchers_,
+                            [](const std::unique_ptr<FileWatcher>& w) { return w->watching(); });
+    if (wanted == target_specs_ && all_active) {
+        return;
+    }
+    target_watchers_.clear();
+    target_specs_.clear();
+    for (const auto& [dir, names] : wanted) {
+        try {
+            auto watcher = std::make_unique<FileWatcher>(
+                loop_, dir, names, [this] { on_event(); }, std::chrono::milliseconds{0},
+                FileWatcher::Directory::existing);
+            if (watcher->watching()) {
+                target_specs_.emplace(dir, names);
+            }
+            target_watchers_.push_back(std::move(watcher));
+        } catch (const std::system_error& error) {
+            log::warn("config: cannot watch symlink target directory {}: {}", dir.string(),
+                      error.what());
+        }
+    }
 }
 
 }  // namespace nordend::core

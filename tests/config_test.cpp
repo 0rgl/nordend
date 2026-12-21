@@ -1,8 +1,10 @@
 #include "nordend/core/config.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <fcntl.h>
 #include <filesystem>
 #include <format>
 #include <initializer_list>
@@ -11,8 +13,11 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <sys/file.h>
 #include <sys/stat.h>
+#include <thread>
 #include <type_traits>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 
@@ -20,8 +25,10 @@
 
 #include "nordend/core/config_keys.hpp"
 #include "nordend/core/file.hpp"
+#include "nordend/core/settings_overlay.hpp"
 #include "temp_dir.hpp"
 
+using nordend::core::apply_settings_overlay;
 using nordend::core::Config;
 using nordend::core::config_key;
 using nordend::core::config_keys;
@@ -29,14 +36,30 @@ using nordend::core::config_section_count;
 using nordend::core::ConfigKey;
 using nordend::core::ConfigKeyId;
 using nordend::core::ConfigKeyType;
+using nordend::core::ConfigMode;
 using nordend::core::ConfigResult;
 using nordend::core::default_config_path;
+using nordend::core::default_settings_path;
 using nordend::core::find_config_key;
+using nordend::core::format_settings_overlay;
 using nordend::core::has_config_section;
 using nordend::core::load_config;
+using nordend::core::load_settings_overlay;
 using nordend::core::parse_config;
+using nordend::core::parse_settings_overlay;
 using nordend::core::read_text_file;
+using nordend::core::remove_file_atomically;
+using nordend::core::reset_settings;
+using nordend::core::set_setting;
+using nordend::core::settings_overlay_path;
+using nordend::core::SettingsOverlay;
+using nordend::core::SettingsOverlayResult;
+using nordend::core::SettingValue;
+using nordend::core::sync_directory;
 using nordend::core::TextFile;
+using nordend::core::TextFileStatus;
+using nordend::core::unset_setting;
+using nordend::core::validate_setting;
 
 using nordend::test::TempDir;
 
@@ -1234,4 +1257,656 @@ TEST_CASE("config keys table: double float bounds and overlay enum preservation"
         parse_config("[window]\ntitle_bar = \"integrated\"\n", "overlay.toml", base);
     CHECK(overridden.problems.empty());
     CHECK(overridden.config.window.title_bar == Config::Window::TitleBar::integrated);
+}
+
+TEST_CASE("settings overlay: path derivation follows config.toml and XDG/HOME") {
+    CHECK(settings_overlay_path({}).empty());
+    CHECK(settings_overlay_path("/tmp/dir/").empty());
+    CHECK(settings_overlay_path("/").empty());
+    CHECK(settings_overlay_path(".").empty());
+    CHECK(settings_overlay_path("..").empty());
+    CHECK(settings_overlay_path("/tmp/dir/.").empty());
+    CHECK(settings_overlay_path("/tmp/dir/..").empty());
+    CHECK(settings_overlay_path("/etc/nordend/config.toml") == "/etc/nordend/settings.toml");
+    CHECK(settings_overlay_path("/tmp/custom/my.toml") == "/tmp/custom/settings.toml");
+    CHECK(settings_overlay_path("config.toml") == "settings.toml");
+
+    CHECK_FALSE(set_setting(".", ConfigKeyId::sidebar_tree, SettingValue::from_bool(true)));
+    CHECK_FALSE(
+        set_setting("/tmp/dir/..", ConfigKeyId::sidebar_tree, SettingValue::from_bool(true)));
+    CHECK_FALSE(unset_setting("/tmp/dir/.", ConfigKeyId::sidebar_tree));
+    CHECK_FALSE(reset_settings("/tmp/dir/.."));
+
+    const ScopedEnv home{"HOME", "/home/someone"};
+    {
+        const ScopedEnv xdg{"XDG_CONFIG_HOME", "/tmp/xdg"};
+        CHECK(default_settings_path() == "/tmp/xdg/nordend/settings.toml");
+    }
+    {
+        const ScopedEnv xdg{"XDG_CONFIG_HOME", nullptr};
+        CHECK(default_settings_path() == "/home/someone/.config/nordend/settings.toml");
+        const ScopedEnv no_home{"HOME", nullptr};
+        CHECK(default_settings_path().empty());
+    }
+}
+
+TEST_CASE("settings overlay: load order, non-scalar rejection, unknown keys and messages") {
+    const TempDir dir;
+    const std::filesystem::path cfg_path = dir.write("config.toml", R"(
+[font]
+family = "Inter"
+size = 15
+
+[window]
+corner_radius = 6
+title_bar = "compositor"
+
+[terminal]
+program = "ghostty"
+args = ["--gtk-single-instance=false"]
+
+[syntax]
+keyword = "#c678dd"
+
+[sidebar]
+tree = false
+places_hidden = ["music"]
+
+[thumbnails]
+skip = ["~/Private"]
+
+[[action]]
+name = "Test"
+exec = "echo %F"
+)");
+    const std::filesystem::path ovl_path = dir.write("settings.toml", R"(
+[font]
+size = 18.5
+unknown_key = 1
+
+[window]
+corner_radius = 2
+
+[terminal]
+program = "foot"
+args = ["--maximized"]
+
+[syntax]
+keyword = "not-a-colour"
+type = 42
+string = "#98c379"
+
+[sidebar]
+tree = true
+places_order = ["downloads"]
+devices_order = ["/mnt/a"]
+
+[thumbnails]
+skip = ["/srv/vault"]
+skip_removable = false
+
+[unknown_section]
+x = true
+
+[[action]]
+name = "Bad"
+exec = "false"
+)");
+
+    const ConfigResult loaded = load_config(cfg_path);
+    CHECK(loaded.from_file);
+    CHECK(loaded.config_present);
+    CHECK(loaded.from_overlay);
+    CHECK(loaded.overlay_present);
+    CHECK(loaded.overlay_problems == loaded.problems.size());
+
+    // Scalar overrides from settings.toml win over config.toml.
+    CHECK(loaded.config.font.size == 18.5F);
+    CHECK(loaded.config.window.corner_radius == 2);
+    CHECK(loaded.config.terminal.program == "foot");
+    CHECK(loaded.config.syntax.colours.at(2) == 0x98C379U);
+    CHECK(loaded.config.sidebar.tree);
+    CHECK_FALSE(loaded.config.thumbnails.skip_removable);
+
+    // Keys untouched by settings.toml, invalid values, and non-scalar keys stay from config.toml.
+    CHECK(loaded.config.font.family == "Inter");
+    CHECK(loaded.config.window.title_bar == Config::Window::TitleBar::compositor);
+    CHECK(loaded.config.terminal.args == std::vector<std::string>{"--gtk-single-instance=false"});
+    CHECK(loaded.config.syntax.colours.at(0) == 0xC678DDU);
+    CHECK_FALSE(loaded.config.syntax.colours.at(1).has_value());
+    CHECK(loaded.config.sidebar.places_order.empty());
+    CHECK(loaded.config.sidebar.places_hidden == std::vector<std::string>{"music"});
+    CHECK(loaded.config.sidebar.drives_order.empty());
+    CHECK(loaded.config.thumbnails.skip == std::vector<std::string>{"~/Private"});
+    REQUIRE(loaded.config.actions.size() == 1);
+    CHECK(loaded.config.actions.at(0).name == "Test");
+
+    // Every problem carries settings.toml as its source file, and read_hex reports the kept colour.
+    auto has_problem = [&](std::string_view needle) {
+        return std::ranges::any_of(loaded.problems, [&](const std::string& p) {
+            return p.starts_with(ovl_path.string() + ":") && contains(p, needle);
+        });
+    };
+    CHECK(has_problem("unknown key 'font.unknown_key'"));
+    CHECK(has_problem("'terminal.args' is only allowed in config.toml"));
+    CHECK(
+        has_problem("'syntax.keyword': \"not-a-colour\" is not a colour \"#rrggbb\"; using "
+                    "\"#c678dd\""));
+    CHECK(
+        has_problem("'syntax.type' must be a colour \"#rrggbb\", got an integer; using the "
+                    "theme's"));
+    CHECK(has_problem("'sidebar.places_order' is only allowed in config.toml"));
+    CHECK(has_problem("unknown key 'sidebar.devices_order'"));
+    CHECK(has_problem("'thumbnails.skip' is only allowed in config.toml"));
+    CHECK(has_problem("unknown section or key 'unknown_section'"));
+    CHECK(has_problem("'action' is only allowed in config.toml"));
+}
+
+TEST_CASE("settings overlay: syntax error keeps config.toml values and reports both sources") {
+    const TempDir dir;
+    const std::filesystem::path cfg_path = dir.write("config.toml", R"(
+[font]
+family = "Inter"
+size = 16
+bad_key = 1
+)");
+    const std::filesystem::path ovl_path =
+        dir.write("settings.toml", "[font]\nsize = 20\nbroken = = 1\n");
+
+    const ConfigResult loaded = load_config(cfg_path);
+    CHECK(loaded.from_file);
+    CHECK(loaded.overlay_present);
+    CHECK_FALSE(loaded.from_overlay);
+    CHECK(loaded.config.font.family == "Inter");
+    CHECK(loaded.config.font.size == 16.0F);
+    REQUIRE(loaded.problems.size() == 2);
+    CHECK(loaded.overlay_problems == 1);
+    CHECK(loaded.problems.at(0).starts_with(cfg_path.string() + ":"));
+    CHECK(contains(loaded.problems.at(0), "unknown key 'font.bad_key'"));
+    CHECK(loaded.problems.at(1).starts_with(ovl_path.string() + ":"));
+    CHECK(contains(loaded.problems.at(1), "config.toml values kept"));
+    CHECK_FALSE(contains(loaded.problems.at(1), "using defaults"));
+
+    // Overlay alone (missing config.toml) still applies.
+    const TempDir only_overlay;
+    only_overlay.write("settings.toml", "[window]\ncorner_radius = 4\n");
+    const ConfigResult standalone = load_config(only_overlay.path / "config.toml");
+    CHECK_FALSE(standalone.config_present);
+    CHECK_FALSE(standalone.from_file);
+    CHECK(standalone.overlay_present);
+    CHECK(standalone.from_overlay);
+    CHECK(standalone.problems.empty());
+    CHECK(standalone.config.window.corner_radius == 4);
+
+    // Passing settings.toml itself as --config does not load it twice as an overlay.
+    const ConfigResult self = load_config(only_overlay.path / "settings.toml");
+    CHECK(self.from_file);
+    CHECK_FALSE(self.overlay_present);
+    CHECK(self.problems.empty());
+    CHECK(self.config.window.corner_radius == 4);
+}
+
+TEST_CASE("settings overlay: read_hex reports kept config.toml colour on wrong type too") {
+    Config base;
+    base.syntax.colours.at(0) = 0x1234ABU;
+    const ConfigResult result =
+        parse_config("[syntax]\nkeyword = 7\n", "settings.toml", base, ConfigMode::overlay);
+    REQUIRE(result.problems.size() == 1);
+    CHECK(result.problems.at(0) ==
+          "settings.toml:2:11: 'syntax.keyword' must be a colour \"#rrggbb\", got an integer; "
+          "using \"#1234ab\"");
+    CHECK(result.config.syntax.colours.at(0) == 0x1234ABU);
+}
+
+TEST_CASE("settings overlay: validation rejects bad types, bounds, UTF-8, controls and arrays") {
+    CHECK_FALSE(validate_setting(ConfigKeyId::terminal_args, SettingValue::from_string("x")));
+    CHECK_FALSE(validate_setting(ConfigKeyId::action, SettingValue::from_bool(true)));
+    CHECK_FALSE(validate_setting(ConfigKeyId::count, SettingValue::from_bool(true)));
+
+    // Type mismatches.
+    CHECK_FALSE(validate_setting(ConfigKeyId::font_size, SettingValue::from_int(13)));
+    CHECK_FALSE(validate_setting(ConfigKeyId::window_corner_radius, SettingValue::from_float(12)));
+    CHECK_FALSE(validate_setting(ConfigKeyId::sidebar_tree, SettingValue::from_int(1)));
+    CHECK_FALSE(
+        validate_setting(ConfigKeyId::window_title_bar, SettingValue::from_string("compositor")));
+    CHECK_FALSE(
+        validate_setting(ConfigKeyId::syntax_keyword, SettingValue::from_string("#112233")));
+
+    // Numeric bounds and special floats.
+    CHECK_FALSE(validate_setting(ConfigKeyId::window_corner_radius, SettingValue::from_int(-1)));
+    CHECK_FALSE(validate_setting(ConfigKeyId::window_corner_radius, SettingValue::from_int(25)));
+    CHECK_FALSE(validate_setting(ConfigKeyId::font_size, SettingValue::from_float(7.5)));
+    CHECK_FALSE(validate_setting(ConfigKeyId::font_size, SettingValue::from_float(32.5)));
+    CHECK_FALSE(
+        validate_setting(ConfigKeyId::window_background_opacity,
+                         SettingValue::from_float(std::numeric_limits<double>::quiet_NaN())));
+    CHECK_FALSE(
+        validate_setting(ConfigKeyId::window_background_opacity,
+                         SettingValue::from_float(std::numeric_limits<double>::infinity())));
+
+    // Enum values.
+    CHECK(validate_setting(ConfigKeyId::window_title_bar, SettingValue::from_enum("compositor")));
+    CHECK_FALSE(validate_setting(ConfigKeyId::window_title_bar, SettingValue::from_enum("none")));
+    CHECK_FALSE(validate_setting(ConfigKeyId::window_title_bar, SettingValue::from_enum("")));
+
+    // Colours.
+    CHECK(validate_setting(ConfigKeyId::syntax_keyword, SettingValue::from_color(0x000000U)));
+    CHECK(validate_setting(ConfigKeyId::syntax_keyword, SettingValue::from_color(0xFFFFFFU)));
+    CHECK_FALSE(
+        validate_setting(ConfigKeyId::syntax_keyword, SettingValue::from_color(0x1000000U)));
+
+    // Strings: empty (even for optional terminal.program), invalid UTF-8, and control characters.
+    CHECK_FALSE(validate_setting(ConfigKeyId::font_family, SettingValue::from_string("")));
+    CHECK_FALSE(validate_setting(ConfigKeyId::terminal_program, SettingValue::from_string("")));
+    CHECK_FALSE(validate_setting(ConfigKeyId::font_family, SettingValue::from_string("\xFF")));
+    CHECK_FALSE(
+        validate_setting(ConfigKeyId::font_family, SettingValue::from_string("\xED\xA0\x80")));
+    CHECK_FALSE(
+        validate_setting(ConfigKeyId::font_family, SettingValue::from_string("Inter\nBold")));
+    CHECK_FALSE(
+        validate_setting(ConfigKeyId::font_family, SettingValue::from_string("Inter\tBold")));
+    CHECK_FALSE(
+        validate_setting(ConfigKeyId::font_family, SettingValue::from_string("Inter\rBold")));
+    CHECK_FALSE(validate_setting(ConfigKeyId::font_family, SettingValue::from_string("Inter\x7f")));
+    CHECK_FALSE(validate_setting(ConfigKeyId::font_family,
+                                 SettingValue::from_string(std::string{"Inter\0Bold", 10})));
+
+    // Overlay parser also rejects control characters in strings while preserving base.
+    Config base;
+    base.font.family = "Inter";
+    const ConfigResult ctrl = parse_config("[font]\nfamily = \"Bad\\nFont\"\n", "settings.toml",
+                                           base, ConfigMode::overlay);
+    REQUIRE(ctrl.problems.size() == 1);
+    CHECK(contains(ctrl.problems.at(0), "control characters"));
+    CHECK(ctrl.config.font.family == "Inter");
+}
+
+TEST_CASE("settings overlay: serialization order, escaping and round-trip") {
+    SettingsOverlay overlay;
+    // Insert out of table order to verify emission follows kConfigKeys order.
+    REQUIRE(overlay.set(ConfigKeyId::render_software, SettingValue::from_bool(true)));
+    REQUIRE(overlay.set(ConfigKeyId::window_corner_radius, SettingValue::from_int(0)));
+    REQUIRE(overlay.set(ConfigKeyId::window_background_opacity, SettingValue::from_float(0.75)));
+    REQUIRE(overlay.set(ConfigKeyId::window_title_bar, SettingValue::from_enum("compositor")));
+    REQUIRE(overlay.set(ConfigKeyId::syntax_background, SettingValue::from_color(0x0102ABU)));
+    REQUIRE(overlay.set(ConfigKeyId::font_size, SettingValue::from_float(13.5)));
+    REQUIRE(overlay.set(ConfigKeyId::font_family,
+                        SettingValue::from_string(R"(Żółć "Quoted" \Back\slash\ 日本語)")));
+    REQUIRE(overlay.set(ConfigKeyId::font_monospace, SettingValue::from_string(R"(Jet\ "Mono"")")));
+    REQUIRE(overlay.set(ConfigKeyId::terminal_program, SettingValue::from_string("/bin/\"term\"")));
+
+    const auto formatted = format_settings_overlay(overlay);
+    REQUIRE(formatted.has_value());
+    CHECK(formatted->starts_with("# Written by Nordend's settings panel."));
+    CHECK(contains(*formatted, "Reset"));
+
+    // Sections appear in kConfigKeys order: [font] < [window] < [terminal] < [syntax] < [render].
+    const std::size_t p_font = formatted->find("[font]");
+    const std::size_t p_win = formatted->find("[window]");
+    const std::size_t p_term = formatted->find("[terminal]");
+    const std::size_t p_syn = formatted->find("[syntax]");
+    const std::size_t p_ren = formatted->find("[render]");
+    REQUIRE(p_font != std::string::npos);
+    REQUIRE(p_win != std::string::npos);
+    REQUIRE(p_term != std::string::npos);
+    REQUIRE(p_syn != std::string::npos);
+    REQUIRE(p_ren != std::string::npos);
+    CHECK(p_font < p_win);
+    CHECK(p_win < p_term);
+    CHECK(p_term < p_syn);
+    CHECK(p_syn < p_ren);
+
+    // Round-trip via both parse_settings_overlay and parse_config(..., overlay).
+    const SettingsOverlayResult reparsed = parse_settings_overlay(*formatted, "settings.toml");
+    CHECK(reparsed.from_file);
+    CHECK(reparsed.problems.empty());
+    CHECK(reparsed.overlay == overlay);
+
+    const ConfigResult applied_via_parser =
+        parse_config(*formatted, "settings.toml", Config{}, ConfigMode::overlay);
+    CHECK(applied_via_parser.from_file);
+    CHECK(applied_via_parser.problems.empty());
+
+    Config applied_directly;
+    apply_settings_overlay(overlay, applied_directly);
+    CHECK(applied_via_parser.config.font.family == applied_directly.font.family);
+    CHECK(applied_via_parser.config.font.monospace == applied_directly.font.monospace);
+    CHECK(applied_via_parser.config.font.size == applied_directly.font.size);
+    CHECK(applied_via_parser.config.window.title_bar == applied_directly.window.title_bar);
+    CHECK(applied_via_parser.config.window.background_opacity ==
+          applied_directly.window.background_opacity);
+    CHECK(applied_via_parser.config.window.corner_radius == applied_directly.window.corner_radius);
+    CHECK(applied_via_parser.config.terminal.program == applied_directly.terminal.program);
+    CHECK(applied_via_parser.config.syntax == applied_directly.syntax);
+    CHECK(applied_via_parser.config.render.software == applied_directly.render.software);
+}
+
+TEST_CASE("settings overlay: atomic writes, permissions, symlinks, external edits, errors, reset") {
+    namespace fs = std::filesystem;
+    const TempDir dir;
+    const fs::path cfg_path = dir.write("config.toml", "[font]\nsize = 14\n");
+    const fs::path ovl_path = settings_overlay_path(cfg_path);
+
+    // New file created with 0600 permissions.
+    REQUIRE(set_setting(ovl_path, ConfigKeyId::font_size, SettingValue::from_float(17.5)));
+    REQUIRE(fs::exists(ovl_path));
+    CHECK((fs::status(ovl_path).permissions() & fs::perms::all) ==
+          (fs::perms::owner_read | fs::perms::owner_write));
+    CHECK(load_config(cfg_path).config.font.size == 17.5F);
+
+    // Existing file preserves its mode (e.g. 0644).
+    fs::permissions(ovl_path, fs::perms::owner_read | fs::perms::owner_write |
+                                  fs::perms::group_read | fs::perms::others_read);
+    REQUIRE(set_setting(ovl_path, ConfigKeyId::window_corner_radius, SettingValue::from_int(4)));
+    CHECK((fs::status(ovl_path).permissions() & fs::perms::all) ==
+          (fs::perms::owner_read | fs::perms::owner_write | fs::perms::group_read |
+           fs::perms::others_read));
+
+    // Concurrent external edit to settings.toml is preserved when another key is written.
+    {
+        std::string external = read_text_file(ovl_path).text;
+        external += "\n[sidebar]\ntree = true\n";
+        dir.write("settings.toml", external);
+    }
+    REQUIRE(set_setting(ovl_path, ConfigKeyId::open_programs, SettingValue::from_bool(false)));
+    const SettingsOverlayResult after_ext = load_settings_overlay(ovl_path);
+    CHECK(after_ext.from_file);
+    CHECK(after_ext.problems.empty());
+    CHECK(after_ext.overlay.contains(ConfigKeyId::font_size));
+    CHECK(after_ext.overlay.contains(ConfigKeyId::window_corner_radius));
+    CHECK(after_ext.overlay.contains(ConfigKeyId::sidebar_tree));
+    CHECK(after_ext.overlay.contains(ConfigKeyId::open_programs));
+
+    // Unsetting one key leaves the others intact; resetting deletes the file.
+    REQUIRE(unset_setting(ovl_path, ConfigKeyId::font_size));
+    CHECK(load_config(cfg_path).config.font.size == 14.0F);
+    CHECK(load_config(cfg_path).config.sidebar.tree);
+    REQUIRE(reset_settings(ovl_path));
+    CHECK_FALSE(fs::exists(ovl_path));
+    CHECK(reset_settings(ovl_path).has_value());  // idempotent when absent
+    CHECK(unset_setting(ovl_path, ConfigKeyId::font_size).has_value());
+    CHECK_FALSE(fs::exists(ovl_path));
+
+    // Unsetting the last key in a regular file removes the file.
+    REQUIRE(set_setting(ovl_path, ConfigKeyId::sidebar_tree, SettingValue::from_bool(true)));
+    REQUIRE(fs::exists(ovl_path));
+    REQUIRE(unset_setting(ovl_path, ConfigKeyId::sidebar_tree));
+    CHECK_FALSE(fs::exists(ovl_path));
+
+    // Broken existing file: set_setting and unset_setting refuse and leave it untouched.
+    const std::string broken = "[font]\nsize = = 15\n";
+    dir.write("settings.toml", broken);
+    CHECK_FALSE(set_setting(ovl_path, ConfigKeyId::font_size, SettingValue::from_float(16.0)));
+    CHECK_FALSE(unset_setting(ovl_path, ConfigKeyId::font_size));
+    CHECK(read_text_file(ovl_path).text == broken);
+    REQUIRE(reset_settings(ovl_path));
+
+    // Symlink chain (Stow-style): target updated atomically, links kept intact.
+    fs::create_directories(dir.path / "dotfiles");
+    const fs::path target = dir.write("dotfiles/settings.toml", "[sidebar]\ntree = true\n");
+    fs::permissions(target, fs::perms::owner_read | fs::perms::owner_write | fs::perms::group_read);
+    const fs::path mid = dir.path / "dotfiles" / "mid-settings.toml";
+    fs::create_symlink("settings.toml", mid);
+    fs::create_symlink("dotfiles/mid-settings.toml", ovl_path);
+
+    REQUIRE(set_setting(ovl_path, ConfigKeyId::window_corner_radius, SettingValue::from_int(0)));
+    CHECK(fs::is_symlink(ovl_path));
+    CHECK(fs::read_symlink(ovl_path) == "dotfiles/mid-settings.toml");
+    CHECK(fs::is_symlink(mid));
+    CHECK((fs::status(target).permissions() & fs::perms::all) ==
+          (fs::perms::owner_read | fs::perms::owner_write | fs::perms::group_read));
+    const ConfigResult via_link = load_config(cfg_path);
+    CHECK(via_link.config.sidebar.tree);
+    CHECK(via_link.config.window.corner_radius == 0);
+
+    // Unsetting the last key through a symlink keeps the symlink intact (empty target).
+    REQUIRE(unset_setting(ovl_path, ConfigKeyId::sidebar_tree));
+    REQUIRE(unset_setting(ovl_path, ConfigKeyId::window_corner_radius));
+    CHECK(fs::is_symlink(ovl_path));
+    CHECK(load_settings_overlay(ovl_path).overlay.empty());
+
+    // Dangling symlink fails cleanly without replacing the link.
+    fs::remove(ovl_path);
+    fs::create_symlink("dotfiles/does-not-exist.toml", ovl_path);
+    CHECK_FALSE(set_setting(ovl_path, ConfigKeyId::sidebar_tree, SettingValue::from_bool(true)));
+    CHECK(fs::is_symlink(ovl_path));
+    fs::remove(ovl_path);
+
+    // Read-only directory: write and reset fail cleanly, existing file untouched.
+    if (::geteuid() != 0) {
+        const fs::path ro_dir = dir.path / "readonly";
+        fs::create_directories(ro_dir);
+        const fs::path ro_file = dir.write("readonly/settings.toml", "[sidebar]\ntree = true\n");
+        const std::string before = read_text_file(ro_file).text;
+        fs::permissions(ro_dir, fs::perms::owner_read | fs::perms::owner_exec);
+
+        const auto write_err =
+            set_setting(ro_file, ConfigKeyId::window_corner_radius, SettingValue::from_int(4));
+        CHECK_FALSE(write_err.has_value());
+        CHECK(read_text_file(ro_file).text == before);
+
+        const auto reset_err = reset_settings(ro_file);
+        CHECK_FALSE(reset_err.has_value());
+        CHECK(fs::exists(ro_file));
+
+        fs::permissions(ro_dir,
+                        fs::perms::owner_read | fs::perms::owner_write | fs::perms::owner_exec);
+    }
+}
+
+TEST_CASE("settings overlay: reset preserves symlinks, rejects bad files, uses flock and fsync") {
+    namespace fs = std::filesystem;
+    const TempDir dir;
+
+    // (2) sync_directory and remove_file_atomically.
+    CHECK_FALSE(sync_directory(dir.path));
+    CHECK(sync_directory(dir.path / "missing"));
+    const fs::path doomed = dir.write("doomed.toml", "x = 1\n");
+    CHECK_FALSE(remove_file_atomically(doomed));
+    CHECK_FALSE(fs::exists(doomed));
+    CHECK_FALSE(remove_file_atomically(doomed));  // ENOENT is ok
+    CHECK(remove_file_atomically(dir.path));      // removing a directory fails
+
+    // (3) reset_settings on a symlink clears the target and keeps the link + mode intact.
+    fs::create_directories(dir.path / "dotfiles");
+    const fs::path target = dir.write("dotfiles/settings.toml", "[sidebar]\ntree = true\n");
+    fs::permissions(target, fs::perms::owner_read | fs::perms::owner_write | fs::perms::group_read);
+    const fs::path link = dir.path / "settings.toml";
+    fs::create_symlink("dotfiles/settings.toml", link);
+
+    REQUIRE(reset_settings(link));
+    CHECK(fs::is_symlink(link));
+    CHECK(fs::read_symlink(link) == "dotfiles/settings.toml");
+    CHECK((fs::status(target).permissions() & fs::perms::all) ==
+          (fs::perms::owner_read | fs::perms::owner_write | fs::perms::group_read));
+    CHECK(load_settings_overlay(link).overlay.empty());
+
+    // Dangling symlink: reset_settings fails cleanly without deleting the link.
+    fs::remove(link);
+    fs::create_symlink("dotfiles/absent.toml", link);
+    CHECK_FALSE(reset_settings(link).has_value());
+    CHECK(fs::is_symlink(link));
+    fs::remove(link);
+
+    // (9) Valid TOML with unknown keys or invalid values: set/unset refuse and leave file intact;
+    // reset still removes it.
+    const fs::path strict = dir.path / "strict.toml";
+    for (const std::string_view content : {
+             std::string_view{"[font]\nsize = 15\nfuture_key = 1\n"},
+             std::string_view{"[font]\nsize = 999\n"},
+             std::string_view{"[terminal]\nargs = [\"-e\"]\n"},
+         }) {
+        CAPTURE(content);
+        dir.write("strict.toml", content);
+        const auto set_res =
+            set_setting(strict, ConfigKeyId::sidebar_tree, SettingValue::from_bool(true));
+        CHECK_FALSE(set_res.has_value());
+        CHECK(contains(set_res.error(), "problems"));
+        CHECK(read_text_file(strict).text == content);
+
+        const auto unset_res = unset_setting(strict, ConfigKeyId::font_size);
+        CHECK_FALSE(unset_res.has_value());
+        CHECK(read_text_file(strict).text == content);
+    }
+    REQUIRE(reset_settings(strict));
+    CHECK_FALSE(fs::exists(strict));
+
+    // (1) Concurrent set_setting calls from two threads do not lose updates (flock serialized).
+    const fs::path shared = dir.path / "concurrent.toml";
+    std::expected<void, std::string> err1;
+    std::expected<void, std::string> err2;
+    std::thread t1{[&] {
+        for (const auto& [id, val] : std::initializer_list<std::pair<ConfigKeyId, SettingValue>>{
+                 {ConfigKeyId::font_size, SettingValue::from_float(15.5)},
+                 {ConfigKeyId::pointer_double_click_ms, SettingValue::from_int(300)},
+                 {ConfigKeyId::window_corner_radius, SettingValue::from_int(4)},
+                 {ConfigKeyId::icon_follow_accent, SettingValue::from_bool(false)},
+                 {ConfigKeyId::sidebar_tree, SettingValue::from_bool(true)},
+             }) {
+            if (auto r = set_setting(shared, id, val); !r) {
+                err1 = r;
+                return;
+            }
+        }
+    }};
+    std::thread t2{[&] {
+        for (const auto& [id, val] : std::initializer_list<std::pair<ConfigKeyId, SettingValue>>{
+                 {ConfigKeyId::font_family, SettingValue::from_string("Inter")},
+                 {ConfigKeyId::pointer_double_click_distance, SettingValue::from_int(8)},
+                 {ConfigKeyId::window_background_opacity, SettingValue::from_float(0.8)},
+                 {ConfigKeyId::open_programs, SettingValue::from_bool(false)},
+                 {ConfigKeyId::render_software, SettingValue::from_bool(true)},
+             }) {
+            if (auto r = set_setting(shared, id, val); !r) {
+                err2 = r;
+                return;
+            }
+        }
+    }};
+    t1.join();
+    t2.join();
+    CHECK(err1.has_value());
+    CHECK(err2.has_value());
+    const SettingsOverlayResult merged = load_settings_overlay(shared);
+    CHECK(merged.from_file);
+    CHECK(merged.problems.empty());
+    CHECK(merged.overlay.size() == 10);
+
+    // Holding flock on the lock file delays set_setting until released.
+    const fs::path lock_file = dir.path / ".concurrent.toml.lock";
+    const int lock_fd = ::open(lock_file.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+    REQUIRE(lock_fd >= 0);
+    REQUIRE(::flock(lock_fd, LOCK_EX) == 0);
+    const auto start = std::chrono::steady_clock::now();
+    std::thread releaser{[lock_fd] {
+        std::this_thread::sleep_for(std::chrono::milliseconds{60});
+        ::close(lock_fd);
+    }};
+    REQUIRE(set_setting(shared, ConfigKeyId::view_per_folder, SettingValue::from_bool(true)));
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    releaser.join();
+    CHECK(elapsed >= std::chrono::milliseconds{50});
+    CHECK(load_settings_overlay(shared).overlay.contains(ConfigKeyId::view_per_folder));
+
+    // (R2 #2) reset_settings and unset_setting acquire the lock BEFORE checking whether the file
+    // exists, so a concurrent creator holding the lock finishes first and is then seen/removed.
+    const fs::path race_file = dir.path / "race.toml";
+    const fs::path race_lock = dir.path / ".race.toml.lock";
+    REQUIRE_FALSE(fs::exists(race_file));
+    {
+        const int fd = ::open(race_lock.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+        REQUIRE(fd >= 0);
+        REQUIRE(::flock(fd, LOCK_EX) == 0);
+        const auto t0 = std::chrono::steady_clock::now();
+        std::thread creator{[fd, &dir] {
+            std::this_thread::sleep_for(std::chrono::milliseconds{60});
+            dir.write("race.toml", "[sidebar]\ntree = true\n");
+            ::close(fd);
+        }};
+        REQUIRE(reset_settings(race_file));
+        const auto dt = std::chrono::steady_clock::now() - t0;
+        creator.join();
+        CHECK(dt >= std::chrono::milliseconds{50});
+        CHECK_FALSE(fs::exists(race_file));
+    }
+    {
+        const int fd = ::open(race_lock.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+        REQUIRE(fd >= 0);
+        REQUIRE(::flock(fd, LOCK_EX) == 0);
+        const auto t0 = std::chrono::steady_clock::now();
+        std::thread creator{[fd, &dir] {
+            std::this_thread::sleep_for(std::chrono::milliseconds{60});
+            dir.write("race.toml", "[sidebar]\ntree = true\n");
+            ::close(fd);
+        }};
+        REQUIRE(unset_setting(race_file, ConfigKeyId::sidebar_tree));
+        const auto dt = std::chrono::steady_clock::now() - t0;
+        creator.join();
+        CHECK(dt >= std::chrono::milliseconds{50});
+        CHECK_FALSE(fs::exists(race_file));
+    }
+}
+
+TEST_CASE("settings overlay: TextFileStatus, FIFO/unreadable config, syntax origin tracking") {
+    namespace fs = std::filesystem;
+    const TempDir dir;
+
+    // (8) TextFileStatus codes.
+    CHECK(read_text_file(dir.path / "missing.toml").status == TextFileStatus::missing);
+    const fs::path ok_file = dir.write("ok.toml", "hello");
+    CHECK(read_text_file(ok_file).status == TextFileStatus::ok);
+    CHECK(read_text_file(ok_file, 2).status == TextFileStatus::too_large);
+    CHECK(read_text_file(dir.path).status == TextFileStatus::not_regular);
+
+    // FIFO config.toml: problem reported, settings.toml beside it skipped.
+    const TempDir fifo_dir;
+    const fs::path fifo_cfg = fifo_dir.path / "config.toml";
+    REQUIRE(::mkfifo(fifo_cfg.c_str(), 0600) == 0);
+    fifo_dir.write("settings.toml", "[sidebar]\ntree = true\n");
+    const ConfigResult fifo_res = load_config(fifo_cfg);
+    CHECK(fifo_res.config_present);
+    CHECK_FALSE(fifo_res.from_file);
+    CHECK_FALSE(fifo_res.overlay_present);
+    CHECK_FALSE(fifo_res.from_overlay);
+    REQUIRE(fifo_res.problems.size() == 1);
+    CHECK_FALSE(fifo_res.config.sidebar.tree);
+
+    // Unreadable config.toml (0000): treated identically to FIFO (problem reported, overlay
+    // skipped).
+    if (::geteuid() != 0) {
+        const TempDir perm_dir;
+        const fs::path perm_cfg = perm_dir.write("config.toml", "[font]\nsize = 16\n");
+        perm_dir.write("settings.toml", "[sidebar]\ntree = true\n");
+        fs::permissions(perm_cfg, fs::perms::none);
+        CHECK(read_text_file(perm_cfg).status == TextFileStatus::open_error);
+
+        const ConfigResult perm_res = load_config(perm_cfg);
+        CHECK(perm_res.config_present);
+        CHECK_FALSE(perm_res.from_file);
+        CHECK_FALSE(perm_res.overlay_present);
+        CHECK_FALSE(perm_res.from_overlay);
+        REQUIRE(perm_res.problems.size() == 1);
+        CHECK_FALSE(perm_res.config.sidebar.tree);
+
+        fs::permissions(perm_cfg, fs::perms::owner_read | fs::perms::owner_write);
+    }
+
+    // (6) Syntax origin tracking distinguishes config.toml vs settings.toml colours.
+    const TempDir syn_dir;
+    const fs::path syn_cfg = syn_dir.write("config.toml", R"(
+[syntax]
+keyword = "#111111"
+comment = "#222222"
+)");
+    syn_dir.write("settings.toml", R"(
+[syntax]
+comment = "#333333"
+string = "not-a-color"
+background = "#282c34"
+)");
+    const ConfigResult syn_res = load_config(syn_cfg);
+    CHECK_FALSE(syn_res.syntax_colour_from_overlay.at(0));  // keyword: from config.toml
+    CHECK(syn_res.syntax_colour_from_overlay.at(4));        // comment: from settings.toml
+    CHECK_FALSE(syn_res.syntax_colour_from_overlay.at(2));  // string: invalid in overlay
+    CHECK(syn_res.syntax_background_from_overlay);          // background: from settings.toml
 }

@@ -183,20 +183,40 @@ struct Config {
 
 struct ConfigResult {
     Config config;
-    bool from_file{false};  // the file existed and parsed; false means pure defaults
+    bool from_file{false};            // config.toml existed and parsed; false means pure defaults
+    bool config_present{false};       // config.toml existed (even if unreadable or broken)
+    bool from_overlay{false};         // settings.toml existed and parsed
+    bool overlay_present{false};      // settings.toml existed (even if unreadable or broken)
+    std::size_t overlay_problems{0};  // trailing problems that came from settings.toml
+    // Which [syntax] values came from settings.toml (for --check-config contrast notes).
+    std::array<bool, Config::Syntax::kKeys.size()> syntax_colour_from_overlay{};
+    bool syntax_background_from_overlay{false};
     // One line per problem, ready to print: "<file>:<line>:<column>: <what>".
     std::vector<std::string> problems;
+};
+
+enum class ConfigMode : std::uint8_t {
+    config,   // full config.toml: every key, arrays, [[action]], legacy [sidebar] aliases
+    overlay,  // settings.toml: only scalar keys from the key table
 };
 
 // $XDG_CONFIG_HOME/nordend/config.toml, else $HOME/.config/nordend/config.toml; empty when
 // neither variable is set.
 [[nodiscard]] std::filesystem::path default_config_path();
 
+// settings.toml beside config_path; empty when config_path is empty.
+[[nodiscard]] std::filesystem::path settings_overlay_path(const std::filesystem::path& config_path);
+
+// $XDG_CONFIG_HOME/nordend/settings.toml, else $HOME/.config/nordend/settings.toml; empty when
+// neither variable is set.
+[[nodiscard]] std::filesystem::path default_settings_path();
+
 // Parses TOML text on top of base (defaults when omitted). source names the file in problems.
 [[nodiscard]] ConfigResult parse_config(std::string_view text, std::string_view source,
-                                        Config base = {});
+                                        Config base = {}, ConfigMode mode = ConfigMode::config);
 
-// Reads and parses a file. A missing file is not a problem: defaults, from_file = false.
+// Reads config.toml at path and, if present, settings.toml beside it. A missing file is not a
+// problem: defaults, from_file = false.
 [[nodiscard]] ConfigResult load_config(const std::filesystem::path& path);
 
 }  // namespace nordend::core

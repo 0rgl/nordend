@@ -4,6 +4,67 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-21 — Settings overlay (`settings.toml`)
+
+**Done**
+- Extended configuration loading (`src/core/include/nordend/core/config.hpp`,
+  `src/core/src/config.cpp`) with a scalar overlay file `settings.toml` beside `config.toml`
+  (`~/.config/nordend/settings.toml` by default, or beside `--config FILE`):
+  - `load_config()` reads `config.toml` first and, if `settings.toml` exists beside it, parses the
+    overlay on top of the loaded `Config` via `parse_config(..., ConfigMode::overlay)`. When
+    `settings.toml` is absent, startup does only a single failing `open()` call.
+  - Non-scalar keys (`terminal.args`, `sidebar.*_order`/`*_hidden`, `thumbnails.skip`, `[[action]]`)
+    and unknown keys in `settings.toml` are reported with the overlay file path and ignored while
+    keeping the rest of the overlay active. Control characters in overlay strings are rejected.
+  - Refined overlay diagnostics: `read_hex` now reports the kept `#rrggbb` colour when a base colour
+    came from `config.toml` (preserving `"using the theme's"` when unset), and a syntax or read error
+    in `settings.toml` reports `"config.toml values kept"`. `--check-config` output for a standalone
+    `config.toml` without an overlay is unchanged byte for byte; when `settings.toml` exists,
+    `--check-config` checks and reports both files separately.
+- Added the settings overlay data layer (`src/core/include/nordend/core/settings_overlay.hpp`,
+  `src/core/src/settings_overlay.cpp`):
+  - `SettingValue`, `SettingsOverlay`, `validate_setting()`, `format_settings_overlay()`,
+    `parse_settings_overlay()`, `load_settings_overlay()`, `apply_settings_overlay()`,
+    `set_setting()`, `unset_setting()`, and `reset_settings()`.
+  - Pure TOML serializer emits keys in `kConfigKeys` order with a two-line header comment, escapes
+    TOML basic strings after validating UTF-8 (`core::valid_utf8`) and rejecting control characters,
+    formats floats via `std::to_chars` for exact round-trip, and validates every value against
+    `kConfigKeys` before writing.
+  - Atomic updates reuse `core::write_file_atomically()` (`mkostemp` `O_EXCL`, `0600` for new files
+    or the existing mode, `fsync`, `rename`, directory `fsync` via `core::sync_directory()`,
+    resolving symlinks to their target and touching the link). `set_setting()`, `unset_setting()`,
+    and `reset_settings()` serialize on an exclusive `flock` lock file beside `settings.toml`,
+    re-read the current overlay before writing so concurrent edits are preserved, and refuse to
+    overwrite a file with read, syntax, unknown-key, or invalid-value problems. `reset_settings()`
+    removes a regular file (`core::remove_file_atomically()`) or clears the target of a symlink
+    while keeping the link intact.
+- Extended `core::FileWatcher` (`src/core/include/nordend/core/file_watcher.hpp`,
+  `src/core/src/file_watcher.cpp`) to watch multiple file names in one directory, settle from the
+  last event using lazy re-arm, and skip creating watches when the name list is empty. Added
+  `core::ConfigWatcher` to follow both `config.toml` and `settings.toml` plus symlink target
+  directories outside the config folder (recomputed after reloads), and wired it into
+  `src/app/main.cpp`. `--check-config` attributes `[syntax]` contrast notes to the file that set
+  each colour.
+- Added `TextFileStatus` to `core::TextFile` (`src/core/include/nordend/core/file.hpp`,
+  `src/core/src/file.cpp`) so `load_config()` skips the overlay on any config read error (FIFO,
+  directory, permission denied) via enum rather than error strings, and rejected trailing-slash or
+  empty `--config` values in `src/app/cli.cpp`.
+- Added unit tests in `tests/config_test.cpp` and `tests/file_watcher_test.cpp`, plus the
+  `nordend-fuzz-settings` libFuzzer target (`tests/fuzz/fuzz_settings.cpp`,
+  `tests/fuzz/CMakeLists.txt`).
+- Updated `docs/config.example.toml`, `README.md`, and `docs/features.md`.
+
+**Decisions**
+- Kept `config.toml` strictly user-owned; Nordend never writes to it. All future settings-panel
+  writes go through `settings.toml` so hand-written comments, formatting, arrays, and `[[action]]`
+  blocks in `config.toml` stay untouched.
+- Reused `core::write_file_atomically()` directly (same helper as `mimeapps.list`) instead of
+  duplicating temporary-file and symlink-resolution logic.
+- Unsetting the last override removes a regular `settings.toml` so future startups take the fast
+  no-overlay path, while keeping symlinked files intact with an empty header-only target.
+
+---
+
 ## 2026-12-21 — Configuration key table (`core::ConfigKey`)
 
 **Done**

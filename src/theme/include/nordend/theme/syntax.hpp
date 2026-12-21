@@ -24,6 +24,16 @@ namespace nordend::theme {
 // The palette's code_background, code_text, code_muted and syntax, from its roles and chosen.
 void paint_code(Palette& palette, const core::Config::Syntax& chosen = {});
 
+struct SyntaxContrastNote {
+    std::size_t index{0};  // index into core::Config::Syntax::kKeys
+    std::string text;
+};
+
+// For --check-config: the colours [syntax] gives that read below 4.5:1 on the page, one entry
+// each with the key's index in Config::Syntax::kKeys.
+[[nodiscard]] std::vector<SyntaxContrastNote> syntax_contrast_entries(
+    const Palette& palette, const core::Config::Syntax& chosen);
+
 // For --check-config: the colours [syntax] gives that read below 4.5:1 on the page, one line
 // each ("syntax.comment #5c6370 on #282c34: contrast 2.9:1, below 4.5:1").
 [[nodiscard]] std::vector<std::string> syntax_contrast_notes(const Palette& palette,

@@ -268,7 +268,12 @@ std::expected<CliArgs, std::string> parse_args(std::span<const std::string_view>
             if (i + 1 >= argv.size()) {
                 return std::unexpected(std::string{"--config needs a file"});
             }
-            args.config_path = argv[++i];
+            const std::string_view value = argv[++i];
+            if (value.empty() || value.ends_with('/') || value == "." || value == ".." ||
+                value.ends_with("/.") || value.ends_with("/..")) {
+                return std::unexpected(std::string{"--config needs a file, not a folder"});
+            }
+            args.config_path = value;
         } else if (!arg.starts_with('-')) {
             if (has_start_dir) {
                 return std::unexpected(std::string{"one folder at a time, without --reveal"});

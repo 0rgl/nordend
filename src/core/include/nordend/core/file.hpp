@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <limits>
 #include <optional>
@@ -10,10 +11,20 @@
 
 namespace nordend::core {
 
+enum class TextFileStatus : std::uint8_t {
+    ok,
+    missing,
+    open_error,
+    not_regular,
+    too_large,
+    read_error,
+};
+
 struct TextFile {
     bool exists{false};  // false: no such file, which callers usually treat as "use defaults"
     std::string text;
     std::string error;  // set when the file exists but cannot be read; text is then empty
+    TextFileStatus status{TextFileStatus::missing};
 };
 
 // Reads a whole regular file, opened once without waiting (a FIFO is refused, never waited on).
@@ -35,12 +46,19 @@ struct WriteOptions {
 // folder and the folders above it, those missing made rwx------ (the XDG base directory spec).
 [[nodiscard]] std::error_code make_private_folders(const std::filesystem::path& folder);
 
+// Flushes a directory's entries (after rename or unlink) to storage. Filesystems that do not
+// support directory fsync (EINVAL, EROFS, EOPNOTSUPP) return no error.
+[[nodiscard]] std::error_code sync_directory(const std::filesystem::path& folder);
+
 // Replaces path's content with text, all or nothing: written to a hidden file beside it, synced,
-// then renamed over it. Missing folders are made rwx------, as the XDG base directory spec asks.
-// Returns what failed.
+// renamed over it, and its directory synced. Missing folders are made rwx------, as the XDG base
+// directory spec asks. Returns what failed.
 [[nodiscard]] std::error_code write_file_atomically(const std::filesystem::path& path,
                                                     std::string_view text,
                                                     const WriteOptions& options = {});
+
+// Unlinks path and syncs its parent directory. Already absent (ENOENT) is not an error.
+[[nodiscard]] std::error_code remove_file_atomically(const std::filesystem::path& path);
 
 // The file:// URI of an absolute path, escaped exactly as GLib's g_filename_to_uri does (other
 // programs compare these strings: thumbnails by their MD5, bookmarks, the clipboard).
