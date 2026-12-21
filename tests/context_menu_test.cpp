@@ -22,6 +22,7 @@
 #include "nordend/fs/mime.hpp"
 #include "nordend/fs/operations.hpp"
 #include "nordend/fs/places.hpp"
+#include "nordend/fs/trash.hpp"
 #include "nordend/views/browser.hpp"
 #include "temp_dir.hpp"
 
@@ -115,9 +116,9 @@ struct Fixture {
         browser.set_templates_dir(dir.path / "templates");
         browser.set_open_with_handlers(
             [this](const fs::path& /*directory*/, const nordend::fs::Entry& entry,
-                   const std::function<void(std::vector<Browser::AppChoice>)>& done) {
+                   const std::function<void(Browser::AppChoices)>& done) {
                 asked_type = entry.name;
-                done(apps);
+                done({.mime = "text/plain", .apps = apps});
             },
             [this](const fs::path& /*directory*/, const std::vector<nordend::fs::Entry>& files,
                    std::string app_id) {
@@ -850,4 +851,133 @@ TEST_CASE("context menu: Go to Link Target opens the target's folder, on it, for
         return f.folder()->path() == fs::canonical(f.dir.path) / "elsewhere" && cursor != nullptr &&
                cursor->name == "c.txt";
     }));
+}
+
+TEST_CASE(
+    "context menu: Set Default Application in Open With opens the picker and respects scope") {
+    Fixture f;
+    std::string chosen_mime;
+    std::string chosen_app;
+    f.browser.set_default_app_handler([&](std::string mime_type, std::string app_id) {
+        chosen_mime = std::move(mime_type);
+        chosen_app = std::move(app_id);
+    });
+
+    // One file: "Set Default Application…" appears at the end of Open With after a separator.
+    f.select({"a.txt"});
+    CHECK(f.press(key(XKB_KEY_Menu)));
+    const MenuItem& with = f.menu().items()[1];
+    REQUIRE(with.id == "open_with");
+    REQUIRE(with.children.size() == 3);
+    CHECK(with.children[2].id == "set_default");
+    CHECK(with.children[2].separator);
+    CHECK(with.children[2].label == "Set Default Application…");
+
+    // Choosing it opens the palette with the applications; Escape cancels without saving.
+    CHECK(f.press(key(XKB_KEY_Down)));
+    CHECK(f.press(key(XKB_KEY_Right)));
+    CHECK(f.press(key(XKB_KEY_Down)));
+    CHECK(f.press(key(XKB_KEY_Down)));
+    CHECK(f.press(key(XKB_KEY_Return)));
+    REQUIRE(f.browser.command_palette().is_open());
+    REQUIRE(f.browser.command_palette().items().size() == 2);
+    CHECK(f.browser.command_palette().items()[0].label == "Viewer (default)");
+    CHECK(f.browser.command_palette().items()[1].label == "Editor");
+    CHECK(f.press(key(XKB_KEY_Escape)));
+    CHECK_FALSE(f.browser.command_palette().is_open());
+    CHECK(chosen_app.empty());
+
+    // Selecting several files of the same type still offers it; Enter saves the chosen app.
+    f.select({"a.txt", "b.txt"});
+    CHECK(f.press(key(XKB_KEY_Menu)));
+    REQUIRE(f.menu().items()[1].children.size() == 3);
+    CHECK(f.menu().items()[1].children[2].id == "set_default");
+    CHECK(f.press(key(XKB_KEY_Down)));
+    CHECK(f.press(key(XKB_KEY_Right)));
+    CHECK(f.press(key(XKB_KEY_Down)));
+    CHECK(f.press(key(XKB_KEY_Down)));
+    CHECK(f.press(key(XKB_KEY_Return)));
+    REQUIRE(f.browser.command_palette().is_open());
+    CHECK(f.press(key(XKB_KEY_Down)));
+    CHECK(f.press(key(XKB_KEY_Return)));
+    CHECK_FALSE(f.browser.command_palette().is_open());
+    CHECK(chosen_mime == "text/plain");
+    CHECK(chosen_app == "editor.desktop");
+
+    // Mixed types, folders, empty app list and --pick hide "Set Default Application…".
+    f.select({"a.txt", "P1.ORF"});
+    CHECK(f.press(key(XKB_KEY_Menu)));
+    CHECK(ids(f.menu().items()[1].children) == Names{"viewer.desktop", "editor.desktop"});
+    f.menu().close();
+
+    f.select({"sub"});
+    CHECK(f.press(key(XKB_KEY_Menu)));
+    CHECK(ids(f.menu().items()[1].children) == Names{"viewer.desktop", "editor.desktop"});
+    f.menu().close();
+
+    f.apps.clear();
+    f.select({"a.txt"});
+    CHECK(f.press(key(XKB_KEY_Menu)));
+    REQUIRE(f.menu().items()[1].children.size() == 1);
+    CHECK(f.menu().items()[1].children[0].label == "No applications");
+    f.menu().close();
+    f.apps = {{.id = "viewer.desktop", .name = "Viewer", .is_default = true},
+              {.id = "editor.desktop", .name = "Editor"}};
+
+    // Inside an archive, on a file (not the "docs" folder): no Open With / Set Default.
+    fs::copy_file(fs::path{NORDEND_TEST_DATA} / "archive" / "basic.zip", f.dir.path / "basic.zip");
+    f.browser.open(f.dir.path / "basic.zip");
+    REQUIRE(f.settle());
+    REQUIRE(run_until(f.loop, [&f] { return f.folder() && !f.folder()->entries().empty(); }));
+    f.select({"a.txt"});
+    REQUIRE(f.folder()->cursor_entry() != nullptr);
+    REQUIRE_FALSE(f.folder()->cursor_entry()->is_directory());
+    CHECK(f.press(key(XKB_KEY_Menu)));
+    const Names archive_items = ids(f.menu().items());
+    CHECK(std::ranges::find(archive_items, "open_with") == archive_items.end());
+    f.menu().close();
+    CHECK(std::ranges::none_of(f.browser.palette_items(), [](const auto& entry) {
+        return entry.id == "command:set_default";
+    }));
+
+    // In the trash, on an actual trashed file: no Open With / Set Default.
+    struct RestoreTrash {
+        nordend::fs::TrashSources saved = nordend::fs::trash_sources();
+        RestoreTrash() = default;
+        RestoreTrash(const RestoreTrash&) = delete;
+        RestoreTrash& operator=(const RestoreTrash&) = delete;
+        RestoreTrash(RestoreTrash&&) = delete;
+        RestoreTrash& operator=(RestoreTrash&&) = delete;
+
+        ~RestoreTrash() { nordend::fs::set_trash_sources(saved); }
+    } const restore_trash;
+
+    nordend::fs::set_trash_sources({.home = f.dir.path / "Trash", .tops = {}, .uid = ::geteuid()});
+    f.browser.open(f.photos);
+    REQUIRE(f.settle());
+    f.select({"a.txt"});
+    CHECK(f.press(key(XKB_KEY_Delete)));
+    REQUIRE(f.settle());
+    f.browser.open(nordend::fs::trash_path());
+    REQUIRE(f.settle());
+    REQUIRE(run_until(f.loop, [&f] { return f.folder() && !f.folder()->entries().empty(); }));
+    f.select({"a.txt"});
+    REQUIRE(f.folder()->cursor_entry() != nullptr);
+    REQUIRE_FALSE(f.folder()->cursor_entry()->is_directory());
+    CHECK(f.press(key(XKB_KEY_Menu)));
+    const Names trash_items = ids(f.menu().items());
+    CHECK(std::ranges::find(trash_items, "open_with") == trash_items.end());
+    f.menu().close();
+    CHECK(std::ranges::none_of(f.browser.palette_items(), [](const auto& entry) {
+        return entry.id == "command:set_default";
+    }));
+
+    // In --pick: hidden in Open With as well.
+    f.browser.open(f.photos);
+    REQUIRE(f.settle());
+    f.browser.set_pick(Browser::Pick{}, [](const Browser::Picked&) {}, [] {});
+    f.select({"b.txt"});
+    CHECK(f.press(key(XKB_KEY_Menu)));
+    CHECK(ids(f.menu().items()[1].children) == Names{"viewer.desktop", "editor.desktop"});
+    f.menu().close();
 }

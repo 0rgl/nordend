@@ -3348,12 +3348,13 @@ std::vector<MenuItem> Browser::entry_menu(const std::shared_ptr<Folder>& folder)
         }
         fs::Entry typed = *cursor;
         typed.mime = folder->mime_of(*cursor);
+        const bool offer_default = can_set_default_app(folder);
         ++menu_loads_;
         menu_loaders_.emplace_back([this, directory = folder->path(), typed = std::move(typed),
-                                    files = std::move(files)]() mutable {
+                                    files = std::move(files), offer_default] mutable {
             choices_(directory, std::move(typed),
                      [this, alive = alive_, generation = menu_generation_, directory,
-                      files = std::move(files)](const std::vector<AppChoice>& apps) {
+                      files = std::move(files), offer_default](const AppChoices& found) {
                          if (!*alive) {
                              return;
                          }
@@ -3361,8 +3362,10 @@ std::vector<MenuItem> Browser::entry_menu(const std::shared_ptr<Folder>& folder)
                          if (generation != menu_generation_) {
                              return;  // another menu now
                          }
+                         const bool can_default = offer_default && !found.mime.empty();
                          std::vector<MenuItem> children;
-                         for (const AppChoice& app : apps) {
+                         children.reserve(found.apps.size() + (can_default ? 1U : 0U));
+                         for (const AppChoice& app : found.apps) {
                              MenuItem item;
                              item.id = app.id;
                              item.label =
@@ -3377,6 +3380,15 @@ std::vector<MenuItem> Browser::entry_menu(const std::shared_ptr<Folder>& folder)
                              none.label = core::tr("No applications");
                              none.enabled = false;
                              children.push_back(std::move(none));
+                         } else if (can_default) {
+                             MenuItem set_default;
+                             set_default.id = "set_default";
+                             set_default.label = core::tr("Set Default Application…");
+                             set_default.separator = true;
+                             set_default.action = [this, mime = found.mime, apps = found.apps] {
+                                 open_set_default_palette(mime, apps);
+                             };
+                             children.push_back(std::move(set_default));
                          }
                          menu_.set_submenu("open_with", std::move(children));
                      });

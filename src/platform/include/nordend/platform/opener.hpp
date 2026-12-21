@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -67,6 +68,12 @@ struct AppChoice {
     std::string id;
     std::string name;  // the localized Name, else the ID
     bool is_default{false};
+};
+
+// The detected canonical MIME type for an entry together with its candidate applications.
+struct AppChoices {
+    std::string mime;
+    std::vector<AppChoice> apps;
 };
 
 // The applications for a type: the default first, then Applications::all_for's.
@@ -143,10 +150,15 @@ public:
     // Gives program u+x, then starts it (the user said yes).
     void allow_and_run(const std::filesystem::path& program);
 
-    // The applications for entry (its type detected if unknown), worked out on a worker and
-    // handed to done on the loop thread.
+    // The applications for entry (its canonical MIME type detected if unknown), worked out on a
+    // worker and handed to done on the loop thread.
     void choices(const std::filesystem::path& directory, fs::Entry entry,
-                 std::function<void(std::vector<AppChoice>)> done);
+                 std::function<void(AppChoices)> done);
+
+    // Sets app_id as the default application for mime (canonical MIME type as returned by
+    // choices()) in $XDG_CONFIG_HOME/mimeapps.list on a worker, serialized FIFO so concurrent
+    // saves never overwrite each other, and reports the result on the loop thread.
+    void set_default(std::string mime, std::string app_id);
 
     // A process that ends with an error sooner than this after it started is reported: the
     // application could not open the file. Later exits are its own business.
@@ -161,13 +173,19 @@ public:
 
     // A plan is being worked out or a process is still being started (tests).
     [[nodiscard]] bool planning() const noexcept {
-        return planning_ > 0 || launcher_.starting() > 0;
+        return planning_ > 0 || !default_queue_.empty() || launcher_.starting() > 0;
     }
 
 private:
+    struct DefaultRequest {
+        std::string mime;
+        std::string app_id;
+    };
+
     void start(OpenPlan plan);
     void launch(std::vector<OpenPlan::Launch> launches);
     void start_one(const OpenPlan::Launch& launch, const std::string& token);
+    void run_next_default();
 
     core::WorkerPool& pool_;
     std::shared_ptr<const fs::MimeDatabase> database_;
@@ -180,6 +198,8 @@ private:
     fs::ProbeLanes* lanes_{nullptr};
     Launcher launcher_;
     std::size_t planning_{0};
+    std::deque<DefaultRequest> default_queue_;
+    bool setting_default_{false};
     // False once destroyed: plans and tokens still on their way find out here.
     std::shared_ptr<bool> alive_{std::make_shared<bool>(true)};
 };

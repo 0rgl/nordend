@@ -1,15 +1,124 @@
 #include "nordend/platform/applications.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cstdint>
+#include <filesystem>
 #include <system_error>
 #include <unordered_set>
 #include <utility>
 
 #include "nordend/core/file.hpp"
+#include "nordend/core/i18n.hpp"
 #include "nordend/platform/exec.hpp"
 
 namespace nordend::platform {
 namespace {
+
+bool valid_utf8(std::string_view text) {
+    std::size_t i = 0;
+    while (i < text.size()) {
+        const auto lead = static_cast<unsigned char>(text[i]);
+        std::size_t length = 1;
+        std::uint32_t point = lead;
+        if (lead >= 0xF0U && lead <= 0xF4U) {
+            length = 4;
+            point = lead & 0x07U;
+        } else if (lead >= 0xE0U && lead <= 0xEFU) {
+            length = 3;
+            point = lead & 0x0FU;
+        } else if (lead >= 0xC2U && lead <= 0xDFU) {
+            length = 2;
+            point = lead & 0x1FU;
+        } else if (lead >= 0x80U) {
+            return false;
+        }
+        if (i + length > text.size()) {
+            return false;
+        }
+        for (std::size_t k = 1; k < length; ++k) {
+            const auto next = static_cast<unsigned char>(text[i + k]);
+            if ((next & 0xC0U) != 0x80U) {
+                return false;
+            }
+            point = (point << 6U) | (next & 0x3FU);
+        }
+        constexpr std::array<std::uint32_t, 5> least{0, 0, 0x80U, 0x800U, 0x10000U};
+        if (point < least.at(length) || point > 0x10FFFFU ||
+            (point >= 0xD800U && point <= 0xDFFFU)) {
+            return false;
+        }
+        i += length;
+    }
+    return true;
+}
+
+bool valid_desktop_id(std::string_view id) {
+    if (id.empty() || id.front() == ' ' || id.back() == ' ') {
+        return false;
+    }
+    for (const char ch : id) {
+        const auto byte = static_cast<unsigned char>(ch);
+        if (byte < 0x20U || byte == 0x7FU || ch == ';' || ch == '=' || ch == '[' || ch == ']' ||
+            ch == '\\' || ch == '/') {
+            return false;
+        }
+    }
+    return valid_utf8(id);
+}
+
+bool valid_mime_type(std::string_view mime) {
+    const std::size_t slash = mime.find('/');
+    if (mime.empty() || slash == std::string_view::npos || slash == 0 || slash + 1 >= mime.size() ||
+        mime.find('/', slash + 1) != std::string_view::npos) {
+        return false;
+    }
+    for (const char ch : mime) {
+        const auto byte = static_cast<unsigned char>(ch);
+        if (byte <= 0x20U || byte == 0x7FU || ch == ';' || ch == '=' || ch == '[' || ch == ']' ||
+            ch == '\\' || ch == '#') {
+            return false;
+        }
+    }
+    return valid_utf8(mime);
+}
+
+std::string escape_list_item(std::string_view item) {
+    std::string out;
+    out.reserve(item.size());
+    for (const char ch : item) {
+        switch (ch) {
+            case '\\':
+                out.append("\\\\");
+                break;
+            case ';':
+                out.append("\\;");
+                break;
+            case '\n':
+                out.append("\\n");
+                break;
+            case '\r':
+                out.append("\\r");
+                break;
+            case '\t':
+                out.append("\\t");
+                break;
+            default:
+                out.push_back(ch);
+                break;
+        }
+    }
+    return out;
+}
+
+std::string_view canonical_mime(std::string_view mime, const fs::MimeDatabase* database) {
+    if (database != nullptr) {
+        if (const fs::MimeId id = database->find(mime); id != fs::kUnknownMime) {
+            return database->name(id);
+        }
+    }
+    return mime;
+}
 
 std::string_view trim(std::string_view text) {
     const auto space = [](char c) { return c == ' ' || c == '\t' || c == '\r'; };
@@ -256,6 +365,195 @@ std::vector<std::string> Applications::known_types() const {
     std::vector<std::string> types{seen.begin(), seen.end()};
     std::ranges::sort(types);
     return types;
+}
+
+std::expected<std::string, std::string> with_default(std::string_view text, std::string_view mime,
+                                                     std::string_view desktop_id,
+                                                     const fs::MimeDatabase* database) {
+    if (text.contains('\0')) {
+        return std::unexpected(std::string{core::tr("mimeapps.list contains a NUL byte")});
+    }
+    if (!valid_utf8(text)) {
+        return std::unexpected(std::string{core::tr("mimeapps.list is not valid UTF-8")});
+    }
+    if (!valid_mime_type(mime)) {
+        return std::unexpected(std::string{core::tr("invalid MIME type")});
+    }
+    if (!valid_desktop_id(desktop_id)) {
+        return std::unexpected(std::string{core::tr("invalid application ID")});
+    }
+    const std::string_view canonical = canonical_mime(mime, database);
+    if (!valid_mime_type(canonical)) {
+        return std::unexpected(std::string{core::tr("invalid MIME type")});
+    }
+
+    const std::string_view eol =
+        text.contains("\r\n") ? std::string_view{"\r\n"} : std::string_view{"\n"};
+
+    bool in_defaults = false;
+    bool first_section_seen = false;
+    bool in_first_section = false;
+    std::size_t insert_pos = 0;
+
+    std::size_t pos = 0;
+    while (pos < text.size()) {
+        const std::size_t nl = text.find('\n', pos);
+        const std::size_t line_end = nl == std::string_view::npos ? text.size() : nl + 1;
+        std::size_t content_end = nl == std::string_view::npos ? text.size() : nl;
+        if (content_end > pos && text[content_end - 1] == '\r') {
+            --content_end;
+        }
+        const std::string_view content = text.substr(pos, content_end - pos);
+        const std::string_view line_eol = text.substr(content_end, line_end - content_end);
+        const std::string_view line = trim(content);
+
+        if (line.starts_with('[')) {
+            in_defaults = line == "[Default Applications]";
+            if (in_defaults && !first_section_seen) {
+                first_section_seen = true;
+                in_first_section = true;
+                insert_pos = line_end;
+            } else {
+                in_first_section = false;
+            }
+            pos = line_end;
+            continue;
+        }
+
+        if (in_defaults && !line.empty() && !line.starts_with('#')) {
+            if (const std::size_t equals = line.find('='); equals != std::string_view::npos) {
+                if (in_first_section) {
+                    insert_pos = line_end;
+                }
+                const std::string_view key = trim(line.substr(0, equals));
+                if (canonical_mime(key, database) == canonical) {
+                    // Rewrite only the first matching key: MimeApps::add appends entries top-down
+                    // with add_unique, so the first entry on the first key decides the default
+                    // while any later duplicate key lines stay untouched.
+                    const std::vector<std::string> existing =
+                        split_list(trim(line.substr(equals + 1)));
+                    std::vector<std::string> merged;
+                    merged.reserve(existing.size() + 1);
+                    merged.emplace_back(desktop_id);
+                    for (const std::string& item : existing) {
+                        add_unique(merged, item);
+                    }
+                    std::string out;
+                    out.reserve(text.size() + canonical.size() + desktop_id.size() + 4);
+                    out.append(text.substr(0, pos));
+                    out.append(canonical);
+                    out.push_back('=');
+                    for (const std::string& item : merged) {
+                        out.append(escape_list_item(item));
+                        out.push_back(';');
+                    }
+                    out.append(line_eol);
+                    out.append(text.substr(line_end));
+                    return out;
+                }
+            }
+        }
+        pos = line_end;
+    }
+
+    if (first_section_seen) {
+        const bool needs_leading_eol = insert_pos > 0 && text[insert_pos - 1] != '\n';
+        std::string out;
+        out.reserve(text.size() + canonical.size() + desktop_id.size() + 8);
+        out.append(text.substr(0, insert_pos));
+        if (needs_leading_eol) {
+            out.append(eol);
+        }
+        out.append(canonical);
+        out.push_back('=');
+        out.append(desktop_id);
+        out.push_back(';');
+        out.append(eol);
+        out.append(text.substr(insert_pos));
+        return out;
+    }
+
+    std::string out;
+    out.reserve(text.size() + 32 + canonical.size() + desktop_id.size());
+    out.append(text);
+    if (!text.empty()) {
+        std::string_view tail = text;
+        const bool ended_with_nl = tail.back() == '\n';
+        if (ended_with_nl) {
+            tail.remove_suffix(1);
+            if (!tail.empty() && tail.back() == '\r') {
+                tail.remove_suffix(1);
+            }
+        } else {
+            out.append(eol);
+        }
+        const std::size_t prev_nl = tail.rfind('\n');
+        const std::string_view last_line =
+            prev_nl == std::string_view::npos ? tail : tail.substr(prev_nl + 1);
+        if (!trim(last_line).empty()) {
+            out.append(eol);
+        }
+    }
+    out.append("[Default Applications]");
+    out.append(eol);
+    out.append(canonical);
+    out.push_back('=');
+    out.append(desktop_id);
+    out.push_back(';');
+    out.append(eol);
+    return out;
+}
+
+std::expected<void, std::string> set_default_application(const Environment& environment,
+                                                         std::string_view mime,
+                                                         std::string_view desktop_id,
+                                                         const fs::MimeDatabase* database) {
+    if (environment.config_dirs.empty() || !environment.config_dirs.front().is_absolute()) {
+        return std::unexpected(std::string{core::tr("no configuration folder")});
+    }
+    const std::filesystem::path target = environment.config_dirs.front() / "mimeapps.list";
+    const core::TextFile file = core::read_text_file(target, kMaxMimeAppsBytes);
+    if (!file.error.empty()) {
+        return std::unexpected(core::trf("cannot read mimeapps.list: {}", file.error));
+    }
+    const std::expected<std::string, std::string> updated =
+        with_default(file.text, mime, desktop_id, database);
+    if (!updated) {
+        return std::unexpected(updated.error());
+    }
+    if (const std::error_code error = core::write_file_atomically(target, *updated)) {
+        return std::unexpected(core::trf("cannot write mimeapps.list: {}", error.message()));
+    }
+    return {};
+}
+
+std::string overriding_desktop_mimeapps(const Environment& environment, std::string_view mime,
+                                        const Applications& apps,
+                                        const fs::MimeDatabase& database) {
+    if (environment.config_dirs.empty()) {
+        return {};
+    }
+    const std::string canonical{canonical_mime(mime, &database)};
+    const std::filesystem::path& config_home = environment.config_dirs.front();
+    for (const std::string& desktop : environment.desktops) {
+        const std::string filename = desktop + "-mimeapps.list";
+        const core::TextFile file = core::read_text_file(config_home / filename, kMaxMimeAppsBytes);
+        if (!file.exists || !file.error.empty()) {
+            continue;
+        }
+        MimeApps lists;
+        lists.add(file.text, &database);
+        const auto it = lists.types.find(canonical);
+        if (it == lists.types.end()) {
+            continue;
+        }
+        for (const std::string& id : it->second.defaults) {
+            if (apps.find(id) != nullptr) {
+                return filename;
+            }
+        }
+    }
+    return {};
 }
 
 }  // namespace nordend::platform

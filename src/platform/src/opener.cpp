@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <expected>
 #include <format>
 #include <iterator>
 #include <optional>
@@ -237,7 +238,7 @@ void Opener::open(const std::filesystem::path& directory, std::vector<fs::Entry>
 }
 
 void Opener::choices(const std::filesystem::path& directory, fs::Entry entry,
-                     std::function<void(std::vector<AppChoice>)> done) {
+                     std::function<void(AppChoices)> done) {
     pool_.submit(
         core::Priority::visible,
         [directory, entry = std::move(entry), database = database_,
@@ -245,12 +246,98 @@ void Opener::choices(const std::filesystem::path& directory, fs::Entry entry,
             const fs::MimeId mime = database->to_open(
                 entry.mime != fs::kUnknownMime ? entry.mime : database->detect(directory, entry),
                 entry.name);
+            const std::string mime_name{database->name(mime)};
             const Applications apps = Applications::load(*environment, *database);
-            return choices_for(database->name(mime), apps, *database);
+            return AppChoices{.mime = mime_name, .apps = choices_for(mime_name, apps, *database)};
         },
-        [alive = alive_, done = std::move(done)](std::vector<AppChoice> choices) {
+        [alive = alive_, done = std::move(done)](AppChoices choices) {
             if (*alive) {
                 done(std::move(choices));
+            }
+        });
+}
+
+void Opener::set_default(std::string mime, std::string app_id) {
+    default_queue_.push_back({.mime = std::move(mime), .app_id = std::move(app_id)});
+    if (!setting_default_) {
+        run_next_default();
+    }
+}
+
+void Opener::run_next_default() {
+    if (setting_default_ || default_queue_.empty()) {
+        return;
+    }
+
+    struct DefaultOutcome {
+        std::string message;
+        bool error{false};
+    };
+
+    DefaultRequest request = std::move(default_queue_.front());
+    default_queue_.pop_front();
+    setting_default_ = true;
+    ++planning_;
+    pool_.submit(
+        core::Priority::visible,
+        [mime_name = std::move(request.mime), app_id = std::move(request.app_id),
+         database = database_, environment = environment_](const core::CancelToken& /*token*/) {
+            if (mime_name.empty()) {
+                return DefaultOutcome{
+                    .message = std::string{core::tr("Could not determine the file's type")},
+                    .error = true};
+            }
+            // Reload so app_id is verified against currently installed desktop entries rather than
+            // trusting any string passed from outside Applications.
+            const Applications apps = Applications::load(*environment, *database);
+            const DesktopEntry* const app = apps.find(app_id);
+            if (app == nullptr) {
+                return DefaultOutcome{.message = core::trf("{} is not installed", app_id),
+                                      .error = true};
+            }
+            const std::string app_name = app->name.empty() ? app->id : app->name;
+            if (const std::expected<void, std::string> saved =
+                    set_default_application(*environment, mime_name, app->id, database.get());
+                !saved) {
+                return DefaultOutcome{
+                    .message = core::trf("Could not set default application: {}", saved.error()),
+                    .error = true};
+            }
+            // Re-read after saving: a higher-priority <desktop>-mimeapps.list in $XDG_CONFIG_HOME
+            // is never modified, so tell the user if one still overrides the saved choice.
+            const Applications reloaded = Applications::load(*environment, *database);
+            if (const DesktopEntry* const effective = reloaded.default_for(mime_name, *database);
+                effective != nullptr && effective->id != app->id) {
+                const std::string effective_name =
+                    effective->name.empty() ? effective->id : effective->name;
+                const std::string over =
+                    overriding_desktop_mimeapps(*environment, mime_name, reloaded, *database);
+                return DefaultOutcome{
+                    .message = over.empty()
+                                   ? core::trf("Saved {} for {}, but {} is still the default",
+                                               app_name, mime_name, effective_name)
+                                   : core::trf("Saved {} for {}, but {} still sets {}", app_name,
+                                               mime_name, over, effective_name),
+                    .error = true};
+            }
+            return DefaultOutcome{
+                .message = core::trf("Default application for {} set to {}", mime_name, app_name),
+                .error = false};
+        },
+        [this, alive = alive_](DefaultOutcome outcome) {
+            if (!*alive) {
+                return;
+            }
+            --planning_;
+            setting_default_ = false;
+            if (outcome.error) {
+                log::warn("default app: {}", outcome.message);
+            } else {
+                log::info("default app: {}", outcome.message);
+            }
+            report_(std::move(outcome.message), outcome.error);
+            if (*alive) {
+                run_next_default();
             }
         });
 }

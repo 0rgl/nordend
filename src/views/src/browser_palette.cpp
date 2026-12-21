@@ -88,6 +88,10 @@ std::vector<PaletteItem> Browser::palette_items() {
     if (cursor != nullptr && !in_trash && choices_ && open_with_) {
         add("command:open_with", core::tr("Open With…"), "", [this] { open_with_palette(); });
     }
+    if (can_set_default_app(folder)) {
+        add("command:set_default", core::tr("Set Default Application…"), "",
+            [this] { set_default_palette(); });
+    }
     if (folder && !in_trash && !names.empty()) {
         std::vector<std::filesystem::path> folders;
         for (const fs::Entry& entry : folder->entries()) {
@@ -365,7 +369,7 @@ void Browser::open_with_palette() {
     ++menu_loads_;
     choices_(folder->path(), std::move(typed),
              [this, alive = alive_, directory = folder->path(),
-              files = std::move(files)](const std::vector<AppChoice>& apps) {
+              files = std::move(files)](const AppChoices& found) {
                  if (!*alive) {
                      return;
                  }
@@ -374,8 +378,8 @@ void Browser::open_with_palette() {
                      return;  // something else meanwhile
                  }
                  std::vector<PaletteItem> items;
-                 items.reserve(apps.size());
-                 for (const AppChoice& app : apps) {
+                 items.reserve(found.apps.size());
+                 for (const AppChoice& app : found.apps) {
                      items.push_back(
                          {.id = "open_with:" + app.id,
                           .label = app.is_default ? core::trf("{} (default)", app.name) : app.name,
@@ -393,6 +397,101 @@ void Browser::open_with_palette() {
                  }
                  palette_.open(std::move(items), {}, core::tr("Open with…"));
              });
+}
+
+bool Browser::can_set_default_app(const std::shared_ptr<Folder>& folder) const {
+    if (!folder || pick_ || folder->is_trash() || folder->is_archive() || !choices_ ||
+        !set_default_) {
+        return false;
+    }
+    const fs::Entry* const cursor = folder->cursor_entry();
+    if (cursor == nullptr || cursor->is_directory()) {
+        return false;
+    }
+    if (folder->selected_count() == 0 ||
+        (folder->selected_count() == 1 && folder->is_selected(cursor->name))) {
+        return true;
+    }
+    const auto effective_mime = [this, &folder](const fs::Entry& entry) -> fs::MimeId {
+        if (entry.is_directory()) {
+            return fs::MimeDatabase::kDirectory;
+        }
+        fs::MimeId mime = folder->mime_of(entry);
+        if (mime == fs::kUnknownMime) {
+            const fs::MimeDatabase::NameMatch match = mime_->by_name(entry.name);
+            if (!match.certain) {
+                return fs::kUnknownMime;
+            }
+            mime = match.mime;
+        }
+        return mime_->to_open(mime, entry.name);
+    };
+    const fs::MimeId cursor_mime = effective_mime(*cursor);
+    if (cursor_mime == fs::kUnknownMime) {
+        return false;
+    }
+    return std::ranges::all_of(folder->entries(), [&](const fs::Entry& entry) {
+        return !folder->is_selected(entry.name) || effective_mime(entry) == cursor_mime;
+    });
+}
+
+void Browser::set_default_palette() {
+    const std::shared_ptr<Folder> folder = current_folder();
+    if (!can_set_default_app(folder)) {
+        return;
+    }
+    const fs::Entry* const cursor = folder->cursor_entry();
+    fs::Entry typed = *cursor;
+    typed.mime = folder->mime_of(*cursor);
+    ++menu_loads_;
+    choices_(folder->path(), std::move(typed), [this, alive = alive_](const AppChoices& found) {
+        if (!*alive) {
+            return;
+        }
+        --menu_loads_;
+        // Leave Quick Look allowed (Ctrl+K works over it), but do not open over any modal
+        // dialog, menu, inline editor or path bar that appeared while loading choices.
+        if (quit_confirm_.is_open() || conflict_.is_open() || confirm_.is_open() ||
+            rename_panel_.is_open() || disk_usage_panel_.is_open() || operations_panel_.is_open() ||
+            palette_.is_open() || menu_.is_open() || shortcuts_.is_open() || path_entry_.active() ||
+            editor_.active()) {
+            return;
+        }
+        open_set_default_palette(found.mime, found.apps);
+    });
+}
+
+void Browser::open_set_default_palette(const std::string& mime,
+                                       const std::vector<AppChoice>& apps) {
+    if (pick_ || !set_default_) {
+        return;
+    }
+    std::vector<PaletteItem> items;
+    items.reserve(apps.size());
+    for (const AppChoice& app : apps) {
+        items.push_back({.id = "set_default:" + app.id,
+                         .label = app.is_default ? core::trf("{} (default)", app.name) : app.name,
+                         .keys = {},
+                         .remember = false,
+                         .action = [this, mime, id = app.id] { set_default_(mime, id); },
+                         .path = false,
+                         .quick_look = {},
+                         .open = {}});
+    }
+    if (items.empty()) {
+        show_message(core::tr("No applications open it"), false);
+        return;
+    }
+    if (mime.empty()) {
+        show_message(core::tr("Could not determine the file's type"), true);
+        return;
+    }
+    menu_.close();
+    shortcuts_.close();
+    operations_panel_.close();
+    palette_use_ = PaletteUse::commands;
+    finder_.reset();
+    palette_.open(std::move(items), {}, core::trf("Set default for {}…", mime));
 }
 
 void Browser::open_finder() {

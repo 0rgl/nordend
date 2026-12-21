@@ -508,16 +508,17 @@ TEST_CASE("opener: the files reach their application, and what happened is repor
     REQUIRE(run_until(loop, [&] { return reports.size() == 2; }));
     CHECK(reports[0] ==
           std::pair<std::string, bool>{"Opening empty.txt with broken.desktop…", false});
-    std::vector<platform::AppChoice> choices;
+    platform::AppChoices choices;
     bool answered = false;
     opener.choices(sys.dir.path / "photos", {.name = "empty.txt", .kind = Kind::file, .size = 0},
-                   [&](std::vector<platform::AppChoice> found) {
+                   [&](platform::AppChoices found) {
                        choices = std::move(found);
                        answered = true;
                    });
     REQUIRE(run_until(loop, [&] { return answered; }));
-    REQUIRE(choices.size() == 1);
-    CHECK(choices[0].id == "broken.desktop");
+    CHECK(choices.mime == "text/plain");
+    REQUIRE(choices.apps.size() == 1);
+    CHECK(choices.apps[0].id == "broken.desktop");
     // Without a type in its name, an empty file is still empty.
     reports.clear();
     opener.open(sys.dir.path / "photos", {{.name = "empty", .kind = Kind::file, .size = 0}});
@@ -1460,4 +1461,351 @@ TEST_CASE("launcher: cancel_starting still watches and reaps a child that alread
     REQUIRE(pid > 0);
     CHECK(kill(pid, 0) != 0);
     CHECK(errno == ESRCH);
+}
+
+TEST_CASE("mimeapps: with_default rewrites only the target key and preserves everything else") {
+    const std::shared_ptr<const MimeDatabase> mime = MimeDatabase::load();
+
+    // Empty text creates the section and key.
+    const auto from_empty = platform::with_default("", "image/png", "viewer.desktop", mime.get());
+    REQUIRE(from_empty.has_value());
+    CHECK(*from_empty == "[Default Applications]\nimage/png=viewer.desktop;\n");
+
+    // Missing section is appended at the end, leaving existing sections untouched.
+    constexpr std::string_view no_section =
+        "# user associations\n"
+        "[Added Associations]\n"
+        "image/png=a.desktop;b.desktop;\n";
+    const auto added_section =
+        platform::with_default(no_section, "image/png", "viewer.desktop", mime.get());
+    REQUIRE(added_section.has_value());
+    CHECK(*added_section ==
+          "# user associations\n"
+          "[Added Associations]\n"
+          "image/png=a.desktop;b.desktop;\n"
+          "\n"
+          "[Default Applications]\n"
+          "image/png=viewer.desktop;\n");
+
+    // Section at EOF without a trailing newline gets a newline before the inserted key.
+    const auto bare_section =
+        platform::with_default("[Default Applications]", "image/png", "viewer.desktop", mime.get());
+    REQUIRE(bare_section.has_value());
+    CHECK(*bare_section == "[Default Applications]\nimage/png=viewer.desktop;\n");
+
+    const auto key_no_nl = platform::with_default("[Default Applications]\ntext/plain=ed.desktop;",
+                                                  "image/png", "viewer.desktop", mime.get());
+    REQUIRE(key_no_nl.has_value());
+    CHECK(*key_no_nl ==
+          "[Default Applications]\ntext/plain=ed.desktop;\nimage/png=viewer.desktop;\n");
+
+    // Existing key: new entry goes first, existing entries follow without duplicates.
+    constexpr std::string_view with_list =
+        "# header comment\n"
+        "[Default Applications]\n"
+        "# keep comment\n"
+        "text/plain=editor.desktop;\n"
+        "image/png=a.desktop;b.desktop;\n"
+        "\n"
+        "[Added Associations]\n"
+        "image/png=c.desktop;\n";
+    const auto prepended =
+        platform::with_default(with_list, "image/png", "new.desktop", mime.get());
+    REQUIRE(prepended.has_value());
+    CHECK(*prepended ==
+          "# header comment\n"
+          "[Default Applications]\n"
+          "# keep comment\n"
+          "text/plain=editor.desktop;\n"
+          "image/png=new.desktop;a.desktop;b.desktop;\n"
+          "\n"
+          "[Added Associations]\n"
+          "image/png=c.desktop;\n");
+
+    // Promoting an existing entry moves it to the front without duplicating it.
+    const auto promoted = platform::with_default(with_list, "image/png", "b.desktop", mime.get());
+    REQUIRE(promoted.has_value());
+    CHECK(*promoted ==
+          "# header comment\n"
+          "[Default Applications]\n"
+          "# keep comment\n"
+          "text/plain=editor.desktop;\n"
+          "image/png=b.desktop;a.desktop;\n"
+          "\n"
+          "[Added Associations]\n"
+          "image/png=c.desktop;\n");
+
+    // Adjacent duplicate [Default Applications] headers: new key lands in the first section.
+    constexpr std::string_view two_headers =
+        "[Default Applications]\n"
+        "text/plain=ed.desktop;\n"
+        "[Default Applications]\n"
+        "text/html=web.desktop;\n";
+    const auto in_first =
+        platform::with_default(two_headers, "image/png", "viewer.desktop", mime.get());
+    REQUIRE(in_first.has_value());
+    CHECK(*in_first ==
+          "[Default Applications]\n"
+          "text/plain=ed.desktop;\n"
+          "image/png=viewer.desktop;\n"
+          "[Default Applications]\n"
+          "text/html=web.desktop;\n");
+
+    // Duplicate key in the same section: only the first is updated, later ones stay as written.
+    constexpr std::string_view dup_key =
+        "[Default Applications]\n"
+        "image/png=a.desktop;\n"
+        "image/png=b.desktop;\n";
+    const auto dup_updated =
+        platform::with_default(dup_key, "image/png", "new.desktop", mime.get());
+    REQUIRE(dup_updated.has_value());
+    CHECK(*dup_updated ==
+          "[Default Applications]\n"
+          "image/png=new.desktop;a.desktop;\n"
+          "image/png=b.desktop;\n");
+
+    // CRLF line endings stay CRLF throughout.
+    constexpr std::string_view crlf =
+        "[Default Applications]\r\n"
+        "image/png=a.desktop;b.desktop;\r\n"
+        "\r\n"
+        "[Added Associations]\r\n"
+        "text/plain=ed.desktop;\r\n";
+    const auto crlf_updated = platform::with_default(crlf, "image/png", "b.desktop", mime.get());
+    REQUIRE(crlf_updated.has_value());
+    CHECK(*crlf_updated ==
+          "[Default Applications]\r\n"
+          "image/png=b.desktop;a.desktop;\r\n"
+          "\r\n"
+          "[Added Associations]\r\n"
+          "text/plain=ed.desktop;\r\n");
+
+    const auto crlf_inserted =
+        platform::with_default("[Added Associations]\r\nimage/png=a.desktop;\r\n", "image/png",
+                               "viewer.desktop", mime.get());
+    REQUIRE(crlf_inserted.has_value());
+    CHECK(*crlf_inserted ==
+          "[Added Associations]\r\nimage/png=a.desktop;\r\n\r\n"
+          "[Default Applications]\r\nimage/png=viewer.desktop;\r\n");
+
+    // MIME alias resolves to its canonical name (both when adding and when matching an existing
+    // alias line in the file).
+    const auto alias_new =
+        platform::with_default("", "image/x-targa", "viewer.desktop", mime.get());
+    REQUIRE(alias_new.has_value());
+    CHECK(*alias_new == "[Default Applications]\nimage/x-tga=viewer.desktop;\n");
+
+    const auto alias_existing =
+        platform::with_default("[Default Applications]\nimage/x-targa=old.desktop;\n",
+                               "image/x-tga", "new.desktop", mime.get());
+    REQUIRE(alias_existing.has_value());
+    CHECK(*alias_existing == "[Default Applications]\nimage/x-tga=new.desktop;old.desktop;\n");
+
+    // Malformed desktop IDs, MIME types, NUL bytes and invalid UTF-8 are refused.
+    for (const std::string_view bad_id :
+         {"", "a\nb.desktop", "a\rb.desktop", "a;b.desktop", "a=b.desktop", "a[b].desktop",
+          "a]b.desktop", "a/b.desktop", "a\\b.desktop", " a.desktop", "a.desktop ", "\xFF.desktop",
+          "\xF5\x80\x80.desktop", "\xFF\x80\x80.desktop"}) {
+        CAPTURE(bad_id);
+        CHECK_FALSE(platform::with_default("", "image/png", bad_id, mime.get()).has_value());
+    }
+    for (const std::string_view bad_mime : {"", "image", "/png", "image/", "a/b/c", "image/png\n",
+                                            "image/png=x", "[Default Applications]/x"}) {
+        CAPTURE(bad_mime);
+        CHECK_FALSE(platform::with_default("", bad_mime, "a.desktop", mime.get()).has_value());
+    }
+    using namespace std::string_literals;
+    const std::string with_nul = "[Default Applications]\nimage/png=\0a.desktop;\n"s;
+    CHECK_FALSE(platform::with_default(with_nul, "image/png", "b.desktop", mime.get()).has_value());
+    for (const std::string_view bad_text :
+         {"[Default Applications]\n# \xFF\xFE\n", "[Default Applications]\n# \xF5\x80\x80\n",
+          "[Default Applications]\n# \xFF\x80\x80\n"}) {
+        CAPTURE(bad_text);
+        CHECK_FALSE(
+            platform::with_default(bad_text, "image/png", "b.desktop", mime.get()).has_value());
+    }
+}
+
+TEST_CASE("mimeapps: set_default_application writes atomically, keeps mode and symlinks") {
+    using namespace std::string_literals;
+    System sys;
+    sys.program("viewer");
+    sys.program("editor");
+    sys.app("share", "viewer.desktop", "viewer");
+    sys.app("share", "editor.desktop", "editor");
+    static_cast<void>(sys.dir.write("share/applications/mimeinfo.cache",
+                                    "[MIME Cache]\nimage/png=viewer.desktop;editor.desktop;\n"));
+    CHECK(sys.default_for("image/png") == "viewer.desktop");
+
+    // New file created in $XDG_CONFIG_HOME/mimeapps.list (never desktop-specific or data dirs).
+    sys.environment.desktops = {"umbriel"};
+    const fs::path mimeapps = sys.dir.path / "config" / "mimeapps.list";
+    REQUIRE_FALSE(fs::exists(mimeapps));
+    REQUIRE(platform::set_default_application(sys.environment, "image/png", "editor.desktop",
+                                              sys.mime.get())
+                .has_value());
+    CHECK(fs::exists(mimeapps));
+    CHECK_FALSE(fs::exists(sys.dir.path / "config" / "umbriel-mimeapps.list"));
+    CHECK(sys.default_for("image/png") == "editor.desktop");
+
+    // Existing file preserves 0600 permissions.
+    using fs::perms;
+    fs::permissions(mimeapps, perms::owner_read | perms::owner_write);
+    REQUIRE(platform::set_default_application(sys.environment, "image/png", "viewer.desktop",
+                                              sys.mime.get())
+                .has_value());
+    CHECK((fs::status(mimeapps).permissions() & perms::all) ==
+          (perms::owner_read | perms::owner_write));
+    CHECK(sys.default_for("image/png") == "viewer.desktop");
+
+    // Symbolic link (and chain of symlinks): target is updated atomically, links stay symlinks.
+    const fs::path target = sys.dir.path / "dotfiles" / "mimeapps.list";
+    fs::create_directories(target.parent_path());
+    static_cast<void>(sys.dir.write("dotfiles/mimeapps.list",
+                                    "[Default Applications]\nimage/png=viewer.desktop;\n"));
+    fs::permissions(target, perms::owner_read | perms::owner_write);
+    const fs::path mid = sys.dir.path / "dotfiles" / "mid-mimeapps.list";
+    fs::create_symlink("mimeapps.list", mid);
+    fs::remove(mimeapps);
+    fs::create_symlink("../dotfiles/mid-mimeapps.list", mimeapps);
+
+    REQUIRE(platform::set_default_application(sys.environment, "image/png", "editor.desktop",
+                                              sys.mime.get())
+                .has_value());
+    CHECK(fs::is_symlink(mimeapps));
+    CHECK(fs::read_symlink(mimeapps) == "../dotfiles/mid-mimeapps.list");
+    CHECK(fs::is_symlink(mid));
+    CHECK(read_file(target) ==
+          "[Default Applications]\nimage/png=editor.desktop;viewer.desktop;\n");
+    CHECK((fs::status(target).permissions() & perms::all) ==
+          (perms::owner_read | perms::owner_write));
+    CHECK(sys.default_for("image/png") == "editor.desktop");
+
+    // File with NUL byte: refused and left completely untouched.
+    const std::string bad_content = "[Default Applications]\nimage/png=editor.desktop;\0\n"s;
+    {
+        std::ofstream out{target, std::ios::binary | std::ios::trunc};
+        out.write(bad_content.data(), static_cast<std::streamsize>(bad_content.size()));
+    }
+    const auto refused = platform::set_default_application(sys.environment, "image/png",
+                                                           "viewer.desktop", sys.mime.get());
+    CHECK_FALSE(refused.has_value());
+    CHECK(read_file(target) == bad_content);
+    CHECK(fs::is_symlink(mimeapps));
+
+    // Files with invalid UTF-8 on disk (including 0xF5..0xFF leads): refused and left untouched.
+    for (const std::string_view bad_utf8 :
+         {"[Default Applications]\n# \xFF\xFE\nimage/png=editor.desktop;\n",
+          "[Default Applications]\n# \xF5\x80\x80\nimage/png=editor.desktop;\n",
+          "[Default Applications]\n# \xFF\x80\x80\nimage/png=editor.desktop;\n"}) {
+        CAPTURE(bad_utf8);
+        {
+            std::ofstream out{target, std::ios::binary | std::ios::trunc};
+            out.write(bad_utf8.data(), static_cast<std::streamsize>(bad_utf8.size()));
+        }
+        CHECK_FALSE(platform::set_default_application(sys.environment, "image/png",
+                                                      "viewer.desktop", sys.mime.get())
+                        .has_value());
+        CHECK(read_file(target) == bad_utf8);
+    }
+
+    // File larger than kMaxMimeAppsBytes: refused and left untouched.
+    const std::string oversized(platform::kMaxMimeAppsBytes + 1U, ' ');
+    {
+        std::ofstream out{target, std::ios::binary | std::ios::trunc};
+        out.write(oversized.data(), static_cast<std::streamsize>(oversized.size()));
+    }
+    CHECK_FALSE(platform::set_default_application(sys.environment, "image/png", "viewer.desktop",
+                                                  sys.mime.get())
+                    .has_value());
+    CHECK(fs::file_size(target) == oversized.size());
+
+    // Dangling symlink: refused, symlink stays intact and target is not created.
+    fs::remove(mimeapps);
+    const fs::path missing_target = sys.dir.path / "dotfiles" / "missing-mimeapps.list";
+    fs::create_symlink("../dotfiles/missing-mimeapps.list", mimeapps);
+    CHECK_FALSE(platform::set_default_application(sys.environment, "image/png", "viewer.desktop",
+                                                  sys.mime.get())
+                    .has_value());
+    CHECK(fs::is_symlink(mimeapps));
+    CHECK_FALSE(fs::exists(missing_target));
+}
+
+TEST_CASE("opener: set_default queues FIFO, uses choices' type and detects desktop overrides") {
+    System sys;
+    sys.program("viewer");
+    sys.program("editor");
+    static_cast<void>(sys.dir.write("share/applications/viewer.desktop",
+                                    "[Desktop Entry]\nType=Application\nName=Viewer\n"
+                                    "Exec=viewer %F\n"));
+    static_cast<void>(sys.dir.write("share/applications/editor.desktop",
+                                    "[Desktop Entry]\nType=Application\nName=Editor\n"
+                                    "Exec=editor %F\n"));
+    static_cast<void>(sys.dir.write("share/applications/mimeinfo.cache",
+                                    "[MIME Cache]\nimage/png=viewer.desktop;editor.desktop;\n"
+                                    "text/plain=editor.desktop;viewer.desktop;\n"));
+    const fs::path photo = sys.dir.write("pic.png", "not-empty");
+
+    EventLoop loop;
+    WorkerPool pool{loop, 2};
+    std::vector<std::pair<std::string, bool>> reports;
+    Opener opener{loop, pool, sys.mime, sys.environment, [&](std::string message, bool error) {
+                      reports.emplace_back(std::move(message), error);
+                  }};
+
+    nordend::fs::Entry entry;
+    entry.name = photo.filename().string();
+    entry.kind = nordend::fs::EntryKind::file;
+    entry.size = 9;
+
+    // Detect type via choices(), then delete the file before saving: set_default must not re-sniff
+    // the missing file into application/octet-stream.
+    platform::AppChoices found;
+    bool got_choices = false;
+    opener.choices(sys.dir.path, entry, [&](platform::AppChoices c) {
+        found = std::move(c);
+        got_choices = true;
+    });
+    REQUIRE(run_until(loop, [&] { return got_choices; }));
+    REQUIRE(found.mime == "image/png");
+    fs::remove(photo);
+
+    // Two saves submitted back-to-back are serialized FIFO with no lost update.
+    opener.set_default(found.mime, "editor.desktop");
+    opener.set_default("text/plain", "viewer.desktop");
+    REQUIRE(run_until(loop, [&] { return reports.size() == 2 && !opener.planning(); }));
+    CHECK_FALSE(reports[0].second);
+    CHECK(reports[0].first.contains("image/png"));
+    CHECK(reports[0].first.contains("Editor"));
+    CHECK_FALSE(reports[1].second);
+    CHECK(reports[1].first.contains("text/plain"));
+    CHECK(reports[1].first.contains("Viewer"));
+    CHECK(sys.default_for("image/png") == "editor.desktop");
+    CHECK(sys.default_for("text/plain") == "viewer.desktop");
+
+    // Unknown or uninstalled app ID is refused without changing mimeapps.list.
+    const std::string before = read_file(sys.dir.path / "config" / "mimeapps.list");
+    reports.clear();
+    opener.set_default("image/png", "missing.desktop");
+    REQUIRE(run_until(loop, [&] { return reports.size() == 1 && !opener.planning(); }));
+    CHECK(reports[0].second);
+    CHECK(read_file(sys.dir.path / "config" / "mimeapps.list") == before);
+
+    // Higher-priority <desktop>-mimeapps.list overrides mimeapps.list: left untouched, named in
+    // the reported message.
+    sys.environment.desktops = {"hyprland"};
+    const std::string desktop_text = "[Default Applications]\nimage/png=viewer.desktop;\n";
+    const fs::path desktop_file = sys.dir.write("config/hyprland-mimeapps.list", desktop_text);
+    reports.clear();
+    Opener desktop_opener{
+        loop, pool, sys.mime, sys.environment,
+        [&](std::string message, bool error) { reports.emplace_back(std::move(message), error); }};
+    desktop_opener.set_default("image/png", "editor.desktop");
+    REQUIRE(run_until(loop, [&] { return reports.size() == 1 && !desktop_opener.planning(); }));
+    CHECK(reports[0].second);
+    CHECK(reports[0].first.contains("hyprland-mimeapps.list"));
+    CHECK(reports[0].first.contains("Viewer"));
+    CHECK(read_file(desktop_file) == desktop_text);
+    CHECK(
+        read_file(sys.dir.path / "config" / "mimeapps.list").contains("image/png=editor.desktop;"));
 }

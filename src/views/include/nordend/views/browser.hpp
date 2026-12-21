@@ -309,17 +309,30 @@ public:
         bool is_default{false};
     };
 
+    // The detected canonical MIME type for an entry together with its candidate applications.
+    struct AppChoices {
+        std::string mime;
+        std::vector<AppChoice> apps;
+    };
+
     // The applications for entry, handed to done later on the loop thread; and opening files
     // with one of them. Without them the menu has no "Open With".
     using ChoicesHandler =
         std::function<void(const std::filesystem::path& directory, fs::Entry entry,
-                           std::function<void(std::vector<AppChoice>)> done)>;
+                           std::function<void(AppChoices)> done)>;
     using OpenWithHandler = std::function<void(const std::filesystem::path& directory,
                                                std::vector<fs::Entry> files, std::string app_id)>;
+    using SetDefaultHandler = std::function<void(std::string mime, std::string app_id)>;
 
     void set_open_with_handlers(ChoicesHandler choices, OpenWithHandler open_with) {
         choices_ = std::move(choices);
         open_with_ = std::move(open_with);
+    }
+
+    // Sets app_id as the default application for entry's type. Without one, "Set Default
+    // Application…" is not offered.
+    void set_default_app_handler(SetDefaultHandler set_default) {
+        set_default_ = std::move(set_default);
     }
 
     // Opens a terminal in a folder (F4, "Open in Terminal"). Without one, neither is there.
@@ -1081,6 +1094,11 @@ private:
                                                    std::function<void(PathEntry::Listing)> done);
     // "Open With…" in the palette: the palette again, with the applications for the cursor's entry.
     void open_with_palette();
+    // Whether "Set Default Application…" is offered for folder's current cursor and selection.
+    [[nodiscard]] bool can_set_default_app(const std::shared_ptr<Folder>& folder) const;
+    // "Set Default Application…" in the palette: loads choices, then opens the default-app picker.
+    void set_default_palette();
+    void open_set_default_palette(const std::string& mime, const std::vector<AppChoice>& apps);
     // The palette's list from the finder's results.
     void refresh_found();
     void refresh_pattern(const std::string& typed);
@@ -1263,6 +1281,7 @@ private:
     OpenHandler open_;
     ChoicesHandler choices_;
     OpenWithHandler open_with_;
+    SetDefaultHandler set_default_;
     TerminalHandler terminal_;
     std::vector<core::Config::Action> actions_;
     ActionHandler run_action_;

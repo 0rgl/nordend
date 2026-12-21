@@ -863,3 +863,98 @@ TEST_CASE("palette in the browser: Add to the Selection only when something else
     f.press(key(XKB_KEY_Return));
     CHECK(f.folder()->selected_count() == 3);
 }
+
+TEST_CASE("palette in the browser: Set Default Application picks an app or stays hidden") {
+    Fixture f;
+    std::ofstream{f.a / "two.txt"} << "2";
+    std::ofstream{f.a / "photo.png"} << "png";
+    REQUIRE(run_until(
+        f.loop, [&f] { return f.browser.columns().focused_folder()->entries().size() == 4; }));
+
+    std::string saved_mime;
+    std::string saved_app;
+    f.browser.set_open_with_handlers(
+        [](const fs::path& /*directory*/, const nordend::fs::Entry& /*entry*/,
+           const std::function<void(Browser::AppChoices)>& done) {
+            done({.mime = "text/plain",
+                  .apps = {{.id = "viewer.desktop", .name = "Viewer", .is_default = true},
+                           {.id = "editor.desktop", .name = "Editor"}}});
+        },
+        [](const fs::path& /*directory*/, const std::vector<nordend::fs::Entry>& /*files*/,
+           const std::string& /*app_id*/) {});
+    f.browser.set_default_app_handler([&](std::string mime_type, std::string app_id) {
+        saved_mime = std::move(mime_type);
+        saved_app = std::move(app_id);
+    });
+
+    auto folder = f.browser.columns().focused_folder();
+    // On a folder: hidden.
+    folder->select_name("sub");
+    CHECK_FALSE(f.ids().contains("command:set_default"));
+
+    // On a single file: offered next to Open With… and saves the chosen app.
+    folder->select_name("one.txt");
+    CHECK(f.ids().contains("command:set_default"));
+    REQUIRE(f.press(key(XKB_KEY_k, kCtrl)));
+    f.browser.command_palette().set_query("set default");
+    REQUIRE(f.browser.command_palette().highlighted());
+    f.press(key(XKB_KEY_Return));
+    REQUIRE(f.browser.command_palette().is_open());
+    REQUIRE(f.browser.command_palette().items().size() == 2);
+    CHECK(f.browser.command_palette().items()[0].label == "Viewer (default)");
+    CHECK(f.press(key(XKB_KEY_Down)));
+    CHECK(f.press(key(XKB_KEY_Return)));
+    CHECK_FALSE(f.browser.command_palette().is_open());
+    CHECK(saved_mime == "text/plain");
+    CHECK(saved_app == "editor.desktop");
+
+    // Escape cancels without calling the handler.
+    saved_app.clear();
+    REQUIRE(f.press(key(XKB_KEY_k, kCtrl)));
+    f.browser.command_palette().set_query("set default");
+    f.press(key(XKB_KEY_Return));
+    REQUIRE(f.browser.command_palette().is_open());
+    CHECK(f.press(key(XKB_KEY_Escape)));
+    CHECK_FALSE(f.browser.command_palette().is_open());
+    CHECK(saved_app.empty());
+
+    // Several files of different types: hidden.
+    folder->set_cursor(std::nullopt);
+    const auto& entries = folder->entries();
+    const auto pick_name = [&](std::string_view name) {
+        const auto it = std::ranges::find(entries, name, &nordend::fs::Entry::name);
+        REQUIRE(it != entries.end());
+        folder->set_cursor(static_cast<std::size_t>(it - entries.begin()),
+                           nordend::views::SelectMode::toggle);
+    };
+    pick_name("one.txt");
+    pick_name("photo.png");
+    CHECK_FALSE(f.ids().contains("command:set_default"));
+
+    // Several files of the same type: offered.
+    folder->set_cursor(std::nullopt);
+    pick_name("one.txt");
+    pick_name("two.txt");
+    CHECK(f.ids().contains("command:set_default"));
+
+    // Inside an archive, on a file (not the "docs" folder): hidden.
+    fs::copy_file(fs::path{NORDEND_TEST_DATA} / "archive" / "basic.zip", f.dir.path / "basic.zip");
+    f.browser.open(f.dir.path / "basic.zip");
+    REQUIRE(f.settle());
+    REQUIRE(run_until(f.loop, [&f] {
+        const auto cur = f.browser.columns().focused_folder();
+        return cur && !cur->entries().empty();
+    }));
+    const auto archive_folder = f.browser.columns().focused_folder();
+    archive_folder->select_name("a.txt");
+    REQUIRE(archive_folder->cursor_entry() != nullptr);
+    REQUIRE_FALSE(archive_folder->cursor_entry()->is_directory());
+    CHECK_FALSE(f.ids().contains("command:set_default"));
+
+    // In --pick: hidden.
+    f.browser.open(f.a);
+    REQUIRE(f.settle());
+    f.browser.columns().focused_folder()->select_name("one.txt");
+    f.browser.set_pick(Browser::Pick{}, [](const Browser::Picked&) {}, [] {});
+    CHECK_FALSE(f.ids().contains("command:set_default"));
+}

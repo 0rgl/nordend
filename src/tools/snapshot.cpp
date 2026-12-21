@@ -566,19 +566,20 @@ int main(int argc, char** argv) {
                     [](const std::string& /*message*/, bool /*error*/) {});
                 columns->set_open_with_handlers(
                     [&opener](const std::filesystem::path& directory, nordend::fs::Entry entry,
-                              std::function<void(std::vector<views::Browser::AppChoice>)> done) {
-                        opener->choices(directory, std::move(entry),
-                                        [done = std::move(done)](
-                                            std::vector<nordend::platform::AppChoice> found) {
-                                            std::vector<views::Browser::AppChoice> apps;
-                                            apps.reserve(found.size());
-                                            for (nordend::platform::AppChoice& app : found) {
-                                                apps.push_back({.id = std::move(app.id),
-                                                                .name = std::move(app.name),
-                                                                .is_default = app.is_default});
-                                            }
-                                            done(std::move(apps));
-                                        });
+                              std::function<void(views::Browser::AppChoices)> done) {
+                        opener->choices(
+                            directory, std::move(entry),
+                            [done = std::move(done)](nordend::platform::AppChoices found) {
+                                views::Browser::AppChoices choices;
+                                choices.mime = std::move(found.mime);
+                                choices.apps.reserve(found.apps.size());
+                                for (nordend::platform::AppChoice& app : found.apps) {
+                                    choices.apps.push_back({.id = std::move(app.id),
+                                                            .name = std::move(app.name),
+                                                            .is_default = app.is_default});
+                                }
+                                done(std::move(choices));
+                            });
                     },
                     [](const std::filesystem::path& /*directory*/,
                        const std::vector<nordend::fs::Entry>& /*files*/,
