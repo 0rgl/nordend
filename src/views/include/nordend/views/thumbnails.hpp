@@ -76,6 +76,10 @@ public:
     // After each frame: cancels what this frame did not ask for, keeps to the budget.
     void end_frame();
 
+    // After a GL context reset: forgets all GPU textures without glDeleteTextures and drops
+    // uploaded/failed slots so visible thumbnails are reloaded on the next draw.
+    void on_context_lost();
+
     // Thumbnails are being made or wait for their upload (snapshots, tests).
     [[nodiscard]] bool loading() const noexcept { return in_flight_ > 0 || waiting_ > 0; }
 

@@ -144,6 +144,19 @@ public:
         frame_shown_handler_ = std::move(handler);
     }
 
+    // Called after a graphics reset invalidated GPU resources (either after recreating the
+    // context or before fatal shutdown), so views drop cached ui::Texture handles without
+    // deleting them into the replacement context.
+    void set_context_lost_handler(std::function<void()> handler) {
+        context_lost_handler_ = std::move(handler);
+    }
+
+    // Called when graphics reset recovery exceeds its retry limit or fails to recreate the
+    // context, so the app can exit cleanly.
+    void set_context_lost_fatal_handler(std::function<void()> handler) {
+        context_lost_fatal_handler_ = std::move(handler);
+    }
+
     // True when the compositor draws no title bar: the app draws one.
     [[nodiscard]] bool client_decorations() const noexcept { return client_decorations_; }
 
@@ -224,11 +237,18 @@ private:
     void draw();
     // Swaps the drawn frame, telling the compositor what changed when EGL can; false on failure.
     bool swap();
+    // Handles a graphics reset: recreates EGL context/surface/renderer within the retry limit,
+    // returning true when drawing can continue on the fresh context.
+    bool handle_context_lost(unsigned status);
+    bool recreate_context();
+    void on_fatal_context_lost();
     // Recomputes the frame's margin from the state, then the physical buffer size from the
     // logical size, the margin and the scale; resizes the wl_egl_window if it changed.
     void update_buffer_size();
     // Window geometry, input and opaque regions for the frame just drawn (applied by its commit).
     void update_surface_regions();
+
+    struct ResetState;
 
     Display& display_;
     EglContext& egl_;
@@ -260,6 +280,10 @@ private:
     DrawHandler draw_handler_;
     std::function<void()> close_handler_;
     std::function<void()> frame_shown_handler_;
+    std::function<void()> context_lost_handler_;
+    std::function<void()> context_lost_fatal_handler_;
+    std::unique_ptr<ResetState> reset_state_;
+    bool context_lost_fatal_{false};
     std::unique_ptr<Renderer> renderer_;      // needs the context current: see ~Window
     std::vector<EGLint> damage_rects_;        // swap()'s, kept between frames
     EGLSurface egl_surface_{EGL_NO_SURFACE};  // destroyed first, in ~Window

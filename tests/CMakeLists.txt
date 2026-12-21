@@ -34,6 +34,7 @@ add_executable(nordend-tests
     file_watcher_test.cpp
     folder_view_test.cpp
     folder_tree_test.cpp
+    gl_robustness_test.cpp
     gtk_colors_test.cpp
     header_test.cpp
     i18n_test.cpp

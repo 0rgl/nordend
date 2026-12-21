@@ -950,6 +950,13 @@ std::vector<std::string> Browser::memory_lines() const {
     return lines;
 }
 
+void Browser::on_context_lost() {
+    if (thumbnails_) {
+        thumbnails_->on_context_lost();
+    }
+    quick_look_.on_context_lost();
+}
+
 std::vector<std::string> Browser::targets(const Folder& folder) {
     std::vector<std::string> names = folder.selected_names();
     if (names.empty()) {

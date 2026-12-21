@@ -366,6 +366,46 @@ void QuickLook::close() {
     redraw_();
 }
 
+void QuickLook::on_context_lost() {
+    release_held();
+    for (std::unique_ptr<ui::Texture>& texture : retired_) {
+        if (texture) {
+            texture->abandon();
+        }
+    }
+    retired_.clear();
+    for (auto& [key, slot] : slots_) {
+        if (slot.thumbnail_texture) {
+            slot.thumbnail_texture->abandon();
+            slot.thumbnail_texture.reset();
+        }
+        if (slot.image_texture) {
+            slot.image_texture->abandon();
+            slot.image_texture.reset();
+        }
+        if (slot.kind == preview::Kind::image) {
+            const auto* const loaded =
+                slot.content ? std::get_if<picture::Loaded>(slot.content.get()) : nullptr;
+            // After upload draw_image() frees rgba while keeping width/height for the caption, so
+            // loaded->image.empty() stays false even when the CPU pixels are gone.
+            const bool pixels_gone =
+                loaded != nullptr && (loaded->image.empty() || loaded->image.rgba.empty());
+            if (pixels_gone || slot.image_upload_failed) {
+                slot.content.reset();
+                slot.image_upload_failed = false;
+                slot.thumbnail_done = false;
+            } else if (slot.thumbnail_done && !slot.thumbnail_pixels && !slot.content) {
+                slot.thumbnail_done = false;
+            }
+        } else if (slot.cached_video && !slot.thumbnail_pixels && !slot.thumbnail_job) {
+            slot.thumbnail_done = false;
+        }
+    }
+    if (folder_) {
+        follow(folder_, Clock::now());
+    }
+}
+
 void QuickLook::show_notice(std::string text, bool error, std::chrono::milliseconds time) {
     if (!is_open() || text.empty()) {
         return;
@@ -1330,8 +1370,8 @@ void QuickLook::draw_image(ui::Renderer& renderer, const ui::Rect& area,
     auto* const loaded = slot.content ? std::get_if<picture::Loaded>(slot.content.get()) : nullptr;
     // Upload what arrived: the sharp image replaces the thumbnail. The pixels are on the GPU now:
     // they go (the size stays, for the caption).
-    if (loaded != nullptr && !loaded->image.empty() && !slot.image_texture &&
-        !slot.image_upload_failed) {
+    if (loaded != nullptr && !loaded->image.empty() && !loaded->image.rgba.empty() &&
+        !slot.image_texture && !slot.image_upload_failed) {
         const Clock::time_point uploading = Clock::now();
         slot.image_texture = ui::Texture::make(loaded->image.width, loaded->image.height,
                                                loaded->image.rgba, renderer.max_texture_size());

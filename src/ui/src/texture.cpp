@@ -14,6 +14,7 @@ namespace nordend::ui {
 namespace {
 
 std::atomic<std::uint64_t> g_next_serial{1};
+std::atomic<std::uint64_t> g_context_generation{1};
 std::atomic<std::uint32_t> g_max_texture_size{0};
 
 constexpr std::size_t kChannels = 4;
@@ -36,9 +37,15 @@ bool rgba_byte_count(std::uint32_t width, std::uint32_t height, std::size_t& out
     return true;
 }
 
+constexpr int kMaxGlErrorDrains = 64;
+
 GLenum drain_gl_errors() noexcept {
     GLenum reported = GL_NO_ERROR;
-    for (GLenum err = glGetError(); err != GL_NO_ERROR; err = glGetError()) {
+    for (int i = 0; i < kMaxGlErrorDrains; ++i) {
+        const GLenum err = glGetError();
+        if (err == GL_NO_ERROR) {
+            break;
+        }
         if (reported == GL_NO_ERROR || err == GL_OUT_OF_MEMORY) {
             reported = err;
         }
@@ -69,6 +76,16 @@ void Texture::set_max_size(std::uint32_t limit) noexcept {
 std::uint32_t Texture::max_size() noexcept {
     return g_max_texture_size.load(std::memory_order_relaxed);
 }
+
+void Texture::advance_context_generation() noexcept {
+    g_context_generation.fetch_add(1, std::memory_order_relaxed);
+}
+
+std::uint64_t Texture::context_generation() noexcept {
+    return g_context_generation.load(std::memory_order_relaxed);
+}
+
+bool Texture::valid() const noexcept { return id_ != 0 && generation_ == context_generation(); }
 
 std::unique_ptr<Texture> Texture::make(std::uint32_t width, std::uint32_t height,
                                        std::span<const std::uint8_t> premultiplied_rgba,
@@ -129,10 +146,14 @@ std::unique_ptr<Texture> Texture::make(std::uint32_t width, std::uint32_t height
 }
 
 Texture::Texture(Passkey /*key*/, unsigned id, std::uint32_t width, std::uint32_t height) noexcept
-    : id_{id}, serial_{g_next_serial++}, width_{width}, height_{height} {}
+    : id_{id},
+      serial_{g_next_serial++},
+      generation_{context_generation()},
+      width_{width},
+      height_{height} {}
 
 Texture::~Texture() {
-    if (id_ != 0) {
+    if (id_ != 0 && generation_ == context_generation()) {
         glDeleteTextures(1, &id_);
     }
 }

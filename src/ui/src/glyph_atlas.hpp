@@ -46,6 +46,18 @@ public:
         }
     }
 
+    // Forgets the GL texture handle without glDeleteTextures (after a graphics reset) while
+    // keeping total_bytes accounting accurate.
+    void abandon() noexcept {
+        total_bytes.fetch_sub(bytes(), std::memory_order_relaxed);
+        texture_ = 0;
+        size_ = 0;
+        cursor_x_ = 0;
+        cursor_y_ = 0;
+        shelf_height_ = 0;
+        oom_logged_ = false;
+    }
+
     GlyphAtlas(const GlyphAtlas&) = delete;
     GlyphAtlas& operator=(const GlyphAtlas&) = delete;
     GlyphAtlas(GlyphAtlas&&) = delete;
@@ -150,8 +162,13 @@ private:
         glBindTexture(GL_TEXTURE_2D, texture_);
         glTexImage2D(GL_TEXTURE_2D, 0, internal_format_, size, size, 0, format_, GL_UNSIGNED_BYTE,
                      nullptr);
+        static constexpr int kMaxGlErrorDrains = 64;
         GLenum error = GL_NO_ERROR;
-        for (GLenum err = glGetError(); err != GL_NO_ERROR; err = glGetError()) {
+        for (int i = 0; i < kMaxGlErrorDrains; ++i) {
+            const GLenum err = glGetError();
+            if (err == GL_NO_ERROR) {
+                break;
+            }
             if (error == GL_NO_ERROR || err == GL_OUT_OF_MEMORY) {
                 error = err;
             }

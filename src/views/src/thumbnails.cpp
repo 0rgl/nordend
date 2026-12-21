@@ -240,6 +240,22 @@ void Thumbnails::end_frame() {
     uploaded_ = 0;
 }
 
+void Thumbnails::on_context_lost() {
+    for (auto it = slots_.begin(); it != slots_.end();) {
+        Slot& slot = it->second;
+        if (slot.texture) {
+            slot.texture->abandon();
+        }
+        if (slot.texture || slot.failed) {
+            it = slots_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    bytes_ = 0;
+    failed_slots_ = 0;
+}
+
 Thumbnails::Usage Thumbnails::usage() const {
     Usage usage{.slots = slots_.size(), .textures = 0, .texture_bytes = bytes_, .pixel_bytes = 0};
     for (const auto& [key, slot] : slots_) {

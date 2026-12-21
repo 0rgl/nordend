@@ -410,10 +410,26 @@ public:
     }
 
     ~Pipeline() {
-        glDeleteBuffers(1, &instance_vbo_);
-        glDeleteBuffers(1, &quad_vbo_);
-        glDeleteVertexArrays(1, &vao_);
-        glDeleteProgram(program_);
+        if (instance_vbo_ != 0) {
+            glDeleteBuffers(1, &instance_vbo_);
+        }
+        if (quad_vbo_ != 0) {
+            glDeleteBuffers(1, &quad_vbo_);
+        }
+        if (vao_ != 0) {
+            glDeleteVertexArrays(1, &vao_);
+        }
+        if (program_ != 0) {
+            glDeleteProgram(program_);
+        }
+    }
+
+    // Forgets handles from a lost context so ~Pipeline never deletes them in a replacement one.
+    void abandon() noexcept {
+        program_ = 0;
+        vao_ = 0;
+        quad_vbo_ = 0;
+        instance_vbo_ = 0;
     }
 
     Pipeline(const Pipeline&) = delete;
@@ -555,6 +571,18 @@ struct Renderer::Gl {
         glUseProgram(images.program());
         glUniform1i(glGetUniformLocation(images.program(), "u_image"), 0);
     }
+
+    void abandon() noexcept {
+        boxes.abandon();
+        images.abandon();
+        sunburst.abandon();
+        glyphs.abandon();
+        coverage_atlas.abandon();
+        if (color_atlas) {
+            color_atlas->abandon();
+        }
+        entries.clear();
+    }
 };
 
 Renderer::Renderer(FontSystem& fonts) : gl_{std::make_unique<Gl>()}, fonts_{fonts} {
@@ -564,10 +592,33 @@ Renderer::Renderer(FontSystem& fonts) : gl_{std::make_unique<Gl>()}, fonts_{font
 
 Renderer::~Renderer() = default;
 
-std::uint32_t Renderer::max_texture_size() const noexcept { return gl_->max_texture_size; }
+std::uint32_t Renderer::max_texture_size() const noexcept {
+    return gl_ ? gl_->max_texture_size : 0U;
+}
+
+void Renderer::abandon_gl() noexcept {
+    if (gl_) {
+        gl_->abandon();
+        gl_.reset();
+    }
+    boxes_.clear();
+    glyphs_.clear();
+    clips_.clear();
+    last_tiles_.clear();
+}
+
+void Renderer::recreate() {
+    abandon_gl();
+    gl_ = std::make_unique<Gl>();
+    atlas_resets_ = 0;
+    last_frame_hash_ = 0;
+}
 
 void Renderer::begin_frame(std::int32_t buffer_width, std::int32_t buffer_height, float scale,
                            Color clear, float margin, float background_opacity) {
+    if (!gl_) {
+        return;
+    }
     buffer_width_ = buffer_width;
     buffer_height_ = buffer_height;
     scale_ = scale;
@@ -624,7 +675,7 @@ void Renderer::set_view(std::int32_t x, std::int32_t y, std::int32_t width, std:
 }
 
 void Renderer::frame_window(float radius, std::span<const WindowShadow> shadows, Color outline) {
-    if (view_x_ == 0 && view_y_ == 0) {
+    if (!gl_ || (view_x_ == 0 && view_y_ == 0)) {
         return;  // no margin: the compositor's frame, or none
     }
     if (!clips_.empty()) {
@@ -722,6 +773,9 @@ void Renderer::frame_window(float radius, std::span<const WindowShadow> shadows,
 }
 
 void Renderer::fill_background(const Rect& rect, Color color) {
+    if (!gl_) {
+        return;
+    }
     color.a *= background_opacity_;
     color = color.premultiplied();
     // A scissored clear replaces the panel, avoiding accumulated alpha from the frame clear.
@@ -739,6 +793,9 @@ void Renderer::fill_background(const Rect& rect, Color color) {
 }
 
 void Renderer::end_frame() {
+    if (!gl_) {
+        return;
+    }
     flush();
     if (!clips_.empty()) {
         log::warn("renderer: {} clip(s) still pushed at end of frame", clips_.size());
@@ -847,7 +904,7 @@ void Renderer::touch(float x0, float y0, float x1, float y1, std::uint64_t hash)
 }
 
 void Renderer::draw_box(const Rect& rect, const BoxStyle& style) {
-    if (rect.empty()) {
+    if (!gl_ || rect.empty()) {
         return;
     }
     const float x0 = snap(rect.x, scale_);
@@ -873,7 +930,7 @@ void Renderer::draw_box(const Rect& rect, const BoxStyle& style) {
 }
 
 void Renderer::draw_shadow(const Rect& rect, const Corners& radius, float blur, Color color) {
-    if (rect.empty() || blur <= 0.0F) {
+    if (!gl_ || rect.empty() || blur <= 0.0F) {
         return;
     }
     const Color premultiplied = color.premultiplied();
@@ -889,7 +946,7 @@ void Renderer::draw_shadow(const Rect& rect, const Corners& radius, float blur, 
 
 void Renderer::draw_image(const Texture& texture, const Rect& rect, const Corners& radius,
                           float opacity) {
-    if (rect.empty() || opacity <= 0.0F) {
+    if (!gl_ || !texture.valid() || rect.empty() || opacity <= 0.0F) {
         return;
     }
     // Snapped like boxes, so that an image and the box behind it share their edges.
@@ -915,7 +972,7 @@ void Renderer::draw_image(const Texture& texture, const Rect& rect, const Corner
 
 void Renderer::draw_sunburst_sectors(float center_x, float center_y,
                                      std::span<const SunburstSectorDraw> sectors, float opacity) {
-    if (sectors.empty() || opacity <= 0.0F) {
+    if (!gl_ || sectors.empty() || opacity <= 0.0F) {
         return;
     }
     const float cx = center_x * scale_;
@@ -984,6 +1041,9 @@ float Renderer::draw_text_runs(std::string_view utf8, float x, float y, float si
 
 void Renderer::draw_layout(const TextLayout& layout, float x, float y, Color color,
                            std::span<const ColorRun> runs) {
+    if (!gl_) {
+        return;
+    }
     // Glyph origins snap to whole pixels: bitmaps then map 1:1 onto the screen.
     const float origin_x = snap(x, scale_);
     const float baseline = snap(y, scale_) + std::round(layout.ascent);
@@ -1090,12 +1150,18 @@ void Renderer::push_glyph(const GlyphInstance& instance) {
 }
 
 void Renderer::push_clip(const Rect& rect) {
+    if (!gl_) {
+        return;
+    }
     flush();
     clips_.push_back(clips_.empty() ? rect : clips_.back().intersect(rect));
     apply_clip();
 }
 
 void Renderer::pop_clip() {
+    if (!gl_) {
+        return;
+    }
     if (clips_.empty()) {
         log::warn("renderer: pop_clip without push_clip");
         return;
@@ -1123,6 +1189,11 @@ void Renderer::apply_clip() {
 }
 
 void Renderer::flush() {
+    if (!gl_) {
+        boxes_.clear();
+        glyphs_.clear();
+        return;
+    }
     if (!boxes_.empty()) {
         gl_->boxes.draw(boxes_.data(), boxes_.size(), sizeof(BoxInstance), view_width_,
                         view_height_);

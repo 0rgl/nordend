@@ -40,6 +40,12 @@ public:
     // Snapshot of GL_MAX_TEXTURE_SIZE for workers (0 before a context is active). Thread-safe.
     [[nodiscard]] static std::uint32_t max_size() noexcept;
 
+    // Increments the GL context epoch on context loss so textures created in the dead context
+    // are treated as invalid and never call glDeleteTextures in a replacement context.
+    static void advance_context_generation() noexcept;
+
+    [[nodiscard]] static std::uint64_t context_generation() noexcept;
+
     Texture(Passkey key, unsigned id, std::uint32_t width, std::uint32_t height) noexcept;
     ~Texture();
 
@@ -47,6 +53,12 @@ public:
     Texture& operator=(const Texture&) = delete;
     Texture(Texture&&) = delete;
     Texture& operator=(Texture&&) = delete;
+
+    // Forgets the GL handle without calling glDeleteTextures (used after a graphics reset).
+    void abandon() noexcept { id_ = 0; }
+
+    // False once abandoned or after a GL context reset invalidated its context epoch.
+    [[nodiscard]] bool valid() const noexcept;
 
     [[nodiscard]] std::uint32_t width() const noexcept { return width_; }
 
@@ -63,6 +75,7 @@ public:
 private:
     unsigned id_{0};
     std::uint64_t serial_;
+    std::uint64_t generation_;
     std::uint32_t width_;
     std::uint32_t height_;
 };

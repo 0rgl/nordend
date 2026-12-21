@@ -347,7 +347,9 @@ int print_about() {
         const ui::Offscreen offscreen{1, 1};
         const auto* name = reinterpret_cast<const char*>(glGetString(GL_RENDERER));  // NOLINT
         if (name != nullptr && *name != '\0') {
-            lines.push_back({.label = "Graphics", .value = name});
+            lines.push_back({.label = "Graphics",
+                             .value = std::format("{} ({})", name,
+                                                  offscreen.robust() ? "robust" : "non-robust")});
         }
     } catch (const std::exception& error) {
         lines.push_back({.label = "Graphics", .value = std::format("unknown ({})", error.what())});
@@ -734,6 +736,18 @@ int main(int argc, char** argv) {
             }
             log::info("window closed");
             loop.quit(0);
+        });
+        window.set_context_lost_handler([&] {
+            if (columns) {
+                columns->on_context_lost();
+            }
+        });
+        window.set_context_lost_fatal_handler([&] {
+            if (columns && columns->transfers_pending() > 0) {
+                log::error("GL: closing with {} pending transfer(s) stopped",
+                           columns->transfers_pending());
+            }
+            loop.quit(1);
         });
         const ScrollBarWake scroll_bar_wake{loop, [&] { window.request_redraw(); }};
         views::ScrollBar::set_always_visible(config.view.scrollbar_always_visible);

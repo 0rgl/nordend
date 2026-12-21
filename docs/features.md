@@ -8,7 +8,10 @@ README's [What's next](../README.md#whats-next).
 ## What it is
 
 - A file manager written from scratch in C++23 for Wayland: its own OpenGL ES renderer for
-  boxes, text, icons and images. **No GTK, no Qt, no GLib.**
+  boxes, text, icons and images, using a robust EGL context (`LOSE_CONTEXT_ON_RESET`) when the
+  driver supports it so a GPU reset rebuilds the context, shaders, glyph atlases and cached
+  textures instead of leaving a broken window (closing cleanly if resets repeat within seconds).
+  **No GTK, no Qt, no GLib.**
 - Its own project, at home on any Wayland desktop. It follows the desktop's theme by itself (GTK
   colours, the portal, Noctalia's palette), with Tabler's line icons in its colours. Its window
   has one header of its own everywhere, as a modern file manager (`[window] title_bar` keeps the
@@ -900,7 +903,8 @@ waits for them), so a grid of 100 MP photos peaks at about 1.2 GB in the helpers
   the font families at the next start; a file with problems keeps the settings in use, with the problems in the log.
 - **`nordend --about`**: Nordend's version and commit, the distribution, the kernel, the
   desktop, the versions of Noctalia and Umbriel when they are running (asked of the very
-  programs running, never of another copy) and the GPU (from a surfaceless OpenGL context), one
+  programs running, never of another copy) and the GPU (from a surfaceless OpenGL context,
+  noting whether it is robust), one
   "Label: value" line each, ready to paste into a bug report; and the engines found, with
   their programs.
 - Colors follow the user's theme with nothing to set up, as GTK apps do: GTK's named colours

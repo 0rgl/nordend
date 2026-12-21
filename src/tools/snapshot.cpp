@@ -522,6 +522,9 @@ int main(int argc, char** argv) {
                         csd->find("square") == std::string::npos ? ui::WindowFrame::kRadius : 0.0F);
                 }
                 renderer.end_frame();
+                if (const GLenum reset = offscreen.graphics_reset_status(); reset != GL_NO_ERROR) {
+                    log::warn("snapshot: graphics reset status 0x{:04x}", reset);
+                }
             };
             // What is loading, waited for with a frame whenever one is asked for, as a window
             // would draw it: thumbnails upload while drawing, a few each frame.

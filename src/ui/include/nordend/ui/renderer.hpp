@@ -119,6 +119,15 @@ public:
     // GL_MAX_TEXTURE_SIZE queried once when the renderer was created on the current context.
     [[nodiscard]] std::uint32_t max_texture_size() const noexcept;
 
+    // Forgets all GL handles (programs, buffers, VAOs, glyph atlases) without calling glDelete*,
+    // used after a graphics reset before destroying the lost context. Subsequent draw calls are
+    // safe no-ops until recreate() restores GL state.
+    void abandon_gl() noexcept;
+
+    // Rebuilds all GL programs, buffers, VAOs and glyph atlases on the newly current GL context
+    // after a graphics reset, and forces the next frame to damage the whole surface.
+    void recreate();
+
     // GPU bytes of the glyph atlases made by every Renderer in the process: one per window, and
     // each window is a process of its own (the memory report).
     [[nodiscard]] static std::size_t atlas_bytes() noexcept;

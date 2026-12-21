@@ -3,12 +3,15 @@
 #include <GLES3/gl3.h>
 #include <algorithm>
 #include <cmath>
+#include <exception>
 #include <format>
 #include <span>
 #include <stdexcept>
 #include <utility>
 
+#include "egl_robustness.hpp"
 #include "nordend/core/log.hpp"
+#include "nordend/ui/texture.hpp"
 
 namespace nordend::ui {
 namespace {
@@ -51,7 +54,19 @@ std::uint32_t to_xdg_edge(Edge edge) {
     return XDG_TOPLEVEL_RESIZE_EDGE_NONE;
 }
 
+const char* robustness_label(bool robust, bool has_reset_query) noexcept {
+    if (!robust) {
+        return "non-robust";
+    }
+    return has_reset_query ? "robust" : "robust, no reset query";
+}
+
 }  // namespace
+
+struct Window::ResetState {
+    GetGraphicsResetStatus get_reset_status{nullptr};
+    ResetRecovery recovery;
+};
 
 std::int32_t WindowFrame::margin(const WindowState& state, bool client_decorations,
                                  bool wanted) noexcept {
@@ -162,7 +177,11 @@ Window::Window(Display& display, EglContext& egl, FontSystem& fonts, const Windo
     // glGetString returns GLubyte*; the cast to char* is the documented way to print it.
     const auto* renderer = reinterpret_cast<const char*>(glGetString(GL_RENDERER));  // NOLINT
     const auto* version = reinterpret_cast<const char*>(glGetString(GL_VERSION));    // NOLINT
-    log::info("GL: {} | {}", renderer, version);
+    reset_state_ = std::make_unique<ResetState>();
+    reset_state_->get_reset_status = resolve_reset_status(egl_.robust());
+    log::info("GL: {} | {} ({})", renderer != nullptr ? renderer : "unknown",
+              version != nullptr ? version : "unknown",
+              robustness_label(egl_.robust(), reset_state_->get_reset_status != nullptr));
     renderer_ = std::make_unique<Renderer>(fonts);
 
     // Initial commit without a buffer: the compositor answers with the first configure.
@@ -171,11 +190,17 @@ Window::Window(Display& display, EglContext& egl, FontSystem& fonts, const Windo
 
 Window::~Window() {
     drop_drag_icon();
-    // GL objects must be deleted with their context current.
-    eglMakeCurrent(egl_.display(), egl_surface_, egl_surface_, egl_.context());
+    // GL objects must be deleted with their context current (skipped after fatal context loss,
+    // where handles were already abandoned).
+    if (renderer_ && !context_lost_fatal_ && egl_surface_ != EGL_NO_SURFACE &&
+        egl_.context() != EGL_NO_CONTEXT) {
+        eglMakeCurrent(egl_.display(), egl_surface_, egl_surface_, egl_.context());
+    }
     renderer_.reset();
     eglMakeCurrent(egl_.display(), EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-    eglDestroySurface(egl_.display(), egl_surface_);
+    if (egl_surface_ != EGL_NO_SURFACE) {
+        eglDestroySurface(egl_.display(), egl_surface_);
+    }
 }
 
 void Window::set_draw_handler(DrawHandler handler) {
@@ -184,6 +209,9 @@ void Window::set_draw_handler(DrawHandler handler) {
 }
 
 void Window::request_redraw() {
+    if (context_lost_fatal_) {
+        return;
+    }
     dirty_ = true;
     if (configured_ && !frame_callback_) {
         draw();
@@ -191,39 +219,148 @@ void Window::request_redraw() {
 }
 
 void Window::draw() {
-    dirty_ = false;
+    if (context_lost_fatal_) {
+        return;
+    }
+    for (;;) {
+        dirty_ = false;
 
-    // Ask for the next frame callback before the swap commits this frame.
-    static constexpr wl_callback_listener kFrameListener{.done = &Window::on_frame_done};
-    frame_callback_.reset(wl_surface_frame(surface_.get()));
-    wl_callback_add_listener(frame_callback_.get(), &kFrameListener, this);
+        // Ask for the next frame callback before the swap commits this frame.
+        static constexpr wl_callback_listener kFrameListener{.done = &Window::on_frame_done};
+        frame_callback_.reset(wl_surface_frame(surface_.get()));
+        wl_callback_add_listener(frame_callback_.get(), &kFrameListener, this);
 
-    // The buffer is in physical pixels; the viewport maps it back onto the logical size.
-    // Both are double-buffered state applied by the commit inside eglSwapBuffers.
-    drawn_margin_ = margin_;
-    if (viewport_) {
-        wp_viewport_set_destination(viewport_.get(), width_ + (2 * margin_),
-                                    height_ + (2 * margin_));
-    }
-    update_surface_regions();
+        // The buffer is in physical pixels; the viewport maps it back onto the logical size.
+        // Both are double-buffered state applied by the commit inside eglSwapBuffers.
+        drawn_margin_ = margin_;
+        if (viewport_) {
+            wp_viewport_set_destination(viewport_.get(), width_ + (2 * margin_),
+                                        height_ + (2 * margin_));
+        }
+        update_surface_regions();
 
-    eglMakeCurrent(egl_.display(), egl_surface_, egl_surface_, egl_.context());
-    renderer_->begin_frame(buffer_width_, buffer_height_, static_cast<float>(scale()), background_,
-                           static_cast<float>(margin_), background_opacity_);
-    if (draw_handler_) {
-        renderer_->set_zoom(zoom_);
-        draw_handler_(*renderer_, Rect{0.0F, 0.0F, static_cast<float>(width_) / zoom_,
-                                       static_cast<float>(height_) / zoom_});
+        if (eglMakeCurrent(egl_.display(), egl_surface_, egl_surface_, egl_.context()) !=
+            EGL_TRUE) {
+            const EGLint err = eglGetError();
+            frame_callback_.reset();
+            if (err == EGL_CONTEXT_LOST && handle_context_lost(kUnknownContextReset)) {
+                continue;
+            }
+            if (err != EGL_CONTEXT_LOST) {
+                log::error("eglMakeCurrent failed (0x{:04x})", err);
+            }
+            return;
+        }
+        renderer_->begin_frame(buffer_width_, buffer_height_, static_cast<float>(scale()),
+                               background_, static_cast<float>(margin_), background_opacity_);
+        if (draw_handler_) {
+            renderer_->set_zoom(zoom_);
+            draw_handler_(*renderer_, Rect{0.0F, 0.0F, static_cast<float>(width_) / zoom_,
+                                           static_cast<float>(height_) / zoom_});
+        }
+        if (margin_ > 0) {
+            WindowFrame::draw(*renderer_, state_.activated, corner_radius_);
+        }
+        renderer_->end_frame();
+        if (!swap()) {
+            const EGLint err = eglGetError();
+            if (err == EGL_CONTEXT_LOST) {
+                frame_callback_.reset();
+                if (handle_context_lost(kUnknownContextReset)) {
+                    continue;
+                }
+                return;
+            }
+            log::error("eglSwapBuffers failed (0x{:04x})", err);
+            renderer_->forget_damage();
+        }
+        if (reset_state_->get_reset_status != nullptr) {
+            const GLenum reset = reset_state_->get_reset_status();
+            if (reset != GL_NO_ERROR) {
+                frame_callback_.reset();
+                if (handle_context_lost(reset)) {
+                    continue;
+                }
+                return;
+            }
+        }
+        log::trace("frame {}x{} logical, {}x{} buffer", width_, height_, buffer_width_,
+                   buffer_height_);
+        return;
     }
-    if (margin_ > 0) {
-        WindowFrame::draw(*renderer_, state_.activated, corner_radius_);
+}
+
+bool Window::handle_context_lost(unsigned status) {
+    const ResetRecovery::Outcome outcome = reset_state_->recovery.handle(
+        static_cast<GLenum>(status), ResetRecovery::Clock::now(),
+        [this] { return recreate_context(); }, [this] { on_fatal_context_lost(); });
+    return outcome == ResetRecovery::Outcome::recovered;
+}
+
+bool Window::recreate_context() {
+    // Invalidate all existing ui::Texture handles first so nothing glDelete*s them into the new
+    // context, even if destroyed lazily later.
+    Texture::advance_context_generation();
+    drop_drag_icon();
+    if (renderer_) {
+        renderer_->abandon_gl();
     }
-    renderer_->end_frame();
-    if (!swap()) {
-        log::error("eglSwapBuffers failed (0x{:04x})", eglGetError());
-        renderer_->forget_damage();
+    reset_state_->get_reset_status = nullptr;
+    eglMakeCurrent(egl_.display(), EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    if (egl_surface_ != EGL_NO_SURFACE) {
+        eglDestroySurface(egl_.display(), egl_surface_);
+        egl_surface_ = EGL_NO_SURFACE;
     }
-    log::trace("frame {}x{} logical, {}x{} buffer", width_, height_, buffer_width_, buffer_height_);
+    egl_window_.reset();
+    if (!egl_.recreate()) {
+        return false;
+    }
+    egl_window_.reset(wl_egl_window_create(surface_.get(), buffer_width_, buffer_height_));
+    if (!egl_window_) {
+        log::error("wl_egl_window_create failed during context recreate");
+        return false;
+    }
+    egl_surface_ =
+        eglCreatePlatformWindowSurface(egl_.display(), egl_.config(), egl_window_.get(), nullptr);
+    if (egl_surface_ == EGL_NO_SURFACE) {
+        log::error("eglCreatePlatformWindowSurface failed during context recreate (0x{:04x})",
+                   eglGetError());
+        return false;
+    }
+    if (eglMakeCurrent(egl_.display(), egl_surface_, egl_surface_, egl_.context()) != EGL_TRUE) {
+        log::error("eglMakeCurrent failed during context recreate (0x{:04x})", eglGetError());
+        return false;
+    }
+    eglSwapInterval(egl_.display(), 0);
+    reset_state_->get_reset_status = resolve_reset_status(egl_.robust());
+    log::info("GL: replacement context ready ({})",
+              robustness_label(egl_.robust(), reset_state_->get_reset_status != nullptr));
+    try {
+        renderer_->recreate();
+    } catch (const std::exception& error) {
+        log::error("renderer recreate failed: {}", error.what());
+        return false;
+    }
+    regions_for_ = {-1, -1, -1, -1, -1};
+    if (context_lost_handler_) {
+        context_lost_handler_();
+    }
+    return true;
+}
+
+void Window::on_fatal_context_lost() {
+    context_lost_fatal_ = true;
+    frame_callback_.reset();
+    Texture::advance_context_generation();
+    drop_drag_icon();
+    if (renderer_) {
+        renderer_->abandon_gl();
+    }
+    reset_state_->get_reset_status = nullptr;
+    eglMakeCurrent(egl_.display(), EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    if (context_lost_fatal_handler_) {
+        context_lost_fatal_handler_();
+    }
 }
 
 bool Window::swap() {
@@ -250,6 +387,9 @@ bool Window::swap() {
 
 wl_surface* Window::make_drag_icon(std::int32_t width, std::int32_t height,
                                    const DrawHandler& draw) {
+    if (context_lost_fatal_) {
+        return nullptr;
+    }
     drop_drag_icon();
     width = static_cast<std::int32_t>(std::ceil(static_cast<float>(width) * zoom_));
     height = static_cast<std::int32_t>(std::ceil(static_cast<float>(height) * zoom_));
@@ -271,20 +411,53 @@ wl_surface* Window::make_drag_icon(std::int32_t width, std::int32_t height,
         log::warn("drag image: eglCreatePlatformWindowSurface failed (0x{:04x})", eglGetError());
         return nullptr;
     }
-    eglMakeCurrent(egl_.display(), icon.egl_surface, icon.egl_surface, egl_.context());
-    eglSwapInterval(egl_.display(), 0);
-    renderer_->track_damage(false);
-    renderer_->begin_frame(buffer_width, buffer_height,
-                           static_cast<float>(scale_120) / kScaleDenominator, background_);
-    renderer_->set_zoom(zoom_);
-    draw(*renderer_,
-         Rect{0.0F, 0.0F, static_cast<float>(width) / zoom_, static_cast<float>(height) / zoom_});
-    renderer_->end_frame();
-    renderer_->track_damage(true);
-    if (eglSwapBuffers(egl_.display(), icon.egl_surface) != EGL_TRUE) {
-        log::warn("drag image: eglSwapBuffers failed (0x{:04x})", eglGetError());
+    const DragIconOps ops{
+        .make_icon_current = [&] -> std::pair<bool, EGLint> {
+            const bool ok = eglMakeCurrent(egl_.display(), icon.egl_surface, icon.egl_surface,
+                                           egl_.context()) == EGL_TRUE;
+            return {ok, ok ? EGL_SUCCESS : eglGetError()};
+        },
+        .render =
+            [&] {
+                eglSwapInterval(egl_.display(), 0);
+                renderer_->track_damage(false);
+                renderer_->begin_frame(buffer_width, buffer_height,
+                                       static_cast<float>(scale_120) / kScaleDenominator,
+                                       background_);
+                renderer_->set_zoom(zoom_);
+                draw(*renderer_, Rect{0.0F, 0.0F, static_cast<float>(width) / zoom_,
+                                      static_cast<float>(height) / zoom_});
+                renderer_->end_frame();
+                renderer_->track_damage(true);
+            },
+        .swap_icon = [&] -> std::pair<bool, EGLint> {
+            const bool ok = eglSwapBuffers(egl_.display(), icon.egl_surface) == EGL_TRUE;
+            return {ok, ok ? EGL_SUCCESS : eglGetError()};
+        },
+        .reset_status = [&] -> GLenum {
+            return reset_state_->get_reset_status != nullptr ? reset_state_->get_reset_status()
+                                                             : GL_NO_ERROR;
+        },
+        .restore_main_current = [&] -> std::pair<bool, EGLint> {
+            const bool ok = eglMakeCurrent(egl_.display(), egl_surface_, egl_surface_,
+                                           egl_.context()) == EGL_TRUE;
+            return {ok, ok ? EGL_SUCCESS : eglGetError()};
+        },
+        .detach =
+            [&] { eglMakeCurrent(egl_.display(), EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT); },
+        .destroy_icon_surface =
+            [&] {
+                if (icon.egl_surface != EGL_NO_SURFACE) {
+                    eglDestroySurface(egl_.display(), icon.egl_surface);
+                    icon.egl_surface = EGL_NO_SURFACE;
+                }
+            },
+        .on_context_lost = [&](GLenum status) { return handle_context_lost(status); },
+        .mark_dirty = [&] { dirty_ = true; },
+    };
+    if (!run_drag_icon_pass(ops)) {
+        return nullptr;
     }
-    eglMakeCurrent(egl_.display(), egl_surface_, egl_surface_, egl_.context());
     drag_icon_ = std::move(icon);
     return drag_icon_.surface.get();
 }
@@ -303,7 +476,10 @@ void Window::update_buffer_size() {
     if (width != buffer_width_ || height != buffer_height_) {
         buffer_width_ = width;
         buffer_height_ = height;
-        wl_egl_window_resize(egl_window_.get(), buffer_width_, buffer_height_, 0, 0);
+        resize_egl_window(context_lost_fatal_, egl_window_.get(), buffer_width_, buffer_height_,
+                          [](wl_egl_window* win, std::int32_t w, std::int32_t h) {
+                              wl_egl_window_resize(win, w, h, 0, 0);
+                          });
     }
 }
 
@@ -524,6 +700,9 @@ void Window::on_preferred_scale(void* data, wp_fractional_scale_v1* /*scale*/,
 void Window::on_frame_done(void* data, wl_callback* /*callback*/, std::uint32_t /*time_ms*/) {
     auto& self = *static_cast<Window*>(data);
     self.frame_callback_.reset();
+    if (self.context_lost_fatal_) {
+        return;
+    }
     if (self.frame_shown_handler_) {
         self.frame_shown_handler_();
     }
