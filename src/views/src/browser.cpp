@@ -24,6 +24,7 @@
 #include "nordend/core/i18n.hpp"
 #include "nordend/core/log.hpp"
 #include "nordend/core/memory.hpp"
+#include "nordend/core/utf8.hpp"
 #include "nordend/engines/engines.hpp"
 #include "nordend/fs/archive_folder.hpp"
 #include "nordend/fs/compress.hpp"
@@ -1830,7 +1831,7 @@ std::string Browser::sidebar_name(const fs::Place& place) {
     } else if (place.section == fs::Place::Section::drives) {
         name = !place.disk.uuid.empty() ? place.disk.uuid : place.path.string();
     }
-    return valid_utf8(name) ? name : std::string{};  // state.toml could not keep it
+    return core::valid_utf8(name) ? name : std::string{};  // state.toml could not keep it
 }
 
 void Browser::move_place(const fs::Place& place, int step) {

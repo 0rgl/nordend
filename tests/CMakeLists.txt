@@ -102,6 +102,7 @@ add_executable(nordend-tests
     trash_view_test.cpp
     type_ahead_test.cpp
     undo_test.cpp
+    utf8_test.cpp
     worker_pool_test.cpp
     xcursor_test.cpp)
 target_link_libraries(nordend-tests PRIVATE nordend::core nordend::theme nordend::fs nordend::views nordend::picture nordend::formats nordend::formats::image nordend::formats::text nordend::formats::archive nordend::formats::document nordend::archive nordend::text nordend::thumbs nordend::preview nordend::engines nordend::isolate nordend::platform nordend::platform::dbus nordend::portal nordend_cli doctest::doctest nordend::warnings)

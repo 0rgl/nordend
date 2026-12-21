@@ -11,6 +11,8 @@
 #include <utility>
 #include <vector>
 
+#include "nordend/core/utf8.hpp"
+
 namespace nordend::formats::document {
 namespace {
 
@@ -22,47 +24,6 @@ constexpr std::array<std::uint16_t, 32> kCp1252High{
 };
 
 constexpr std::array<std::uint32_t, 4> kMinUtf8Codepoint{0, 0x80U, 0x800U, 0x10000U};
-
-bool is_valid_utf8(std::span<const std::uint8_t> bytes) noexcept {
-    std::size_t i = 0;
-    while (i < bytes.size()) {
-        const std::uint8_t c = bytes[i];
-        if (c < 0x80U) {
-            ++i;
-            continue;
-        }
-        std::size_t extra = 0;
-        std::uint32_t cp = 0;
-        if ((c & 0xE0U) == 0xC0U) {
-            extra = 1;
-            cp = c & 0x1FU;
-        } else if ((c & 0xF0U) == 0xE0U) {
-            extra = 2;
-            cp = c & 0x0FU;
-        } else if ((c & 0xF8U) == 0xF0U) {
-            extra = 3;
-            cp = c & 0x07U;
-        } else {
-            return false;
-        }
-        if (extra >= bytes.size() - i) {
-            return false;
-        }
-        for (std::size_t k = 1; k <= extra; ++k) {
-            const std::uint8_t cont = bytes[i + k];
-            if ((cont & 0xC0U) != 0x80U) {
-                return false;
-            }
-            cp = (cp << 6U) | (cont & 0x3FU);
-        }
-        if (cp < kMinUtf8Codepoint.at(extra) || cp > 0x10FFFFU ||
-            (cp >= 0xD800U && cp <= 0xDFFFU)) {
-            return false;
-        }
-        i += extra + 1;
-    }
-    return true;
-}
 
 std::size_t utf8_char_len(std::string_view text, std::size_t at) noexcept {
     const auto lead = static_cast<unsigned char>(text[at]);
@@ -225,7 +186,7 @@ bool bytes_to_utf8(std::span<const std::uint8_t> bytes, std::string& out) {
     if (bytes.size() >= 3 && bytes[0] == 0xEFU && bytes[1] == 0xBBU && bytes[2] == 0xBFU) {
         bytes = bytes.subspan(3);
     }
-    if (is_valid_utf8(bytes)) {
+    if (core::valid_utf8(bytes)) {
         out.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());  // NOLINT: bytes
         return true;
     }

@@ -1,6 +1,7 @@
 # The D-Bus message format and transport (0.17.0): signatures, names, marshalling, header framing,
-# addresses, SASL authentication, match rules, and the non-blocking Unix-socket Connection. No
-# dependency on nordend::core or any external D-Bus library, so its tests and fuzzers link it alone.
+# addresses, SASL authentication, match rules, and the non-blocking Unix-socket Connection. No link
+# dependency on nordend::core (uses only header-only utf8.hpp) or any external D-Bus library, so
+# its tests and fuzzers link it alone.
 add_library(nordend_platform_dbus
     src/address.cpp
     src/auth.cpp
@@ -17,5 +18,7 @@ add_library(nordend_platform_dbus
     src/writer.cpp)
 add_library(nordend::platform::dbus ALIAS nordend_platform_dbus)
 
-target_include_directories(nordend_platform_dbus PUBLIC include)
+target_include_directories(nordend_platform_dbus
+    PUBLIC include
+    PRIVATE ${PROJECT_SOURCE_DIR}/src/core/include)
 target_link_libraries(nordend_platform_dbus PRIVATE nordend::warnings)

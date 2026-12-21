@@ -894,6 +894,7 @@ TEST_CASE("palette in the browser: Set Default Application picks an app or stays
 
     // On a single file: offered next to Open With… and saves the chosen app.
     folder->select_name("one.txt");
+    CHECK(f.ids().contains("command:open_with"));
     CHECK(f.ids().contains("command:set_default"));
     REQUIRE(f.press(key(XKB_KEY_k, kCtrl)));
     f.browser.command_palette().set_query("set default");
@@ -949,6 +950,14 @@ TEST_CASE("palette in the browser: Set Default Application picks an app or stays
     archive_folder->select_name("a.txt");
     REQUIRE(archive_folder->cursor_entry() != nullptr);
     REQUIRE_FALSE(archive_folder->cursor_entry()->is_directory());
+    CHECK_FALSE(f.ids().contains("command:open_with"));
+    CHECK_FALSE(f.ids().contains("command:set_default"));
+
+    // Inside an archive on a folder too: Open With… stays hidden.
+    archive_folder->select_name("docs");
+    REQUIRE(archive_folder->cursor_entry() != nullptr);
+    REQUIRE(archive_folder->cursor_entry()->is_directory());
+    CHECK_FALSE(f.ids().contains("command:open_with"));
     CHECK_FALSE(f.ids().contains("command:set_default"));
 
     // In --pick: hidden.

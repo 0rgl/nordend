@@ -14,6 +14,7 @@
 #include <zlib.h>
 
 #include "nordend/core/i18n.hpp"
+#include "nordend/core/utf8.hpp"
 #include "readers.hpp"
 
 namespace nordend::formats::archive::detail {
@@ -77,48 +78,6 @@ void append_utf8(std::string& out, char32_t c) {
         out.push_back(static_cast<char>(0x80 | ((c >> 6U) & 0x3FU)));
         out.push_back(static_cast<char>(0x80 | (c & 0x3FU)));
     }
-}
-
-bool valid_utf8(std::string_view text) {
-    std::size_t i = 0;
-    while (i < text.size()) {
-        const auto c = static_cast<unsigned char>(text[i]);
-        std::size_t extra = 0;
-        char32_t value = 0;
-        if (c < 0x80) {
-            ++i;
-            continue;
-        }
-        if ((c & 0xE0U) == 0xC0) {
-            extra = 1;
-            value = c & 0x1FU;
-        } else if ((c & 0xF0U) == 0xE0) {
-            extra = 2;
-            value = c & 0x0FU;
-        } else if ((c & 0xF8U) == 0xF0) {
-            extra = 3;
-            value = c & 0x07U;
-        } else {
-            return false;
-        }
-        if (extra >= text.size() - i) {
-            return false;  // cut short
-        }
-        for (std::size_t k = 1; k <= extra; ++k) {
-            const auto next = static_cast<unsigned char>(text[i + k]);
-            if ((next & 0xC0U) != 0x80) {
-                return false;
-            }
-            value = (value << 6U) | (next & 0x3FU);
-        }
-        static constexpr std::array<char32_t, 4> kSmallest{0, 0x80, 0x800, 0x10000};
-        if (value < kSmallest.at(extra) || value > 0x10FFFF ||
-            (value >= 0xD800 && value < 0xE000)) {
-            return false;  // overlong, out of range or a surrogate
-        }
-        i += extra + 1;
-    }
-    return true;
 }
 
 std::string from_cp437(std::string_view bytes) {
@@ -377,7 +336,7 @@ Entry entry_of(const File& file, const Central& central, std::uint64_t locator) 
     entry.size = central.size;
     entry.packed = central.packed;
     const unsigned host = central.made_by >> 8U;
-    if ((central.flags & kUtf8Flag) != 0 || valid_utf8(central.raw_name)) {
+    if ((central.flags & kUtf8Flag) != 0 || core::valid_utf8(central.raw_name)) {
         entry.path = central.raw_name;
     } else if (!central.unicode_name.empty()) {
         entry.path = central.unicode_name;

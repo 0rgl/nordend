@@ -142,9 +142,6 @@ struct StateResult {
     bool broken{false};      // read, but not TOML
 };
 
-// Well-formed UTF-8, the only text TOML holds: what is not is never written to state.toml.
-[[nodiscard]] bool valid_utf8(std::string_view text);
-
 // state.toml under $XDG_STATE_HOME (or ~/.local/state); empty without a home.
 [[nodiscard]] std::filesystem::path default_state_path();
 

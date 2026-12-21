@@ -1,79 +1,15 @@
 #include "nordend/platform/dbus/match.hpp"
 
-#include <cstddef>
 #include <string_view>
 
 #include "nordend/platform/dbus/names.hpp"
 #include "nordend/platform/dbus/reader.hpp"
+#include "wire.hpp"
 
 namespace nordend::platform::dbus {
 namespace {
 
 constexpr std::string_view kBusService = "org.freedesktop.DBus";
-
-bool is_valid_utf8_no_nul(std::string_view text) noexcept {
-    std::size_t i = 0;
-    while (i < text.size()) {
-        const auto b0 = static_cast<unsigned char>(text[i]);
-        if (b0 == 0U) {
-            return false;
-        }
-        if (b0 < 0x80U) {
-            ++i;
-            continue;
-        }
-        if (b0 >= 0xC2U && b0 <= 0xDFU) {
-            if (i + 1 >= text.size()) {
-                return false;
-            }
-            const auto b1 = static_cast<unsigned char>(text[i + 1]);
-            if ((b1 & 0xC0U) != 0x80U) {
-                return false;
-            }
-            i += 2;
-            continue;
-        }
-        if (b0 >= 0xE0U && b0 <= 0xEFU) {
-            if (i + 2 >= text.size()) {
-                return false;
-            }
-            const auto b1 = static_cast<unsigned char>(text[i + 1]);
-            const auto b2 = static_cast<unsigned char>(text[i + 2]);
-            if ((b1 & 0xC0U) != 0x80U || (b2 & 0xC0U) != 0x80U) {
-                return false;
-            }
-            if (b0 == 0xE0U && b1 < 0xA0U) {
-                return false;
-            }
-            if (b0 == 0xEDU && b1 >= 0xA0U) {
-                return false;
-            }
-            i += 3;
-            continue;
-        }
-        if (b0 >= 0xF0U && b0 <= 0xF4U) {
-            if (i + 3 >= text.size()) {
-                return false;
-            }
-            const auto b1 = static_cast<unsigned char>(text[i + 1]);
-            const auto b2 = static_cast<unsigned char>(text[i + 2]);
-            const auto b3 = static_cast<unsigned char>(text[i + 3]);
-            if ((b1 & 0xC0U) != 0x80U || (b2 & 0xC0U) != 0x80U || (b3 & 0xC0U) != 0x80U) {
-                return false;
-            }
-            if (b0 == 0xF0U && b1 < 0x90U) {
-                return false;
-            }
-            if (b0 == 0xF4U && b1 > 0x8FU) {
-                return false;
-            }
-            i += 4;
-            continue;
-        }
-        return false;
-    }
-    return true;
-}
 
 // Per the D-Bus specification's Match Rules quoting: inside single quotes, backslash is literal
 // and only '\'' ends the quote; outside single quotes, \' is a literal apostrophe.
@@ -122,7 +58,7 @@ std::expected<std::string, Error> format_match_rule(const MatchRule& rule) {
     if (!rule.member.empty() && !is_member_name(rule.member)) {
         return std::unexpected(Error{"invalid member in match rule"});
     }
-    if (rule.has_arg0 && !is_valid_utf8_no_nul(rule.arg0)) {
+    if (rule.has_arg0 && !wire::is_valid_string(rule.arg0)) {
         return std::unexpected(Error{"invalid arg0 in match rule"});
     }
 

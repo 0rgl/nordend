@@ -85,7 +85,7 @@ std::vector<PaletteItem> Browser::palette_items() {
             view_key(enter, Clock::now());
         });
     }
-    if (cursor != nullptr && !in_trash && choices_ && open_with_) {
+    if (cursor != nullptr && !in_trash && !folder->is_archive() && choices_ && open_with_) {
         add("command:open_with", core::tr("Open With…"), "", [this] { open_with_palette(); });
     }
     if (can_set_default_app(folder)) {
@@ -349,7 +349,8 @@ std::vector<PaletteItem> Browser::palette_items() {
 void Browser::open_with_palette() {
     const std::shared_ptr<Folder> folder = current_folder();
     const fs::Entry* const cursor = folder ? folder->cursor_entry() : nullptr;
-    if (cursor == nullptr || !choices_ || !open_with_) {
+    if (!folder || folder->is_trash() || folder->is_archive() || cursor == nullptr || !choices_ ||
+        !open_with_) {
         return;
     }
     // What it would open: the selected entries of the cursor's kind, else the cursor's (as the
