@@ -4,6 +4,20 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-22 — Space in the settings search
+
+**Done**
+- Space toggled or edited the selected row and was never typed, so a search of two words ("per
+  folder") jumped into the first row's text field instead (found on a laptop build of main).
+- It now works as in Find Files (`CommandPalette::in_list_`): `SettingsPanel::on_rows_` is set by
+  Up, Down, Page Up, Page Down, Home, End and a click on a row, and cleared by any change of the
+  search text or caret, a paste, a cut, a click in the field and opening the card. Only on the
+  rows does Space act on the selected row; Shift+Space is always typed. The search caret fades
+  while on the rows. Enter is unchanged.
+- Tests: two words typed, Space toggling after Down, Shift+Space, typing going back to the search.
+
+---
+
 ## 2026-12-22 — Settings panel
 
 **Done**

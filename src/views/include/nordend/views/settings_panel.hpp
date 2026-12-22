@@ -42,9 +42,11 @@ struct SettingsHooks {
 // While settings.toml has a problem the card only shows it and the values. Closed, it holds
 // nothing but its hooks.
 //
-// Keys: Up and Down pick a row, Space or Enter toggles it or edits its text, Left and Right
-// change its value, Delete gives it back to config.toml, typing filters, Escape clears the filter
-// and then closes.
+// Keys: Up and Down pick a row, Enter toggles it or edits its text, Left and Right change its
+// value, Delete gives it back to config.toml, typing filters, Escape clears the filter and then
+// closes. Space works as in Find Files: typing, it is a space in the filter; once Up, Down, Page
+// Up, Page Down, Home, End or a click have picked a row, it toggles or edits that row. Typing again
+// goes back to the filter; Shift+Space is always a space. The caret fades while on the rows.
 //
 // Loop thread only.
 class SettingsPanel {
@@ -104,6 +106,8 @@ public:
     [[nodiscard]] bool read_only() const noexcept { return !problem_.empty(); }
 
     [[nodiscard]] bool editing() const noexcept { return editing_; }
+
+    [[nodiscard]] bool on_rows() const noexcept { return on_rows_; }
 
     [[nodiscard]] const std::string& filter() const noexcept { return filter_.text(); }
 
@@ -186,6 +190,7 @@ private:
     std::vector<Row> rows_;
     std::vector<std::size_t> shown_;  // into rows_
     std::size_t selected_{0};         // into shown_
+    bool on_rows_{false};             // a row picked by key or click: Space acts on it
     ui::TextField filter_;
     ui::TextField edit_;
     bool editing_{false};
