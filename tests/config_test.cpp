@@ -466,6 +466,17 @@ TEST_CASE("view: scrollbar_always_visible is off unless turned on") {
     CHECK_FALSE(wrong.config.view.scrollbar_always_visible);
 }
 
+TEST_CASE("view: alternate_rows is off unless turned on") {
+    CHECK_FALSE(parse("").config.view.alternate_rows);
+    const auto on = parse("[view]\nalternate_rows = true\n");
+    CHECK(on.problems.empty());
+    CHECK(on.config.view.alternate_rows);
+    const auto wrong = parse("[view]\nalternate_rows = 1\n");
+    REQUIRE(wrong.problems.size() == 1);
+    CHECK(contains(wrong.problems[0], "'view.alternate_rows'"));
+    CHECK_FALSE(wrong.config.view.alternate_rows);
+}
+
 TEST_CASE("view: per_folder is off unless turned on; anything but a boolean is reported") {
     CHECK_FALSE(parse("").config.view.per_folder);
     const auto on = parse("[view]\nper_folder = true\n");
@@ -959,6 +970,12 @@ TEST_CASE("config keys table matches config.example.toml and Config defaults") {
             case ConfigKeyId::view_scrollbar_always_visible:
                 CHECK(defaults.view.scrollbar_always_visible == key.default_bool);
                 CHECK(example.view.scrollbar_always_visible == key.default_bool);
+                CHECK_FALSE(key.optional);
+                CHECK(key.live);
+                break;
+            case ConfigKeyId::view_alternate_rows:
+                CHECK(defaults.view.alternate_rows == key.default_bool);
+                CHECK(example.view.alternate_rows == key.default_bool);
                 CHECK_FALSE(key.optional);
                 CHECK(key.live);
                 break;

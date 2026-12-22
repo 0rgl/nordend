@@ -415,6 +415,7 @@ std::unique_ptr<Pane> Browser::make_pane(const Pane* from) {
     added.details.set_only(only_);
     added.grid.set_info_visible(info_visible_);
     added.details.set_info_visible(info_visible_);
+    added.details.set_alternate_rows(alternate_rows_);
     return created;
 }
 
@@ -4234,6 +4235,15 @@ void Browser::choose_mode(Mode mode) {
     pane().chosen = mode;
     set_mode(mode);
     remember_folder_view();
+}
+
+void Browser::set_alternate_rows(bool on) {
+    if (on == alternate_rows_) {
+        return;
+    }
+    alternate_rows_ = on;
+    for_each_pane([on](Pane& each) { each.details.set_alternate_rows(on); });
+    redraw_();
 }
 
 void Browser::set_per_folder(bool on) {

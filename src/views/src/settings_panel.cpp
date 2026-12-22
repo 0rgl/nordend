@@ -81,6 +81,8 @@ const char* label_of(ConfigKeyId id) {
             return core::translatable("View per folder");
         case ConfigKeyId::view_scrollbar_always_visible:
             return core::translatable("Always show scrollbars");
+        case ConfigKeyId::view_alternate_rows:
+            return core::translatable("Alternating row colours");
         case ConfigKeyId::syntax_keyword:
             return core::translatable("Keywords");
         case ConfigKeyId::syntax_type:

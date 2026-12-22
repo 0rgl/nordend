@@ -1,4 +1,8 @@
+#include <GLES3/gl3.h>
+#include <algorithm>
 #include <chrono>
+#include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -231,6 +235,59 @@ TEST_CASE("info pane: its width stays within limits and leaves the view room") {
     CHECK(pane.width_in(2000.0F) == 500.0F);
     CHECK(pane.width_in(700.0F) == 700.0F - InfoPane::kMinContent);  // narrowed for the view
     CHECK(pane.width_in(500.0F) == 0.0F);  // not even the narrowest fits: left out
+}
+
+TEST_CASE("details: every other row is tinted only while alternate_rows is on") {
+    constexpr std::int32_t width = 1000;
+    constexpr std::int32_t height = 600;
+    std::unique_ptr<nordend::ui::Offscreen> gl;
+    try {
+        gl = std::make_unique<nordend::ui::Offscreen>(width, height);
+    } catch (const std::runtime_error& error) {
+        MESSAGE("no offscreen OpenGL: " << error.what());
+        return;
+    }
+    nordend::ui::FontSystem fonts;
+    nordend::ui::Renderer renderer{fonts};
+    nordend::ui::IconSet icons{fonts};
+    Fixture f;
+    REQUIRE(f.settle());
+    f.press(XKB_KEY_3, {.ctrl = true});
+    const auto draw = [&] {
+        renderer.begin_frame(width, height, 1.0F, {});
+        f.browser.draw(renderer, {0.0F, 0.0F, width, height}, nordend::theme::Palette{}, icons,
+                       Browser::Clock::time_point{});
+        renderer.end_frame();
+        std::vector<std::uint8_t> pixels(static_cast<std::size_t>(width) * height * 4);
+        glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+        return pixels;
+    };
+    draw();
+    const std::vector<std::uint8_t> plain = draw();
+    f.browser.set_alternate_rows(true);
+    const std::vector<std::uint8_t> tinted = draw();
+
+    std::vector<int> bands;
+    bool inside = false;
+    for (std::size_t line = 0; line < plain.size(); line += std::size_t{width} * 4) {
+        const auto first = static_cast<std::ptrdiff_t>(line);
+        const bool changed =
+            !std::equal(plain.begin() + first, plain.begin() + first + (std::ptrdiff_t{width} * 4),
+                        tinted.begin() + first);
+        if (changed && !inside) {
+            bands.push_back(0);
+        }
+        if (changed) {
+            ++bands.back();
+        }
+        inside = changed;
+    }
+    REQUIRE(bands.size() == 2);
+    CHECK(bands[0] == static_cast<int>(DetailsView::kRowHeight));
+    CHECK(bands[1] == bands[0]);
+
+    f.browser.set_alternate_rows(false);
+    CHECK(draw() == plain);
 }
 
 TEST_CASE("info pane: a folder's size, or a selection's, is added up once the cursor rests") {
