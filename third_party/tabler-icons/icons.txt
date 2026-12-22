@@ -4,6 +4,7 @@
 adjustments-horizontal
 aperture
 app-window
+arrow-back-up
 bookmark
 calendar
 chevron-down
@@ -40,8 +41,10 @@ music
 photo
 player-eject
 plug
+plus
 presentation
 server
+settings
 square
 squares
 terminal-2

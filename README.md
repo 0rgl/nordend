@@ -299,6 +299,8 @@ method behind it ([Speed](#speed)), and each safety guarantee with how it is kep
 - Folders follow changes on disk (inotify); history with <kbd>Alt</kbd>+<kbd>←</kbd>
   <kbd>→</kbd> and the mouse's side buttons
 - Keyboard first, mouse always: <kbd>F1</kbd> lists every shortcut
+- Settings panel (<kbd>Ctrl</kbd>+<kbd>,</kbd> or the gear in the status bar): every key of the
+  config file with a switch, a stepper or a field, saved to its own `settings.toml`
 
 **Photos and previews**
 - Quick Look (<kbd>Space</kbd>): photos fill the window, raw files included; text files on a
@@ -519,8 +521,8 @@ portal offers them (GNOME, Plasma), else its own default palette.
 
 Every key, with its default, is in [docs/config.example.toml](docs/config.example.toml): copy it
 to `~/.config/nordend/config.toml`; `nordend --check-config` reports any problem in `config.toml`
-and in the optional `settings.toml` overlay beside it (where Nordend keeps scalar overrides without
-touching `config.toml`). The command
+and in the optional `settings.toml` overlay beside it (where the settings panel keeps its changes
+without touching `config.toml`). The command
 line: `nordend [DIR]`, `--activate`, `--new-window`, `--config FILE`, `--software`, `--version`,
 `--about` (what Nordend runs on, for a bug report), and `--set-file-chooser` /
 `--unset-file-chooser`.

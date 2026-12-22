@@ -12,6 +12,7 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <format>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <sys/file.h>
@@ -749,6 +750,134 @@ void apply_settings_overlay(const SettingsOverlay& overlay, Config& config) {
                 break;
         }
     }
+}
+
+bool current_setting(const Config& config, ConfigKeyId id, SettingValue& value) {
+    const auto colour = [&value](const std::optional<std::uint32_t>& rgb) {
+        if (!rgb) {
+            return false;
+        }
+        value = SettingValue::from_color(*rgb);
+        return true;
+    };
+    switch (id) {
+        case ConfigKeyId::font_family:
+            value = SettingValue::from_string(config.font.family);
+            return true;
+        case ConfigKeyId::font_monospace:
+            value = SettingValue::from_string(config.font.monospace);
+            return true;
+        case ConfigKeyId::font_size:
+            value = SettingValue::from_float(static_cast<double>(config.font.size));
+            return true;
+        case ConfigKeyId::pointer_double_click_ms:
+            value = SettingValue::from_int(config.pointer.double_click_ms);
+            return true;
+        case ConfigKeyId::pointer_double_click_distance:
+            value = SettingValue::from_int(config.pointer.double_click_distance);
+            return true;
+        case ConfigKeyId::window_title_bar:
+            value = SettingValue::from_enum(std::string{kTitleBarValues.at(
+                config.window.title_bar == Config::Window::TitleBar::compositor ? 1 : 0)});
+            return true;
+        case ConfigKeyId::window_background_opacity:
+            value = SettingValue::from_float(static_cast<double>(config.window.background_opacity));
+            return true;
+        case ConfigKeyId::window_corner_radius:
+            value = SettingValue::from_int(config.window.corner_radius);
+            return true;
+        case ConfigKeyId::window_activate_existing:
+            value = SettingValue::from_bool(config.window.activate_existing);
+            return true;
+        case ConfigKeyId::icon_follow_accent:
+            value = SettingValue::from_bool(config.icon.follow_accent);
+            return true;
+        case ConfigKeyId::terminal_program:
+            if (config.terminal.program.empty()) {
+                return false;
+            }
+            value = SettingValue::from_string(config.terminal.program);
+            return true;
+        case ConfigKeyId::open_programs:
+            value = SettingValue::from_bool(config.open.programs);
+            return true;
+        case ConfigKeyId::view_per_folder:
+            value = SettingValue::from_bool(config.view.per_folder);
+            return true;
+        case ConfigKeyId::view_scrollbar_always_visible:
+            value = SettingValue::from_bool(config.view.scrollbar_always_visible);
+            return true;
+        case ConfigKeyId::syntax_keyword:
+            return colour(config.syntax.colours.at(0));
+        case ConfigKeyId::syntax_type:
+            return colour(config.syntax.colours.at(1));
+        case ConfigKeyId::syntax_string:
+            return colour(config.syntax.colours.at(2));
+        case ConfigKeyId::syntax_number:
+            return colour(config.syntax.colours.at(3));
+        case ConfigKeyId::syntax_comment:
+            return colour(config.syntax.colours.at(4));
+        case ConfigKeyId::syntax_function:
+            return colour(config.syntax.colours.at(5));
+        case ConfigKeyId::syntax_added:
+            return colour(config.syntax.colours.at(6));
+        case ConfigKeyId::syntax_removed:
+            return colour(config.syntax.colours.at(7));
+        case ConfigKeyId::syntax_background:
+            return colour(config.syntax.background);
+        case ConfigKeyId::sidebar_tree:
+            value = SettingValue::from_bool(config.sidebar.tree);
+            return true;
+        case ConfigKeyId::thumbnails_skip_removable:
+            value = SettingValue::from_bool(config.thumbnails.skip_removable);
+            return true;
+        case ConfigKeyId::render_software:
+            value = SettingValue::from_bool(config.render.software);
+            return true;
+        case ConfigKeyId::terminal_args:
+        case ConfigKeyId::sidebar_places_order:
+        case ConfigKeyId::sidebar_places_hidden:
+        case ConfigKeyId::sidebar_drives_order:
+        case ConfigKeyId::sidebar_drives_hidden:
+        case ConfigKeyId::thumbnails_skip:
+        case ConfigKeyId::action:
+        case ConfigKeyId::count:
+            break;
+    }
+    return false;
+}
+
+SettingsSnapshot load_settings_snapshot(const std::filesystem::path& config_path) {
+    SettingsSnapshot snapshot;
+    if (const TextFile file = read_text_file(config_path); file.status == TextFileStatus::ok) {
+        ConfigResult parsed = parse_config(file.text, config_path.string());
+        if (parsed.from_file) {
+            snapshot.base = std::move(parsed.config);
+        } else {
+            snapshot.problem = parsed.problems.empty()
+                                   ? std::format("{}: does not parse", config_path.string())
+                                   : std::move(parsed.problems.front());
+            snapshot.problem_in_config = true;
+        }
+    } else if (file.status != TextFileStatus::missing) {
+        snapshot.problem = std::format("{}: {}", config_path.string(), file.error);
+        snapshot.problem_in_config = true;
+    }
+    SettingsOverlayResult overlay = load_settings_overlay(settings_overlay_path(config_path));
+    snapshot.overlay = std::move(overlay.overlay);
+    if (snapshot.problem.empty() && !overlay.problems.empty()) {
+        snapshot.problem = std::move(overlay.problems.front());
+    }
+    return snapshot;
+}
+
+bool settings_overlay_is_config(const std::filesystem::path& config_path) {
+    const std::filesystem::path overlay = settings_overlay_path(config_path);
+    if (overlay.empty() || overlay == config_path) {
+        return true;
+    }
+    std::error_code error;
+    return std::filesystem::equivalent(overlay, config_path, error);
 }
 
 std::expected<void, std::string> set_setting(const std::filesystem::path& path, ConfigKeyId id,

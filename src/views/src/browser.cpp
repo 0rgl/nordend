@@ -207,6 +207,7 @@ Browser::Browser(core::EventLoop& loop, core::WorkerPool& pool, fs::DirectoryWat
                  .new_folder = [this] { new_folder(); },
                  .item = [this](std::size_t item, float x, float y) { pick_item(item, x, y); }}},
       shortcuts_{redraw},
+      settings_{loop, redraw},
       editor_{redraw,
               [this](const std::shared_ptr<Folder>& folder, const std::string& from,
                      const std::string& to) { rename(folder, from, to); },
@@ -1290,6 +1291,8 @@ void Browser::paste_text() {
                          // Into the field that has the keyboard, in take_key()'s order.
                          if (rename_panel_.is_open()) {
                              rename_panel_.paste(*text);
+                         } else if (settings_.is_open()) {
+                             settings_.paste(*text);
                          } else if (palette_.is_open()) {
                              palette_.paste(*text);
                          } else if (path_entry_.active()) {
@@ -1322,6 +1325,8 @@ bool Browser::text_field_key(const ui::KeyEvent& event) {
     std::string text;
     if (rename_panel_.is_open()) {
         text = cut ? rename_panel_.cut() : rename_panel_.field().selected_text();
+    } else if (settings_.is_open()) {
+        text = cut ? settings_.cut() : settings_.field().selected_text();
     } else if (palette_.is_open()) {
         text = cut ? palette_.cut() : palette_.field().selected_text();
     } else if (path_entry_.active()) {
@@ -2053,6 +2058,7 @@ void Browser::open_operations() {
     menu_.close();
     palette_.close();
     shortcuts_.close();
+    settings_.close();
     disk_usage_panel_.close();
     sync_operations();
     operations_panel_.open();
@@ -4745,8 +4751,53 @@ void Browser::open_disk_usage(const std::filesystem::path& folder) {
     palette_.close();
     quick_look_.close();
     shortcuts_.close();
+    settings_.close();
     operations_panel_.close();
     disk_usage_panel_.open(folder);
+}
+
+void Browser::set_settings(SettingsHooks hooks) {
+    hooks.reset_all = [this, reset = std::move(hooks.reset_all)] {
+        confirm_.open(
+            core::tr("Reset all settings?"),
+            core::tr("Every key set here goes back to config.toml or its default."),
+            core::tr("Reset"),
+            [this, reset](bool confirmed) {
+                if (confirmed && reset) {
+                    reset();
+                    settings_.clear_overrides();
+                }
+            },
+            core::tr("settings.toml is deleted; config.toml stays as it is."));
+    };
+    hooks.open_file = [this](const std::filesystem::path& file) {
+        std::error_code error;
+        if (std::filesystem::is_regular_file(file, error)) {
+            if (open_) {
+                open_(file.parent_path(), {fs::Entry{.name = file.filename().string()}});
+            }
+        } else if (std::filesystem::is_directory(file.parent_path(), error)) {
+            settings_.close();  // the folder to make it in
+            go_to(file.parent_path(), {});
+        } else {
+            show_message(core::trf("{} does not exist", file.string()), true);
+        }
+    };
+    settings_.set_hooks(std::move(hooks));
+    status_bar_.set_settings_handler([this] { open_settings(); });
+}
+
+void Browser::open_settings() {
+    if (pick_ || !settings_.available()) {
+        return;
+    }
+    menu_.close();
+    palette_.close();
+    shortcuts_.close();
+    path_entry_.close();
+    disk_usage_panel_.close();
+    operations_panel_.close();
+    settings_.open();
 }
 
 void Browser::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme::Palette& palette,
@@ -4866,6 +4917,7 @@ void Browser::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme::
     }
     quick_look_.draw(renderer, bounds, palette, icons, now);
     shortcuts_.draw(renderer, bounds, palette, now);
+    settings_.draw(renderer, bounds, palette, icons, now);
     menu_.draw(renderer, bounds, palette);
     palette_.draw(renderer, bounds, palette);
     // Under the questions, which take the keys first: what is seen is what answers.
@@ -4996,8 +5048,8 @@ bool Browser::animating() const {
     const bool view =
         pane_animating(*tab.primary) || (tab.secondary && pane_animating(*tab.secondary));
     return view || info_pane_.animating() || sidebar_.animating() || shortcuts_.animating() ||
-           quick_look_.animating(Clock::now()) || disk_usage_panel_.animating() ||
-           operations_panel_.animating();
+           settings_.animating() || quick_look_.animating(Clock::now()) ||
+           disk_usage_panel_.animating() || operations_panel_.animating();
 }
 
 bool Browser::pane_loading(const Pane& target) const {
@@ -5094,6 +5146,9 @@ ui::CursorShape Browser::cursor_at(float x, float y) const {
         }
         return palette_.list_bounds().contains(x, y) ? Shape::pointer : Shape::standard;
     }
+    if (settings_.is_open()) {
+        return settings_.cursor_at(x, y);
+    }
     if (menu_.is_open() || shortcuts_.is_open() || quick_look_.is_open()) {
         return Shape::standard;
     }
@@ -5139,7 +5194,8 @@ ui::CursorShape Browser::cursor_at(float x, float y) const {
 bool Browser::overlay_open() const {
     return quit_confirm_.is_open() || conflict_.is_open() || confirm_.is_open() ||
            rename_panel_.is_open() || disk_usage_panel_.is_open() || operations_panel_.is_open() ||
-           palette_.is_open() || menu_.is_open() || shortcuts_.is_open() || quick_look_.is_open();
+           palette_.is_open() || menu_.is_open() || shortcuts_.is_open() || settings_.is_open() ||
+           quick_look_.is_open();
 }
 
 void Browser::take_pointer(const ui::PointerEvent& event, Clock::time_point now) {
@@ -5188,6 +5244,17 @@ void Browser::take_pointer(const ui::PointerEvent& event, Clock::time_point now)
     }
     if (operations_panel_.is_open()) {
         operations_panel_.pointer(event, now);
+        return;
+    }
+    if (settings_.is_open()) {
+        // A click outside the card closes it; nothing under it reacts meanwhile.
+        if (!settings_.pointer(event, now) && event.kind == ui::PointerEvent::Kind::press) {
+            settings_.close();
+        }
+        if (event.kind != ui::PointerEvent::Kind::leave) {
+            pointer_x_ = event.x;
+            pointer_y_ = event.y;
+        }
         return;
     }
     if (palette_.is_open()) {
@@ -5713,7 +5780,8 @@ void Browser::set_window_header(std::optional<float> reserve) {
 bool Browser::window_drag_at(float x, float y) const {
     if (!header_reserve_ || quit_confirm_.is_open() || conflict_.is_open() || confirm_.is_open() ||
         rename_panel_.is_open() || disk_usage_panel_.is_open() || operations_panel_.is_open() ||
-        palette_.is_open() || menu_.is_open() || shortcuts_.is_open() || quick_look_.is_open()) {
+        palette_.is_open() || menu_.is_open() || shortcuts_.is_open() || settings_.is_open() ||
+        quick_look_.is_open()) {
         return false;
     }
     if (sidebar_top_.contains(x, y)) {
@@ -5807,6 +5875,7 @@ void Browser::open_path_entry(PathEntry::Opening opening) {
     }
     quick_look_.close();
     shortcuts_.close();
+    settings_.close();
     sidebar_.set_focused(false);
     pick_bar_.set_name_focused(false);  // saving: the path field has the keyboard now
     path_entry_.open(folder->path(), show_hidden_, opening);
@@ -6931,6 +7000,14 @@ bool Browser::take_key(const ui::KeyEvent& event, Clock::time_point now) {
     if (operations_panel_.is_open()) {
         return operations_panel_.key(event, now);
     }
+    if (settings_.is_open()) {
+        if (command_for(event) == Command::show_settings) {
+            settings_.close();
+        } else if (!text_field_key(event)) {
+            settings_.key(event);
+        }
+        return true;
+    }
     found_after_.reset();  // a key while a file found is on its way: it stays shown, no more
     if (palette_.is_open()) {
         const Command command = command_for(event);
@@ -7195,6 +7272,9 @@ void Browser::run(Command command, Clock::time_point now) {
             break;
         case Command::show_shortcuts:
             shortcuts_.open();
+            break;
+        case Command::show_settings:
+            open_settings();
             break;
         case Command::rename:
             quick_look_.close();

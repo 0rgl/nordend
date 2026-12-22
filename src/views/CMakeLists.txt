@@ -37,6 +37,7 @@ add_library(nordend_views
     src/pane.cpp
     src/path_entry.cpp
     src/scroll_bar.cpp
+    src/settings_panel.cpp
     src/shortcuts.cpp
     src/shortcuts_overlay.cpp
     src/sidebar.cpp

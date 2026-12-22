@@ -89,6 +89,25 @@ struct SettingsOverlayResult {
 // Applies every override in overlay onto config.
 void apply_settings_overlay(const SettingsOverlay& overlay, Config& config);
 
+// The value config holds for a scalar key; false for an optional key left unset, or a key that is
+// not scalar.
+[[nodiscard]] bool current_setting(const Config& config, ConfigKeyId id, SettingValue& value);
+
+// What the settings panel shows: config.toml alone, and settings.toml over it.
+struct SettingsSnapshot {
+    Config base;  // config.toml, or the defaults when it is missing or does not parse
+    SettingsOverlay overlay;
+    // The first problem that stops the panel's changes from applying; empty when they apply.
+    std::string problem;
+    bool problem_in_config = false;  // config.toml's, which keeps the settings in use as they are
+};
+
+[[nodiscard]] SettingsSnapshot load_settings_snapshot(const std::filesystem::path& config_path);
+
+// True when settings.toml would be config.toml itself (--config naming settings.toml, or a link
+// between the two): the panel then has no file of its own to write or remove.
+[[nodiscard]] bool settings_overlay_is_config(const std::filesystem::path& config_path);
+
 // Re-reads settings.toml (if present), sets id = value, and writes atomically (preserving mode
 // and symlinks). Fails without touching the existing file on validation, read, parse or I/O error.
 [[nodiscard]] std::expected<void, std::string> set_setting(const std::filesystem::path& path,

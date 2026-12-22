@@ -57,6 +57,7 @@
 #include "nordend/views/pick_bar.hpp"
 #include "nordend/views/quick_look.hpp"
 #include "nordend/views/rename_panel.hpp"
+#include "nordend/views/settings_panel.hpp"
 #include "nordend/views/shortcuts.hpp"
 #include "nordend/views/shortcuts_overlay.hpp"
 #include "nordend/views/sidebar.hpp"
@@ -336,6 +337,15 @@ public:
         set_default_ = std::move(set_default);
     }
 
+    // The settings panel's files; without them (the file chooser) it is not offered.
+    void set_settings(SettingsHooks hooks);
+
+    // config.toml or settings.toml changed: the open panel shows them again.
+    void refresh_settings() { settings_.refresh(); }
+
+    // Quitting: the panel hands over the steps it still holds back.
+    void close_settings() { settings_.close(); }
+
     // Opens a terminal in a folder (F4, "Open in Terminal"). Without one, neither is there.
     using TerminalHandler = std::function<void(const std::filesystem::path& directory)>;
 
@@ -495,6 +505,8 @@ public:
     [[nodiscard]] StatusBar& status_bar() noexcept { return status_bar_; }
 
     [[nodiscard]] ShortcutsOverlay& shortcuts_overlay() noexcept { return shortcuts_; }
+
+    [[nodiscard]] SettingsPanel& settings_panel() noexcept { return settings_; }
 
     [[nodiscard]] NameEditor& name_editor() noexcept { return editor_; }
 
@@ -805,6 +817,7 @@ public:
 
     // Opens the operations queue card.
     void open_operations();
+    void open_settings();
 
     // Pauses or resumes the transfer queue.
     void toggle_pause_transfer();
@@ -1326,6 +1339,7 @@ private:
     TypeAhead type_ahead_;
     PickBar pick_bar_;
     ShortcutsOverlay shortcuts_;
+    SettingsPanel settings_;
     NameEditor editor_;
     ConflictDialog conflict_;
     ConfirmDialog confirm_;

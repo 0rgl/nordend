@@ -38,6 +38,7 @@ enum class Command : std::uint8_t {
     switch_pane,
     quick_look,
     show_shortcuts,
+    show_settings,
     rename,
     batch_rename,
     new_folder,

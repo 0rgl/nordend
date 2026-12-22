@@ -55,8 +55,9 @@ public:
     static constexpr float kHeight = 30.0F;
     static constexpr std::size_t kViews = 3;  // columns, grid, details: the browser's modes
     static constexpr std::size_t kSplitButton = kViews;
-    static constexpr std::size_t kHelpButton = kViews + 1;
-    static constexpr std::size_t kButtonCount = kViews + 2;
+    static constexpr std::size_t kSettingsButton = kViews + 1;
+    static constexpr std::size_t kHelpButton = kViews + 2;
+    static constexpr std::size_t kButtonCount = kViews + 3;
     static constexpr std::chrono::seconds kMessageTime{4};
     static constexpr std::chrono::milliseconds kTooltipDelay{450};
 
@@ -120,6 +121,9 @@ public:
         toggle_split_ = std::move(toggle_split);
     }
 
+    // The gear beside "?"; without a handler (the file chooser) it is not shown.
+    void set_settings_handler(std::function<void()> settings) { settings_ = std::move(settings); }
+
     void pointer(const ui::PointerEvent& event);
 
     // The free space as last read; nullopt before it arrives or when it cannot be read.
@@ -146,7 +150,8 @@ private:
         std::string keys;
     };
 
-    // A button: a view's (0 to kViews - 1), split (kSplitButton) or help (kHelpButton).
+    // A button: a view's (0 to kViews - 1), split (kSplitButton), settings (kSettingsButton) or
+    // help (kHelpButton).
     [[nodiscard]] std::optional<std::size_t> button_at(float x, float y) const;
     [[nodiscard]] TooltipContent tooltip_for(std::size_t button) const;
     void schedule_tooltip();
@@ -158,6 +163,7 @@ private:
     std::function<void(std::size_t)> choose_view_;
     std::function<void()> help_;
     std::function<void()> toggle_split_;
+    std::function<void()> settings_;
 
     // What free_ is about: the folder and its listing's revision.
     std::filesystem::path path_;
