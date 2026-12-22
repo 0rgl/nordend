@@ -4,6 +4,15 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-22 — CONTRIBUTING after the settings panel
+
+**Done**
+- CONTRIBUTING.md still said there is no settings window. It now says where a new key goes (the
+  key table, `config.example.toml`, the reader and the switches the compiler points at) and that
+  the panel saves to `settings.toml`, while Nordend never writes `config.toml`.
+
+---
+
 ## 2026-12-22 — Nordend 0.18.0
 
 **Done**

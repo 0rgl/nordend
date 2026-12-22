@@ -29,7 +29,11 @@ your time.
 - **Plugins will be Luau only**, caged, for things outside Nordend (a local model, a service, a
   mount tool). There is no C++ plugin interface.
 - **Idle means idle**: no CPU when nothing moves, and memory measured, not guessed.
-- **Settings live in `config.toml`.** There is no settings window.
+- **Settings live in `config.toml`**, which Nordend never writes. A new key goes into the key
+  table (`src/core/include/nordend/core/config_keys.hpp`) with its default and hint, into
+  `docs/config.example.toml` and into the reader in `src/core/src/config.cpp`; the compiler then
+  points at each `switch` that has to handle it, in the settings overlay and the panel's labels.
+  The panel saves its changes in `settings.toml` beside `config.toml`.
 
 ## A pull request
 
