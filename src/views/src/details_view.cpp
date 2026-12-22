@@ -389,6 +389,11 @@ void DetailsView::draw(ui::Renderer& renderer, const ui::Rect& bounds,
                         .hovered = hovered_ == i,
                         .cut = cut_ != nullptr && cut_->holds(folder_->path(), entry),
                         .drop = drop_ != nullptr && drop_->holds(folder_->path(), entry)});
+        if (alternate_rows_ && i % 2 == 1) {
+            renderer.draw_box(
+                {table_left, y, table_width, size_.row},
+                {.fill = palette.on_surface.with_alpha(0.05F), .radius = ui::Corners::all(6.0F)});
+        }
         if (style.fill || style.ring) {
             renderer.draw_box(
                 {table_left, y + kRowInset, table_width, size_.row - (2.0F * kRowInset)},

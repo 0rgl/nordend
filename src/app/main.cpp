@@ -930,6 +930,7 @@ int main(int argc, char** argv) {
                 if (!pick) {
                     columns->set_per_folder(fresh.view.per_folder);
                 }
+                columns->set_alternate_rows(fresh.view.alternate_rows);
                 columns->set_sidebar_tree(fresh.sidebar.tree);
                 columns->set_sidebar_rules(sidebar_rules(fresh.sidebar));
             }
@@ -981,6 +982,7 @@ int main(int argc, char** argv) {
             if (!pick) {
                 columns->set_per_folder(config.view.per_folder);
             }
+            columns->set_alternate_rows(config.view.alternate_rows);
             columns->set_sidebar_tree(config.sidebar.tree);
             columns->set_sidebar_rules(sidebar_rules(config.sidebar));
             // A program without its execute bit: Nordend's card asks before it runs.

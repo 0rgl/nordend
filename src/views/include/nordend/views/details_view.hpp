@@ -153,6 +153,8 @@ public:
     // Shows or hides the info pane (Ctrl+I in the browser).
     void set_info_visible(bool visible);
 
+    void set_alternate_rows(bool on) noexcept { alternate_rows_ = on; }
+
     void set_info_pane(InfoPane* info_pane) noexcept { info_pane_ = info_pane; }
 
     void set_folder_release_handler(std::function<void(std::size_t)> handler) {
@@ -213,6 +215,7 @@ private:
 
     std::shared_ptr<Folder> folder_;
     bool show_hidden_{false};
+    bool alternate_rows_{false};
     fs::Listing::Only only_;
     const DropMark* drop_{nullptr};
     fs::SortOrder order_;

@@ -190,6 +190,8 @@ public:
     // other folders take the ones chosen last. Off: one order for the window, a view per tab.
     void set_per_folder(bool on);
 
+    void set_alternate_rows(bool on);
+
     [[nodiscard]] bool per_folder() const noexcept { return per_folder_; }
 
     // The folder shown has a view of its own (per_folder).
@@ -1529,6 +1531,7 @@ private:
     fs::SidebarRules sidebar_rules_;  // config.toml's
     fs::SidebarRules sidebar_menu_;   // the menu's, over config.toml's
     bool per_folder_{false};
+    bool alternate_rows_{false};
     State::FolderViews folder_views_;
     // With per_folder: the order chosen last, for folders with no order of their own.
     fs::SortKey chosen_sort_{fs::SortKey::name};

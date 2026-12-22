@@ -79,6 +79,8 @@ per_folder = false
 # The scrollbars always in sight. Off, they show while a list scrolls or the pointer is at its
 # edge, and fade out a second after. Read live.
 scrollbar_always_visible = false
+# Every other row of the details view tinted. Read live.
+alternate_rows = false
 
 [syntax]
 # The colours of source code in Quick Look and the info pane, as "#rrggbb", and the page it is

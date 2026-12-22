@@ -703,6 +703,9 @@ void apply_settings_overlay(const SettingsOverlay& overlay, Config& config) {
             case ConfigKeyId::view_scrollbar_always_visible:
                 config.view.scrollbar_always_visible = value.bool_value;
                 break;
+            case ConfigKeyId::view_alternate_rows:
+                config.view.alternate_rows = value.bool_value;
+                break;
             case ConfigKeyId::syntax_keyword:
                 config.syntax.colours.at(0) = value.color_value;
                 break;
@@ -806,6 +809,9 @@ bool current_setting(const Config& config, ConfigKeyId id, SettingValue& value) 
             return true;
         case ConfigKeyId::view_scrollbar_always_visible:
             value = SettingValue::from_bool(config.view.scrollbar_always_visible);
+            return true;
+        case ConfigKeyId::view_alternate_rows:
+            value = SettingValue::from_bool(config.view.alternate_rows);
             return true;
         case ConfigKeyId::syntax_keyword:
             return colour(config.syntax.colours.at(0));
