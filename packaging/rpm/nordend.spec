@@ -19,7 +19,7 @@
 %endif
 
 Name:           nordend
-Version:        0.17.1
+Version:        0.18.0
 Release:        1%{?dist}
 Summary:        Native Wayland file manager
 
@@ -155,6 +155,12 @@ test -x %{_vpath_builddir}/tests/nordend-tests
 %{_datadir}/zsh/site-functions/_nordend
 
 %changelog
+* Tue Dec 22 2026 0rgl <30941756+0rgl@users.noreply.github.com> - 0.18.0-1
+- A settings panel over a settings.toml overlay; Set Default Application
+  from Open With; recovery from GPU resets and a software rendering mode;
+  texture sizes checked before upload; less memory in Quick Look;
+  archives on NFS, NTFS-3G and FUSE; the new texts translated
+
 * Fri Dec 18 2026 0rgl <30941756+0rgl@users.noreply.github.com> - 0.17.1-1
 - Globs in Find Files; video thumbnails from the shared cache; Udisks and
   systemd mounts reconnect after the system bus comes back; oversized

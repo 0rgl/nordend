@@ -4,6 +4,23 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-22 — Nordend 0.18.0
+
+**Done**
+- 0.18.0 released: Set Default Application (#267), texture bounds (#268), one UTF-8 check (#269),
+  GL robustness and reset recovery (#270), software rendering (#271), lower memory use (#272), the
+  config key table (#273), the `settings.toml` overlay (#274), the settings panel (#275, #277,
+  #278), archives without `RENAME_NOREPLACE` (#276) and the translations (#279). Version, spec,
+  Debian changelog, nordend-setup, README, CHANGELOG and features.md updated.
+- Review of the whole series before the release (Opus 5.5, high): Left, Right and Delete in the
+  settings search acted on the selected row while typing; fixed in #278. Nothing else survived
+  checking: the overlay writes, `place_new_at()`, `mimeapps.list`, the GPU reset path, the
+  software mode's environment and the UTF-8 checks.
+- Credits: the overlay, the panel's search and hints, Quick Look's held thumbnail (0.16.6) and the
+  archive fix follow noctalia-dev/luciole; the devlog entries say so. No code was taken.
+
+---
+
 ## 2026-12-22 — Arrows and Delete in the settings search
 
 **Done**
@@ -102,6 +119,10 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 - `--config` naming `settings.toml` itself (or a link between the two files) gets no panel:
   `settings_overlay_is_config()` keeps it from rewriting or removing the user's config.
 
+**Decisions**
+- One card with a search over names, hints and keys, and a hint under each setting, after
+  noctalia-dev/luciole's settings dialog; no code taken.
+
 **Measured** (container, see benchmarks.md): first frame 26.2 → 26.3 ms, RSS and frame time the
 same as `main` within noise.
 
@@ -158,6 +179,8 @@ same as `main` within noise.
 - Updated `docs/config.example.toml`, `README.md`, and `docs/features.md`.
 
 **Decisions**
+- A separate `settings.toml` of overrides that Reset removes, after noctalia-dev/luciole's
+  settings writer (`view_preference_writer`); no code taken.
 - Kept `config.toml` strictly user-owned; Nordend never writes to it. All future settings-panel
   writes go through `settings.toml` so hand-written comments, formatting, arrays, and `[[action]]`
   blocks in `config.toml` stay untouched.
@@ -1244,6 +1267,10 @@ same as `main` within noise.
     nothing is coming, with error → `Thumbnails::peek` → held → blank), added unit and offscreen
     OpenGL tests (`tests/thumbnails_test.cpp`, `tests/quick_look_test.cpp`), and updated
     `docs/features.md`.
+
+**Decisions**
+- The thumbnail already in memory first, then the sharp picture, after noctalia-dev/luciole's
+  preview (`PreviewController::sync`); no code taken.
 
 **Measured**
 - `nordend-snapshot --record` with 6 ms frames, 1280×720, grid of eight white 2066×3714 PNG pages,

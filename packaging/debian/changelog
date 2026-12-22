@@ -1,3 +1,9 @@
+nordend (0.18.0-1) unstable; urgency=medium
+
+  * New upstream release 0.18.0.
+
+ -- 0rgl <30941756+0rgl@users.noreply.github.com>  Tue, 22 Dec 2026 20:00:00 +0100
+
 nordend (0.17.1-1) unstable; urgency=medium
 
   * New upstream release 0.17.1.

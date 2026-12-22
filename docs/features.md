@@ -970,7 +970,10 @@ FileChooser and portals.conf; org.freedesktop.FileManager1; org.freedesktop.Appl
 
 ## Next
 
-0.17.1 is out (globs in Find Files; video thumbnails from the shared cache; disks and systemd
+0.18.0 is out (a settings panel over a `settings.toml` overlay; Set Default Application; recovery
+from GPU resets and a software rendering mode; texture sizes checked before upload; less memory
+in Quick Look; archives on NFS, NTFS-3G and FUSE),
+after 0.17.1 (globs in Find Files; video thumbnails from the shared cache; disks and systemd
 mounts reconnect after the system bus comes back; oversized FileManager1 calls refused;
 non-dumpable preview helpers),
 after 0.17.0 (Nordend's own D-Bus client instead of sdbus-c++; `--activate` focuses the running
