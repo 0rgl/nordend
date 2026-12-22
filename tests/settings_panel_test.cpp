@@ -271,6 +271,57 @@ TEST_CASE("settings panel: typing filters by label, hint or key; Escape clears, 
     CHECK_FALSE(p.panel.is_open());
 }
 
+TEST_CASE("settings panel: Space is typed, until the arrows pick a row") {
+    Panel p;
+    p.panel.open();
+    p.type("corner ");
+    CHECK(p.panel.filter() == "corner ");
+    p.type("radius");
+    CHECK(p.panel.shown() == std::vector{ConfigKeyId::window_corner_radius});
+    CHECK(p.writes.empty());
+    CHECK_FALSE(p.panel.on_rows());
+
+    p.press(key(XKB_KEY_a, kCtrl));
+    p.type("per folder");
+    REQUIRE(p.panel.shown() == std::vector{ConfigKeyId::view_per_folder});
+    p.press(key(XKB_KEY_Down));
+    CHECK(p.panel.on_rows());
+    p.press(typed(' '));  // on the row: toggled
+    REQUIRE(p.writes.size() == 1);
+    CHECK(p.panel.filter() == "per folder");
+    p.press(key(XKB_KEY_space, Modifiers{.shift = true}, " "));  // always a space
+    CHECK(p.panel.filter() == "per folder ");
+    CHECK_FALSE(p.panel.on_rows());
+    p.press(key(XKB_KEY_Down));
+    p.press(typed('x'));  // back to the filter
+    CHECK_FALSE(p.panel.on_rows());
+    p.press(typed(' '));
+    CHECK(p.panel.filter() == "per folder x ");
+    CHECK(p.writes.size() == 1);
+
+    // Escape empties the search and goes back to it; no row, no toggle.
+    p.press(key(XKB_KEY_Down));
+    p.press(key(XKB_KEY_Escape));
+    CHECK_FALSE(p.panel.on_rows());
+    p.press(typed(' '));
+    CHECK(p.panel.filter() == " ");
+    p.type("zzz");
+    REQUIRE(p.panel.shown().empty());
+    p.press(key(XKB_KEY_Down));
+    p.press(typed(' '));
+    CHECK(p.panel.filter() == " zzz ");
+    CHECK(p.writes.size() == 1);
+
+    // A key that changes nothing keeps the row picked.
+    p.press(key(XKB_KEY_Escape));
+    for (int i = 0; i < 5; ++i) {
+        p.press(key(XKB_KEY_Down));
+    }
+    p.press(key(XKB_KEY_BackSpace));  // nothing to take off
+    CHECK(p.panel.selected() == 5);
+    CHECK(p.panel.on_rows());
+}
+
 TEST_CASE("settings panel: Space toggles, arrows set, Delete gives the key back") {
     Panel p;
     p.panel.open();

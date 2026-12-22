@@ -218,6 +218,7 @@ void SettingsPanel::open() {
         return;
     }
     open_ = true;
+    on_rows_ = false;
     build_rows();
     load();
     filter_.set_text({});
@@ -579,6 +580,7 @@ void SettingsPanel::paste(std::string_view text) {
         edit_error_ = {};
     } else {
         filter_.insert(line);
+        on_rows_ = false;
         apply_filter();
     }
     redraw_();
@@ -587,6 +589,7 @@ void SettingsPanel::paste(std::string_view text) {
 std::string SettingsPanel::cut() {
     std::string text = field().cut();
     if (!editing_ && !text.empty()) {
+        on_rows_ = false;
         apply_filter();
     }
     redraw_();
@@ -620,26 +623,33 @@ bool SettingsPanel::key(const ui::KeyEvent& event) {
                     close();
                 } else {
                     filter_.set_text({});
+                    on_rows_ = false;
                     apply_filter();
                     redraw_();
                 }
                 return true;
             case XKB_KEY_Up:
+                on_rows_ = true;
                 select(selected_ > 0 ? selected_ - 1 : 0);
                 return true;
             case XKB_KEY_Down:
+                on_rows_ = true;
                 select(selected_ + 1);
                 return true;
             case XKB_KEY_Page_Up:
+                on_rows_ = true;
                 select(selected_ > page ? selected_ - page : 0);
                 return true;
             case XKB_KEY_Page_Down:
+                on_rows_ = true;
                 select(selected_ + page);
                 return true;
             case XKB_KEY_Home:
+                on_rows_ = true;
                 select(0);
                 return true;
             case XKB_KEY_End:
+                on_rows_ = true;
                 select(shown_.size());
                 return true;
             case XKB_KEY_Left:
@@ -649,6 +659,10 @@ bool SettingsPanel::key(const ui::KeyEvent& event) {
                 }
                 return true;
             case XKB_KEY_space:
+                if (!on_rows_ || !has_row) {
+                    break;  // typed into the filter
+                }
+                [[fallthrough]];
             case XKB_KEY_Return:
             case XKB_KEY_KP_Enter:
                 if (has_row) {
@@ -668,9 +682,16 @@ bool SettingsPanel::key(const ui::KeyEvent& event) {
                 break;
         }
     }
+    const std::string before = filter_.text();
+    const auto caret = filter_.selection();
     if (filter_.key(event)) {
-        apply_filter();
         redraw_();
+    }
+    if (filter_.text() != before || filter_.selection() != caret) {
+        on_rows_ = false;  // back to the filter (not for Shift or Ctrl alone)
+    }
+    if (filter_.text() != before) {
+        apply_filter();
     }
     return true;
 }
@@ -734,6 +755,7 @@ void SettingsPanel::press(const Hit& hit, const ui::PointerEvent& event) {
     const auto at = std::ranges::find(shown_, hit.row);
     if (at != shown_.end()) {
         selected_ = static_cast<std::size_t>(at - shown_.begin());
+        on_rows_ = true;
     }
     if (editing_ && (hit.part != Part::field || edit_row_ != hit.row) && !commit_edit()) {
         cancel_edit();
@@ -815,6 +837,7 @@ bool SettingsPanel::pointer(const ui::PointerEvent& event, Clock::time_point now
                     cancel_edit();
                 }
                 filter_.press(event);
+                on_rows_ = false;
                 redraw_();
                 return true;
             }
@@ -1114,12 +1137,13 @@ void SettingsPanel::draw(ui::Renderer& renderer, const ui::Rect& bounds,
     const float filter_width = std::min(kFilterWidth, inner / 2.0F);
     filter_rect_ = {card_.right() - kPadding - filter_width, card_.y + kPadding - 6.0F,
                     filter_width, kFilterHeight};
-    filter_.draw(renderer, filter_rect_, kNameSize,
-                 {.background = palette.surface_container_highest,
-                  .border = editing_ ? palette.outline_variant : palette.primary,
-                  .text = palette.on_surface,
-                  .selection = palette.secondary_container,
-                  .caret = editing_ ? palette.on_surface.with_alpha(0.3F) : palette.on_surface});
+    filter_.draw(
+        renderer, filter_rect_, kNameSize,
+        {.background = palette.surface_container_highest,
+         .border = editing_ ? palette.outline_variant : palette.primary,
+         .text = palette.on_surface,
+         .selection = palette.secondary_container,
+         .caret = editing_ || on_rows_ ? palette.on_surface.with_alpha(0.3F) : palette.on_surface});
     if (filter_.text().empty()) {
         renderer.draw_text(core::tr("Search"), filter_rect_.x + ui::TextField::kPadding + 6.0F,
                            filter_rect_.y + ((kFilterHeight - kNameSize) / 2.0F) - 2.0F, kNameSize,

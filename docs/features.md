@@ -914,8 +914,10 @@ waits for them), so a grid of 100 MP photos peaks at about 1.2 GB in the helpers
   gives it back to `config.toml`; Reset all asks, then removes `settings.toml`. While
   `settings.toml` or `config.toml` has a problem the card shows it, opens that file, and only Reset
   all changes anything. Changes still waiting are written when Nordend quits. Keys: ↑↓ pick a row,
-  Space or Enter toggles it or edits its text, ←→ change its value, Delete gives it back to
-  `config.toml`, typing filters, Esc clears the filter and then closes. Closed, it keeps no copy of
+  Enter toggles it or edits its text, ←→ change its value, Delete gives it back to `config.toml`,
+  typing filters, Esc clears the filter and then closes. Space works as in Find Files: while you
+  type it is a space in the search ("per folder"); once ↑↓ or a click have picked a row it toggles
+  or edits that row, and typing goes back to the search (Shift+Space is always a space). Closed, it keeps no copy of
   the files or its rows; start and frame time are the same as without it
   ([benchmarks](benchmarks.md)).
 - Its options complete in bash, zsh and fish (installed with it; 0rgl's issue #39).
