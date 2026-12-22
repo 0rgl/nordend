@@ -642,4 +642,41 @@ Renamed rename_entry(const std::filesystem::path& directory, const std::string& 
     return result;
 }
 
+std::error_code place_new_at(int from_dir, const char* from, int to_dir, const char* to) {
+    if (renameat2(from_dir, from, to_dir, to, RENAME_NOREPLACE) == 0) {
+        return {};
+    }
+    if (errno != EINVAL && errno != ENOSYS && errno != EOPNOTSUPP) {
+        return last_error();
+    }
+    return place_new_at_without_noreplace(from_dir, from, to_dir, to);
+}
+
+std::error_code place_new_at_without_noreplace(int from_dir, const char* from, int to_dir,
+                                               const char* to) {
+    struct stat info{};
+    if (fstatat(from_dir, from, &info, AT_SYMLINK_NOFOLLOW) != 0) {
+        return last_error();
+    }
+    if (!S_ISDIR(info.st_mode)) {
+        if (linkat(from_dir, from, to_dir, to, 0) == 0) {
+            unlinkat(from_dir, from, 0);  // placed: a name left behind is only its second one
+            return {};
+        }
+        if (errno == EEXIST) {
+            return last_error();
+        }
+        // No hard links here, said in many ways (EPERM, EOPNOTSUPP, ENOTSUPP from NFS, EACCES or
+        // EIO from some servers): the check and rename below.
+    }
+    // Another program could still slip an entry in between; there is no better way there.
+    if (fstatat(to_dir, to, &info, AT_SYMLINK_NOFOLLOW) == 0) {
+        return std::make_error_code(std::errc::file_exists);
+    }
+    if (errno != ENOENT) {
+        return last_error();
+    }
+    return renameat(from_dir, from, to_dir, to) == 0 ? std::error_code{} : last_error();
+}
+
 }  // namespace nordend::fs
