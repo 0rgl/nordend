@@ -645,18 +645,18 @@ bool SettingsPanel::key(const ui::KeyEvent& event) {
                 select(selected_ + page);
                 return true;
             case XKB_KEY_Home:
-                on_rows_ = true;
-                select(0);
-                return true;
             case XKB_KEY_End:
-                on_rows_ = true;
-                select(shown_.size());
+                if (!on_rows_) {
+                    break;  // the caret in the filter
+                }
+                select(event.keysym == XKB_KEY_Home ? 0 : shown_.size());
                 return true;
             case XKB_KEY_Left:
             case XKB_KEY_Right:
-                if (has_row) {
-                    step(row, event.keysym == XKB_KEY_Right ? 1 : -1);
+                if (!on_rows_ || !has_row) {
+                    break;  // the caret in the filter
                 }
+                step(row, event.keysym == XKB_KEY_Right ? 1 : -1);
                 return true;
             case XKB_KEY_space:
                 if (!on_rows_ || !has_row) {
@@ -670,14 +670,12 @@ bool SettingsPanel::key(const ui::KeyEvent& event) {
                 }
                 return true;
             case XKB_KEY_Delete:
-                if (filter_.text().empty()) {
-                    if (has_row) {
-                        unset(rows_[row].id);
-                        redraw_();
-                    }
-                    return true;
+                if (!on_rows_ || !has_row) {
+                    break;  // a character of the filter
                 }
-                break;
+                unset(rows_[row].id);
+                redraw_();
+                return true;
             default:
                 break;
         }

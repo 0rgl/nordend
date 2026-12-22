@@ -42,11 +42,12 @@ struct SettingsHooks {
 // While settings.toml has a problem the card only shows it and the values. Closed, it holds
 // nothing but its hooks.
 //
-// Keys: Up and Down pick a row, Enter toggles it or edits its text, Left and Right change its
-// value, Delete gives it back to config.toml, typing filters, Escape clears the filter and then
-// closes. Space works as in Find Files: typing, it is a space in the filter; once Up, Down, Page
-// Up, Page Down, Home, End or a click have picked a row, it toggles or edits that row. Typing again
-// goes back to the filter; Shift+Space is always a space. The caret fades while on the rows.
+// Keys work as in Find Files: typing, they go to the search (Space is a space, Left, Right, Home,
+// End and Delete move or delete in it, Shift+Space is always a space). Once Up, Down, Page Up,
+// Page Down or a click have picked a row, Space or Enter toggles it or edits its text, Left and
+// Right change its value, Home and End pick the first or last row, and Delete gives it back to
+// config.toml; typing goes back to the search. Enter always acts on the selected row. Escape
+// clears the search and then closes. The caret fades while on the rows.
 //
 // Loop thread only.
 class SettingsPanel {

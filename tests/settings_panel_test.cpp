@@ -127,6 +127,7 @@ struct Panel {
         const std::vector<ConfigKeyId> shown = panel.shown();
         const auto at = std::ranges::find(shown, id);
         REQUIRE(at != shown.end());
+        press(key(XKB_KEY_Down));  // on the rows, where Home picks the first
         press(key(XKB_KEY_Home));
         for (auto i = shown.begin(); i != at; ++i) {
             press(key(XKB_KEY_Down));
@@ -320,6 +321,35 @@ TEST_CASE("settings panel: Space is typed, until the arrows pick a row") {
     p.press(key(XKB_KEY_BackSpace));  // nothing to take off
     CHECK(p.panel.selected() == 5);
     CHECK(p.panel.on_rows());
+}
+
+TEST_CASE("settings panel: typing, Left, Right, Home, End and Delete stay in the search") {
+    Panel p;
+    p.snapshot.overlay = {};
+    REQUIRE(p.snapshot.overlay.set(ConfigKeyId::window_background_opacity,
+                                   SettingValue::from_float(0.9)));
+    p.panel.open();
+    p.press(key(XKB_KEY_Delete));  // an empty search: nothing to delete, nothing unset
+    p.type("opacit");
+    REQUIRE(p.panel.shown() == std::vector{ConfigKeyId::window_background_opacity});
+    p.press(key(XKB_KEY_Left));
+    p.press(key(XKB_KEY_Left));
+    p.press(key(XKB_KEY_Delete));
+    CHECK(p.panel.filter() == "opact");
+    p.press(key(XKB_KEY_Home));
+    p.press(key(XKB_KEY_Right));
+    CHECK(p.panel.field().selection().first == 1);
+    p.press(key(XKB_KEY_End));
+    CHECK(p.panel.field().selection().first == 5);
+    p.panel.close();
+    CHECK(p.writes.empty());
+    CHECK_FALSE(p.panel.on_rows());
+
+    p.panel.open();
+    p.press(key(XKB_KEY_Down));
+    p.press(key(XKB_KEY_Home));
+    REQUIRE(p.panel.on_rows());
+    CHECK(p.panel.selected() == 0);
 }
 
 TEST_CASE("settings panel: Space toggles, arrows set, Delete gives the key back") {

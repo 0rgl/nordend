@@ -4,6 +4,22 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-22 — Arrows and Delete in the settings search
+
+**Done**
+- The 0.18.0 series review found that `on_rows_` (Space in the settings search) guarded Space
+  only: Left and Right stepped the selected row and Delete with an empty search unset it while the
+  keyboard was in the search, so fixing a typo in "opacit" with Left lowered the window's opacity
+  and wrote `settings.toml`, and Delete right after opening the card dropped the first row's
+  override.
+- `SettingsPanel::key()`: Left, Right, Home, End and Delete act on the selected row only on the
+  rows (`on_rows_` and a row shown); otherwise they go to the search field and move the caret or
+  delete a character. Up, Down, Page Up and Page Down still pick a row, Enter still acts on it.
+- Tests: typing, Left, Delete, Home, Right and End edit the search and write nothing; Delete in an
+  empty search unsets nothing; Down then Home picks the first row.
+
+---
+
 ## 2026-12-22 — Archives on disks without RENAME_NOREPLACE
 
 **Done**
