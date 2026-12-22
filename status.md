@@ -10,19 +10,19 @@ Nordend is young software. It is built with safety in mind, but it may still hav
 
 The latest release is **[{{ site.data.release.version }}]({{ site.repo }}/releases/tag/{{ site.data.release.tag }})**, from {{ site.data.release.date }}. Everything each release brought is on the [changelog]({{ '/changelog/' | relative_url }}) page.
 
-## In progress: 0.18.0
+## In progress: 0.19.0
 
 - Unlocking LUKS-encrypted disks from the sidebar.
-- Safer use of the GPU: every texture checked before it reaches the driver, recovery from a GPU reset where the driver allows it, and a software rendering mode for machines without a working GPU.
-- Set Default Application at the end of Open With.
+- Search results shown as a normal folder view, to sort, select, rename and move them.
+- Grouping by type or date, more columns in the details view, and input methods in every text field.
+- Copies to FAT, exFAT and NTFS disks turn the characters those disks refuse into `_` instead of failing.
+- Less memory on integrated GPUs: Nordend lets go of thumbnails and folder listings nobody has looked at for a while.
 
 ## Next
 
 Roughly in this order:
 
 - Network shares in the sidebar: Samba, SFTP, FTP and WebDAV.
-- Search results shown as a normal folder view, to sort, select, rename and move them.
-- Grouping by type or date, more columns in the details view, and input methods in every text field.
 - More previews, one family at a time: SVG, AVIF, fonts, audio tags, and more archive formats (7z, xz, zstd).
 - Colour labels and star ratings, not tied to any raw editor.
 - A Quick Look for photographers: 100 % zoom, EXIF, histogram and comparison.
