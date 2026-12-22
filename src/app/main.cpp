@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <exception>
 #include <expected>
 #include <filesystem>
@@ -15,6 +16,7 @@
 #include <functional>
 #include <iterator>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <poll.h>
 #include <span>
@@ -35,6 +37,7 @@
 #include "nordend/core/i18n.hpp"
 #include "nordend/core/log.hpp"
 #include "nordend/core/memory.hpp"
+#include "nordend/core/settings_overlay.hpp"
 #include "nordend/core/spawn.hpp"
 #include "nordend/core/worker_pool.hpp"
 #include "nordend/engines/engines.hpp"
@@ -831,6 +834,55 @@ int main(int argc, char** argv) {
         // software at the next start (`config` keeps the ones in use).
         std::unique_ptr<core::ConfigWatcher> config_watcher;
         bool software_restart_logged = false;
+        // The settings panel's changes to settings.toml, written on the pool one after another in
+        // the order they were made. On quit the rest is written before Nordend exits.
+        using SettingsWrite = std::function<std::expected<void, std::string>()>;
+
+        struct SettingsInFlight {
+            std::mutex mutex;
+            bool taken_back = false;  // quitting: written again on the main thread
+            SettingsWrite write;
+        };
+
+        std::deque<SettingsWrite> settings_writes;
+        std::shared_ptr<SettingsInFlight> settings_in_flight;
+        bool settings_writing = false;
+        bool quitting = false;
+        std::function<void()> next_settings_write = [&] {
+            if (quitting || settings_writing || settings_writes.empty()) {
+                return;
+            }
+            settings_writing = true;
+            settings_in_flight = std::make_shared<SettingsInFlight>();
+            settings_in_flight->write = std::move(settings_writes.front());
+            settings_writes.pop_front();
+            pool.submit(
+                core::Priority::visible,
+                [job = settings_in_flight](
+                    const core::CancelToken&) -> std::expected<void, std::string> {
+                    const std::scoped_lock lock{job->mutex};
+                    if (job->taken_back) {
+                        return {};
+                    }
+                    return job->write();
+                },
+                [&](const std::expected<void, std::string>& written) {
+                    settings_writing = false;
+                    settings_in_flight.reset();
+                    if (!written) {
+                        log::warn("settings: {}", written.error());
+                        columns->show_message(written.error(), true);
+                    }
+                    if (settings_writes.empty()) {
+                        columns->refresh_settings();
+                    }
+                    next_settings_write();
+                });
+        };
+        const auto write_settings = [&](SettingsWrite write) {
+            settings_writes.push_back(std::move(write));
+            next_settings_write();
+        };
         // The user's scripts in the context menu (issue #26), followed live; never in the file
         // chooser.
         std::unique_ptr<fs::ScriptsWatcher> scripts;
@@ -981,6 +1033,35 @@ int main(int argc, char** argv) {
             if (!pick) {
                 columns->set_default_app_handler([&](std::string mime_type, std::string app_id) {
                     opener->set_default(std::move(mime_type), std::move(app_id));
+                });
+            }
+            // No panel when settings.toml is config.toml itself: it would rewrite or remove it.
+            if (!pick && !config_path.empty() && !core::settings_overlay_is_config(config_path)) {
+                const std::filesystem::path settings_path =
+                    core::settings_overlay_path(config_path);
+                columns->set_settings({
+                    .config_file = config_path,
+                    .settings_file = settings_path,
+                    .load = [&] { return core::load_settings_snapshot(config_path); },
+                    .set =
+                        [&write_settings, settings_path](core::ConfigKeyId id,
+                                                         core::SettingValue value) {
+                            write_settings([settings_path, id, value = std::move(value)] {
+                                return core::set_setting(settings_path, id, value);
+                            });
+                        },
+                    .unset =
+                        [&write_settings, settings_path](core::ConfigKeyId id) {
+                            write_settings([settings_path, id] {
+                                return core::unset_setting(settings_path, id);
+                            });
+                        },
+                    .reset_all =
+                        [&write_settings, settings_path] {
+                            write_settings(
+                                [settings_path] { return core::reset_settings(settings_path); });
+                        },
+                    .open_file = {},
                 });
             }
             columns->set_terminal_handler(
@@ -1370,6 +1451,9 @@ int main(int argc, char** argv) {
                 for (const std::string& problem : fresh.problems) {
                     log::warn("config: {}", problem);
                 }
+                if (columns && !settings_writing && settings_writes.empty()) {
+                    columns->refresh_settings();  // the panel's own writes refresh it when done
+                }
                 if ((fresh.config_present && !fresh.from_file) ||
                     (!fresh.from_file && fresh.overlay_present && !fresh.from_overlay)) {
                     log::warn("config: keeping the settings in use");
@@ -1421,6 +1505,21 @@ int main(int argc, char** argv) {
                 });
         }
         const int code = loop.run();
+        quitting = true;
+        if (columns) {
+            columns->close_settings();
+        }
+        if (settings_in_flight) {
+            // Waits while the pool writes it; writing it again is harmless and keeps the order.
+            const std::scoped_lock lock{settings_in_flight->mutex};
+            settings_in_flight->taken_back = true;
+            settings_writes.push_front(std::move(settings_in_flight->write));
+        }
+        for (const SettingsWrite& write : settings_writes) {
+            if (const std::expected<void, std::string> written = write(); !written) {
+                log::warn("settings: {}", written.error());
+            }
+        }
         keeper.flush();
         return code;
     } catch (const std::exception& e) {

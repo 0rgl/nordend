@@ -505,8 +505,9 @@ TEST_CASE("palette in the browser: every command is offered where it can be used
         const auto it =
             std::ranges::find(commands, shortcut.command, &std::pair<Command, const char*>::first);
         if (it == commands.end()) {
-            // open_terminal: only with a terminal handler (none in the tests).
-            CHECK(shortcut.command == Command::open_terminal);
+            // open_terminal and show_settings: only with their handlers (none in the tests).
+            CHECK((shortcut.command == Command::open_terminal ||
+                   shortcut.command == Command::show_settings));
             continue;
         }
         const std::string id = std::string{"command:"} + it->second;

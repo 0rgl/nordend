@@ -17,6 +17,23 @@ again. Newest results first in each section; the [devlog](devlog.md) tells the s
 
 ## DESIGN targets (ROADMAP 7.6)
 
+### 2026-12-22: settings panel, closed
+
+Measured in the rootless podman `fedora:45` container (headless Weston, `/dev/dri`, RX 9070 XT,
+radeonsi), `main` (1a4aed8) against the branch with the settings panel: `nordend-bench-start -n 20`
+on a folder of 200 files, RSS of 3 runs after 2 s, and `nordend-snapshot --bench 600` scrolling
+10 000 files in the details view at 2880×1620, 3 runs.
+
+| | `main` | settings panel |
+|---|---:|---:|
+| First frame shown, median of 20 | 26.2 ms | 26.3 ms |
+| RSS after 2 s, 3 runs | 87.8–88.8 MB | 88.1–88.9 MB |
+| Anonymous memory, 3 runs | 20.6 MB | 20.7 MB |
+| Frame, median / p95 | 0.23 / 0.27–0.28 ms | 0.23 / 0.27 ms |
+
+Closed, the panel keeps only its hooks: the rows, `config.toml`'s values and `settings.toml` are
+read when it opens and let go when it closes.
+
 ### 2026-12-21: Quick Look without mipmaps, idle `malloc_trim`, compact `fs::Entry`
 
 Measured in the rootless podman `fedora:45` container (`nordend-test:f45`, `/dev/dri`, RX 9070 XT,

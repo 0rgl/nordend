@@ -4,6 +4,51 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-22 — Settings panel
+
+**Done**
+- `views::SettingsPanel` (`src/views/src/settings_panel.cpp`): a card over the window, built like
+  the shortcuts card, with every scalar key of `core::kConfigKeys` by section and a search field.
+  Controls: switch (boolean), − value + (integer and float, the key's step and bounds), two segments
+  (`[window] title_bar`), a text field (fonts, terminal) and a swatch with a hex field (`[syntax]`).
+  A dot and ↺ mark a key `settings.toml` sets; "after restart" marks keys with `live = false`.
+  Footer: Open config.toml (opens it, or goes to its folder when it does not exist) and Reset all
+  (asks through the confirm card).
+- Labels and section names are in the views; the key table's descriptions of scalar keys are now
+  marked for translation and shown as the hints.
+- `core::current_setting()` reads a key's value from a `Config` (the inverse of
+  `apply_settings_overlay()`); `core::load_settings_snapshot()` gives `config.toml` alone and
+  `settings.toml` over it, with the first problem that stops changes from applying: `config.toml`'s
+  first (the watcher keeps the settings in use while it does not parse), then the overlay's.
+- Opening: the gear in the status bar between split view and "?" (`StatusBar::kSettingsButton`,
+  hidden without a handler), Ctrl+, (`Command::show_settings`, in the shortcuts card) and "Settings"
+  in Ctrl+K. The file chooser and the test scene get no hooks, so none of them is there.
+- `main.cpp` writes through a queue on the worker pool, one change after another in order; an error
+  goes to the status bar. The config watcher refreshes the open panel when no write is waiting;
+  the last write of a queue refreshes it too.
+- `nordend-snapshot --settings CONFIG` gives the panel a config's files (changes are only logged).
+
+**Decisions**
+- Changes are shown at once and written in the background: `fsync` of the file and its folder
+  stays off the loop thread. Steps of − and + wait 300 ms after the last one; closing the panel
+  writes what waits. On quit `main.cpp` closes the panel and writes the rest of the queue before it
+  exits, the one on the pool included (it waits for it, or writes it again).
+- `[window] title_bar` has two values, so it is two segments instead of a drop-down list.
+- Space toggles or edits the selected row and is not typed into the filter; Delete with an empty
+  filter gives the selected key back to `config.toml`; Left and Right change the value, so the
+  filter's caret does not move with them.
+- While `settings.toml` has a problem (`read_overlay_for_update()` would refuse it anyway) the card
+  only shows values, the problem without the folder, and "Open settings.toml"; Reset all still
+  works. A problem in `config.toml` does the same with "Open config.toml".
+- Closed, the panel frees its rows, both files' values and its text fields.
+- `--config` naming `settings.toml` itself (or a link between the two files) gets no panel:
+  `settings_overlay_is_config()` keeps it from rewriting or removing the user's config.
+
+**Measured** (container, see benchmarks.md): first frame 26.2 → 26.3 ms, RSS and frame time the
+same as `main` within noise.
+
+---
+
 ## 2026-12-21 — Settings overlay (`settings.toml`)
 
 **Done**

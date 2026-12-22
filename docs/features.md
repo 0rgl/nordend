@@ -901,9 +901,23 @@ waits for them), so a grid of 100 MP photos peaks at about 1.2 GB in the helpers
 - `~/.config/nordend/config.toml`: font family, monospace font, text size, double-click time and distance,
   the icon in the accent, the sidebar's folder tree, a view for each folder, and `[render] software`
   to draw on the CPU through Mesa (`llvmpipe`) ([example](config.example.toml)). Nordend never writes
-  to `config.toml`; scalar overrides belong in `~/.config/nordend/settings.toml` beside it (read after
-  `config.toml`, watched live, and removed on reset). `nordend --check-config` checks both files and
-  reports each problem with its file name and line.
+  to `config.toml`; the settings panel saves its changes in `~/.config/nordend/settings.toml` beside
+  it (read after `config.toml`, watched live, and removed by Reset all). `nordend --check-config`
+  checks both files and reports each problem with its file name and line.
+- **Settings panel** (the gear in the status bar, <kbd>Ctrl</kbd>+<kbd>,</kbd> or "Settings" in
+  Ctrl+K; not in the file chooser): every scalar key of `config.toml` on one card, by section, with
+  a search field over names, hints and keys. Each row has a switch, − and + with the key's step and
+  bounds, a choice, a text field, or a colour swatch with its hex value (empty: the theme's). A
+  change goes to `settings.toml` at once, written on a worker thread one change after another; −
+  and + write once they stop for 300 ms. The change takes effect as an edit of the file would, and
+  keys read only at start say "after restart". A key `settings.toml` sets has a dot and ↺, which
+  gives it back to `config.toml`; Reset all asks, then removes `settings.toml`. While
+  `settings.toml` or `config.toml` has a problem the card shows it, opens that file, and only Reset
+  all changes anything. Changes still waiting are written when Nordend quits. Keys: ↑↓ pick a row,
+  Space or Enter toggles it or edits its text, ←→ change its value, Delete gives it back to
+  `config.toml`, typing filters, Esc clears the filter and then closes. Closed, it keeps no copy of
+  the files or its rows; start and frame time are the same as without it
+  ([benchmarks](benchmarks.md)).
 - Its options complete in bash, zsh and fish (installed with it; 0rgl's issue #39).
 - `config.toml` and `settings.toml` are followed while Nordend runs: the double click, the text size
   and the icon change at once, the font families and `[render] software` at the next start (a change

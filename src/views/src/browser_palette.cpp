@@ -340,6 +340,9 @@ std::vector<PaletteItem> Browser::palette_items() {
         command(Command::find_files, "find_files", core::tr("Find Files…"));
     }
     command(Command::show_shortcuts, "show_shortcuts", core::tr("Keyboard Shortcuts"));
+    if (!pick_ && settings_.available()) {
+        command(Command::show_settings, "show_settings", core::tr("Settings"));
+    }
     if (quit_) {
         add("command:quit", core::tr("Quit"), "Ctrl+Q", [this] { request_quit(); });
     }

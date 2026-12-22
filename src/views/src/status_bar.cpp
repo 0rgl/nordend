@@ -30,10 +30,10 @@ constexpr float kTooltipGap = 6.0F;
 constexpr float kTooltipMargin = 8.0F;
 constexpr std::string_view kStopKey = "Shift+Esc";  // shown next to a transfer's ×
 constexpr std::array<std::string_view, StatusBar::kButtonCount> kIcons{
-    "layout-columns", "layout-grid", "list-details", "columns-2", "help"};
+    "layout-columns", "layout-grid", "list-details", "columns-2", "settings", "help"};
 constexpr std::array<Command, StatusBar::kButtonCount> kCommands{
-    Command::columns_view, Command::grid_view, Command::details_view, Command::toggle_split,
-    Command::show_shortcuts};
+    Command::columns_view, Command::grid_view,     Command::details_view,
+    Command::toggle_split, Command::show_settings, Command::show_shortcuts};
 
 }  // namespace
 
@@ -169,12 +169,13 @@ void StatusBar::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme
     renderer.fill_rect({bounds.x, bounds.y, bounds.width, 1.0F / renderer.scale()},
                        palette.outline_variant);
 
-    // The buttons, from the right: "?", split (when available), then the views.
+    // The buttons, from the right: "?", settings (when it has a handler), split (when available),
+    // then the views.
     const float top = bounds.y + ((kHeight - kButtonHeight) / 2.0F);
     float x = bounds.right() - kPadding + kButtonGap;
     buttons_.fill({});
     for (std::size_t i = kButtonCount; i-- > 0;) {
-        if (i == kSplitButton && !split_available) {
+        if ((i == kSplitButton && !split_available) || (i == kSettingsButton && !settings_)) {
             continue;
         }
         if (i == kSplitButton) {
@@ -378,6 +379,9 @@ StatusBar::TooltipContent StatusBar::tooltip_for(std::size_t button) const {
         case kSplitButton:
             label = split_active_ ? core::tr("Close Split View") : core::tr("Split View");
             break;
+        case kSettingsButton:
+            label = core::tr("Settings");
+            break;
         case kHelpButton:
             label = core::tr("Keyboard Shortcuts");
             break;
@@ -476,6 +480,10 @@ void StatusBar::pointer(const ui::PointerEvent& event) {
     } else if (*over == kSplitButton) {
         if (toggle_split_) {
             toggle_split_();
+        }
+    } else if (*over == kSettingsButton) {
+        if (settings_) {
+            settings_();
         }
     } else if (choose_view_) {
         choose_view_(*over);
