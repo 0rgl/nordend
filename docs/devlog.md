@@ -4,6 +4,34 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-22 — Archives on disks without RENAME_NOREPLACE
+
+**Done**
+- "Compress to …" and extracting placed their result with `renameat2(RENAME_NOREPLACE)` alone, so
+  on NFS, NTFS-3G and other FUSE file systems, which refuse the flag with `EINVAL`, both failed
+  with "Invalid argument" after the whole archive was written. Copies, moves, renames and the
+  trash already had a fallback.
+- `fs::place_new_at()` (`src/fs/src/operations.cpp`): `renameat2(RENAME_NOREPLACE)`, else a file
+  or link takes the name through `linkat` (fails with `EEXIST` on a taken name, as the flag does)
+  and its temporary name goes; a folder, or a file where `linkat` fails with anything but `EEXIST`
+  (file systems say "no hard links" as `EPERM`, `EOPNOTSUPP`, `ENOTSUPP` from NFS, `EACCES` or
+  `EIO`), is checked with `fstatat` and then renamed, as `rename_noreplace()` does. Both
+  descriptors are closed before (the archive's at the end of the write, an extracted file's after
+  it), so NFS and FUSE keep no `.nfsXXXX` or `.fuse_hiddenXXXX`.
+- `close()` is now checked there: NFS and FUSE may report a write error (`EDQUOT`, `ENOSPC`,
+  `EIO`) only then. The archive is refused and removed; the extracted file is left out with the
+  error, as a read error leaves it.
+- `compress.cpp` and `extract.cpp` `publish()` use it; "x 2" numbering is unchanged.
+- `fs::place_new_at_without_noreplace()` is the fallback alone, for tests: a privileged mount of
+  NFS or FUSE is not available to them.
+- Tests: a file, a folder and a link placed onto a taken and a free name, with and without the
+  flag; a missing source.
+
+**Decisions**
+- Semantics after noctalia-dev/luciole #518 (1.3.0, `5936f7a`); no code taken.
+
+---
+
 ## 2026-12-22 — Space in the settings search
 
 **Done**

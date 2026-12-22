@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -12,6 +13,7 @@
 #include <string_view>
 #include <sys/stat.h>
 #include <sys/xattr.h>
+#include <system_error>
 #include <vector>
 #include <xkbcommon/xkbcommon-keysyms.h>
 
@@ -22,6 +24,7 @@
 #include "nordend/fs/archive_folder.hpp"
 #include "nordend/fs/directory_watcher.hpp"
 #include "nordend/fs/mime.hpp"
+#include "nordend/fs/operations.hpp"
 #include "nordend/fs/origin.hpp"
 #include "nordend/fs/transfer.hpp"
 #include "nordend/views/browser.hpp"
@@ -388,4 +391,41 @@ TEST_CASE("extract: Ctrl+C inside an archive, Ctrl+V outside; Extract Here") {
         return fs::exists(dir.path / "notes.txt") && !browser.status_bar().transfer();
     }));
     CHECK(read_file(dir.path / "notes.txt") == "just one file\n");
+}
+
+TEST_CASE("extract: an item is placed without replacing, with or without RENAME_NOREPLACE") {
+    for (const bool noreplace : {true, false}) {
+        CAPTURE(noreplace);
+        TempDir dir;
+        const auto place = [&](const char* from, const char* to) {
+            return noreplace ? nordend::fs::place_new_at(AT_FDCWD, (dir.path / from).c_str(),
+                                                         AT_FDCWD, (dir.path / to).c_str())
+                             : nordend::fs::place_new_at_without_noreplace(
+                                   AT_FDCWD, (dir.path / from).c_str(), AT_FDCWD,
+                                   (dir.path / to).c_str());
+        };
+        const auto text = [&](const char* name) { return read_file(dir.path / name); };
+        std::ofstream{dir.path / ".part"} << "new";
+        std::ofstream{dir.path / "taken.zip"} << "old";
+        CHECK(place(".part", "taken.zip") == std::errc::file_exists);
+        CHECK(text("taken.zip") == "old");
+        CHECK(fs::exists(dir.path / ".part"));
+        CHECK_FALSE(place(".part", "free.zip"));
+        CHECK(text("free.zip") == "new");
+        CHECK_FALSE(fs::exists(dir.path / ".part"));
+
+        fs::create_directories(dir.path / ".staging" / "photos");
+        fs::create_directory(dir.path / "photos");
+        CHECK(place(".staging/photos", "photos") == std::errc::file_exists);
+        CHECK(fs::is_empty(dir.path / "photos"));
+        CHECK_FALSE(place(".staging/photos", "photos 2"));
+        CHECK(fs::is_directory(dir.path / "photos 2"));
+        CHECK_FALSE(fs::exists(dir.path / ".staging" / "photos"));
+
+        fs::create_symlink("free.zip", dir.path / ".link");
+        CHECK(place(".link", "free.zip") == std::errc::file_exists);
+        CHECK_FALSE(place(".link", "link"));
+        CHECK(fs::is_symlink(dir.path / "link"));
+        CHECK(place("missing", "elsewhere") == std::errc::no_such_file_or_directory);
+    }
 }

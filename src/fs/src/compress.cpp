@@ -305,7 +305,13 @@ public:
             }
             return std::move(result_);
         }
-        ::close(fd_);
+        // NFS and FUSE may tell a write error only here: an archive that was not written whole
+        // never takes its name.
+        if (::close(fd_) != 0) {
+            result_.refused = std::format("{}: {}", request_.archive_name, errno_text(errno));
+            ::unlink(temporary_.c_str());
+            return std::move(result_);
+        }
         publish();
         return std::move(result_);
     }
@@ -698,22 +704,24 @@ private:
         const std::string& wanted = request_.archive_name;
         const std::size_t dot = extension_start(wanted);
         std::string name = wanted;
+        std::error_code error;
         for (int attempt = 0; attempt < 1000; ++attempt) {
             if (attempt > 0) {
                 name =
                     std::format("{} {}{}", wanted.substr(0, dot), attempt + 1, wanted.substr(dot));
             }
-            if (::renameat2(AT_FDCWD, temporary_.c_str(), AT_FDCWD,
-                            (request_.destination / name).c_str(), RENAME_NOREPLACE) == 0) {
+            error = place_new_at(AT_FDCWD, temporary_.c_str(), AT_FDCWD,
+                                 (request_.destination / name).c_str());
+            if (!error) {
                 result_.placed.push_back(name);
                 result_.items.push_back({.from = {}, .to = request_.destination / name});
                 return;
             }
-            if (errno != EEXIST) {
+            if (error != std::errc::file_exists) {
                 break;
             }
         }
-        result_.refused = std::format("{}: {}", request_.archive_name, errno_text(errno));
+        result_.refused = std::format("{}: {}", request_.archive_name, errno_text(error.value()));
         ::unlink(temporary_.c_str());
     }
 

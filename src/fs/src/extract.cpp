@@ -30,6 +30,7 @@
 #include "nordend/archive/archive.hpp"
 #include "nordend/core/i18n.hpp"
 #include "nordend/fs/archive_folder.hpp"
+#include "nordend/fs/operations.hpp"
 #include "nordend/fs/origin.hpp"
 #include "nordend/fs/places.hpp"
 
@@ -70,6 +71,9 @@ public:
     }
 
     [[nodiscard]] int get() const noexcept { return fd_; }
+
+    // close() now, with its result: NFS and FUSE may tell a write error only here.
+    int close_now() noexcept { return ::close(std::exchange(fd_, -1)); }
 
 private:
     int fd_;
@@ -576,7 +580,7 @@ private:
         if (callbacks_.progress) {
             callbacks_.progress(progress_);
         }
-        const Fd file{open_beneath(dir, name.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600)};
+        Fd file{open_beneath(dir, name.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600)};
         if (file.get() < 0) {
             fail(item, errno_text(errno));
             return false;
@@ -606,6 +610,12 @@ private:
             const std::array<timespec, 2> times = times_of(entry.mtime);
             ::futimens(file.get(), times.data());
         }
+        if (file.close_now() != 0) {
+            const int error = errno;
+            ::unlinkat(dir, name.c_str(), 0);
+            fail(item, errno_text(error));
+            return false;
+        }
         progress_.bytes_done += read.bytes;
         ++progress_.files_done;
         result_.bytes_done += read.bytes;
@@ -631,11 +641,12 @@ private:
                 if (attempt > 0) {
                     name = free_name(request_.destination, top, folder, {});
                 }
-                if (::renameat2(staging_.get(), top.c_str(), destination_.get(), name.c_str(),
-                                RENAME_NOREPLACE) == 0) {
+                const std::error_code error =
+                    place_new_at(staging_.get(), top.c_str(), destination_.get(), name.c_str());
+                if (!error) {
                     placed = true;
-                } else if (errno != EEXIST) {
-                    result_.errors.push_back(std::format("{}: {}", top, errno_text(errno)));
+                } else if (error != std::errc::file_exists) {
+                    result_.errors.push_back(std::format("{}: {}", top, errno_text(error.value())));
                     break;
                 }
             }

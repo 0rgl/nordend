@@ -158,4 +158,16 @@ struct Renamed {
 [[nodiscard]] Renamed rename_entry(const std::filesystem::path& directory, const std::string& from,
                                    const std::string& to);
 
+// Moves from (in the folder from_dir) to to (in to_dir) without replacing anything: file_exists
+// when to is taken. For an entry no one else uses yet, such as a finished archive or an extracted
+// item. Where the file system has no RENAME_NOREPLACE (NFS, NTFS-3G, FUSE), a file or link takes
+// the name through linkat, which fails on a taken name too; a folder, or a file where linkat fails
+// otherwise, is checked first and then renamed.
+[[nodiscard]] std::error_code place_new_at(int from_dir, const char* from, int to_dir,
+                                           const char* to);
+
+// For tests: place_new_at() on a file system without RENAME_NOREPLACE.
+[[nodiscard]] std::error_code place_new_at_without_noreplace(int from_dir, const char* from,
+                                                             int to_dir, const char* to);
+
 }  // namespace nordend::fs
