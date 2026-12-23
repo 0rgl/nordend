@@ -4,6 +4,43 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-23 — Every place that removes or replaces files
+
+**Done**
+- Every place where Nordend removes, replaces, moves or renames files was checked for what is left
+  after a read or write error, a full or unplugged disk, a crash, a power cut or a cancel. The
+  problems below were all there in 0.19.0.
+- A folder can be reached by two paths, for example a share mounted twice. Moving files from one
+  path to the other with Replace deleted them without a message. The engine now compares inodes as
+  well as paths, and a move refuses to replace a file with itself. If the device numbers differ,
+  the same inode, size and dates count as the same file, but only for a move. An unchanged file in
+  a btrfs snapshot looks the same, and copying it back has to work. When a folder is moved onto one
+  with the same dates, for example from a writable snapshot, each file is checked on its own. Files
+  that differ are moved.
+- Copying a folder into itself by its other path nested it hundreds of times. It is refused now.
+- A single file changed while it was being moved to another disk lost the newer version. It now
+  stays where it was, as files inside a moved folder already did.
+- Empty Trash also deleted what was trashed after the question had been asked. It now deletes the
+  items that were listed (`TransferRequest::only`).
+- A file opened from an archive lies in the cache, and its folder was deleted after a day, together
+  with any changes saved there. The file is now read-only, and the folder is deleted only if nothing
+  in it has changed since. Folders left there by earlier versions are left alone.
+- A read error in the middle of a folder listing ended the program. It is now reported like other
+  errors. A photo whose folder cannot be listed is not copied, moved, trashed or deleted, since its
+  darktable sidecars would be left behind. For the same reason a photo is not restored from a trash
+  that cannot be read.
+- Extracting reports an item it could not put in place, which it used to skip without a message.
+- A new archive is written out to the disk while it is made, and flushed before it gets its name.
+- If a disk error hides that a settings file is a link, the link is no longer replaced by a file.
+
+**Open**
+- A crash while names are being swapped ("a" to "b" and "b" to "a") can leave one file under a
+  hidden `.nordend-rename-…` name. Its contents are whole.
+- On disks that cannot refuse to replace a file in a rename, the check and the rename are two steps.
+- Extracted files are not flushed to the disk; the archive they came from stays.
+
+---
+
 ## 2026-12-23 — Split view in every new tab
 
 **Done**
