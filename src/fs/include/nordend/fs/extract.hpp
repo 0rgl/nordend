@@ -44,8 +44,8 @@ inline constexpr std::uint64_t kAskRatio = 100;
 
 // Files of an archive folder extracted for another program to open (Enter on a file inside an
 // archive): into a new private folder (0700) under $XDG_CACHE_HOME/nordend/opened, where folders
-// older than a day are removed first. No question is asked: an archive that would be asked about
-// is refused.
+// older than a day are removed first if nothing in them changed. The files are read-only. No
+// question is asked: an archive that would be asked about is refused.
 struct ExtractedToOpen {
     std::filesystem::path folder;  // where they are (empty: nothing could be made)
     TransferResult result;

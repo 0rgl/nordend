@@ -16,6 +16,7 @@
 #include <sys/sysmacros.h>
 #include <sys/xattr.h>
 #include <system_error>
+#include <thread>
 #include <vector>
 #include <xkbcommon/xkbcommon-keysyms.h>
 
@@ -200,6 +201,38 @@ TEST_CASE("extract: a whole zip into a folder named after it, as it was") {
     CHECK(extract(dir.path / "basic.zip", {"a.txt"}, dir.path / "linked").placed ==
           std::vector<std::string>{"a.txt"});
     CHECK(read_file(dir.path / "out" / "a.txt") == "hello from a\n");
+}
+
+TEST_CASE("extract: a file opened from an archive is read-only, and goes after a day") {
+    const nordend::core::CancelToken token;
+    const auto open = [&] {
+        nordend::fs::forget_archive_trees();
+        return nordend::fs::extract_to_open(kArchives / "basic.zip", {"a.txt"}, token);
+    };
+    const nordend::fs::ExtractedToOpen untouched = open();
+    REQUIRE(untouched.result.items.size() == 1);
+    const nordend::fs::ExtractedToOpen saved_beside = open();
+    const nordend::fs::ExtractedToOpen edited = open();
+    REQUIRE(edited.result.items.size() == 1);
+    const fs::path file = edited.result.items.front().to;
+    CHECK((fs::status(file).permissions() & fs::perms::owner_write) == fs::perms::none);
+
+    std::this_thread::sleep_for(20ms);  // the clock of file dates moves in steps
+    fs::permissions(untouched.result.items.front().to, fs::perms::owner_exec,
+                    fs::perm_options::add);  // "Allow and Run"
+    std::ofstream{saved_beside.folder / "mine.txt"} << "mine";
+    fs::permissions(file, fs::perms::owner_write, fs::perm_options::add);
+    std::ofstream{file} << "edited";
+    fs::permissions(file, fs::perms::owner_write, fs::perm_options::remove);
+    for (const fs::path& folder : {untouched.folder, saved_beside.folder, edited.folder}) {
+        fs::last_write_time(folder, fs::file_time_type::clock::now() - 25h);
+    }
+
+    const nordend::fs::ExtractedToOpen next = open();
+    CHECK_FALSE(fs::exists(untouched.folder));
+    CHECK(read_file(saved_beside.folder / "mine.txt") == "mine");
+    CHECK(read_file(file) == "edited");
+    CHECK(fs::exists(next.folder));
 }
 
 TEST_CASE("extract: tar.gz, times and modes kept, setuid dropped") {
