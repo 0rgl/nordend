@@ -2513,29 +2513,36 @@ void Browser::report_done(const fs::TransferRequest& request, const fs::Transfer
     const bool copy = request.kind == fs::TransferKind::copy;
     const bool extract = request.from_archive;
     const std::size_t files = result.files_done;
+    std::string message;
+    bool problem = false;
     if (!result.refused.empty()) {
-        show_message(result.refused, true);
+        message = result.refused;
+        problem = true;
     } else if (result.cancelled && extract) {
-        show_message(core::tr("Stopped: nothing extracted"), false);
+        message = core::tr("Stopped: nothing extracted");
     } else if (result.cancelled) {
-        show_message(copy ? core::trnf("Stopped: {} file copied so far",
-                                       "Stopped: {} files copied so far", files, files)
-                          : core::trnf("Stopped: {} file moved so far",
-                                       "Stopped: {} files moved so far", files, files),
-                     false);
+        message = copy ? core::trnf("Stopped: {} file copied so far",
+                                    "Stopped: {} files copied so far", files, files)
+                       : core::trnf("Stopped: {} file moved so far",
+                                    "Stopped: {} files moved so far", files, files);
     } else if (!result.errors.empty()) {
-        show_message(core::trf("{}; {} could not be: {}", transferred(extract, !copy, files),
-                               result.errors.size(), result.errors.front()),
-                     true);
+        message = core::trf("{}; {} could not be: {}", transferred(extract, !copy, files),
+                            result.errors.size(), result.errors.front());
+        problem = true;
     } else if (result.placed.empty()) {
-        show_message(core::tr("Nothing to do: every name was skipped"), false);
+        message = core::tr("Nothing to do: every name was skipped");
     } else if (result.bytes_done > 0) {
-        show_message(core::trf("{} ({})", transferred(extract, !copy, files),
-                               format_size(result.bytes_done)),
-                     false);
+        message = core::trf("{} ({})", transferred(extract, !copy, files),
+                            format_size(result.bytes_done));
     } else {
-        show_message(transferred(extract, !copy, files), false);
+        message = transferred(extract, !copy, files);
     }
+    if (result.renamed > 0) {
+        message = core::trnf("{} · {} name changed to one the disk accepts",
+                             "{} · {} names changed to ones the disk accepts", result.renamed,
+                             message, result.renamed);
+    }
+    show_message(message, problem);
     // What arrived is selected, when its folder is shown in either pane of the active tab.
     if (!result.placed.empty()) {
         const Tab& tab = tabs_.at(active_);
@@ -3110,26 +3117,30 @@ void Browser::start_inverse(const FileOperation& operation, Purpose purpose) {
             // Back where each came from, one transfer per pair of folders.
             const std::uint64_t batch = open_batch(purpose, FileOperation::Kind::move);
             std::vector<std::pair<std::pair<std::filesystem::path, std::filesystem::path>,
-                                  std::vector<std::string>>>
+                                  fs::TransferRequest>>
                 moves;
             for (const fs::PlacedItem& item : operation.items) {
                 const std::pair folders{item.to.parent_path(), item.from.parent_path()};
                 auto it = std::ranges::find(moves, folders, [](const auto& m) { return m.first; });
                 if (it == moves.end()) {
-                    moves.emplace_back(folders, std::vector<std::string>{});
+                    moves.emplace_back(folders, fs::TransferRequest{.kind = fs::TransferKind::move,
+                                                                    .source = folders.first,
+                                                                    .names = {},
+                                                                    .destination = folders.second,
+                                                                    .force_copy = false,
+                                                                    .make_destination = true});
                     it = std::prev(moves.end());
                 }
-                it->second.push_back(item.to.filename().string());
+                std::string name = item.to.filename().string();
+                std::string before = item.from.filename().string();
+                if (name != before) {
+                    it->second.new_names.emplace(name, std::move(before));
+                }
+                it->second.names.push_back(std::move(name));
             }
             undoing_ = true;
-            for (auto& [folders, names] : moves) {
-                submit({.kind = fs::TransferKind::move,
-                        .source = folders.first,
-                        .names = std::move(names),
-                        .destination = folders.second,
-                        .force_copy = false,
-                        .make_destination = true},
-                       batch);
+            for (auto& [folders, request] : moves) {
+                submit(std::move(request), batch);
             }
             return;
         }

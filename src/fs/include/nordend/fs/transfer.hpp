@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -44,6 +45,9 @@ struct TransferRequest {
     // An undo of a move: the destination (where the items came from) is made again when that
     // move took the folder away, emptied by a merge.
     bool make_destination{false};
+    // Names some of the items take in the destination instead of their own (an undo of a move that
+    // changed them). Their sidecars follow.
+    std::map<std::string, std::string> new_names{};  // NOLINT(readability-redundant-member-init)
     // A copy out of an archive (source inside one): the items go into a new folder of this name
     // in the destination ("x 2" when taken) instead of straight into it.
     std::string extract_into{};  // NOLINT(readability-redundant-member-init): as trash_top
@@ -107,6 +111,7 @@ struct TransferResult {
     // undo cannot bring the old one back. Inside a merged folder, items holds what the merge
     // made there, not the folder.
     std::size_t replaced{0};
+    std::size_t renamed{0};  // copied under another name, as the disk refuses theirs
     std::size_t files_done{0};
     std::uint64_t bytes_done{0};
     std::vector<std::string> errors;  // "Trip/P1.ORF: Permission denied"
@@ -164,6 +169,9 @@ struct TransferCallbacks {
 //   off an rclone mount between disks.
 // - Where a file system refuses RENAME_NOREPLACE (NTFS-3G, FUSE), a file takes its name through
 //   a hard link, which never replaces either; only without hard links is the name checked first.
+// - Copied onto FAT, exFAT or NTFS, at any depth, a name gets "_" for each \ : * ? " < > | and
+//   control character and for a dot or space at its end ("02:11" becomes "02_11"), numbered when
+//   another item of its folder has that name. renamed counts them.
 [[nodiscard]] TransferResult run_transfer(const TransferRequest& request,
                                           const core::CancelToken& token,
                                           const TransferCallbacks& callbacks);

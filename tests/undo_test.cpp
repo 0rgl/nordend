@@ -215,6 +215,26 @@ TEST_CASE("undo: a move goes back, and comes again on redo") {
     CHECK(f.message() == "Redone: “P1.ORF” back in album");
 }
 
+TEST_CASE("undo: a move under another name gives the first one back, sidecars too") {
+    Fixture f;
+    std::ofstream{f.album / "P1.ORF"} << "album's P1";
+    f.show(f.photos, "P1.ORF");
+    CHECK(f.press(key(XKB_KEY_x, kCtrl)));
+    f.show(f.album, "");
+    CHECK(f.press(key(XKB_KEY_v, kCtrl)));
+    REQUIRE(run_until(f.loop, [&] { return f.browser.conflict_dialog().is_open(); }));
+    CHECK(f.press(key(XKB_KEY_Return)));
+    REQUIRE(f.settle());
+    REQUIRE(listing(f.album) == Names{"P1 2.ORF", "P1 2.ORF.xmp", "P1.ORF"});
+
+    f.run(key(XKB_KEY_z, kCtrl));
+    CHECK(listing(f.album) == Names{"P1.ORF"});
+    CHECK(listing(f.photos) == Names{"P1.ORF", "P1.ORF.xmp", "P2.ORF"});
+
+    f.run(key(XKB_KEY_Z, kCtrlShift));
+    CHECK(listing(f.album) == Names{"P1 2.ORF", "P1 2.ORF.xmp", "P1.ORF"});
+}
+
 TEST_CASE("undo: copies go to the trash, never deleted; redo brings them back") {
     Fixture f;
     f.show(f.photos, "P1.ORF");

@@ -4,6 +4,30 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-23 — Names that FAT, exFAT and NTFS refuse
+
+**Done**
+- Copying "02:11" to FAT, exFAT or NTFS, or moving it there from another disk, failed with
+  "Invalid argument". Each `\ : * ? " < > |` and control character is now replaced with `_`, and
+  so is a dot or space at the end of a name, for files inside folders too.
+  `TransferResult::renamed` counts the changed names for the status bar.
+- `fitting_names()` works out the new names from the whole source folder before copying starts,
+  so a file gets the same name whether it is copied alone or with others. If the new name belongs
+  to another file in that folder, a number is added. darktable sidecars are renamed with their
+  photo and never attached to a different one. On these disks, Keep both skips names that later
+  files in the same transfer will need.
+- Ctrl+Z after a move restores the original names (`TransferRequest::new_names`). After Keep both,
+  a file moved as "P1 2.ORF" came back under that name instead of "P1.ORF".
+- The disk is recognised by its type in mountinfo: `vfat`, `msdos`, `exfat`, `ntfs`, `ntfs3`, or
+  `fuseblk` (ntfs-3g and exfat-fuse).
+- The rule follows noctalia-dev/luciole `d155711`; no code was taken.
+
+**Open**
+- Ctrl+Z after a move does not restore names changed inside a moved folder.
+- Extracting an archive to such a disk does not change names yet.
+
+---
+
 ## 2026-12-23 — Alternating rows in the details view
 
 **Done**

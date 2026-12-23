@@ -29,9 +29,11 @@
 #include <system_error>
 #include <thread>
 #include <unistd.h>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
+#include "names.hpp"
 #include "nordend/core/i18n.hpp"
 #include "nordend/fs/measure.hpp"
 #include "nordend/fs/operations.hpp"
@@ -620,6 +622,110 @@ std::string numbered(const std::string& name, bool folder, int number) {
     return std::format("{} {}{}", name.substr(0, start), number, name.substr(start));
 }
 
+// A file system whose names follow Windows' rules. fuseblk is ntfs-3g or exfat-fuse.
+bool windows_names(std::string_view mount_type) {
+    constexpr std::array<std::string_view, 6> types{"vfat", "msdos", "exfat",
+                                                    "ntfs", "ntfs3", "fuseblk"};
+    return std::ranges::contains(types, mount_type);
+}
+
+// name with "_" for what those refuse: "02:11" -> "02_11", "Wait." -> "Wait_".
+std::string fitting(std::string name) {
+    for (char& c : name) {
+        if (static_cast<unsigned char>(c) < 0x20 || std::string_view{R"(\:*?"<>|)"}.contains(c)) {
+            c = '_';
+        }
+    }
+    if (name.ends_with('.') || name.ends_with(' ')) {
+        name.back() = '_';
+    }
+    return name;
+}
+
+using NewNames = std::unordered_map<std::string, std::string>;
+
+// The photos whose darktable sidecar a file called xmp would be, folded: "a_01.jpg.xmp" is
+// "a_01.jpg"'s or, as a duplicate's, "a.jpg"'s. None for any other name.
+std::vector<std::string> photos_of(std::string_view xmp) {
+    constexpr std::string_view suffix = ".xmp";
+    if (!xmp.ends_with(suffix)) {
+        return {};
+    }
+    const std::string_view photo = xmp.substr(0, xmp.size() - suffix.size());
+    std::vector<std::string> photos{folded(photo)};
+    const auto [stem, extension] = split_last_extension(photo);
+    const std::size_t digits = stem.find_last_not_of("0123456789");
+    if (digits != std::string_view::npos && digits > 0 && stem[digits] == '_' &&
+        stem.size() - digits > 2) {
+        photos.push_back(folded(std::format("{}{}", stem.substr(0, digits), extension)));
+    }
+    return photos;
+}
+
+// The names of one folder (names: all of them) that change on such a disk, and what they become,
+// whatever order they come in. A name that stays is never taken: "a:b" next to "a_b" becomes "a_b
+// 2". Sidecars are named after their photo, and no photo gets another's.
+NewNames fitting_names(const std::filesystem::path& folder, std::vector<std::string> names) {
+    NewNames changed;
+    if (std::ranges::all_of(names, [](const std::string& name) { return fitting(name) == name; })) {
+        return changed;
+    }
+    std::ranges::sort(names);
+    std::unordered_set<std::string> used;         // folded: case does not count there
+    std::unordered_set<std::string> has_sidecar;  // the photos the used sidecars belong to
+    const auto use = [&](const std::string& name) {
+        used.insert(folded(name));
+        for (std::string& photo : photos_of(name)) {
+            has_sidecar.insert(std::move(photo));
+        }
+    };
+    for (const std::string& name : names) {
+        if (fitting(name) == name) {
+            use(name);
+        }
+    }
+    const auto free = [&](const std::string& name) {
+        const std::string key = folded(name);
+        return !used.contains(key) && !has_sidecar.contains(key) &&
+               std::ranges::none_of(photos_of(name),
+                                    [&](const std::string& photo) { return used.contains(photo); });
+    };
+    const SidecarIndex index{names};
+    const auto rename = [&](const std::string& name) {
+        const std::string wanted = fitting(name);
+        const std::vector<std::string> sidecars = index.of(name);
+        std::string as = wanted;
+        const auto fits = [&] {
+            return free(as) && std::ranges::all_of(sidecars, [&](const std::string& sidecar) {
+                       return free(sidecar_name(sidecar, name, as));
+                   });
+        };
+        if (!fits()) {
+            const std::optional<struct stat> info = status_of(folder / name);
+            const bool is_folder = info && S_ISDIR(info->st_mode);
+            for (int number = 2; !fits(); ++number) {
+                as = numbered(wanted, is_folder, number);
+            }
+        }
+        for (const std::string& sidecar : sidecars) {
+            std::string follows = sidecar_name(sidecar, name, as);
+            use(follows);
+            changed.insert_or_assign(sidecar, std::move(follows));
+        }
+        use(as);
+        changed.insert_or_assign(name, std::move(as));
+    };
+    for (const bool sidecars : {false, true}) {  // photos first
+        for (const std::string& name : names) {
+            if (name.ends_with(".xmp") == sidecars && fitting(name) != name &&
+                !changed.contains(name)) {
+                rename(name);
+            }
+        }
+    }
+    return changed;
+}
+
 // One top-level item and the sidecars that travel with it.
 struct Group {
     std::string name;
@@ -714,6 +820,11 @@ private:
         ++progress_.files_done;
         ++result_.files_done;
         report_locked();
+    }
+
+    void add_renamed() {
+        const std::scoped_lock lock{state_};
+        ++result_.renamed;
     }
 
     void error(const std::string& where, const std::error_code& code) {
@@ -814,7 +925,8 @@ private:
     // The destination is an rclone mount, where a rename is a move on the server: items are
     // written under their own names at once, never renamed, replaced or removed.
     bool rclone_{false};
-    std::filesystem::path source_dir_;                 // the request's folder, links resolved
+    bool windows_names_{false};         // data is copied to FAT, exFAT or NTFS (windows_names)
+    std::filesystem::path source_dir_;  // the request's folder, links resolved
     std::vector<std::filesystem::path> mount_points_;  // under it, once a move copies
     std::atomic<unsigned> temporaries_{0};             // copiers ask for temporaries too
     PacedWriter paced_{
@@ -1220,6 +1332,8 @@ bool Engine::copy_folder(const std::filesystem::path& source, const struct stat&
 
 // NOLINTNEXTLINE(misc-no-recursion): a folder's depth; a link is copied, never followed
 void Engine::fill(Building& folder, std::deque<Building>& folders) {
+    const NewNames renamed =
+        windows_names_ ? fitting_names(folder.source, names_in(folder.source)) : NewNames{};
     std::error_code listed;
     for (const std::filesystem::directory_entry& entry :
          std::filesystem::directory_iterator{folder.source, listed}) {
@@ -1227,7 +1341,9 @@ void Engine::fill(Building& folder, std::deque<Building>& folders) {
             return;
         }
         const std::string name = entry.path().filename().string();
-        const std::filesystem::path target = folder.made / name;
+        const auto other = renamed.find(name);
+        const bool changes = other != renamed.end();
+        const std::filesystem::path target = folder.made / (changes ? other->second : name);
         std::string where = std::format("{}/{}", folder.where, name);
         const std::optional<struct stat> info = status_of(entry.path());
         if (!info) {
@@ -1236,12 +1352,18 @@ void Engine::fill(Building& folder, std::deque<Building>& folders) {
             continue;
         }
         if (S_ISREG(info->st_mode)) {
-            hand_over(
-                {.work =
-                     [this, source = entry.path(), target, info = *info, where = std::move(where)] {
-                         return copy_file(source, info, target, where, false, true);
-                     },
-                 .folder = &folder});
+            hand_over({.work =
+                           [this, source = entry.path(), target, info = *info,
+                            where = std::move(where), changes] {
+                               if (!copy_file(source, info, target, where, false, true)) {
+                                   return false;
+                               }
+                               if (changes) {
+                                   add_renamed();
+                               }
+                               return true;
+                           },
+                       .folder = &folder});
         } else if (S_ISDIR(info->st_mode)) {
             if (moving_ && is_mount_point_at(AT_FDCWD, entry.path().string())) {
                 // Mounted since the move was looked at: that disk's files stay where they are.
@@ -1254,6 +1376,9 @@ void Engine::fill(Building& folder, std::deque<Building>& folders) {
                 fail(&folder);
                 continue;
             }
+            if (changes) {
+                add_renamed();
+            }
             Building& inner = folders.emplace_back(Building{.source = entry.path(),
                                                             .made = target,
                                                             .info = *info,
@@ -1263,6 +1388,8 @@ void Engine::fill(Building& folder, std::deque<Building>& folders) {
         } else if (S_ISLNK(info->st_mode)) {
             if (!copy_link(entry.path(), *info, target, where, false, true)) {
                 fail(&folder);
+            } else if (changes) {
+                add_renamed();
             }
         } else {
             error(where, core::tr("a special file (device, socket, pipe): not copied"));
@@ -1351,6 +1478,46 @@ std::vector<Outcome> Engine::place_all(const std::filesystem::path& source,
     const auto taken_here = [&](const std::string& name) {
         return claimed.contains(name) || taken(target / name);
     };
+    // The name each item is to have here, before any question: its own, the request's for it, or
+    // one the disk accepts.
+    std::vector<std::string> wanted_names;
+    std::vector<std::string> names;  // sidecars' too
+    for (const Group& group : groups) {
+        const auto other = request_.new_names.find(group.name);
+        const bool given = !inside && other != request_.new_names.end();
+        const std::string& name = wanted_names.emplace_back(given ? other->second : group.name);
+        names.push_back(name);
+        for (const std::string& sidecar : group.sidecars) {
+            names.push_back(sidecar_name(sidecar, group.name, name));
+        }
+    }
+    NewNames renamed;
+    if (windows_names_) {
+        // Over the whole folder, so an item gets the same name whatever is copied along with it.
+        std::unordered_set<std::string_view> chosen;
+        for (const Group& group : groups) {
+            chosen.insert(group.name);
+            chosen.insert(group.sidecars.begin(), group.sidecars.end());
+        }
+        std::vector<std::string> all = names;
+        for (std::string& name : names_in(source)) {
+            if (!chosen.contains(name)) {
+                all.push_back(std::move(name));
+            }
+        }
+        renamed = fitting_names(source, std::move(all));
+    }
+    // There, Keep both leaves the names of later items alone (folded: case does not count).
+    std::unordered_set<std::string> planned;
+    if (windows_names_) {
+        for (const std::string& name : names) {
+            const auto other = renamed.find(name);
+            planned.insert(folded(other == renamed.end() ? name : other->second));
+        }
+    }
+    const auto free_here = [&](const std::string& name) {
+        return (planned.empty() || !planned.contains(folded(name))) && !taken_here(name);
+    };
     std::vector<Outcome> outcomes(groups.size());  // state_
     for (std::size_t index = 0; index < groups.size(); ++index) {
         const Group& group = groups[index];
@@ -1360,7 +1527,10 @@ std::vector<Outcome> Engine::place_all(const std::filesystem::path& source,
         const bool folder = S_ISDIR(group.info.st_mode);
         const std::string label =
             where.empty() ? group.name : std::format("{}/{}", where, group.name);
-        std::string name = group.name;
+        const auto other = renamed.find(wanted_names[index]);
+        const bool changes = other != renamed.end();
+        const std::string wanted = changes ? other->second : wanted_names[index];
+        std::string name = wanted;
         const auto sidecar_target = [&group](const std::string& sidecar, const std::string& as) {
             return sidecar_name(sidecar, group.name, as);
         };
@@ -1393,10 +1563,10 @@ std::vector<Outcome> Engine::place_all(const std::filesystem::path& source,
             }
             if (resolution == Resolution::keep_both) {
                 for (int number = 2;; ++number) {
-                    name = numbered(group.name, folder, number);
-                    bool free = !taken_here(name);
+                    name = numbered(wanted, folder, number);
+                    bool free = free_here(name);
                     for (const std::string& sidecar : group.sidecars) {
-                        free = free && !taken_here(sidecar_target(sidecar, name));
+                        free = free && free_here(sidecar_target(sidecar, name));
                     }
                     if (free) {
                         break;
@@ -1432,7 +1602,7 @@ std::vector<Outcome> Engine::place_all(const std::filesystem::path& source,
         // The photo first, its sidecars only once it arrived.
         // NOLINTNEXTLINE(misc-no-recursion): place merges, a merge places: a folder's depth
         auto item = [this, &source, &target, &group, &outcomes, sidecar_target, index, name, label,
-                     where, replace] {
+                     where, replace, changes] {
             const bool there = replace && taken(target / name);
             if (!place(source / group.name, target / name, label, replace)) {
                 return false;  // the photo did not arrive: its sidecars stay with it
@@ -1442,12 +1612,16 @@ std::vector<Outcome> Engine::place_all(const std::filesystem::path& source,
                 outcomes[index].name = name;
                 outcomes[index].replaced = there;
                 result_.replaced += there ? 1 : 0;
+                result_.renamed += changes ? 1 : 0;
             }
             for (const std::string& sidecar : group.sidecars) {
-                if (!place(source / sidecar, target / sidecar_target(sidecar, name),
-                           where.empty() ? sidecar : std::format("{}/{}", where, sidecar),
-                           replace) &&
-                    cancelled()) {
+                if (place(source / sidecar, target / sidecar_target(sidecar, name),
+                          where.empty() ? sidecar : std::format("{}/{}", where, sidecar),
+                          replace)) {
+                    if (changes) {
+                        add_renamed();
+                    }
+                } else if (cancelled()) {
                     break;
                 }
             }
@@ -1594,7 +1768,9 @@ TransferResult Engine::run() {
     }
     copying_ = !moving_ || r.force_copy || !from || from->st_dev != to->st_dev;
     const std::string mounts = read_proc_file(r.mount_table);
-    rclone_ = mount_type_of(mounts, to->st_dev) == "fuse.rclone";
+    const std::string mount_type = mount_type_of(mounts, to->st_dev);
+    rclone_ = mount_type == "fuse.rclone";
+    windows_names_ = copying_ && windows_names(mount_type);
     if (rclone_ && moving_ && copying_) {
         result_.refused =
             core::trf("Cannot move into {}, an rclone mount: copy instead", r.destination.string());

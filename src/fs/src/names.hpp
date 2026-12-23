@@ -34,6 +34,9 @@ inline std::string hidden_name(std::random_device& random) {
     return std::format(".nordend-rename-{:08x}", random());
 }
 
+// text in one case, by Unicode's simple case folding (PCRE2): equal for names FAT takes as one.
+std::string folded(std::string_view text);
+
 // a and b are one name in another case ("a.JPG", "a.jpg"; "Ärger", "ärger"), by Unicode's case
 // folding (PCRE2). A trailing dot or space, which FAT also ignores, is another name.
 bool only_case_differs(std::string_view a, std::string_view b);
