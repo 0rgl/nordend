@@ -4,6 +4,33 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-23 — One operation on items of several folders
+
+**Done**
+- `TransferRequest::names` may hold relative paths ("Trip/x.jpg") for copy, move, trash and erase,
+  so files picked in several folders make one job, with one check of the free space and one Ctrl+Z.
+  No view sends such a request yet; the folder of search results (#217) will.
+- `by_folder()` groups the names by their folder, and sidecars are looked up in each. An item
+  inside another picked one is left out, because it goes with it.
+- Two items with the same name from different folders are both kept: the second gets a number
+  without a question. Only what was in the destination before is asked about. A moved item that is
+  already in the destination stays there and cannot be replaced by the others.
+- A sidecar picked without its photo gets a number when a photo of that name comes from another
+  folder. Otherwise the wrong photo would get its edits.
+- The items must be on one disk and their folders may not be symbolic links. Those that do not fit
+  are left where they are and listed as errors. A view with items on several disks makes a request
+  for each.
+- `nordend-transfer --erase DIR Trip/..` emptied DIR, and a name with enough ".." reached files
+  outside it. Copy, move, trash and erase now refuse a name that is not below the folder.
+- Grouping the paths of a trash request or an undone move by folder took quadratic time in the
+  number of folders. It now uses a map.
+
+**Open**
+- Onto FAT, exFAT and NTFS, items of several folders get their new names from the picked items
+  alone, while those of one folder get them from the whole folder.
+
+---
+
 ## 2026-12-23 — Unlocking LUKS disks
 
 **Done**

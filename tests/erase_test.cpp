@@ -120,6 +120,49 @@ TEST_CASE("erase: a sidecar picked with its photo counts once; cancelled, nothin
     CHECK(listing(dir.path) == Names{"P1.ORF", "P1.ORF.xmp"});
 }
 
+TEST_CASE("erase: items of several folders go together") {
+    const TempDir dir;
+    for (const char* const name : {"a/x.jpg", "a/x.jpg.xmp", "b/x.jpg", "b/x.jpg.xmp", "b/y"}) {
+        make(dir.path / name, "1");
+    }
+    const TransferRequest request =
+        erase(dir.path, {"a/x.jpg", "b/x.jpg", "b/x.jpg.xmp", "missing/z"});
+    const ErasePlan plan = nordend::fs::plan_erase(request, CancelToken{});
+    CHECK(plan.names == Names{"a/x.jpg", "b/x.jpg"});
+    CHECK(plan.sidecars == 1);
+    CHECK(plan.entries == 4);
+    CHECK(plan.errors.size() == 1);
+    // One inside another goes with it, and is counted once.
+    CHECK(nordend::fs::plan_erase(erase(dir.path, {"b/y", "b"}), CancelToken{}).entries == 4);
+    static_cast<void>(nordend::fs::run_erase(request, CancelToken{}, {}));
+    CHECK(listing(dir.path / "a").empty());
+    CHECK(listing(dir.path / "b") == Names{"y"});
+}
+
+TEST_CASE("erase: a name never reaches the folder itself or outside it") {
+    const TempDir dir;
+    make(dir.path / "in" / "Trip" / "a", "1");
+    make(dir.path / "out", "1");
+    const Names names{"Trip/..", ".", "..", "../out", "Trip/../../out", (dir.path / "out").string(),
+                      ""};
+    const TransferRequest request = erase(dir.path / "in", names);
+    CHECK(nordend::fs::plan_erase(request, CancelToken{}).items.empty());
+    CHECK(nordend::fs::run_erase(request, CancelToken{}, {}).errors.size() == names.size());
+    CHECK(fs::exists(dir.path / "out"));
+    CHECK(fs::exists(dir.path / "in" / "Trip" / "a"));
+}
+
+TEST_CASE("erase: items of another disk are left out") {
+    const TempDir dir;
+    make(dir.path / "x", "1");
+    // Only planned: nothing is deleted.
+    const ErasePlan plan = nordend::fs::plan_erase(
+        erase("/", {(dir.path / "x").lexically_relative("/").string(), "proc/version"}),
+        CancelToken{});
+    CHECK(plan.items == std::vector<fs::path>{dir.path / "x"});
+    CHECK(plan.errors.size() == 1);
+}
+
 TEST_CASE("erase: from the trash folder, the .trashinfo and directorysizes follow") {
     const TempDir dir;
     const fs::path home = dir.path / "Trash";

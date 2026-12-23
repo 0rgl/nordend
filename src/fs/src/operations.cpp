@@ -6,6 +6,7 @@
 #include <chrono>
 #include <climits>
 #include <cstdio>
+#include <expected>
 #include <fcntl.h>
 #include <format>
 #include <poll.h>
@@ -13,6 +14,7 @@
 #include <span>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <unordered_map>
 #include <unordered_set>
 
 #include "names.hpp"
@@ -461,6 +463,80 @@ std::vector<std::string> templates_in(const std::filesystem::path& directory) {
     }
     std::ranges::sort(names);
     return names;
+}
+
+Picked by_folder(const std::filesystem::path& source, const std::vector<std::string>& names,
+                 const std::optional<std::string>& stays) {
+    Picked picked;
+    const auto refuse = [&picked](const std::string& name, std::errc why) {
+        picked.errors.push_back(std::format("{}: {}", name, std::make_error_code(why).message()));
+    };
+    std::vector<std::string> paths;
+    paths.reserve(names.size());
+    for (const std::string& name : names) {
+        std::string path =
+            name.contains('/') ? std::filesystem::path{name}.lexically_normal().string() : name;
+        if (path.ends_with('/')) {
+            path.pop_back();
+        }
+        if (path.empty() || path == "." || path == ".." || path.starts_with('/') ||
+            path.starts_with("../")) {
+            refuse(name, std::errc::invalid_argument);
+        } else {
+            paths.push_back(std::move(path));
+        }
+    }
+
+    const auto parent_of = [](std::string_view path) {
+        const std::size_t slash = path.rfind('/');
+        return slash == std::string_view::npos ? std::string_view{} : path.substr(0, slash);
+    };
+    std::unordered_map<std::string_view, bool> links;  // each folder looked at once
+    const auto through_link = [&](std::string_view folder) {
+        const auto [it, added] = links.try_emplace(folder, false);
+        for (; added && !it->second && !folder.empty(); folder = parent_of(folder)) {
+            struct stat info{};
+            it->second = lstat((source / folder).c_str(), &info) == 0 && S_ISLNK(info.st_mode);
+        }
+        return it->second;
+    };
+
+    const std::unordered_set<std::string_view> named{paths.begin(), paths.end()};
+    std::optional<dev_t> disk;
+    std::unordered_map<std::string_view, std::expected<std::size_t, std::errc>> places;
+    for (const std::string& path : paths) {
+        const std::string_view folder = parent_of(path);
+        if (through_link(folder)) {
+            refuse(path, std::errc::not_a_directory);
+            continue;
+        }
+        bool within = false;
+        for (std::string_view above = folder; !above.empty() && !within; above = parent_of(above)) {
+            within = named.contains(above) && parent_of(above) != stays;
+        }
+        if (within) {
+            continue;
+        }
+        const auto [it, added] = places.try_emplace(folder, picked.folders.size());
+        if (added) {
+            struct stat info{};
+            if (stat((source / folder).c_str(), &info) != 0) {
+                it->second = std::unexpected{static_cast<std::errc>(errno)};
+            } else if (disk.value_or(info.st_dev) != info.st_dev) {
+                it->second = std::unexpected{std::errc::cross_device_link};
+            } else {
+                disk = info.st_dev;
+                picked.folders.push_back({.folder = std::string{folder}, .names = {}});
+            }
+        }
+        if (!it->second) {
+            refuse(path, it->second.error());
+            continue;
+        }
+        picked.folders[*it->second].names.push_back(
+            folder.empty() ? path : path.substr(folder.size() + 1));
+    }
+    return picked;
 }
 
 SidecarIndex::SidecarIndex(std::span<const std::string> names) {

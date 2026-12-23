@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <format>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <optional>
@@ -15,9 +16,11 @@
 #include <sys/stat.h>
 #include <system_error>
 #include <unistd.h>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
+#include "names.hpp"
 #include "nordend/core/i18n.hpp"
 #include "nordend/fs/measure.hpp"
 #include "nordend/fs/operations.hpp"
@@ -147,30 +150,36 @@ std::vector<Group> groups_of(const TransferRequest& request, std::vector<std::st
                               .trash = paths[i].parent_path().parent_path()});
         }
     } else {
-        const std::vector<std::string> listing = names_in(request.source);
-        const SidecarIndex sidecars{listing};
-        for (const std::string& name : request.names) {
-            const std::filesystem::path item = request.source / name;
-            struct stat info{};
-            if (lstat(item.c_str(), &info) != 0) {
-                errors.push_back(std::format("{}: {}", name, error_text(errno)));
-                continue;
-            }
-            Group group{.item = item, .name = name, .sidecars = {}, .trash = {}};
-            if (S_ISREG(info.st_mode)) {
-                for (const std::string& sidecar : sidecars.of(name)) {
-                    group.sidecars.push_back(request.source / sidecar);
+        Picked picked = by_folder(request.source, request.names);
+        std::ranges::move(picked.errors, std::back_inserter(errors));
+        for (const ItemsIn& items : picked.folders) {
+            const std::string prefix = items.folder.empty() ? "" : items.folder + "/";
+            const std::vector<std::string> listing = names_in(request.source / prefix);
+            const SidecarIndex sidecars{listing};
+            for (const std::string& name : items.names) {
+                const std::filesystem::path item = request.source / (prefix + name);
+                struct stat info{};
+                if (lstat(item.c_str(), &info) != 0) {
+                    errors.push_back(std::format("{}{}: {}", prefix, name, error_text(errno)));
+                    continue;
                 }
+                Group group{.item = item, .name = prefix + name, .sidecars = {}, .trash = {}};
+                if (S_ISREG(info.st_mode)) {
+                    for (const std::string& sidecar : sidecars.of(name)) {
+                        group.sidecars.push_back(request.source / (prefix + sidecar));
+                    }
+                }
+                groups.push_back(std::move(group));
             }
-            groups.push_back(std::move(group));
         }
     }
     // A sidecar picked along with its photo goes with it.
-    std::erase_if(groups, [&groups](const Group& group) {
-        return std::ranges::any_of(groups, [&group](const Group& other) {
-            return std::ranges::find(other.sidecars, group.item) != other.sidecars.end();
-        });
-    });
+    std::set<std::filesystem::path> following;
+    for (const Group& group : groups) {
+        following.insert(group.sidecars.begin(), group.sidecars.end());
+    }
+    std::erase_if(groups,
+                  [&following](const Group& group) { return following.contains(group.item); });
     leave_mounted(groups, mounted, request.mount_table);
     return groups;
 }
@@ -407,6 +416,7 @@ ErasePlan plan_erase(const TransferRequest& request, const core::CancelToken& to
     if (!plan.mounted.empty() && request.kind != TransferKind::empty_trash) {
         return plan;  // refused whole: nothing counted, nothing to read on a dead share
     }
+    const std::unordered_set<std::string_view> picked{request.names.begin(), request.names.end()};
     Measurer counter{counting(), token};
     for (Group& group : groups) {
         counter.add(group.item);
@@ -415,9 +425,10 @@ ErasePlan plan_erase(const TransferRequest& request, const core::CancelToken& to
         for (std::filesystem::path& sidecar : group.sidecars) {
             counter.add(sidecar);
             // One picked along with its photo was counted as an item by whoever picked it.
-            const std::string picked =
-                is_trash(request.source) ? sidecar.string() : sidecar.filename().string();
-            if (std::ranges::find(request.names, picked) == request.names.end()) {
+            const std::string name = is_trash(request.source)
+                                         ? sidecar.string()
+                                         : sidecar.lexically_relative(request.source).string();
+            if (!picked.contains(name)) {
                 ++plan.sidecars;
             }
             plan.items.push_back(std::move(sidecar));

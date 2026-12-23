@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <format>
+#include <map>
 #include <memory>
 #include <string>
 #include <sys/stat.h>
@@ -3078,15 +3079,9 @@ void Browser::ask_to_run(const std::filesystem::path& program,
 
 void Browser::trash_paths(const std::vector<std::filesystem::path>& paths, Purpose purpose) {
     const std::uint64_t batch = open_batch(purpose, FileOperation::Kind::trash);
-    std::vector<std::pair<std::filesystem::path, std::vector<std::string>>> folders;
+    std::map<std::filesystem::path, std::vector<std::string>> folders;
     for (const std::filesystem::path& path : paths) {
-        auto it = std::ranges::find(folders, path.parent_path(),
-                                    [](const auto& folder) { return folder.first; });
-        if (it == folders.end()) {
-            folders.emplace_back(path.parent_path(), std::vector<std::string>{});
-            it = std::prev(folders.end());
-        }
-        it->second.push_back(path.filename().string());
+        folders[path.parent_path()].push_back(path.filename().string());
     }
     if (purpose != Purpose::user) {
         undoing_ = true;
@@ -3198,20 +3193,18 @@ void Browser::start_inverse(const FileOperation& operation, Purpose purpose) {
         case FileOperation::Kind::move: {
             // Back where each came from, one transfer per pair of folders.
             const std::uint64_t batch = open_batch(purpose, FileOperation::Kind::move);
-            std::vector<std::pair<std::pair<std::filesystem::path, std::filesystem::path>,
-                                  fs::TransferRequest>>
+            std::map<std::pair<std::filesystem::path, std::filesystem::path>, fs::TransferRequest>
                 moves;
             for (const fs::PlacedItem& item : operation.items) {
                 const std::pair folders{item.to.parent_path(), item.from.parent_path()};
-                auto it = std::ranges::find(moves, folders, [](const auto& m) { return m.first; });
-                if (it == moves.end()) {
-                    moves.emplace_back(folders, fs::TransferRequest{.kind = fs::TransferKind::move,
-                                                                    .source = folders.first,
-                                                                    .names = {},
-                                                                    .destination = folders.second,
-                                                                    .force_copy = false,
-                                                                    .make_destination = true});
-                    it = std::prev(moves.end());
+                const auto [it, added] = moves.try_emplace(folders);
+                if (added) {
+                    it->second = {.kind = fs::TransferKind::move,
+                                  .source = folders.first,
+                                  .names = {},
+                                  .destination = folders.second,
+                                  .force_copy = false,
+                                  .make_destination = true};
                 }
                 std::string name = item.to.filename().string();
                 std::string before = item.from.filename().string();
