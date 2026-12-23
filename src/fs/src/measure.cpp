@@ -109,8 +109,8 @@ bool is_network_fs_type(std::string_view type) {
 }
 
 bool takes_copies_only(std::string_view mount_type) {
-    static constexpr std::array<std::string_view, 6> kTypes{
-        "fuse.gvfsd-fuse",   "fuse.mtpfs",         "fuse.jmtpfs",
+    static constexpr std::array<std::string_view, 7> kTypes{
+        "fuse.gvfsd-fuse",   "fuse.kio-fuse",      "fuse.mtpfs",    "fuse.jmtpfs",
         "fuse.simple-mtpfs", "fuse.aft-mtp-mount", "fuse.gphotofs",
     };
     return std::ranges::find(kTypes, mount_type) != kTypes.end();

@@ -192,8 +192,9 @@ struct TransferCallbacks {
 //   cancelled one stays there, incomplete, and is said to. A move into it and a file replacing
 //   another are refused; folders still merge. Nothing of it can be undone (no_undo), nor a move
 //   off an rclone mount between disks.
-// - On a gvfs mount, or a phone's or camera's (MTP, PTP), items are only copied: a move from or to
-//   it and a file replacing another there are refused. A copy onto it cannot be undone.
+// - On a gvfs or kio-fuse mount, or a phone's or camera's (MTP, PTP), items are only copied: a
+//   move from or to it and a file replacing another there are refused. A copy onto it cannot be
+//   undone.
 // - Where a file system refuses RENAME_NOREPLACE (NTFS-3G, FUSE), a file takes its name through
 //   a hard link, which never replaces either; only without hard links is the name checked first.
 // - Copied onto FAT, exFAT or NTFS, at any depth, a name gets "_" for each \ : * ? " < > | and
