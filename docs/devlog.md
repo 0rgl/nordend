@@ -4,6 +4,15 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-23 — Translations for 0.19.0
+
+**Done**
+- The 35 new texts are translated into all eight languages: encrypted disks, Find Files results as a
+  folder, names changed on FAT, exFAT and NTFS, the tab limit and the alternating row colours.
+- The catalogs are merged with the current `nordend.pot`. No entry is fuzzy or missing.
+
+---
+
 ## 2026-12-23 — Operations on Find Files results
 
 **Done**
@@ -139,7 +148,6 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
   compositor, the kernel's socket buffers, the bus daemon, udisks2 and swap.
 - A volume has one UUID locked and another unlocked, so `drives_order` and `drives_hidden` treat
   the two as different disks.
-- The new texts wait for the translations of 0.19.0.
 
 ---
 
@@ -188,9 +196,6 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 - `state.toml` still keeps up to 64 tabs, so a session saved with more than 32 comes back whole.
 - `ContextMenu` scrolls when it is taller than the window, submenus too.
 
-**Open**
-- The limit's message waits for the translations of 0.19.0.
-
 ---
 
 ## 2026-12-23 — Names that FAT, exFAT and NTFS refuse
@@ -223,7 +228,6 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
   off by default and followed live. The key goes through the key table, the reader, the
   `settings.toml` overlay and the panel. Nordend draws a selected or hovered row without the
   tint: its own fill is inset, so the tint would show as a thin rim around it.
-- The panel's label and the key's hint wait for the translations of 0.19.0.
 
 ---
 
