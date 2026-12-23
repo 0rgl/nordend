@@ -262,32 +262,40 @@ TEST_CASE("details: every other row is tinted only while alternate_rows is on") 
         glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
         return pixels;
     };
+    const auto tinted_bands = [&] {
+        f.browser.set_alternate_rows(false);
+        const std::vector<std::uint8_t> plain = draw();
+        f.browser.set_alternate_rows(true);
+        const std::vector<std::uint8_t> tinted = draw();
+        std::vector<int> bands;
+        bool inside = false;
+        for (std::size_t line = 0; line < plain.size(); line += std::size_t{width} * 4) {
+            const auto first = static_cast<std::ptrdiff_t>(line);
+            const bool changed = !std::equal(plain.begin() + first,
+                                             plain.begin() + first + (std::ptrdiff_t{width} * 4),
+                                             tinted.begin() + first);
+            if (changed && !inside) {
+                bands.push_back(0);
+            }
+            if (changed) {
+                ++bands.back();
+            }
+            inside = changed;
+        }
+        return bands;
+    };
+    constexpr int row = static_cast<int>(DetailsView::kRowHeight);
     draw();
     const std::vector<std::uint8_t> plain = draw();
-    f.browser.set_alternate_rows(true);
-    const std::vector<std::uint8_t> tinted = draw();
-
-    std::vector<int> bands;
-    bool inside = false;
-    for (std::size_t line = 0; line < plain.size(); line += std::size_t{width} * 4) {
-        const auto first = static_cast<std::ptrdiff_t>(line);
-        const bool changed =
-            !std::equal(plain.begin() + first, plain.begin() + first + (std::ptrdiff_t{width} * 4),
-                        tinted.begin() + first);
-        if (changed && !inside) {
-            bands.push_back(0);
-        }
-        if (changed) {
-            ++bands.back();
-        }
-        inside = changed;
-    }
-    REQUIRE(bands.size() == 2);
-    CHECK(bands[0] == static_cast<int>(DetailsView::kRowHeight));
-    CHECK(bands[1] == bands[0]);
+    CHECK(tinted_bands() == std::vector<int>{row, row});
 
     f.browser.set_alternate_rows(false);
     CHECK(draw() == plain);
+
+    f.press(XKB_KEY_Down);
+    f.press(XKB_KEY_Down);
+    REQUIRE(f.details.folder()->selected_names() == std::vector<std::string>{"gamma"});
+    CHECK(tinted_bands() == std::vector<int>{row});
 }
 
 TEST_CASE("info pane: a folder's size, or a selection's, is added up once the cursor rests") {
