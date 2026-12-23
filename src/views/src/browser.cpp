@@ -197,7 +197,8 @@ Browser::Browser(core::EventLoop& loop, core::WorkerPool& pool, fs::DirectoryWat
       tab_bar_{redraw,
                {.select = [this](std::size_t index) { select_tab(index); },
                 .close = [this](std::size_t index) { close_tab(index); },
-                .add = [this] { new_tab(); }}},
+                .add = [this] { new_tab(); },
+                .list = [this](float x, float y) { open_tab_list(x, y); }}},
       status_bar_{loop, pool, redraw,
                   [this](std::size_t view) { choose_mode(static_cast<Mode>(view)); },
                   [this] { shortcuts_.open(); }},
@@ -593,7 +594,20 @@ void Browser::enter_pane() {
     redraw_();
 }
 
+bool Browser::room_for_tab() {
+    if (tabs_.size() < kMaxTabs) {
+        return true;
+    }
+    show_message(core::trnf("A window can have at most {} tab", "A window can have at most {} tabs",
+                            kMaxTabs, kMaxTabs),
+                 false);
+    return false;
+}
+
 void Browser::new_tab() {
+    if (!room_for_tab()) {
+        return;
+    }
     const std::shared_ptr<Folder> shown = current_folder();
     path_entry_.close();  // the field belongs to the tab that opened it
     open_tab(shown ? shown->path() : home_directory(), true);
@@ -602,6 +616,9 @@ void Browser::new_tab() {
 void Browser::open_tab(const std::filesystem::path& directory, bool show) {
     if (!show) {
         open_tab_behind(directory);
+        return;
+    }
+    if (!room_for_tab()) {
         return;
     }
     note_location();  // where the tab shown was, for its history
@@ -619,6 +636,9 @@ void Browser::open_tab(const std::filesystem::path& directory, bool show) {
 }
 
 void Browser::open_tab_behind(const std::filesystem::path& directory) {
+    if (!room_for_tab()) {
+        return;
+    }
     note_location();
     const Mode mode = pane().mode;
     const Mode chosen = pane().chosen;
@@ -636,12 +656,15 @@ void Browser::open_tab_behind(const std::filesystem::path& directory) {
 
 void Browser::open_tabs(const std::vector<std::filesystem::path>& folders) {
     const std::size_t from = active_;
-    for (std::size_t i = 0; i < folders.size(); ++i) {
+    const std::size_t room = kMaxTabs - std::min(kMaxTabs, tabs_.size());
+    for (std::size_t i = 0; i < std::min(folders.size(), room); ++i) {
         active_ = from + i;  // the next one goes after the last opened
         open_tab_behind(folders[i]);
     }
     active_ = from;
-    if (folders.size() > 1) {
+    if (folders.size() > room) {
+        room_for_tab();  // says why the rest did not open
+    } else if (folders.size() > 1) {
         show_message(core::trnf("Opened {} folders in new tabs", "Opened {} folders in new tabs",
                                 folders.size(), folders.size()),
                      false);
@@ -685,7 +708,11 @@ void Browser::open_or_select_tab(const std::filesystem::path& directory,
     }
     path_entry_.close();
     stop_typing();
-    open_tab(directory, true);
+    if (tabs_.size() < kMaxTabs) {
+        open_tab(directory, true);
+    } else {
+        open(directory);  // asked for from outside: shown all the same, Back returns
+    }
 }
 
 void Browser::open_or_select_tabs(const std::vector<std::filesystem::path>& folders) {
@@ -847,6 +874,10 @@ void Browser::reopen_tab() {
 }
 
 void Browser::bring_back(ClosedTab closed) {
+    if (!room_for_tab()) {
+        closed_tabs_.push_back(std::move(closed));
+        return;
+    }
     note_location();  // where the tab shown was, for its history
     const std::size_t window_list = pane().details.list_size();
     const std::size_t window_grid = pane().grid.size_index();
@@ -872,8 +903,34 @@ void Browser::bring_back(ClosedTab closed) {
     enter_pane();
 }
 
+void Browser::open_tab_list(float x, float y) {
+    const std::vector<std::string> titles = tab_titles();
+    std::vector<MenuItem> items;
+    items.reserve(tabs_.size());
+    for (std::size_t i = 0; i < tabs_.size(); ++i) {
+        MenuItem item;
+        item.id = std::format("tab:{}", i);
+        item.label = titles[i];
+        item.keys = i < 9 ? std::format("Alt+{}", i + 1) : std::string{};
+        item.radio = true;
+        item.checked = i == active_;
+        // By its number: a tab may open or close while the list is up.
+        item.action = [this, serial = tabs_[i].primary->serial] {
+            if (const auto found = find_pane(serial)) {
+                select_tab(found->first);
+            }
+        };
+        items.push_back(std::move(item));
+    }
+    menu_.open(x, y, std::move(items), false);
+}
+
 void Browser::select_tab(std::size_t index) {
-    if (index >= tabs_.size() || index == active_) {
+    if (index >= tabs_.size()) {
+        return;
+    }
+    if (index == active_) {
+        tab_bar_.reveal();
         return;
     }
     path_entry_.close();  // the field belongs to the tab that opened it
@@ -4070,6 +4127,8 @@ void Browser::show_groups(
         const auto& [folder, names] = groups[i];
         if (i == 0) {
             open(folder);
+        } else if (!room_for_tab()) {
+            break;
         } else {
             open_tab(folder, true);
         }
@@ -4863,7 +4922,8 @@ void Browser::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme::
     const float path_row = own_header ? 0.0F : kTitleHeight;
     if (tabs_.size() > 1 && view.height > TabBar::kHeight + path_row) {
         tab_bar_.draw(renderer, {view.x, view.y, view.width, TabBar::kHeight}, palette, icons,
-                      tab_titles(), active_);
+                      tab_titles(), active_, tabs_.at(active_).primary->serial,
+                      tabs_.size() < kMaxTabs, now);
         view.y += TabBar::kHeight;
         view.height -= TabBar::kHeight;
     } else {
@@ -5068,8 +5128,8 @@ bool Browser::animating() const {
     const Tab& tab = tabs_.at(active_);
     const bool view =
         pane_animating(*tab.primary) || (tab.secondary && pane_animating(*tab.secondary));
-    return view || info_pane_.animating() || sidebar_.animating() || shortcuts_.animating() ||
-           settings_.animating() || quick_look_.animating(Clock::now()) ||
+    return view || tab_bar_.animating() || info_pane_.animating() || sidebar_.animating() ||
+           shortcuts_.animating() || settings_.animating() || quick_look_.animating(Clock::now()) ||
            disk_usage_panel_.animating() || operations_panel_.animating();
 }
 
@@ -5783,7 +5843,7 @@ void Browser::send_pointer(Target target, const ui::PointerEvent& event, Clock::
             pick_bar_.pointer(event);
             break;
         case Target::tabs:
-            tab_bar_.pointer(event);
+            tab_bar_.pointer(event, now);
             break;
         case Target::header:
             navigation_pointer(event);

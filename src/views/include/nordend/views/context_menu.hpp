@@ -31,7 +31,7 @@ struct MenuItem {       // NOLINT(misc-no-recursion): a submenu's items are Menu
 
 // A menu over the window at a point (a right click, the Menu key), drawn by Nordend with the
 // theme's colors: items, separators, the shortcut of each, one level of submenus. Moved to stay
-// whole near the window's edges.
+// whole near the window's edges; one taller than the window scrolls.
 //
 // While open it takes every key and every click: Up and Down move (over what cannot be chosen),
 // Home and End, Enter runs an item or opens its submenu, Right opens a submenu, Left and Escape
@@ -85,8 +85,10 @@ private:
     // The panels' sizes for items, in logical pixels.
     [[nodiscard]] static ui::Rect measure(ui::Renderer& renderer,
                                           const std::vector<MenuItem>& items);
+    // reveal: this item is scrolled into view first.
     static void draw_panel(ui::Renderer& renderer, const ui::Rect& panel,
-                           const std::vector<MenuItem>& items,
+                           const std::vector<MenuItem>& items, float& scroll,
+                           std::optional<std::size_t> reveal,
                            std::optional<std::size_t> highlighted, std::vector<ui::Rect>& rects,
                            const theme::Palette& palette);
 
@@ -98,6 +100,12 @@ private:
     std::optional<std::size_t> open_sub_;  // the item whose submenu is open
     std::optional<std::size_t> sub_;       // highlighted in the submenu
     bool in_sub_{false};                   // the keyboard is in the submenu
+    float scroll_{0.0F};                   // of a panel taller than the window
+    float sub_scroll_{0.0F};
+    float most_scroll_{0.0F};  // as last drawn: 0 when all of it shows
+    float sub_most_scroll_{0.0F};
+    std::optional<std::size_t> reveal_;  // to scroll into view at the next draw
+    std::optional<std::size_t> sub_reveal_;
 
     // As last drawn, for the pointer.
     ui::Rect panel_{};

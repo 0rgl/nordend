@@ -4,6 +4,28 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-23 — More tabs than the bar has room for
+
+**Done**
+- Tabs stop shrinking at 90 px. Past that, the rest of them, the + and sometimes the tab shown were
+  drawn beyond the window's right edge. `TabBar` now scrolls (`ui::Scroller`, wheel and touchpad)
+  and brings a tab into view when it is shown or the width changes. Once you scroll away from the
+  tab shown, opening or closing other tabs leaves the bar where it is. The tab shown has a line in
+  the accent colour on top.
+- When the tabs do not fit, the + stays at the right, beside a button with the number of tabs. The
+  button opens a menu of all the tabs with the one shown marked.
+- A window opens at most 32 tabs (`Browser::kMaxTabs`). At the limit the + is dimmed and the status
+  bar says why nothing opened. "Open in New Tabs" opens as many folders as fit, and a closed tab
+  waits for Ctrl+Shift+T until there is room. A folder that `nordend --activate DIR`
+  or another program sends to a full window opens in the tab shown.
+- `state.toml` still keeps up to 64 tabs, so a session saved with more than 32 comes back whole.
+- `ContextMenu` scrolls when it is taller than the window, submenus too.
+
+**Open**
+- The limit's message waits for the translations of 0.19.0.
+
+---
+
 ## 2026-12-23 — Names that FAT, exFAT and NTFS refuse
 
 **Done**

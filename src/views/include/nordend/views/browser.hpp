@@ -418,6 +418,9 @@ public:
     // Thumbnails of moved or deleted items are still being taken out of the cache.
     [[nodiscard]] bool forgetting_thumbnails() const noexcept { return forgetting_; }
 
+    // The most tabs a window opens. A saved session with more (State::kMaxTabs) comes back whole.
+    static constexpr std::size_t kMaxTabs = 32;
+
     // Tabs (ROADMAP 9.1), a pane each; the bar above the path shows them while there are two or
     // more. Ctrl+T: a new tab on the folder shown, in the same view, shown at once.
     void new_tab();
@@ -427,7 +430,8 @@ public:
     // "Open in New Tab(s)": folders behind the tab shown, in their order.
     void open_tabs(const std::vector<std::filesystem::path>& folders);
     // Switches to a tab already showing directory (or alias, e.g. its non-canonical symlink form,
-    // without touching the filesystem), or opens a new tab on directory and shows it.
+    // without touching the filesystem), or opens a new tab on directory and shows it; with no room
+    // for one, the tab shown goes there.
     void open_or_select_tab(const std::filesystem::path& directory,
                             const std::filesystem::path& alias = {});
     // Probes each folder off the window's thread, logs and skips any that is not a directory, and
@@ -1284,6 +1288,10 @@ private:
     [[nodiscard]] MenuItem sort_menu();
     // A new pane at index at, its views wired to the window, sorted and filtered as the window is.
     Pane& add_pane(std::size_t at);
+    // Whether another tab may open; if not, the status bar says so.
+    bool room_for_tab();
+    // Every tab in a menu at (x, y), the one shown marked.
+    void open_tab_list(float x, float y);
     // A new tab on directory right after the one shown, which stays shown.
     void open_tab_behind(const std::filesystem::path& directory);
     // Before another pane is shown: what belongs to the one shown (Quick Look, a menu, a name

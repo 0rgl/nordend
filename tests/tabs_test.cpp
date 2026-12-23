@@ -729,3 +729,321 @@ TEST_CASE("tabs: a tab closed before its folder loaded comes back") {
     REQUIRE(f.browser.columns().focused_folder() != nullptr);
     CHECK(f.browser.columns().focused_folder()->path() == f.a);
 }
+
+TEST_CASE("tabs: a window opens at most 32; the rest are refused with a message, none is lost") {
+    Fixture f;
+    const std::string full = "A window can have at most 32 tabs";
+    // Several folders at once: as many as there is room for.
+    f.browser.open_tabs(std::vector<fs::path>(40, f.b));
+    REQUIRE(f.settle());
+    CHECK(f.browser.tab_count() == Browser::kMaxTabs);
+    CHECK(f.browser.active_tab() == 0);
+    CHECK(f.browser.status_bar().message() == full);
+
+    CHECK(f.press(key(XKB_KEY_t, kCtrl)));
+    f.browser.open_tab(f.a, true);
+    f.browser.open_tab(f.a, false);
+    REQUIRE(f.settle());
+    CHECK(f.browser.tab_count() == Browser::kMaxTabs);
+    CHECK(f.browser.active_tab() == 0);
+
+    // A folder shown in no tab has nowhere to go: the tab shown keeps its own.
+    f.browser.show_items({f.a / "one.txt", f.a / "sub" / "gone", f.b / "two.txt"}, false);
+    REQUIRE(f.settle());
+    CHECK(f.browser.tab_count() == Browser::kMaxTabs);
+    CHECK(f.browser.columns().focused_folder()->path() == f.a);
+
+    // One another program asks for is shown all the same, in the tab shown; Back returns.
+    f.browser.open_or_select_tab(f.a / "sub");
+    REQUIRE(f.settle());
+    CHECK(f.browser.tab_count() == Browser::kMaxTabs);
+    CHECK(f.browser.active_tab() == 0);
+    CHECK(f.browser.columns().focused_folder()->path() == f.a / "sub");
+    f.browser.back();
+    REQUIRE(f.settle());
+    CHECK(f.browser.columns().focused_folder()->path() == f.a);
+
+    // A closed tab waits until there is room for it.
+    f.browser.close_tab(31);
+    f.browser.open_tab(f.a, false);
+    REQUIRE(f.settle());
+    CHECK(f.press(key(XKB_KEY_T, kCtrlShift)));
+    CHECK(f.browser.tab_count() == Browser::kMaxTabs);
+    CHECK(f.browser.closed_tab_count() == 1);
+    CHECK(f.browser.status_bar().message() == full);
+    f.browser.close_tab(1);
+    f.browser.close_tab(1);
+    CHECK(f.press(key(XKB_KEY_T, kCtrlShift)));
+    CHECK(f.browser.tab_count() == Browser::kMaxTabs - 1);
+}
+
+TEST_CASE("tabs: a saved session with more than 32 comes back whole and opens no more") {
+    Fixture f;
+    nordend::views::State::Tab tab;
+    tab.folder = f.b;
+    f.browser.restore_tabs(std::vector<nordend::views::State::Tab>(40, tab), 39, {});
+    REQUIRE(f.settle());
+    CHECK(f.browser.tab_count() == 40);
+    CHECK(f.browser.active_tab() == 39);
+    CHECK(f.press(key(XKB_KEY_t, kCtrl)));
+    f.browser.open_tabs({f.a, f.b});
+    REQUIRE(f.settle());
+    CHECK(f.browser.tab_count() == 40);
+}
+
+TEST_CASE("tabs: too many for the bar scroll; the one shown, the number and the + stay in view") {
+    Fixture f;
+    const std::unique_ptr<nordend::ui::Offscreen> gl = offscreen();
+    if (!gl) {
+        return;
+    }
+    nordend::ui::FontSystem fonts;
+    nordend::ui::Renderer renderer{fonts};
+    nordend::ui::IconSet icons{fonts};
+    Browser::Clock::time_point now = Browser::Clock::now();
+    const nordend::views::TabBar& bar = f.browser.tab_bar();
+    const auto draw = [&](std::int32_t width) {
+        do {
+            now += 16ms;
+            renderer.begin_frame(width, kHeight, 1.0F, {});
+            f.browser.draw(renderer, {0.0F, 0.0F, static_cast<float>(width), kHeight},
+                           nordend::theme::Palette{}, icons, now);
+            renderer.end_frame();
+        } while (bar.animating());
+    };
+    const auto at = [&](PointerEvent::Kind kind, const nordend::ui::Rect& rect, float wheel) {
+        f.browser.pointer({.kind = kind,
+                           .x = rect.x + (rect.width / 2.0F),
+                           .y = rect.y + (rect.height / 2.0F),
+                           .button = PointerButton::left,
+                           .click_count = 1,
+                           .wheel_y = wheel},
+                          now);
+    };
+    const auto click = [&](const nordend::ui::Rect& rect) {
+        at(PointerEvent::Kind::motion, rect, 0.0F);
+        at(PointerEvent::Kind::press, rect, 0.0F);
+        at(PointerEvent::Kind::release, rect, 0.0F);
+    };
+    const auto in_view = [&](std::size_t index) {
+        const nordend::ui::Rect& tab = bar.tab_rects().at(index);
+        const nordend::ui::Rect& strip = bar.strip_rect();
+        return tab.x >= strip.x - 0.5F && tab.right() <= strip.right() + 0.5F;
+    };
+
+    CHECK(f.press(key(XKB_KEY_t, kCtrl)));
+    draw(kWidth);
+    CHECK(bar.list_rect().empty());  // they fit: the + right after them
+    CHECK(bar.add_rect().x < bar.tab_rects()[1].right() + 10.0F);
+
+    f.browser.open_tabs(std::vector<fs::path>(18, f.b));
+    REQUIRE(f.settle());
+    draw(kWidth);
+    REQUIRE(f.browser.tab_count() == 20);
+    const nordend::ui::Rect add = bar.add_rect();
+    const nordend::ui::Rect list = bar.list_rect();
+    CHECK(add.right() <= kWidth);
+    CHECK(list.right() < add.x);
+    CHECK(bar.strip_rect().right() < list.x);
+    CHECK(in_view(1));
+
+    for (const std::size_t shown : {std::size_t{19}, std::size_t{0}, std::size_t{10}}) {
+        f.browser.select_tab(shown);
+        draw(kWidth);
+        CHECK(in_view(shown));
+        CHECK(bar.add_rect().x == add.x);
+    }
+
+    // The wheel looks elsewhere, and a click there takes the tab seen; scrolled out, none.
+    at(PointerEvent::Kind::motion, bar.strip_rect(), 0.0F);
+    at(PointerEvent::Kind::scroll, bar.strip_rect(), 100.0F);
+    draw(kWidth);
+    CHECK(in_view(19));
+    CHECK_FALSE(in_view(10));
+    CHECK(f.browser.active_tab() == 10);
+    click(bar.tab_rects()[18]);
+    CHECK(f.browser.active_tab() == 18);
+    draw(kWidth);
+
+    // Closing others far from the tab shown leaves the bar there, whichever side they are on.
+    for (const std::size_t shown : {std::size_t{0}, std::size_t{19}}) {
+        f.browser.select_tab(shown);
+        draw(kWidth);
+        at(PointerEvent::Kind::scroll, bar.strip_rect(), shown == 0 ? 6.0F : -6.0F);
+        draw(kWidth);
+        REQUIRE_FALSE(in_view(shown));
+        const float before = bar.tab_rects()[10].x;
+        f.browser.close_tab(shown == 0 ? 10 : 9);
+        draw(kWidth);
+        CHECK(std::abs(bar.tab_rects()[shown == 0 ? 10 : 9].x - before) <
+              (shown == 0 ? 1.0F : 93.0F));
+        CHECK_FALSE(in_view(f.browser.active_tab()));
+        f.browser.open_tab(f.b, false);
+        REQUIRE(f.settle());
+        draw(kWidth);
+        REQUIRE(f.browser.tab_count() == 20);
+    }
+
+    // A tab clicked while a flick still coasts stays in view.
+    f.browser.select_tab(0);
+    draw(kWidth);
+    for (int i = 0; i < 5; ++i) {
+        now += 10ms;
+        f.browser.pointer({.kind = PointerEvent::Kind::scroll,
+                           .x = bar.strip_rect().x + 50.0F,
+                           .y = 10.0F,
+                           .scroll_x = 30.0F,
+                           .scroll_finger = true},
+                          now);
+    }
+    f.browser.pointer({.kind = PointerEvent::Kind::scroll,
+                       .x = bar.strip_rect().x + 50.0F,
+                       .y = 10.0F,
+                       .scroll_finger = true,
+                       .scroll_stop = true},
+                      now);
+    REQUIRE(bar.animating());
+    f.browser.select_tab(3);
+    draw(kWidth);
+    CHECK(in_view(3));
+    f.browser.select_tab(18);
+    draw(kWidth);
+
+    // Picked again after scrolling away, the tab shown comes back into view.
+    at(PointerEvent::Kind::scroll, bar.strip_rect(), -100.0F);
+    draw(kWidth);
+    REQUIRE_FALSE(in_view(18));
+    f.browser.select_tab(18);
+    draw(kWidth);
+    CHECK(in_view(18));
+
+    // A double click on a tab cut off at the edge does not close it as its × slides under it.
+    f.browser.select_tab(0);
+    draw(kWidth);
+    const auto cut = std::ranges::find_if(bar.tab_rects(), [&](const nordend::ui::Rect& tab) {
+        return tab.right() > bar.strip_rect().right();
+    });
+    REQUIRE(cut != bar.tab_rects().end());
+    const auto index = static_cast<std::size_t>(cut - bar.tab_rects().begin());
+    const nordend::ui::Rect half = *cut;
+    const auto press = [&](float x, int count) {
+        f.browser.pointer({.kind = PointerEvent::Kind::press,
+                           .x = x,
+                           .y = half.y + (half.height / 2.0F),
+                           .button = PointerButton::left,
+                           .click_count = count},
+                          now);
+        at(PointerEvent::Kind::release, bar.strip_rect(), 0.0F);
+        draw(kWidth);
+    };
+    const float edge = bar.strip_rect().right() - 15.0F;
+    REQUIRE(edge > half.x);
+    press(edge, 1);
+    CHECK(f.browser.active_tab() == index);
+    press(edge, 2);
+    CHECK(f.browser.tab_count() == 20);
+    press(edge, 1);  // a click of its own does
+    CHECK(f.browser.tab_count() == 19);
+    f.browser.open_tab(f.b, false);
+    REQUIRE(f.settle());
+    f.browser.select_tab(18);
+    draw(kWidth);
+
+    // A narrower window keeps it in view; a closed tab before it too.
+    draw(600);
+    CHECK(in_view(18));
+    f.browser.close_tab(0);
+    draw(600);
+    CHECK(in_view(17));
+
+    // The number lists every tab, the one shown marked.
+    draw(kWidth);
+    click(bar.list_rect());
+    REQUIRE(f.browser.context_menu().is_open());
+    REQUIRE(f.browser.context_menu().items().size() == 19);
+    CHECK(f.browser.context_menu().items()[17].checked);
+    CHECK_FALSE(f.browser.context_menu().items()[0].checked);
+    const std::function<void()> third = f.browser.context_menu().items()[2].action;
+    f.browser.context_menu().close();
+    third();
+    CHECK(f.browser.active_tab() == 2);
+
+    // At the limit the + is no longer a button, and a click on it says why.
+    f.browser.open_tabs(std::vector<fs::path>(13, f.b));
+    REQUIRE(f.settle());
+    CHECK(f.browser.tab_count() == Browser::kMaxTabs);
+    draw(kWidth);
+    const nordend::ui::Rect dim = bar.add_rect();
+    CHECK(f.browser.cursor_at(dim.x + 5.0F, dim.y + 5.0F) != CursorShape::pointer);
+    f.browser.show_message("", false);
+    click(dim);
+    CHECK(f.browser.tab_count() == Browser::kMaxTabs);
+    CHECK(f.browser.status_bar().message() == "A window can have at most 32 tabs");
+}
+
+TEST_CASE("context menu: one taller than the window scrolls; the keys keep their item in view") {
+    const std::unique_ptr<nordend::ui::Offscreen> gl = offscreen();
+    if (!gl) {
+        return;
+    }
+    nordend::ui::FontSystem fonts;
+    nordend::ui::Renderer renderer{fonts};
+    nordend::views::ContextMenu menu{[] {}};
+    const auto draw = [&] {
+        renderer.begin_frame(400, 300, 1.0F, {});
+        menu.draw(renderer, {0.0F, 0.0F, 400.0F, 300.0F}, nordend::theme::Palette{});
+        renderer.end_frame();
+    };
+    std::optional<std::size_t> chosen;
+    const auto open = [&](std::optional<std::size_t> checked) {
+        std::vector<nordend::views::MenuItem> items;
+        for (std::size_t i = 0; i < 32; ++i) {
+            nordend::views::MenuItem item;
+            item.id = item.label = std::format("{}", i);
+            item.radio = checked.has_value();
+            item.checked = checked == i;
+            item.action = [&chosen, i] { chosen = i; };
+            items.push_back(std::move(item));
+        }
+        chosen.reset();
+        menu.open(10.0F, 10.0F, std::move(items), false);
+        draw();
+    };
+    const auto send = [&](PointerEvent::Kind kind, float y, float wheel) {
+        menu.pointer({.kind = kind, .x = 60.0F, .y = y, .wheel_y = wheel});
+    };
+
+    open(std::nullopt);
+    send(PointerEvent::Kind::press, 20.0F, 0.0F);
+    CHECK(chosen == 0);
+
+    open(std::nullopt);
+    send(PointerEvent::Kind::scroll, 20.0F, 100.0F);
+    draw();
+    send(PointerEvent::Kind::press, 280.0F, 0.0F);
+    CHECK(chosen == 31);
+
+    open(std::nullopt);
+    CHECK(menu.key(key(XKB_KEY_End)));
+    draw();
+    send(PointerEvent::Kind::press, 280.0F, 0.0F);
+    CHECK(chosen == 31);
+
+    open(20);  // opens on the item checked
+    send(PointerEvent::Kind::press, 280.0F, 0.0F);
+    CHECK(chosen == 20);
+
+    // One that fits stays as it is under the wheel, its submenu open.
+    nordend::views::MenuItem parent;
+    parent.id = parent.label = "parent";
+    parent.submenu = true;
+    parent.children.emplace_back().label = "child";
+    menu.open(10.0F, 10.0F, {parent}, false);
+    draw();
+    send(PointerEvent::Kind::motion, 30.0F, 0.0F);
+    REQUIRE(menu.submenu_open());
+    draw();
+    send(PointerEvent::Kind::scroll, 30.0F, 3.0F);
+    CHECK(menu.submenu_open());
+    CHECK(menu.highlighted() == 0);
+}
