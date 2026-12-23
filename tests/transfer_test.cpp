@@ -11,6 +11,7 @@
 #include <fstream>
 #include <functional>
 #include <future>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -694,6 +695,129 @@ TEST_CASE("transfer: a folder's files go straight in; cancelled deep inside, not
           Names{"Trip", "Trip/a.jpg", "Trip/deep", "Trip/deep/b.jpg", "Trip/deep/big.bin"});
     CHECK(fs::file_size(t.to / "Trip" / "deep" / "big.bin") == 40U << 20U);
     CHECK(stat_of(t.to / "Trip" / "deep").st_mtim.tv_sec == 1'300'000'000);
+}
+
+TEST_CASE("transfer: a folder's move between disks that stops loses nothing") {
+    Tree t;
+    for (int i = 0; i < 20; ++i) {
+        std::ofstream{t.from / "Trip" / "deep" / std::format("{:02}.txt", i)} << i;
+    }
+    fs::create_symlink("a.jpg", t.from / "Trip" / "link");
+    const auto tree = [](const fs::path& top) {
+        std::map<std::string, std::string> all;
+        for (const fs::directory_entry& entry : fs::recursive_directory_iterator{top}) {
+            std::string holds;
+            if (entry.is_symlink()) {
+                holds = fs::read_symlink(entry.path()).string();
+            } else if (entry.is_regular_file()) {
+                holds = read_file(entry.path());
+            }
+            all.emplace(entry.path().lexically_relative(top).string(), std::move(holds));
+        }
+        return all;
+    };
+    const std::map<std::string, std::string> before = tree(t.from);
+
+    SUBCASE("cancelled at any file") {
+        for (const std::uint64_t after : {1U, 5U, 12U, 23U}) {
+            CAPTURE(after);
+            const CancelToken token;
+            const TransferResult result = t.run(TransferKind::move, {"Trip"},
+                                                {.progress =
+                                                     [&](const TransferProgress& progress) {
+                                                         if (progress.files_done >= after) {
+                                                             token.cancel();
+                                                         }
+                                                     },
+                                                 .resolve = nullptr},
+                                                true, token);
+            CHECK(result.cancelled);
+            CHECK(tree(t.from) == before);
+            CHECK(listing(t.to).empty());
+        }
+    }
+    SUBCASE("its name was taken meanwhile") {
+        const TransferResult result = t.run(TransferKind::move, {"Trip"},
+                                            {.progress =
+                                                 [&](const TransferProgress& progress) {
+                                                     if (progress.files_done == 3) {
+                                                         fs::create_directory(t.to / "Trip");
+                                                     }
+                                                 },
+                                             .resolve = nullptr},
+                                            true);
+        CHECK(result.errors.size() == 1);
+        CHECK(result.items.empty());
+        CHECK(tree(t.from) == before);
+        CHECK(listing(t.to) == Names{"Trip"});
+        CHECK(fs::is_empty(t.to / "Trip"));
+    }
+    SUBCASE("a file written to after it was copied stays") {
+        const TransferResult result =
+            t.run(TransferKind::move, {"Trip"},
+                  {.progress =
+                       [&](const TransferProgress& progress) {
+                           if (progress.files_done == 23) {
+                               std::ofstream{t.from / "Trip" / "deep" / "07.txt"} << "newer";
+                           }
+                       },
+                   .resolve = nullptr},
+                  true);
+        CHECK(result.errors.size() == 1);
+        CHECK(result.items.size() == 1);
+        CHECK(read_file(t.from / "Trip" / "deep" / "07.txt") == "newer");
+        CHECK(listing(t.from / "Trip") == Names{"deep"});
+        CHECK(listing(t.from / "Trip" / "deep") == Names{"07.txt"});
+        CHECK(tree(t.to / "Trip").size() == 24);
+    }
+    SUBCASE("one replaced by another of the same size and date stays") {
+        const fs::path file = t.from / "Trip" / "deep" / "17.txt";
+        const TransferResult result =
+            t.run(TransferKind::move, {"Trip"},
+                  {.progress =
+                       [&](const TransferProgress& progress) {
+                           if (progress.files_done == 23) {
+                               const struct stat info = stat_of(file);
+                               std::ofstream{file} << "71";
+                               const std::array<timespec, 2> times{info.st_atim, info.st_mtim};
+                               REQUIRE(utimensat(AT_FDCWD, file.c_str(), times.data(), 0) == 0);
+                           }
+                       },
+                   .resolve = nullptr},
+                  true);
+        CHECK(result.errors.size() == 1);
+        CHECK(read_file(file) == "71");
+        CHECK(read_file(t.to / "Trip" / "deep" / "17.txt") == "17");
+    }
+    SUBCASE("a file added meanwhile stays, and the move can be undone") {
+        const TransferResult result = t.run(TransferKind::move, {"Trip"},
+                                            {.progress =
+                                                 [&](const TransferProgress& progress) {
+                                                     if (progress.files_done == 23) {
+                                                         std::ofstream{t.from / "Trip" / "new"};
+                                                     }
+                                                 },
+                                             .resolve = nullptr},
+                                            true);
+        CHECK(result.errors.size() == 1);
+        CHECK(result.items.size() == 1);
+        CHECK(listing(t.from / "Trip") == Names{"new"});
+        CHECK(tree(t.to / "Trip").size() == 24);
+    }
+    SUBCASE("two links to one file") {
+        fs::create_hard_link(t.from / "Trip" / "a.jpg", t.from / "Trip" / "same.jpg");
+        const TransferResult result = t.run(TransferKind::move, {"Trip"}, {}, true);
+        CHECK(result.errors.empty());
+        CHECK_FALSE(fs::exists(t.from / "Trip"));
+        CHECK(read_file(t.to / "Trip" / "same.jpg") == "Trip/a.jpg");
+    }
+    SUBCASE("whole") {
+        const TransferResult result = t.run(TransferKind::move, {"Trip"}, {}, true);
+        CHECK(result.errors.empty());
+        CHECK(result.items.size() == 1);
+        CHECK_FALSE(fs::exists(t.from / "Trip"));
+        CHECK(tree(t.to).at("Trip/deep/07.txt") == "7");
+    }
 }
 
 TEST_CASE("transfer: a folder moved between disks: what did not arrive stays, with its folders") {

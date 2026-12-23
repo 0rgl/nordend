@@ -388,7 +388,8 @@ README's [What's next](../README.md#whats-next).
     finish on their own while the prompt is open Nordend quits automatically;
   - nothing half-copied ever carries a real name: each file is written under a hidden temporary
     name and renamed when complete, and a folder is built whole the same way. Stopping leaves
-    nothing behind. Where the disk refuses a rename that never replaces (NTFS-3G and other FUSE
+    nothing behind. A folder moved to another disk is removed from the old place only once it is
+    whole in the new one, and a file changed in the meantime stays. Where the disk refuses a rename that never replaces (NTFS-3G and other FUSE
     file systems), the finished copy takes its name through a hard link, which fails instead of
     replacing a file that appeared meanwhile;
   - onto an rclone mount, where a rename is a move on the server that some remotes refuse, each
