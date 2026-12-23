@@ -275,7 +275,8 @@ void DirectoryModel::search_whole() {
         });
 }
 
-void DirectoryModel::recheck(const std::vector<std::filesystem::path>& changed) {
+void DirectoryModel::recheck(const std::vector<std::filesystem::path>& changed,
+                             const std::vector<PlacedItem>& renamed) {
     if (!is_search() || error_) {
         return;
     }
@@ -293,6 +294,26 @@ void DirectoryModel::recheck(const std::vector<std::filesystem::path>& changed) 
         } else if (below.starts_with(text + '/')) {
             reload();  // the searched folder itself
             return;
+        }
+    }
+    // All at once: in "a" to "b", "b" to "c" nothing goes from "a" to "c".
+    std::vector<std::pair<std::string, std::string>> origins;
+    for (const PlacedItem& item : renamed) {
+        if (item.from.native().starts_with(below) && item.to.native().starts_with(below)) {
+            const std::string from = item.from.native().substr(below.size());
+            const auto before = renames_.find(from);
+            origins.emplace_back(item.to.native().substr(below.size()),
+                                 before == renames_.end() ? from : before->second);
+        }
+    }
+    for (const PlacedItem& item : renamed) {
+        if (item.from.native().starts_with(below)) {
+            renames_.erase(item.from.native().substr(below.size()));
+        }
+    }
+    for (auto& [to, origin] : origins) {
+        if (origin != to) {
+            renames_[to] = std::move(origin);
         }
     }
     if (!dirty_.empty() && !loading_) {
@@ -313,6 +334,11 @@ void DirectoryModel::search_changed() {
 
     std::vector<std::string> changed(dirty_.begin(), dirty_.end());
     dirty_.clear();
+    std::vector<std::pair<std::string, std::string>> renames;
+    for (const auto& [to, from] : renames_) {
+        renames.emplace_back(from, to);
+    }
+    renames_.clear();
     refresh_job_ = pool_.submit(
         core::Priority::visible,
         [place = search_, changed = std::move(changed),
@@ -321,7 +347,7 @@ void DirectoryModel::search_changed() {
             FoundAgain again = search_again(place, paths, options, token);
             return Found{.changed = std::move(paths), .again = std::move(again)};
         },
-        [this](Found found) {
+        [this, renames = std::move(renames)](Found found) {
             refresh_running_ = false;
             if (found.again.truncated) {
                 reload();  // which ones are the nearest takes the whole search
@@ -351,7 +377,7 @@ void DirectoryModel::search_changed() {
                 names.push_back(entry.name);
                 entries.emplace_back(std::move(entry));
             }
-            apply(names, std::move(entries), {});
+            apply(names, std::move(entries), renames);
             if (!dirty_.empty()) {
                 schedule_refresh();
             }
@@ -766,15 +792,40 @@ void DirectoryModel::apply(const std::vector<std::string>& names,
             gone.insert(name);
         }
     }
+    std::unordered_set<std::string_view> kept;
+    if (is_search() && !renames.empty()) {
+        kept.insert(change.updated.begin(), change.updated.end());
+    }
     // A rename is a removal of the old name and an addition of the new one in the same batch.
     for (const auto& [from, to] : renames) {
         const auto removed = std::ranges::find(change.removed, from);
         const auto added = std::ranges::find(change.added, to);
+        if (is_search()) {
+            // Nordend's own, so also those to or from a name another file has (a chain, a swap).
+            const bool was = removed != change.removed.end() || kept.contains(from);
+            const bool is = added != change.added.end() || kept.contains(to);
+            if (was && is) {
+                if (removed != change.removed.end()) {
+                    change.removed.erase(removed);
+                }
+                if (added != change.added.end()) {
+                    change.added.erase(added);
+                }
+                change.renamed.emplace_back(from, to);
+            }
+            continue;
+        }
         if (removed != change.removed.end() && added != change.added.end()) {
             change.removed.erase(removed);
             change.added.erase(added);
             change.renamed.emplace_back(from, to);
         }
+    }
+    if (is_search() && !gone.empty()) {
+        const std::vector<Entry>& listed = listing_.entries();
+        const auto first = std::ranges::find_if(
+            listed, [&gone](const Entry& entry) { return gone.contains(entry.name); });
+        change.gap = static_cast<std::size_t>(first - listed.begin());
     }
     listing_.replace(gone, std::move(present));
     if (!change.added.empty() || !change.removed.empty() || !change.updated.empty() ||

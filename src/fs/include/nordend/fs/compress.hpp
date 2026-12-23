@@ -12,9 +12,9 @@
 
 namespace nordend::fs {
 
-// Compresses request.names from request.source into one archive in request.destination, named
-// request.archive_name ("x 2.zip" when taken): a zip (deflate, UTF-8 names, ZIP64 when large,
-// Unix permissions and times) or, with request.tar_gz, a pax tar in gzip.
+// Compresses request.names from request.source, paths keeping their folders, into one archive in
+// request.destination, named request.archive_name ("x 2.zip" when taken): a zip (deflate, UTF-8
+// names, ZIP64 when large, Unix permissions and times) or, with request.tar_gz, a pax tar in gzip.
 //
 // - Written into a hidden temporary file (".nordend-part-XXXXXXXX") renamed to its name only when
 //   complete, never over anything; stopped or failed, the temporary file goes.

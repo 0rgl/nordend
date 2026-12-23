@@ -120,18 +120,23 @@ void Folder::on_change(const fs::ModelChange& change) {
     for (const std::string& name : change.updated) {
         sniffed_.erase(name);  // the content may be different now
     }
+    // All at once: one's new name may be another's old one.
+    std::vector<std::string> selected;
+    const std::string cursor_was = cursor_name_;
+    const std::string anchor_was = anchor_;
     for (const auto& [from, to] : change.renamed) {
         sniffed_.erase(from);
         if (selected_.erase(from) > 0) {
-            selected_.insert(to);
+            selected.push_back(to);
         }
-        if (from == cursor_name_) {
+        if (from == cursor_was) {
             cursor_name_ = to;
         }
-        if (from == anchor_) {
+        if (from == anchor_was) {
             anchor_ = to;
         }
     }
+    selected_.insert(selected.begin(), selected.end());
 
     const bool had_cursor = !cursor_name_.empty();
     const bool had_selection = !selected_.empty();
@@ -163,6 +168,13 @@ void Folder::on_change(const fs::ModelChange& change) {
             }
         }
         selected_ = std::move(present);
+    }
+    // Not after a filter, which places the cursor itself.
+    if ((change.gap || change.loaded) && is_search() && before && cursor_name_.empty() &&
+        !list.empty()) {
+        set_cursor(change.gap.value_or(*before),
+                   selected_.empty() ? SelectMode::replace : SelectMode::keep);
+        return;
     }
     if (had_cursor || had_selection) {
         selection_changed();
@@ -598,6 +610,11 @@ Above above(const std::filesystem::path& path) {
         return {};
     }
     return {.folder = std::move(parent), .child = path.filename().string()};
+}
+
+fs::SortKey shown_sort(const fs::SortOrder& order, const Folder* folder) {
+    const bool results = folder != nullptr && folder->is_search();
+    return order.key == fs::SortKey::folder && !results ? fs::SortKey::name : order.key;
 }
 
 std::string name_glob(std::string_view typed) {

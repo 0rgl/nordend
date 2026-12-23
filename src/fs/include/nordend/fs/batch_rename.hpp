@@ -10,6 +10,8 @@
 #include <utility>
 #include <vector>
 
+#include "nordend/fs/transfer.hpp"
+
 // Batch renaming (#20): the new names of several entries of a folder, made from rules and checked
 // before anything moves.
 namespace nordend::fs {
@@ -69,7 +71,7 @@ struct RenameRules {
 };
 
 struct RenameItem {
-    std::string name;
+    std::string name;    // or a path ("Trip/P1.ORF"), of which only the last part changes
     bool folder{false};  // its whole name is the name: no extension, no sidecars
     bool regular{true};  // only a regular file takes darktable sidecars along
 };
@@ -90,17 +92,17 @@ struct RenamePlan {
     [[nodiscard]] bool ready() const;
 };
 
-// The new names of items, all entries of one folder, after rules. entries: every name in the
-// folder, the items' among them. A new name is a problem when it cannot name an entry
-// (name_problem) or leaves only an extension, when an entry that stays keeps it or another item or
-// sidecar takes it too, or when the pattern gave up on the name. A name freed by another rename
-// counts as free: chains and swaps pass, and applying them takes temporary names. A photo that
-// gets a new name takes its sidecars along, also selected ones, which are left out of items.
+// The new names of items after rules. entries: every name in their folder, the items' among them,
+// or paths_beside() for items of several folders. A new name is a problem when it cannot name an
+// entry (name_problem) or leaves only an extension, when an entry that stays keeps it or another
+// item or sidecar takes it too, or when the pattern gave up on the name. A name freed by another
+// rename counts as free: chains and swaps pass, and applying them takes temporary names. A photo
+// that gets a new name takes its sidecars along, also selected ones, which are left out of items.
 [[nodiscard]] RenamePlan plan_renames(std::span<const RenameItem> items, const RenameRules& rules,
                                       std::span<const std::string> entries);
 
-// One name for several items, all entries of one folder (F2 with several selected): each keeps its
-// extension, a folder's whole name being its name. Items sharing an extension, case aside
+// One name for several items (F2 with several selected), entries as in plan_renames: each keeps
+// its extension, a folder's whole name being its name. Items sharing an extension, case aside
 // (folders with the files that have none), take numbers in the order given, "name 1", "name 2",
 // skipping a number while an entry that stays has that name, or its sidecar's, case aside
 // (Unicode case folding), or it would change which photo a darktable sidecar goes with. One alone
@@ -136,5 +138,23 @@ struct BatchRenamed {
 // but an entry of directory, or two wanting one name, are refused. Blocking: run it on a worker.
 [[nodiscard]] BatchRenamed rename_batch(const std::filesystem::path& directory,
                                         std::span<const NameChange> changes);
+
+struct PathsRenamed {
+    std::filesystem::path root;       // as given
+    std::vector<PlacedItem> renamed;  // a folder's together; with a problem, what kept its new name
+    std::size_t sidecars{0};
+    std::string problem;
+    std::vector<std::string> stranded;  // as BatchRenamed's
+};
+
+// rename_batch() for entries of several folders: all of them or none. What is inside a renamed
+// folder has to come before it. A folder reached from root through a link, or on another disk, is
+// refused; an empty root allows any.
+[[nodiscard]] PathsRenamed rename_paths(const std::filesystem::path& root,
+                                        std::span<const PlacedItem> changes);
+
+// The paths below root of everything in the folders that hold paths.
+[[nodiscard]] std::vector<std::string> paths_beside(const std::filesystem::path& root,
+                                                    std::span<const RenameItem> paths);
 
 }  // namespace nordend::fs

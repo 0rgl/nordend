@@ -30,6 +30,11 @@ inline std::string translated(std::string_view text) {
     return core::tr(own.c_str());
 }
 
+// "P1.ORF" for "Trip/P1.ORF", as search results show names.
+inline std::string last_part(std::string_view path) {
+    return std::string{path.substr(path.rfind('/') + 1)};
+}
+
 // Width of text in logical pixels.
 float text_width(ui::Renderer& renderer, std::string_view text, float size);
 

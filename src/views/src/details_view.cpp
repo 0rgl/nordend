@@ -52,6 +52,7 @@ fs::SortKey sort_key(Field field) {
         case Field::type:
             return fs::SortKey::type;
         case Field::folder:
+            return fs::SortKey::folder;
         case Field::name:
             break;
     }
@@ -157,7 +158,8 @@ bool DetailsView::loading() const {
 
 void DetailsView::sort_by(Field field) {
     const fs::SortKey key = sort_key(field);
-    if (order_.key == key) {
+    if (shown_sort(order_, folder_.get()) == key) {
+        order_.key = key;
         order_.descending = !order_.descending;
     } else {
         order_.key = key;
@@ -348,7 +350,7 @@ void DetailsView::draw(ui::Renderer& renderer, const ui::Rect& bounds,
         }
         const float left = layout_.left.at(i);
         const float width = layout_.width.at(i);
-        const bool sorted = field != Field::folder && sort_key(field) == order.key;
+        const bool sorted = sort_key(field) == shown_sort(order, folder_.get());
         const ui::Color color = sorted ? palette.on_surface : palette.on_surface_variant;
         const std::string_view title = core::tr(kTitles.at(i));
         const float title_width = text_width(renderer, title, kTitleSize);
@@ -397,7 +399,7 @@ void DetailsView::draw(ui::Renderer& renderer, const ui::Rect& bounds,
                         .ring = cursor_ring,
                         .focused = true,
                         .hovered = hovered_ == i,
-                        .cut = cut_ != nullptr && cut_->holds(folder_->path(), entry),
+                        .cut = cut_ != nullptr && cut_->holds(folder_->base(), entry),
                         .drop = drop_ != nullptr && drop_->holds(folder_->path(), entry)});
         if (alternate_rows_ && i % 2 == 1 && !style.fill) {
             renderer.draw_box(
@@ -672,9 +674,7 @@ void DetailsView::pointer(const ui::PointerEvent& event, Clock::time_point now) 
                 break;
             }
             if (const std::optional<Field> title = title_at(event.x, event.y)) {
-                if (*title != Field::folder) {
-                    sort_by(*title);
-                }
+                sort_by(*title);
                 break;
             }
             if (event.y < rows_.y || event.y >= rows_.bottom()) {

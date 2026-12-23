@@ -7,6 +7,7 @@
 #include <cstring>
 #include <iterator>
 #include <mutex>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -79,6 +80,16 @@ std::string spelled(std::string_view name, bool fold_case) {
         ++i;
     }
     return text;
+}
+
+// Name by name, so that what is inside a folder comes right after it: "Trip/day" < "Trip 2".
+std::string folder_key(std::string_view folder) {
+    std::string key;
+    for (const auto part : std::views::split(folder, '/')) {
+        key += make_sort_key(std::string_view{part.begin(), part.end()});
+        key += '\0';
+    }
+    return key;
 }
 
 }  // namespace
@@ -161,6 +172,12 @@ bool SortOrder::operator()(const Entry& a, const Entry& b) const {
             }
             break;
         }
+        case SortKey::folder:
+            if (a.folder() != b.folder()) {
+                result = sign(folder_key(a.folder()).compare(folder_key(b.folder())));
+                result = result != 0 ? result : sign(a.folder().compare(b.folder()));
+            }
+            break;
         case SortKey::name:
             break;
     }
@@ -170,12 +187,40 @@ bool SortOrder::operator()(const Entry& a, const Entry& b) const {
     return descending ? result > 0 : result < 0;
 }
 
+bool Listing::before(const Entry& a, const Entry& b) const {
+    if (order_.key != SortKey::folder || a.folder() == b.folder() ||
+        (order_.directories_first && a.is_directory() != b.is_directory())) {
+        return order_(a, b);
+    }
+    const std::string& key_a = folder_keys_.find(a.folder())->second;
+    const std::string& key_b = folder_keys_.find(b.folder())->second;
+    int result = sign(key_a.compare(key_b));
+    if (result == 0) {
+        result = sign(a.folder().compare(b.folder()));  // "Trip" and "trip"
+    }
+    return order_.descending ? result > 0 : result < 0;
+}
+
+void Listing::add_folder_keys(const std::vector<Entry>& entries) {
+    if (order_.key != SortKey::folder) {
+        folder_keys_.clear();
+        return;
+    }
+    for (const Entry& entry : entries) {
+        if (!folder_keys_.contains(entry.folder())) {
+            folder_keys_.emplace(entry.folder(), folder_key(entry.folder()));
+        }
+    }
+}
+
 void Listing::merge(std::vector<Entry> chunk) {
-    std::ranges::sort(chunk, order_);
+    add_folder_keys(chunk);
+    const auto order = [this](const Entry& a, const Entry& b) { return before(a, b); };
+    std::ranges::sort(chunk, order);
     const auto middle = static_cast<std::ptrdiff_t>(entries_.size());
     entries_.insert(entries_.end(), std::make_move_iterator(chunk.begin()),
                     std::make_move_iterator(chunk.end()));
-    std::ranges::inplace_merge(entries_, entries_.begin() + middle, order_);
+    std::ranges::inplace_merge(entries_, entries_.begin() + middle, order);
 }
 
 void Listing::add(std::vector<Entry> chunk) {
@@ -208,7 +253,8 @@ void Listing::replace(const std::unordered_set<std::string>& remove, std::vector
 
 void Listing::set_order(SortOrder order) {
     order_ = order;
-    std::ranges::sort(entries_, order_);
+    add_folder_keys(entries_);
+    std::ranges::sort(entries_, [this](const Entry& a, const Entry& b) { return before(a, b); });
 }
 
 Listing::Moved Listing::set_filter(bool show_hidden, std::string keep) {

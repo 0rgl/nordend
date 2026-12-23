@@ -30,6 +30,7 @@ namespace nordend::views {
 // Loop thread only.
 class NameEditor {
 public:
+    // from may be a path; to is a name alone.
     using Rename =
         std::function<void(std::shared_ptr<Folder> folder, std::string from, std::string to)>;
     // keep: the entry whose name it is, unchanged, which keeps it (empty: none).
@@ -41,7 +42,7 @@ public:
     NameEditor(std::function<void()> redraw, Rename rename, RenameSeveral rename_several,
                std::function<void(std::string problem)> problem);
 
-    // Edits folder's entry called name; a directory's whole name is selected.
+    // Edits the last part of name, folder's entry; a directory's whole name is selected.
     void start(std::shared_ptr<Folder> folder, std::string name, bool directory);
 
     // Edits one name for folder's entries called names, the field over the first one, a

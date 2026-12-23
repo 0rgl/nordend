@@ -77,6 +77,7 @@ std::vector<PaletteItem> Browser::palette_items() {
     const fs::Entry* const cursor = folder ? folder->cursor_entry() : nullptr;
     const bool results = folder && folder->is_search();
     const bool editable = folder && !in_trash && !results && !folder->is_archive();
+    const bool changeable = editable || results;
 
     // Opening and moving.
     if (cursor != nullptr) {
@@ -106,7 +107,7 @@ std::vector<PaletteItem> Browser::palette_items() {
                 [this, folders] { open_tabs(folders); });
         }
     }
-    if ((editable || results) && terminal_) {
+    if (changeable && terminal_) {
         command(Command::open_terminal, "open_terminal", core::tr("Open in Terminal"));
     }
     if (folder) {
@@ -138,7 +139,7 @@ std::vector<PaletteItem> Browser::palette_items() {
     if (results) {
         command(Command::refresh, "refresh", core::tr("Search Again"));
     }
-    if (!names.empty() && !in_trash && !results) {
+    if (!names.empty() && !in_trash) {
         command(Command::copy, "copy", core::tr("Copy"));
         command(Command::cut, "cut", core::tr("Cut"));
     }
@@ -152,7 +153,7 @@ std::vector<PaletteItem> Browser::palette_items() {
     if (editable && can_paste()) {
         command(Command::paste, "paste", core::tr("Paste"));
     }
-    if (editable && !names.empty()) {
+    if (changeable && !names.empty()) {
         command(Command::rename, "rename", core::tr("Rename…"));
         command(Command::batch_rename, "batch_rename", core::tr("Batch Rename…"));
     }
@@ -164,10 +165,10 @@ std::vector<PaletteItem> Browser::palette_items() {
                 "", [this, stop] { set_running(!stop); });
         }
     }
-    if (!names.empty() && !in_trash && !results) {
+    if (!names.empty() && !in_trash) {
         command(Command::trash, "trash", core::tr("Move to Trash"));
     }
-    if (!names.empty() && !results) {
+    if (!names.empty()) {
         command(Command::erase, "erase", core::tr("Delete Permanently…"));
     }
     if (!names.empty() && in_trash) {
@@ -249,16 +250,20 @@ std::vector<PaletteItem> Browser::palette_items() {
         const char* label;
     };
 
-    constexpr std::array<SortChoice, 4> sort_keys{{
+    constexpr std::array<SortChoice, 5> sort_keys{{
         {.key = fs::SortKey::name, .id = "sort:name", .label = core::translatable("Sort by Name")},
         {.key = fs::SortKey::size, .id = "sort:size", .label = core::translatable("Sort by Size")},
         {.key = fs::SortKey::modified,
          .id = "sort:modified",
          .label = core::translatable("Sort by Modified")},
         {.key = fs::SortKey::type, .id = "sort:type", .label = core::translatable("Sort by Type")},
+        {.key = fs::SortKey::folder,
+         .id = "sort:folder",
+         .label = core::translatable("Sort by Folder")},
     }};
+    const fs::SortKey shown = shown_sort(order, folder.get());
     for (const SortChoice& choice : sort_keys) {
-        if (order.key != choice.key) {
+        if (shown != choice.key && (results || choice.key != fs::SortKey::folder)) {
             add(choice.id, core::tr(choice.label), "",
                 [this, key = choice.key] { choose_sort(key, sort_order().descending); });
         }

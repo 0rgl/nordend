@@ -3,8 +3,11 @@
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
+#include <format>
 #include <fstream>
+#include <stop_token>
 #include <string>
+#include <thread>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -740,4 +743,87 @@ TEST_CASE("plan_renames and plan_one_name: only regular files take darktable sid
     CHECK(applied.problem.empty());
     CHECK(applied.sidecars == 0);
     CHECK(listing(dir.path) == Names{"link.ORF.xmp", "target.ORF", "trip.ORF"});
+}
+
+TEST_CASE("plan_renames: paths of several folders, each name checked in its own") {
+    const Names entries{"a/x.jpg", "a/y.jpg", "a_12.b/x.jpg", "a_12.b/x.xmp", "a.b/x", "c/x.jpg"};
+    const std::vector<RenameItem> items = files({"a/x.jpg", "a_12.b/x.jpg", "c/x.jpg", "a.b/x"});
+    RenameRules rules;
+    rules.find = "x";
+    rules.replace = "y";
+    const RenamePlan plan = plan_renames(items, rules, entries);
+    CHECK(renames(plan) ==
+          std::vector<std::pair<std::string, std::string>>{{"a/x.jpg", "a/y.jpg"},
+                                                           {"a_12.b/x.jpg", "a_12.b/y.jpg"},
+                                                           {"c/x.jpg", "c/y.jpg"},
+                                                           {"a.b/x", "a.b/y"}});
+    CHECK(problems(plan) == Names{"y.jpg already exists", "", "", ""});
+    CHECK(plan.items.back().sidecars.empty());
+
+    // A slash typed never leads to another folder.
+    rules.replace = "../c/q";
+    const RenamePlan slash = plan_renames(files({"a/x.jpg"}), rules, entries);
+    REQUIRE(slash.items.size() == 1);
+    CHECK_FALSE(slash.ready());
+
+    // Numbers go on from folder to folder.
+    const RenamePlan one = plan_one_name(files({"a/x.jpg", "c/x.jpg"}), "y", entries);
+    CHECK(renames(one) == std::vector<std::pair<std::string, std::string>>{
+                              {"a/x.jpg", "a/y 1.jpg"}, {"c/x.jpg", "c/y 2.jpg"}});
+}
+
+TEST_CASE("rename_paths: putting back leaves a sidecar that was there before") {
+    const TempDir dir;
+    stdfs::create_directories(dir.path / "a");
+    stdfs::create_directories(dir.path / "b");
+    make(dir.path / "a", {"a.jpg", "b.jpg.xmp", "c.jpg", "c.jpg.xmp"});
+    make(dir.path / "b", {"x", "y"});
+    const auto change = [&dir](const char* folder, const char* from, const char* to) {
+        return nordend::fs::PlacedItem{.from = dir.path / folder / from,
+                                       .to = dir.path / folder / to};
+    };
+    const nordend::fs::PathsRenamed result = nordend::fs::rename_paths(
+        dir.path, std::vector{change("a", "a.jpg", "b.jpg"), change("a", "c.jpg", "d.jpg"),
+                              change("b", "x", "y")});
+    CHECK_FALSE(result.problem.empty());
+    CHECK(result.renamed.empty());
+    CHECK(result.stranded.empty());
+    CHECK(listing(dir.path / "a") == Names{"a.jpg", "b.jpg.xmp", "c.jpg", "c.jpg.xmp"});
+}
+
+TEST_CASE("rename_paths: a name that cannot be given back keeps only its own file renamed") {
+    const TempDir dir;
+    stdfs::create_directories(dir.path / "a");
+    stdfs::create_directories(dir.path / "b");
+    make(dir.path / "a", {"p", "q", "q2"});
+    make(dir.path / "b", {"x", "taken"});
+    std::vector<nordend::fs::PlacedItem> changes{
+        {.from = dir.path / "a" / "p", .to = dir.path / "a" / "p new"},
+        {.from = dir.path / "a" / "q", .to = dir.path / "a" / "q new"},
+        {.from = dir.path / "a" / "q2", .to = dir.path / "a" / "q"},
+        {.from = dir.path / "b" / "x", .to = dir.path / "b" / "taken"}};
+    // The first change goes last, so the one that fails comes after all these.
+    for (int i = 0; i < 3'000; ++i) {
+        make(dir.path / "b", {std::to_string(i)});
+        changes.push_back({.from = dir.path / "b" / std::to_string(i),
+                           .to = dir.path / "b" / std::format("{} new", i)});
+    }
+    // Another program makes the old name again as soon as it is free.
+    std::jthread other{[&dir](const std::stop_token& stop) {
+        while (!stop.stop_requested()) {
+            if (stdfs::exists(dir.path / "a" / "p new")) {
+                make(dir.path / "a", {"p"});
+                return;
+            }
+        }
+    }};
+    const nordend::fs::PathsRenamed result = nordend::fs::rename_paths(dir.path, changes);
+    other.request_stop();
+    CHECK_FALSE(result.problem.empty());
+    REQUIRE(result.renamed.size() == 1);
+    CHECK(result.renamed.front().from == dir.path / "a" / "p");
+    CHECK(result.renamed.front().to == dir.path / "a" / "p new");
+    CHECK(result.stranded.size() == 1);
+    CHECK(listing(dir.path / "a") == Names{"p", "p new", "q", "q2"});
+    CHECK(listing(dir.path / "b").size() == 3'002);
 }

@@ -573,7 +573,7 @@ TEST_CASE("drop: not into itself, nor where they already are") {
     CHECK(listing(f.root / "sub") == Names{"inner"});
 }
 
-TEST_CASE("drag and drop: neither from search results nor onto them") {
+TEST_CASE("drag and drop: out of search results, never onto them") {
     for (const Browser::Mode mode :
          {Browser::Mode::details, Browser::Mode::grid, Browser::Mode::columns}) {
         CAPTURE(static_cast<int>(mode));
@@ -584,13 +584,13 @@ TEST_CASE("drag and drop: neither from search results nor onto them") {
         // Found below root: photos/P1.ORF, photos/P1.ORF.xmp and photos/P2.ORF.
         const fs::path results = nordend::fs::search_path(f.root, "p");
         f.show(results, mode);
-        const auto at = f.point_of(results, "photos/P1.ORF");
-        f.pointer(PointerEvent::Kind::motion, at);
-        f.pointer(PointerEvent::Kind::press, at);
-        f.pointer(PointerEvent::Kind::motion, {at.first + 12.0F, at.second + 4.0F});
-        CHECK_FALSE(f.browser.dragging());
-        f.pointer(PointerEvent::Kind::release, at);
-        CHECK(f.dnd.started.empty());
+        f.drag(results, "photos/P1.ORF");
+        REQUIRE_FALSE(f.dnd.started.empty());
+        CHECK(f.dnd.started.front().second ==
+              nordend::views::uri_list(std::vector<fs::path>{f.photos / "P1.ORF"}));
+        // Not onto a folder among them either.
+        f.drop_at(f.point_of(results, "photos"));
+        CHECK(listing(f.photos) == Names{"P1.ORF", "P1.ORF.xmp", "P2.ORF"});
 
         // Another program's file, over a folder found and over the empty part.
         const fs::path outside = f.dir.path / "outside.txt";
@@ -607,6 +607,76 @@ TEST_CASE("drag and drop: neither from search results nor onto them") {
         CHECK(fs::exists(outside));
         CHECK(listing(f.root) == Names{"album", "photos", "sub"});
         CHECK(listing(f.photos) == Names{"P1.ORF", "P1.ORF.xmp", "P2.ORF"});
+    }
+}
+
+TEST_CASE("drop: a result behind a folder made a link since the search stays") {
+    Fixture f;
+    if (!f.gl) {
+        return;
+    }
+    const fs::path results = nordend::fs::search_path(f.root, "P1.ORF");
+    f.show(results, Browser::Mode::details);
+    const fs::path outside = f.dir.path / "outside";
+    fs::rename(f.photos, outside);
+    fs::create_directory_symlink(outside, f.photos);
+    f.dnd.modifiers = {.shift = true};
+    f.drag(results, "photos/P1.ORF");
+    float y = 0.0F;
+    while (y < kHeight && (f.browser.sidebar().place_under(40.0F, y) == nullptr ||
+                           f.browser.sidebar().place_under(40.0F, y)->path != f.album)) {
+        y += 3.0F;
+    }
+    f.drop_at({40.0F, y});
+    REQUIRE(run_until(f.loop,
+                      [&f] { return !f.browser.loading() && f.browser.transfers_pending() == 0; }));
+    CHECK(listing(f.album).empty());
+    CHECK(listing(outside) == Names{"P1.ORF", "P1.ORF.xmp", "P2.ORF"});
+    CHECK_FALSE(f.browser.status_bar().message().empty());
+}
+
+TEST_CASE("drop: files of one name from several folders are all kept, one Ctrl+Z") {
+    Fixture f;
+    if (!f.gl) {
+        return;
+    }
+    std::ofstream{f.root / "P1.ORF"} << "root";
+    std::ofstream{f.root / "sub" / "inner" / "P1.ORF"} << "inner";
+    // From search results, then as another window's or program's.
+    for (const bool own : {true, false}) {
+        CAPTURE(own);
+        if (own) {
+            const fs::path results = nordend::fs::search_path(f.root, "P1.ORF");
+            f.show(results, Browser::Mode::details);
+            f.browser.details().folder()->select_all();
+            f.dnd.modifiers = {.shift = true};
+            f.drag(results, "P1.ORF");
+            float y = 0.0F;
+            while (y < kHeight && (f.browser.sidebar().place_under(40.0F, y) == nullptr ||
+                                   f.browser.sidebar().place_under(40.0F, y)->path != f.album)) {
+                y += 3.0F;
+            }
+            f.drop_at({40.0F, y});
+        } else {
+            f.show(f.root, Browser::Mode::details);
+            f.dnd.types = {"text/uri-list"};
+            f.dnd.action = nordend::ui::kDndMove;
+            f.dnd.data = nordend::views::uri_list(std::vector<fs::path>{
+                f.root / "P1.ORF", f.photos / "P1.ORF", f.root / "sub" / "inner" / "P1.ORF"});
+            f.drop_at(f.point_of(f.root, "album"));
+        }
+        REQUIRE(run_until(
+            f.loop, [&f] { return !f.browser.loading() && f.browser.transfers_pending() == 0; }));
+        CHECK_FALSE(f.browser.conflict_dialog().is_open());
+        CHECK(listing(f.album).size() == 4);  // and a sidecar
+        CHECK(listing(f.photos) == Names{"P2.ORF"});
+        CHECK(f.browser.key(key(XKB_KEY_z, {.ctrl = true}), Browser::Clock::now()));
+        REQUIRE(run_until(
+            f.loop, [&f] { return !f.browser.loading() && f.browser.transfers_pending() == 0; }));
+        CHECK(listing(f.album).empty());
+        CHECK(listing(f.photos) == Names{"P1.ORF", "P1.ORF.xmp", "P2.ORF"});
+        CHECK(nordend::core::read_text_file(f.root / "P1.ORF").text == "root");
+        CHECK(nordend::core::read_text_file(f.root / "sub" / "inner" / "P1.ORF").text == "inner");
     }
 }
 

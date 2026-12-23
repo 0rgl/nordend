@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <system_error>
 #include <unordered_map>
@@ -20,6 +21,7 @@
 #include "nordend/fs/mime.hpp"
 #include "nordend/fs/search.hpp"
 #include "nordend/fs/sort.hpp"
+#include "nordend/fs/transfer.hpp"
 #include "nordend/fs/trash.hpp"
 
 namespace nordend::fs {
@@ -33,6 +35,8 @@ struct ModelChange {
     std::vector<std::string> removed;
     std::vector<std::string> updated;                          // size, date or type changed
     std::vector<std::pair<std::string, std::string>> renamed;  // old name, new name
+    // Search results: where the first entry removed was, now the one after it (or the end).
+    std::optional<std::size_t> gap;
 };
 
 // One directory as the views see it: a sorted listing, loaded in chunks on workers and kept up
@@ -114,7 +118,8 @@ public:
     // Search results only: searches again, what is listed staying until it is done.
     void reload();
     // Search results only: looks again at these paths and at what is inside them.
-    void recheck(const std::vector<std::filesystem::path>& changed);
+    void recheck(const std::vector<std::filesystem::path>& changed,
+                 const std::vector<PlacedItem>& renamed = {});
 
     // Why the directory cannot be shown (cannot be read, was deleted or moved); empty when fine.
     [[nodiscard]] const std::error_code& error() const noexcept { return error_; }

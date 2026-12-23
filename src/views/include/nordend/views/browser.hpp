@@ -544,8 +544,8 @@ public:
     // The folder shown could not be listed (gone, unreadable, or nothing mounted where fstab
     // mounts something): says why and true, so nothing is made or pasted into it.
     bool refuse_writing(const Folder& folder);
-    // Search results hold files of many folders: nothing is copied, moved, renamed, deleted or
-    // made there. Shows a message and returns true for them.
+    // Search results hold files of many folders: nothing is pasted, dropped or made there. Shows a
+    // message and returns true for them.
     bool refuse_results(const Folder& folder);
 
     // Ctrl+C, Ctrl+X: the selection (or the entry under the cursor) is what Ctrl+V will copy or
@@ -943,10 +943,10 @@ private:
     struct Press;
     // Starts Nordend's drag from press.
     void start_drag(Press press);
-    // Drops paths into folder: own (Nordend's drag: Ctrl copies, Shift moves, else the same disk
-    // moves), or another program's with the action agreed.
+    // Drops paths into folder: below base in Nordend's drag (Ctrl copies, Shift moves, else the
+    // same disk moves), or another program's (base empty) with the action agreed.
     void drop_paths(const std::filesystem::path& folder, std::vector<std::filesystem::path> paths,
-                    bool own, bool move);
+                    const std::filesystem::path& base, bool move);
 
     // What another program's drop carries besides files, as a type it offers.
     struct DropContent {
@@ -978,14 +978,16 @@ private:
     void drop_saved(const std::filesystem::path& folder, const fs::Saved& saved);
     // Alt held at a drop of Nordend's own drag: a menu at the drop point asks whether to move,
     // copy or link paths into folder.
-    void drop_menu(const std::filesystem::path& folder, std::vector<std::filesystem::path> paths);
+    void drop_menu(const std::filesystem::path& folder, std::vector<std::filesystem::path> paths,
+                   const std::filesystem::path& base);
     // A link in destination to each of paths, as one operation for Ctrl+Z.
     void link_paths(const std::filesystem::path& destination,
                     const std::vector<std::filesystem::path>& paths);
     // Copies or moves paths into destination as one operation.
     void transfer_paths(const std::filesystem::path& destination,
                         const std::vector<std::filesystem::path>& paths, bool move,
-                        std::optional<std::uint64_t> empty_clipboard, bool from_archive = false);
+                        std::optional<std::uint64_t> empty_clipboard, bool from_archive = false,
+                        const std::filesystem::path& base = {});
     // Enter on files inside an archive: extracted into a private folder, then opened.
     void open_from_archive(const Folder& folder, std::vector<fs::Entry> files);
     void scroll_near_edge();
@@ -1095,8 +1097,14 @@ private:
     void remember(FileOperation operation);
     // Starts the inverse of operation, for an undo or a redo.
     void start_inverse(const FileOperation& operation, Purpose purpose);
+    // Calls then at once for paths in one folder, or picked below base (empty: not known), else
+    // after a worker looked up their disks.
+    void with_sources(const std::vector<std::filesystem::path>& paths,
+                      const std::filesystem::path& base,
+                      std::function<void(std::vector<fs::SourceItems>)> then);
     // Moves paths to the trash as one operation of purpose.
-    void trash_paths(const std::vector<std::filesystem::path>& paths, Purpose purpose);
+    void trash_paths(const std::vector<std::filesystem::path>& paths, Purpose purpose,
+                     const std::filesystem::path& base = {});
 
     // The regular files among the targets (what "Allow Running as Program" changes), and
     // whether every one of them may run already. Offered (files not empty) only when it means
@@ -1152,7 +1160,8 @@ private:
     // The search results in every tab; recheck_results() has them look at what an operation
     // changed.
     std::vector<std::shared_ptr<Folder>> shown_results();
-    void recheck_results(const std::vector<std::filesystem::path>& changed);
+    void recheck_results(const std::vector<std::filesystem::path>& changed,
+                         const std::vector<fs::PlacedItem>& renamed = {});
     void recheck_results(const fs::TransferRequest& request, const fs::TransferResult& result);
     std::vector<MenuItem> results_menu();
     void refresh_pattern(const std::string& typed);
@@ -1208,7 +1217,7 @@ private:
     void rename_several(const std::shared_ptr<Folder>& folder,
                         const std::vector<std::string>& names, std::string name, std::string keep);
     // A batch of renames by the user in folder done (or refused): the view follows the new names.
-    void renamed_entries(const std::shared_ptr<Folder>& folder, const fs::BatchRenamed& result);
+    void renamed_entries(const std::shared_ptr<Folder>& folder, const fs::PathsRenamed& result);
     // Entries can be renamed here: not in an archive or the trash, which say why.
     bool can_rename(const Folder& folder);
 
@@ -1217,12 +1226,14 @@ private:
         std::vector<std::string> entries;   // every name of the folder, hidden ones too
     };
 
+    // Without entries for search results: reading them is for a worker (fs::paths_beside()).
     [[nodiscard]] static RenameTargets rename_targets(const Folder& folder,
                                                       const std::vector<std::string>& names);
-    // A batch of renames in directory done (or refused): recorded for Ctrl+Z as purpose, the
-    // thumbnails following the names.
-    void renamed(const std::filesystem::path& directory, const fs::BatchRenamed& result,
-                 Purpose purpose);
+    // A batch of renames done (or refused): recorded for Ctrl+Z as purpose, the thumbnails
+    // following the names.
+    void renamed(const fs::PathsRenamed& result, Purpose purpose);
+    // What renamed() did: its undo, thumbnails and message.
+    void keep_renamed(const fs::PathsRenamed& result, Purpose purpose);
     void transfer_progress(fs::TransferId id, const fs::TransferRequest& request,
                            const fs::TransferProgress& progress);
     void transfer_done(fs::TransferId id, const fs::TransferRequest& request,
@@ -1458,7 +1469,7 @@ private:
     // What Ctrl+C or Ctrl+X took.
     struct Clipboard {
         std::filesystem::path directory;
-        std::vector<std::string> names;
+        std::vector<std::string> names;  // or paths below directory, from search results
         bool cut{false};
         bool archive{false};  // inside an archive: Ctrl+V extracts
     };

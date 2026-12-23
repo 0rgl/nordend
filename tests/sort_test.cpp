@@ -206,6 +206,27 @@ TEST_CASE("sort by type: type names in order, unknown types last, then names") {
           std::vector<std::string>{"folder", "b.jpg", "c.orf", "a.txt", "z.txt", "noext"});
 }
 
+TEST_CASE("sort by folder: search results by path, the same in a listing") {
+    const Entry top = file("b.txt", 1, 1);
+    const Entry second = file("Trip 2/a.txt", 1, 1);
+    const Entry tenth = file("trip 10/a.txt", 1, 1);
+    const Entry inside = file("Trip 2/day/z.txt", 1, 1);
+    std::vector<Entry> entries{tenth, inside, top, second};
+    const std::vector<std::string> expected{"b.txt", "Trip 2/a.txt", "Trip 2/day/z.txt",
+                                            "trip 10/a.txt"};
+    const SortOrder order{.key = SortKey::folder};
+    std::ranges::sort(entries, order);
+    CHECK(names(entries) == expected);
+
+    Listing listing;
+    listing.add({tenth, inside});
+    listing.set_order(order);
+    listing.add({top, second});
+    CHECK(names(listing.entries()) == expected);
+    listing.set_order({.key = SortKey::folder, .descending = true});
+    CHECK(names(listing.entries()) == std::vector<std::string>{expected.rbegin(), expected.rend()});
+}
+
 TEST_CASE("Listing: chunks in any order give the fully sorted list") {
     std::vector<Entry> all;
     all.reserve(1001);

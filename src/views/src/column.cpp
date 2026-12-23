@@ -94,14 +94,15 @@ void Column::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme::P
     for (std::size_t i = range.first; i < range.last; ++i) {
         const fs::Entry& entry = entries[i];
         const float y = bounds.y + (static_cast<float>(i) * size_.row) - offset;
-        const ItemStyle style = item_style(palette, entry,
-                                           {.selected = folder_->is_selected(entry.name),
-                                            .cursor = cursor == i,
-                                            .ring = cursor_ring,
-                                            .focused = focused,
-                                            .hovered = hovered_ == i,
-                                            .cut = cut != nullptr && cut->holds(path(), entry),
-                                            .drop = drop != nullptr && drop->holds(path(), entry)});
+        const ItemStyle style =
+            item_style(palette, entry,
+                       {.selected = folder_->is_selected(entry.name),
+                        .cursor = cursor == i,
+                        .ring = cursor_ring,
+                        .focused = focused,
+                        .hovered = hovered_ == i,
+                        .cut = cut != nullptr && cut->holds(folder_->base(), entry),
+                        .drop = drop != nullptr && drop->holds(path(), entry)});
         if (style.fill || style.ring) {
             renderer.draw_box({bounds.x + kRowInset, y + 1.0F, bounds.width - (2.0F * kRowInset),
                                size_.row - 2.0F},

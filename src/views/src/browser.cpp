@@ -9,6 +9,7 @@
 #include <format>
 #include <map>
 #include <memory>
+#include <ranges>
 #include <string>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -1063,13 +1064,13 @@ void Browser::take_selection(bool cut) {
 }
 
 void Browser::take_entries(const Folder& folder, std::vector<std::string> names, bool cut) {
-    if (names.empty() || refuse_results(folder)) {
+    if (names.empty()) {
         return;
     }
     const std::size_t count = names.size();
     const bool archive = folder.is_archive();
     clipboard_ = {
-        .directory = folder.path(), .names = std::move(names), .cut = cut, .archive = archive};
+        .directory = folder.base(), .names = std::move(names), .cut = cut, .archive = archive};
     cut_marks_ = {};
     if (cut) {
         cut_marks_ = {.directory = clipboard_.directory,
@@ -1099,7 +1100,7 @@ void Browser::take_entries(const Folder& folder, std::vector<std::string> names,
     }
     std::string message;
     if (count == 1) {
-        const std::string& name = clipboard_.names.front();
+        const std::string name = last_part(clipboard_.names.front());
         if (archive) {
             message = core::trf("Ctrl+V extracts “{}” where you want them", name);
         } else if (cut) {
@@ -1339,21 +1340,65 @@ void Browser::paste_files(const std::filesystem::path& destination, const Clipbo
 
 void Browser::transfer_paths(const std::filesystem::path& destination,
                              const std::vector<std::filesystem::path>& paths, bool move,
-                             std::optional<std::uint64_t> empty_clipboard, bool from_archive) {
-    // One transfer per folder the files are in, one operation for Ctrl+Z.
-    const std::uint64_t batch =
-        open_batch(Purpose::user, move ? FileOperation::Kind::move : FileOperation::Kind::copy);
-    for (auto& [source, names] : by_folder(paths)) {
-        submit({.kind = move ? fs::TransferKind::move : fs::TransferKind::copy,
-                .source = source,
-                .names = std::move(names),
-                .destination = destination,
-                .force_copy = false,
-                .from_archive = from_archive},
-               batch, empty_clipboard);
+                             std::optional<std::uint64_t> empty_clipboard, bool from_archive,
+                             const std::filesystem::path& base) {
+    with_sources(paths, base,
+                 [this, destination, move, empty_clipboard,
+                  from_archive](std::vector<fs::SourceItems> sources) {
+                     // One operation for Ctrl+Z.
+                     const std::uint64_t batch =
+                         open_batch(Purpose::user,
+                                    move ? FileOperation::Kind::move : FileOperation::Kind::copy);
+                     for (auto& [source, names] : sources) {
+                         submit({.kind = move ? fs::TransferKind::move : fs::TransferKind::copy,
+                                 .source = source,
+                                 .names = std::move(names),
+                                 .destination = destination,
+                                 .force_copy = false,
+                                 .from_archive = from_archive},
+                                batch, empty_clipboard);
+                     }
+                     set_initial_transfer_detail(getting_ready(from_archive, move));
+                     redraw_();
+                 });
+}
+
+void Browser::with_sources(const std::vector<std::filesystem::path>& paths,
+                           const std::filesystem::path& base,
+                           std::function<void(std::vector<fs::SourceItems>)> then) {
+    if (!base.empty()) {
+        fs::SourceItems items{.folder = base, .names = {}};
+        const std::size_t skip = (base / "").native().size();
+        for (const std::filesystem::path& path : paths) {
+            items.names.push_back(path.native().substr(skip));
+        }
+        then({std::move(items)});
+        return;
     }
-    set_initial_transfer_detail(getting_ready(from_archive, move));
-    redraw_();
+    const auto folder_of = [](const std::filesystem::path& path) {
+        const std::string_view text = path.native();
+        return text.substr(0, text.rfind('/') + 1);
+    };
+    if (std::ranges::all_of(paths, [&](const std::filesystem::path& path) {
+            return folder_of(path) == folder_of(paths.front());
+        })) {
+        std::vector<fs::SourceItems> one;
+        for (auto& [folder, names] : by_folder(paths)) {
+            one.push_back({.folder = std::move(folder), .names = std::move(names)});
+        }
+        then(std::move(one));
+        return;
+    }
+    ++operations_;
+    pool_.submit(
+        core::Priority::visible,
+        [paths](const core::CancelToken& /*token*/) { return fs::by_disk(paths); },
+        [this, alive = alive_, then = std::move(then)](std::vector<fs::SourceItems> sources) {
+            if (*alive) {
+                --operations_;
+                then(std::move(sources));
+            }
+        });
 }
 
 void Browser::paste_text() {
@@ -1459,6 +1504,16 @@ std::unordered_set<std::string> going_with_sidecars(const Folder& folder,
             going.insert(std::move(sidecar));
         }
     }
+    // Search results may list what is inside a folder that goes.
+    for (std::size_t i = 0; folder.is_search() && i < listing.size(); ++i) {
+        for (std::size_t at = listing[i].rfind('/'); at != std::string::npos && at > 0;
+             at = listing[i].rfind('/', at - 1)) {
+            if (going.contains(listing[i].substr(0, at))) {
+                going.insert(listing[i]);
+                break;
+            }
+        }
+    }
     return going;
 }
 
@@ -1492,7 +1547,7 @@ void Browser::cursor_after(Folder& folder, const std::unordered_set<std::string>
 
 void Browser::trash() {
     const std::shared_ptr<Folder> folder = current_folder();
-    if (!folder || refuse_results(*folder)) {
+    if (!folder) {
         return;
     }
     std::vector<std::string> names = targets(*folder);
@@ -1503,7 +1558,7 @@ void Browser::trash() {
     // before them): their darktable sidecars go too.
     const std::unordered_set<std::string> going = going_with_sidecars(*folder, names);
     submit({.kind = fs::TransferKind::trash,
-            .source = folder->path(),
+            .source = folder->base(),
             .names = std::move(names),
             .destination = home_trash_,
             .force_copy = false},
@@ -1573,7 +1628,7 @@ std::string erase_detail(const fs::ErasePlan& plan, bool emptying) {
 
 void Browser::erase() {
     const std::shared_ptr<Folder> folder = current_folder();
-    if (!folder || refuse_results(*folder)) {
+    if (!folder) {
         return;
     }
     std::vector<std::string> names = targets(*folder);
@@ -1581,11 +1636,11 @@ void Browser::erase() {
         return;
     }
     std::string title =
-        names.size() == 1 ? core::trf("Delete “{}” permanently?", names.front())
+        names.size() == 1 ? core::trf("Delete “{}” permanently?", last_part(names.front()))
                           : core::trnf("Delete {} items permanently?",
                                        "Delete {} items permanently?", names.size(), names.size());
     fs::TransferRequest request{.kind = fs::TransferKind::erase,
-                                .source = folder->path(),
+                                .source = folder->base(),
                                 .names = {},
                                 .destination = {},
                                 .force_copy = false};
@@ -2568,7 +2623,8 @@ void Browser::forget_thumbnails(const fs::TransferRequest& request,
                 const std::filesystem::path from = request.source / name;
                 if (std::ranges::find(result.items, from, &fs::PlacedItem::from) ==
                     result.items.end()) {
-                    forgotten.moved.push_back({.from = from, .to = request.destination / name});
+                    forgotten.moved.push_back(
+                        {.from = from, .to = request.destination / from.filename()});
                 }
             }
             forget_thumbnails(std::move(forgotten));
@@ -2680,7 +2736,11 @@ void Browser::compress_done(const fs::TransferRequest& request, const fs::Transf
     if (result.placed.empty()) {
         return;
     }
-    const std::string& name = result.placed.front();
+    const std::shared_ptr<Folder> shown = current_folder();
+    // Search results do not show where it went.
+    const std::string name = shown && shown->is_search()
+                                 ? (request.destination.filename() / result.placed.front()).string()
+                                 : result.placed.front();
     const std::size_t files = result.files_done;
     if (!result.errors.empty()) {
         show_message(core::trf("Made “{}”; {} left out: {}", name, result.errors.size(),
@@ -2809,9 +2869,29 @@ void Browser::link_paths(const std::filesystem::path& destination,
     redraw_();
 }
 
+namespace {
+
+// Takes the folder they share off names: "Trip" off {"Trip/a.jpg", "Trip/day 1/a.jpg"}.
+std::filesystem::path take_shared_folder(std::vector<std::string>& names) {
+    std::filesystem::path shared = std::filesystem::path{names.front()}.parent_path();
+    for (const std::string& name : names) {
+        while (!shared.empty() && !name.starts_with(shared.string() + "/")) {
+            shared = shared.parent_path();
+        }
+    }
+    if (!shared.empty()) {
+        for (std::string& name : names) {
+            name.erase(0, shared.string().size() + 1);
+        }
+    }
+    return shared;
+}
+
+}  // namespace
+
 void Browser::compress(bool tar_gz) {
     const std::shared_ptr<Folder> folder = current_folder();
-    if (!folder || folder->is_trash() || folder->is_archive() || refuse_results(*folder)) {
+    if (!folder || folder->is_trash() || folder->is_archive()) {
         return;
     }
     std::vector<std::string> names = targets(*folder);
@@ -2824,13 +2904,21 @@ void Browser::compress(bool tar_gz) {
             first_is_folder = entry.is_directory();
         }
     }
+    std::filesystem::path source = folder->path();
+    if (folder->is_search()) {
+        source = folder->base();
+        if (const std::filesystem::path shared = take_shared_folder(names); !shared.empty()) {
+            source /= shared;
+        }
+    }
     std::string name = fs::archive_name_for(names, first_is_folder, tar_gz);
     submit({.kind = fs::TransferKind::compress,
-            .source = folder->path(),
+            .source = source,
             .names = std::move(names),
-            .destination = folder->path(),
+            .destination = source,
             .force_copy = false,
             .archive_name = std::move(name),
+            .root = folder->base(),
             .tar_gz = tar_gz},
            open_batch(Purpose::user, FileOperation::Kind::copy));
     set_initial_transfer_detail(std::string{core::tr("Getting ready to compress…")});
@@ -2966,9 +3054,10 @@ std::vector<std::shared_ptr<Folder>> Browser::shown_results() {
     return found;
 }
 
-void Browser::recheck_results(const std::vector<std::filesystem::path>& changed) {
+void Browser::recheck_results(const std::vector<std::filesystem::path>& changed,
+                              const std::vector<fs::PlacedItem>& renamed) {
     for (const std::shared_ptr<Folder>& folder : shown_results()) {
-        folder->recheck(changed);
+        folder->recheck(changed, renamed);
     }
 }
 
@@ -2997,7 +3086,9 @@ void Browser::recheck_results(const fs::TransferRequest& request,
     const bool copies = request.kind == fs::TransferKind::copy;
     const bool moves = request.kind == fs::TransferKind::move;
     for (const std::string& name : request.names) {
-        if (moves || request.kind == fs::TransferKind::erase) {
+        // Trashed items are known by their real paths, which may not go through a linked folder.
+        if (moves || request.kind == fs::TransferKind::erase ||
+            request.kind == fs::TransferKind::trash) {
             changed.push_back(request.source / name);
         }
         if (copies || moves) {
@@ -3010,7 +3101,7 @@ void Browser::recheck_results(const fs::TransferRequest& request,
         }
     }
     for (const std::shared_ptr<Folder>& folder : shown) {
-        folder->recheck(changed);
+        folder->recheck(changed, {});
     }
 }
 
@@ -3024,7 +3115,8 @@ void Browser::record(FileOperation operation, Purpose purpose, bool failed) {
             changed.push_back(item.from);
             changed.push_back(item.to);
         }
-        recheck_results(changed);
+        const bool renames = operation.kind == FileOperation::Kind::rename;
+        recheck_results(changed, renames ? operation.items : std::vector<fs::PlacedItem>{});
     }
     const std::size_t replaced = purpose == Purpose::user ? 0 : std::exchange(undo_replaced_, 0);
     if (purpose != Purpose::user) {
@@ -3179,23 +3271,22 @@ void Browser::ask_to_run(const std::filesystem::path& program,
     redraw_();
 }
 
-void Browser::trash_paths(const std::vector<std::filesystem::path>& paths, Purpose purpose) {
-    const std::uint64_t batch = open_batch(purpose, FileOperation::Kind::trash);
-    std::map<std::filesystem::path, std::vector<std::string>> folders;
-    for (const std::filesystem::path& path : paths) {
-        folders[path.parent_path()].push_back(path.filename().string());
-    }
+void Browser::trash_paths(const std::vector<std::filesystem::path>& paths, Purpose purpose,
+                          const std::filesystem::path& base) {
     if (purpose != Purpose::user) {
         undoing_ = true;
     }
-    for (auto& [source, names] : folders) {
-        submit({.kind = fs::TransferKind::trash,
-                .source = source,
-                .names = std::move(names),
-                .destination = home_trash_,
-                .force_copy = false},
-               batch);
-    }
+    with_sources(paths, base, [this, purpose](std::vector<fs::SourceItems> sources) {
+        const std::uint64_t batch = open_batch(purpose, FileOperation::Kind::trash);
+        for (auto& [source, names] : sources) {
+            submit({.kind = fs::TransferKind::trash,
+                    .source = source,
+                    .names = std::move(names),
+                    .destination = home_trash_,
+                    .force_copy = false},
+                   batch);
+        }
+    });
 }
 
 void Browser::start_inverse(const FileOperation& operation, Purpose purpose) {
@@ -3228,24 +3319,28 @@ void Browser::start_inverse(const FileOperation& operation, Purpose purpose) {
             if (operation.items.empty()) {
                 return;
             }
-            const std::filesystem::path directory = operation.items.front().to.parent_path();
-            std::vector<fs::NameChange> back;
+            // Folders were renamed after what is in them, so they go back first.
+            std::vector<fs::PlacedItem> back;
             back.reserve(operation.items.size());
-            for (const fs::PlacedItem& item : operation.items) {
-                back.push_back(
-                    {.from = item.to.filename().string(), .to = item.from.filename().string()});
+            const auto together = [](const fs::PlacedItem& a, const fs::PlacedItem& b) {
+                return a.to.parent_path() == b.to.parent_path();
+            };
+            for (const auto folder :
+                 operation.items | std::views::chunk_by(together) | std::views::reverse) {
+                for (const fs::PlacedItem& item : folder) {
+                    back.push_back({.from = item.to, .to = item.from});
+                }
             }
             undoing_ = true;
             ++operations_;
             pool_.submit(
                 core::Priority::visible,
-                [directory, back = std::move(back)](const core::CancelToken& /*token*/) {
-                    return fs::rename_batch(directory, back);
-                },
-                [this, alive = alive_, directory, purpose](const fs::BatchRenamed& result) {
+                [root = operation.root, back = std::move(back)](
+                    const core::CancelToken& /*token*/) { return fs::rename_paths(root, back); },
+                [this, alive = alive_, purpose](const fs::PathsRenamed& result) {
                     if (*alive) {
                         --operations_;
-                        renamed(directory, result, purpose);
+                        renamed(result, purpose);
                     }
                 });
             return;
@@ -3365,9 +3460,6 @@ bool Browser::refuse_results(const Folder& folder) {
 }
 
 bool Browser::can_rename(const Folder& folder) {
-    if (refuse_results(folder)) {
-        return false;
-    }
     if (folder.is_archive()) {
         show_message(core::tr(kArchiveReadOnly), false);
         return false;
@@ -3385,9 +3477,14 @@ Browser::RenameTargets Browser::rename_targets(const Folder& folder,
     const fs::Listing& listing = folder.model().listing();
     RenameTargets targets;
     targets.items.reserve(names.size());
-    targets.entries.reserve(listing.entries().size() + listing.hidden().size());
+    const bool results = folder.is_search();
+    if (!results) {
+        targets.entries.reserve(listing.entries().size() + listing.hidden().size());
+    }
     for (const fs::Entry& listed : listing.entries()) {
-        targets.entries.push_back(listed.name);
+        if (!results) {
+            targets.entries.push_back(listed.name);
+        }
         if (selected.contains(listed.name)) {
             targets.items.push_back(
                 {.name = listed.name,
@@ -3395,8 +3492,8 @@ Browser::RenameTargets Browser::rename_targets(const Folder& folder,
                  .regular = listed.kind == fs::EntryKind::file && !listed.is_link});
         }
     }
-    for (const fs::Entry& left_out : listing.hidden()) {
-        targets.entries.push_back(left_out.name);
+    for (std::size_t i = 0; !results && i < listing.hidden().size(); ++i) {
+        targets.entries.push_back(listing.hidden()[i].name);
     }
     return targets;
 }
@@ -3411,10 +3508,35 @@ void Browser::start_batch_rename() {
         return;
     }
     RenameTargets batch = rename_targets(*folder, names);
-    rename_panel_.open(std::move(batch.items), std::move(batch.entries),
-                       [this, folder](std::vector<fs::NameChange> changes) {
-                           rename_entries(folder, std::move(changes));
-                       });
+    const auto open = [this, folder](std::vector<fs::RenameItem> items,
+                                     std::vector<std::string> entries) {
+        rename_panel_.open(std::move(items), std::move(entries),
+                           [this, folder](std::vector<fs::NameChange> changes) {
+                               rename_entries(folder, std::move(changes));
+                           });
+    };
+    if (!folder->is_search()) {
+        open(std::move(batch.items), std::move(batch.entries));
+        return;
+    }
+    ++operations_;
+    pool_.submit(
+        core::Priority::visible,
+        [root = folder->base(), batch = std::move(batch)](const core::CancelToken& /*token*/) {
+            RenameTargets read = batch;
+            read.entries = fs::paths_beside(root, read.items);
+            return read;
+        },
+        [this, alive = alive_, folder, open](RenameTargets read) {
+            if (!*alive) {
+                return;
+            }
+            --operations_;
+            if (current_folder() == folder && !overlay_open() && !editor_.active() &&
+                !path_entry_.active()) {
+                open(std::move(read.items), std::move(read.entries));
+            }
+        });
 }
 
 bool Browser::refuse_writing(const Folder& folder) {
@@ -3667,18 +3789,7 @@ std::vector<MenuItem> Browser::entry_menu(const std::shared_ptr<Folder>& folder)
         add("disk_usage", core::tr("Disk Usage…"), "",
             [this, path = folders.front()] { open_disk_usage(path); });
     }
-    if (results) {
-        add(
-            "copy_path", core::tr("Copy Path"), keys_for(Command::copy_path),
-            [this] { copy_path(); }, true);
-        if (can_go_to_link_target()) {
-            add("go_to_link_target", core::tr("Go to Link Target"), "",
-                [this] { go_to_link_target(); });
-        }
-        items.push_back(sort_menu());
-        return items;
-    }
-    if (run_action_ && !actions_.empty()) {
+    if (!results && run_action_ && !actions_.empty()) {
         std::vector<ActionTarget> fits;
         std::vector<std::filesystem::path> paths;
         for (const fs::Entry& entry : folder->entries()) {
@@ -3691,7 +3802,7 @@ std::vector<MenuItem> Browser::entry_menu(const std::shared_ptr<Folder>& folder)
         }
         add_actions(items, fits, paths, folder->path(), false);
     }
-    if (run_script_ && !scripts_.empty()) {
+    if (!results && run_script_ && !scripts_.empty()) {
         std::vector<std::filesystem::path> paths;
         for (const fs::Entry& entry : folder->entries()) {
             if (std::ranges::find(names, entry.name) != names.end()) {
@@ -3706,15 +3817,21 @@ std::vector<MenuItem> Browser::entry_menu(const std::shared_ptr<Folder>& folder)
             stop ? core::tr("Stop Running as Program") : core::tr("Allow Running as Program"), "",
             [this, stop] { set_running(!stop); });
     }
-    if (folder->is_writable()) {  // nothing is written into an archive or a read-only folder
+    // Not in an archive or a read-only folder. Whether a result is in one, compressing tells.
+    if (folder->is_writable() || results) {
         add("compress_zip", core::tr("Compress to .zip"), "", [this] { compress(false); }, true);
         add("compress_tar", core::tr("Compress to .tar.gz"), "", [this] { compress(true); });
     }
     add("copy", core::tr("Copy"), keys_for(Command::copy), [this] { take_selection(false); }, true);
     add("cut", core::tr("Cut"), keys_for(Command::cut), [this] { take_selection(true); });
-    add(
-        "paste", core::tr("Paste"), keys_for(Command::paste), [this] { paste(); }, false,
-        can_paste());
+    if (results) {
+        add("copy_path", core::tr("Copy Path"), keys_for(Command::copy_path),
+            [this] { copy_path(); });
+    } else {
+        add(
+            "paste", core::tr("Paste"), keys_for(Command::paste), [this] { paste(); }, false,
+            can_paste());
+    }
     if (folder->is_writable()) {
         add("create_link", core::tr("Create Link"), "", [this] { create_links(); });
     }
@@ -4003,13 +4120,27 @@ void Browser::rename(const std::shared_ptr<Folder>& folder, const std::string& f
         editor_.finished(editor_.session(), true);
         return;
     }
+    const std::filesystem::path path = folder->base() / from;
+    const fs::PlacedItem item{.from = path, .to = path.parent_path() / to};
     ++operations_;
     pool_.submit(
         core::Priority::visible,
-        [directory = folder->path(), from, to](const core::CancelToken& /*token*/) {
-            return fs::rename_entry(directory, from, to);
+        [item, root = folder->base(),
+         results = folder->is_search()](const core::CancelToken& /*token*/) {
+            if (results) {
+                fs::PathsRenamed done = fs::rename_paths(root, {&item, 1});
+                fs::Renamed renamed;
+                if (!done.problem.empty()) {
+                    renamed.error = std::make_error_code(std::errc::io_error);
+                }
+                renamed.problem = std::move(done.problem);
+                renamed.sidecars = done.sidecars;
+                return renamed;
+            }
+            return fs::rename_entry(item.from.parent_path(), item.from.filename().string(),
+                                    item.to.filename().string());
         },
-        [this, alive = alive_, folder, from, to,
+        [this, alive = alive_, folder, item, to,
          session = editor_.session()](const fs::Renamed& renamed) {
             if (!*alive) {
                 return;
@@ -4023,17 +4154,16 @@ void Browser::rename(const std::shared_ptr<Folder>& folder, const std::string& f
             // The cursor follows the new name by itself (the watcher reports a rename), unless it
             // still waits for the old one: a new folder renamed before the watcher saw it.
             // A hidden name would leave the listing: the cursor keeps it in sight.
-            if (folder->cursor_pending() || (!folder->shows_hidden() && to.starts_with('.'))) {
+            if (!folder->is_search() &&
+                (folder->cursor_pending() || (!folder->shows_hidden() && to.starts_with('.')))) {
                 folder->expect_name(to);
             }
             record({.kind = FileOperation::Kind::rename,
-                    .items = {{.from = folder->path() / from, .to = folder->path() / to}},
-                    .modes = {}},
+                    .items = {item},
+                    .modes = {},
+                    .root = folder->base()},
                    Purpose::user, false);
-            forget_thumbnails(
-                {.moved = {{.from = folder->path() / from, .to = folder->path() / to}},
-                 .files = {},
-                 .folders = {}});
+            forget_thumbnails({.moved = {item}, .files = {}, .folders = {}});
             if (!renamed.problem.empty()) {
                 show_message(renamed.problem, true);
             } else if (renamed.sidecars > 0) {
@@ -4045,6 +4175,24 @@ void Browser::rename(const std::shared_ptr<Folder>& folder, const std::string& f
             editor_.finished(session, true);
         });
 }
+
+namespace {
+
+// What is inside a folder before the folder, as rename_paths() needs.
+std::vector<fs::PlacedItem> renamed_paths(const std::filesystem::path& base,
+                                          const std::vector<fs::NameChange>& changes) {
+    std::vector<fs::PlacedItem> items;
+    items.reserve(changes.size());
+    for (const fs::NameChange& change : changes) {
+        items.push_back({.from = base / change.from, .to = base / change.to});
+    }
+    std::ranges::stable_sort(items, std::ranges::greater{}, [](const fs::PlacedItem& item) {
+        return std::ranges::count(item.from.native(), '/');
+    });
+    return items;
+}
+
+}  // namespace
 
 void Browser::rename_entries(std::vector<fs::NameChange> changes) {
     if (const std::shared_ptr<Folder> folder = current_folder()) {
@@ -4060,9 +4208,9 @@ void Browser::rename_entries(const std::shared_ptr<Folder>& folder,
     ++operations_;
     pool_.submit(
         core::Priority::visible,
-        [directory = folder->path(), changes = std::move(changes)](
-            const core::CancelToken& /*token*/) { return fs::rename_batch(directory, changes); },
-        [this, alive = alive_, folder](const fs::BatchRenamed& result) {
+        [root = folder->base(), items = renamed_paths(folder->base(), changes)](
+            const core::CancelToken& /*token*/) { return fs::rename_paths(root, items); },
+        [this, alive = alive_, folder](const fs::PathsRenamed& result) {
             if (!*alive) {
                 return;
             }
@@ -4080,7 +4228,7 @@ void Browser::rename_several(const std::shared_ptr<Folder>& folder,
     }
 
     struct OneNamed {
-        fs::BatchRenamed result;
+        fs::PathsRenamed result;
         std::vector<std::string> names;  // every item's name after, in the view's order
     };
 
@@ -4088,9 +4236,11 @@ void Browser::rename_several(const std::shared_ptr<Folder>& folder,
     ++operations_;
     pool_.submit(
         core::Priority::visible,
-        [directory = folder->path(), batch = std::move(batch), name = std::move(name),
-         keep = std::move(keep)](const core::CancelToken& /*token*/) {
-            const fs::RenamePlan plan = fs::plan_one_name(batch.items, name, batch.entries, keep);
+        [base = folder->base(), results = folder->is_search(), batch = std::move(batch),
+         name = std::move(name), keep = std::move(keep)](const core::CancelToken& /*token*/) {
+            const fs::RenamePlan plan = fs::plan_one_name(
+                batch.items, name, results ? fs::paths_beside(base, batch.items) : batch.entries,
+                keep);
             OneNamed done;
             std::vector<fs::NameChange> changes;
             std::unordered_map<std::string_view, std::string_view> after;
@@ -4112,7 +4262,7 @@ void Browser::rename_several(const std::shared_ptr<Folder>& folder,
                 done.names.emplace_back(it != after.end() ? it->second : item.name);
             }
             if (!changes.empty()) {
-                done.result = fs::rename_batch(directory, changes);
+                done.result = fs::rename_paths(base, renamed_paths(base, changes));
             }
             return done;
         },
@@ -4121,48 +4271,62 @@ void Browser::rename_several(const std::shared_ptr<Folder>& folder,
                 return;
             }
             --operations_;
-            const fs::BatchRenamed& result = done.result;
-            if (result.problem.empty() && !result.renamed.empty() && current_folder() == folder) {
+            const fs::PathsRenamed& result = done.result;
+            if (result.problem.empty() && !result.renamed.empty() && !folder->is_search() &&
+                current_folder() == folder) {
                 folder->expect_names(done.names);  // the kept and the followers too
             }
             if (!result.renamed.empty() || !result.problem.empty()) {
-                renamed(folder->path(), result, Purpose::user);
+                renamed(result, Purpose::user);
             }
             editor_.finished(session, result.problem.empty());
         });
 }
 
-void Browser::renamed_entries(const std::shared_ptr<Folder>& folder,
-                              const fs::BatchRenamed& result) {
-    if (result.problem.empty() && current_folder() == folder) {
-        std::vector<std::string> names;
-        names.reserve(result.renamed.size());
-        for (const fs::NameChange& change : result.renamed) {
-            names.push_back(change.to);
-        }
-        folder->expect_names(names);
+namespace {
+
+std::vector<std::string> new_names(const fs::PathsRenamed& result) {
+    std::vector<std::string> names;
+    names.reserve(result.renamed.size());
+    for (const fs::PlacedItem& item : result.renamed) {
+        names.push_back(item.to.filename().string());
     }
-    renamed(folder->path(), result, Purpose::user);
+    return names;
 }
 
-void Browser::renamed(const std::filesystem::path& directory, const fs::BatchRenamed& result,
-                      Purpose purpose) {
-    if (!result.problem.empty()) {
-        if (purpose != Purpose::user) {
-            undoing_ = false;
-        }
-        std::string text = result.problem;
-        for (const std::string& stranded : result.stranded) {
-            text = core::trf("{}; {}", text, stranded);
-        }
-        show_message(std::move(text), true);
+}  // namespace
+
+void Browser::renamed_entries(const std::shared_ptr<Folder>& folder,
+                              const fs::PathsRenamed& result) {
+    // Search results follow by themselves the new names that still match.
+    if (result.problem.empty() && !folder->is_search() && current_folder() == folder) {
+        folder->expect_names(new_names(result));
+    }
+    renamed(result, Purpose::user);
+}
+
+void Browser::renamed(const fs::PathsRenamed& result, Purpose purpose) {
+    if (!result.problem.empty() && result.renamed.empty() && purpose != Purpose::user) {
+        undoing_ = false;
+    }
+    if (result.problem.empty() || !result.renamed.empty()) {
+        keep_renamed(result, purpose);
+    }
+    if (result.problem.empty()) {
         return;
     }
-    FileOperation operation{.kind = FileOperation::Kind::rename, .items = {}, .modes = {}};
-    operation.items.reserve(result.renamed.size());
-    for (const fs::NameChange& change : result.renamed) {
-        operation.items.push_back({.from = directory / change.from, .to = directory / change.to});
+    std::string text = result.problem;
+    for (const std::string& stranded : result.stranded) {
+        text = core::trf("{}; {}", text, stranded);
     }
+    show_message(std::move(text), true);
+}
+
+void Browser::keep_renamed(const fs::PathsRenamed& result, Purpose purpose) {
+    FileOperation operation{.kind = FileOperation::Kind::rename,
+                            .items = result.renamed,
+                            .modes = {},
+                            .root = result.root};
     // An old name another entry of the batch took (a swap, a renumbering) is that entry's now:
     // its thumbnails go even so, burst photos having the same mtime to the second.
     Forgotten forgotten;
@@ -4176,20 +4340,19 @@ void Browser::renamed(const std::filesystem::path& directory, const fs::BatchRen
     }
     forget_thumbnails(std::move(forgotten));
     const std::size_t count = operation.items.size();
-    const std::string first = result.renamed.empty() ? std::string{} : result.renamed.front().to;
+    const std::string first =
+        result.renamed.empty() ? std::string{} : result.renamed.front().to.filename().string();
     if (purpose != Purpose::user && count > 1) {
         if (const std::shared_ptr<Folder> folder = current_folder();
-            folder && folder->path() == directory) {
-            std::vector<std::string> names;
-            names.reserve(count);
-            for (const fs::NameChange& change : result.renamed) {
-                names.push_back(change.to);
-            }
-            folder->expect_names(names);
+            folder && std::ranges::all_of(result.renamed, [&folder](const fs::PlacedItem& item) {
+                return item.to.parent_path() == folder->path();
+            })) {
+            folder->expect_names(new_names(result));
         }
     }
-    record(std::move(operation), purpose, false);
-    if (purpose != Purpose::user || count == 0) {
+    const bool failed = !result.problem.empty();
+    record(std::move(operation), purpose, failed);
+    if (failed || purpose != Purpose::user || count == 0) {
         return;
     }
     const std::size_t sidecars = result.sidecars;
@@ -4589,17 +4752,23 @@ MenuItem Browser::sort_menu() {
         const char* label;
     };
 
-    constexpr std::array<Key, 4> sort_keys{{
+    constexpr std::array<Key, 5> sort_keys{{
         {.key = fs::SortKey::name, .id = "sort:name", .label = core::translatable("Name")},
         {.key = fs::SortKey::size, .id = "sort:size", .label = core::translatable("Size")},
         {.key = fs::SortKey::modified,
          .id = "sort:modified",
          .label = core::translatable("Modified")},
         {.key = fs::SortKey::type, .id = "sort:type", .label = core::translatable("Type")},
+        {.key = fs::SortKey::folder, .id = "sort:folder", .label = core::translatable("Folder")},
     }};
+    const std::shared_ptr<Folder> folder = current_folder();
+    const fs::SortKey shown = shown_sort(now, folder.get());
     for (const Key& choice_of : sort_keys) {
+        if (choice_of.key == fs::SortKey::folder && !(folder && folder->is_search())) {
+            continue;
+        }
         sort.children.push_back(
-            choice(choice_of.id, core::tr(choice_of.label), now.key == choice_of.key,
+            choice(choice_of.id, core::tr(choice_of.label), shown == choice_of.key,
                    [this, key = choice_of.key] { choose_sort(key, sort_order().descending); }));
     }
     sort.children.push_back(choice(
@@ -6242,7 +6411,7 @@ std::optional<ViewHit> Browser::view_hit(float x, float y) const {
 void Browser::start_drag(Press press) {
     Folder& folder = *press.hit.folder;
     folder.forget_press();
-    if (is_virtual(folder) || !press.hit.entry || *press.hit.entry >= folder.entries().size()) {
+    if (folder.is_trash() || !press.hit.entry || *press.hit.entry >= folder.entries().size()) {
         return;  // the trash only gives back (Restore)
     }
     const fs::Entry& entry = folder.entries()[*press.hit.entry];
@@ -6254,7 +6423,7 @@ void Browser::start_drag(Press press) {
     std::vector<std::filesystem::path> paths;
     paths.reserve(names.size());
     for (const std::string& name : names) {
-        paths.push_back(folder.path() / name);
+        paths.push_back(folder.base() / name);
     }
     bool folders_only = true;
     for (const fs::Entry& listed : folder.entries()) {
@@ -6263,7 +6432,7 @@ void Browser::start_drag(Press press) {
         }
     }
     const bool archive = folder.is_archive();
-    drag_ = Drag{.directory = folder.path(),
+    drag_ = Drag{.directory = folder.base(),
                  .names = std::move(names),
                  .icon = std::string{fs::icon_name(folder.mime(), typed)},
                  .folders_only = folders_only && !archive,  // not to the sidebar
@@ -6306,7 +6475,7 @@ void Browser::draw_drag_icon(ui::Renderer& renderer, const ui::Rect& bounds,
                icon_size, palette.primary);
     const std::string label =
         drag_->names.size() == 1
-            ? drag_->names.front()
+            ? last_part(drag_->names.front())
             : core::trnf("{} item", "{} items", drag_->names.size(), drag_->names.size());
     const float text_x = left + icon_size + 8.0F;
     renderer.draw_text(label, text_x, bounds.y + ((bounds.height - text_size) / 2.0F) - 2.0F,
@@ -6427,7 +6596,7 @@ void Browser::drop_event(const ui::DropEvent& event) {
                 } else if (from_archive) {
                     transfer_paths(target->folder, own, false, std::nullopt, true);
                 } else {
-                    drop_paths(target->folder, std::move(own), true, false);
+                    drop_paths(target->folder, std::move(own), drag_->directory, false);
                 }
             }
             return;
@@ -6466,7 +6635,7 @@ void Browser::drop_event(const ui::DropEvent& event) {
                       if (bookmark) {
                           add_to_sidebar(std::move(dropped.paths));
                       } else {
-                          drop_paths(drop.folder, std::move(dropped.paths), false, drop.move);
+                          drop_paths(drop.folder, std::move(dropped.paths), {}, drop.move);
                       }
                   });
         return;
@@ -6694,26 +6863,28 @@ void Browser::stop_auto_scroll() {
 }
 
 void Browser::drop_paths(const std::filesystem::path& folder,
-                         std::vector<std::filesystem::path> paths, bool own, bool move) {
+                         std::vector<std::filesystem::path> paths,
+                         const std::filesystem::path& base, bool move) {
     if (fs::is_trash(folder)) {
-        trash_paths(paths, Purpose::user);
+        trash_paths(paths, Purpose::user, base);
         return;
     }
     if (const std::string why = refusal(folder, paths); !why.empty()) {
         show_message(why, false);
         return;
     }
-    if (!own) {
+    if (base.empty()) {
         transfer_paths(folder, paths, move, std::nullopt);
         return;
     }
     const ui::Modifiers modifiers = dnd_.modifiers ? dnd_.modifiers() : ui::Modifiers{};
     if (modifiers.alt) {
-        drop_menu(folder, std::move(paths));
+        drop_menu(folder, std::move(paths), base);
         return;
     }
     if (modifiers.ctrl || modifiers.shift) {
-        transfer_paths(folder, paths, modifiers.shift && !modifiers.ctrl, std::nullopt);
+        transfer_paths(folder, paths, modifiers.shift && !modifiers.ctrl, std::nullopt, false,
+                       base);
         return;
     }
     // On the same disk it moves, onto another it copies: which disk is a stat, on a worker.
@@ -6727,28 +6898,33 @@ void Browser::drop_paths(const std::filesystem::path& folder,
             return ::stat(folder.c_str(), &to_stat) == 0 && ::stat(from.c_str(), &from_stat) == 0 &&
                    to_stat.st_dev == from_stat.st_dev;
         },
-        [this, alive = alive_, folder, paths = std::move(paths)](bool same_disk) {
+        [this, alive = alive_, folder, base, paths = std::move(paths)](bool same_disk) {
             if (!*alive) {
                 return;
             }
             --operations_;
-            transfer_paths(folder, paths, same_disk, std::nullopt);
+            transfer_paths(folder, paths, same_disk, std::nullopt, false, base);
         });
 }
 
 void Browser::drop_menu(const std::filesystem::path& folder,
-                        std::vector<std::filesystem::path> paths) {
+                        std::vector<std::filesystem::path> paths,
+                        const std::filesystem::path& base) {
     ++menu_generation_;
     menu_loaders_.clear();
     // Each item keeps its own copy of the paths: the drag is gone once the menu shows.
     MenuItem move;
     move.id = "move_here";
     move.label = core::tr("Move Here");
-    move.action = [this, folder, paths] { transfer_paths(folder, paths, true, std::nullopt); };
+    move.action = [this, folder, base, paths] {
+        transfer_paths(folder, paths, true, std::nullopt, false, base);
+    };
     MenuItem copy;
     copy.id = "copy_here";
     copy.label = core::tr("Copy Here");
-    copy.action = [this, folder, paths] { transfer_paths(folder, paths, false, std::nullopt); };
+    copy.action = [this, folder, base, paths] {
+        transfer_paths(folder, paths, false, std::nullopt, false, base);
+    };
     MenuItem link;
     link.id = "link_here";
     link.label = core::tr("Link Here");
