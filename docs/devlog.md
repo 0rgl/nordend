@@ -4,6 +4,28 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-23 — A folder swapped for a link during an operation
+
+**Done**
+- Trash, delete, copy, move and compress checked the folders of the selected items once and then
+  used full paths. If another user with write access put a link in the place of such a folder
+  during the operation, it went on in the folder the link points to. A permanent delete could
+  remove files there.
+- `OpenFolders` opens each folder from the searched one step by step without following links, and
+  the items and their sidecars are reached through its descriptor. It keeps only the last folder
+  open. The threads that copy open their own, one each at a time.
+- If the folder was replaced, its items stay where they are and an error says so.
+- Compress reads the whole tree this way, so a folder swapped deeper inside is not followed either.
+
+**Open**
+- A copy, or a move to another disk, still goes through the inside of a selected folder by path. A
+  link put in there at the right moment is followed: its files are copied, and a move then removes
+  them from where they were.
+- A copy or a move takes the items that lie directly in its source folder by path, so a link put in
+  the place of that folder itself is followed too.
+
+---
+
 ## 2026-12-23 — A stopped move of a folder keeps its files
 
 **Done**

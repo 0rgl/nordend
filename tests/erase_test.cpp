@@ -22,7 +22,9 @@
 
 using nordend::core::CancelToken;
 using nordend::fs::ErasePlan;
+using nordend::fs::TransferCallbacks;
 using nordend::fs::TransferKind;
+using nordend::fs::TransferProgress;
 using nordend::fs::TransferRequest;
 using nordend::fs::TransferResult;
 using nordend::test::TempDir;
@@ -137,6 +139,37 @@ TEST_CASE("erase: items of several folders go together") {
     static_cast<void>(nordend::fs::run_erase(request, CancelToken{}, {}));
     CHECK(listing(dir.path / "a").empty());
     CHECK(listing(dir.path / "b") == Names{"y"});
+}
+
+TEST_CASE("erase: a folder swapped for a link after the look at it leads nowhere") {
+    // What the callback waits for: the planning's end, the first file gone.
+    for (const std::size_t after : {0U, 1U}) {
+        CAPTURE(after);
+        const TempDir dir;
+        const fs::path in = dir.path / "in";
+        const fs::path out = dir.path / "out";
+        for (const char* const name : {"in/a/x.jpg", "in/b/x.jpg", "in/b/x.jpg.xmp", "in/b/Day/y",
+                                       "out/x.jpg", "out/x.jpg.xmp", "out/Day/y"}) {
+            make(dir.path / name, name);
+        }
+        const TransferCallbacks swap{
+            .progress =
+                [&](const TransferProgress& progress) {
+                    if (progress.files_done == after && !fs::is_symlink(in / "b")) {
+                        fs::rename(in / "b", in / "away");
+                        fs::create_directory_symlink(out, in / "b");
+                    }
+                },
+            .resolve = {}};
+        const TransferResult result =
+            nordend::fs::run_erase(erase(in, {"a/x.jpg", "b/x.jpg", "b/Day"}), CancelToken{}, swap);
+        REQUIRE(fs::is_symlink(in / "b"));
+        CHECK(listing(out) == Names{"Day", "x.jpg", "x.jpg.xmp"});
+        CHECK(fs::exists(out / "Day" / "y"));
+        CHECK(listing(in / "away") == Names{"Day", "x.jpg", "x.jpg.xmp"});
+        CHECK(result.placed == Names{"a/x.jpg"});
+        CHECK(result.errors == Names{"b/x.jpg: Not a directory", "b/Day: Not a directory"});
+    }
 }
 
 TEST_CASE("erase: a name never reaches the folder itself or outside it") {

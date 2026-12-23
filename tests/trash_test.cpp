@@ -207,6 +207,36 @@ TEST_CASE("trash: items of several folders go together") {
     }
 }
 
+TEST_CASE("trash: a folder swapped for a link after the look at it leads nowhere") {
+    const TempDir dir;
+    const fs::path in = dir.path / "in";
+    const fs::path out = dir.path / "out";
+    for (const char* const name :
+         {"in/a/x.jpg", "in/b/x.jpg", "in/b/x.jpg.xmp", "out/x.jpg", "out/x.jpg.xmp"}) {
+        fs::create_directories((dir.path / name).parent_path());
+        std::ofstream{dir.path / name} << name;
+    }
+    const nordend::fs::TransferCallbacks swap{
+        .progress =
+            [&](const nordend::fs::TransferProgress& /*progress*/) {
+                if (!fs::is_symlink(in / "b")) {
+                    fs::rename(in / "b", in / "away");
+                    fs::create_directory_symlink(out, in / "b");
+                }
+            },
+        .resolve = {}};
+    const TransferResult result = nordend::fs::run_trash({.kind = TransferKind::trash,
+                                                          .source = in,
+                                                          .names = {"a/x.jpg", "b/x.jpg"},
+                                                          .destination = dir.path / "Trash"},
+                                                         {}, swap);
+    CHECK(result.placed == Names{"a/x.jpg"});
+    CHECK(result.errors == Names{"b/x.jpg: Not a directory"});
+    CHECK(listing(out) == Names{"x.jpg", "x.jpg.xmp"});
+    CHECK(listing(in / "away") == Names{"x.jpg", "x.jpg.xmp"});
+    CHECK(listing(dir.path / "Trash" / "info") == Names{"x.jpg.trashinfo"});
+}
+
 TEST_CASE("trash: what cannot go stays, and leaves no info behind") {
     const TempDir dir;
     const fs::path home = dir.path / "Trash";

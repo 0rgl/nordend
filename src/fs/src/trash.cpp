@@ -53,9 +53,9 @@ bool strictly_under(const std::filesystem::path& path, const std::filesystem::pa
     return at != path.end() && !at->empty();
 }
 
-std::optional<struct stat> status_of(const std::filesystem::path& path) {
+std::optional<struct stat> status_of(const std::filesystem::path& path, int at = AT_FDCWD) {
     struct stat info{};
-    if (lstat(path.c_str(), &info) != 0) {
+    if (fstatat(at, path.c_str(), &info, AT_SYMLINK_NOFOLLOW) != 0) {
         return std::nullopt;
     }
     return info;
@@ -83,8 +83,10 @@ std::error_code make_directories(const std::filesystem::path& path) {
     return make_directory(path);
 }
 
-std::error_code rename_new(const std::filesystem::path& from, const std::filesystem::path& to) {
-    if (renameat2(AT_FDCWD, from.c_str(), AT_FDCWD, to.c_str(), RENAME_NOREPLACE) == 0) {
+// from is in the folder open at, or a path of its own.
+std::error_code rename_new(int at, const std::filesystem::path& from,
+                           const std::filesystem::path& to) {
+    if (renameat2(at, from.c_str(), AT_FDCWD, to.c_str(), RENAME_NOREPLACE) == 0) {
         return {};
     }
     if (errno != EINVAL && errno != ENOSYS) {
@@ -93,7 +95,7 @@ std::error_code rename_new(const std::filesystem::path& from, const std::filesys
     if (status_of(to)) {
         return std::make_error_code(std::errc::file_exists);
     }
-    return std::rename(from.c_str(), to.c_str()) == 0 ? std::error_code{} : last_error();
+    return renameat(at, from.c_str(), AT_FDCWD, to.c_str()) == 0 ? std::error_code{} : last_error();
 }
 
 // Writes all of text to fd.
@@ -243,8 +245,9 @@ private:
         result_.errors.push_back(std::format("{}: {}", where, code.message()));
     }
 
-    // Trashes source/name: where it went in files/; nullopt when it stays.
-    std::optional<std::filesystem::path> trash_item(const std::string& name);
+    // Trashes file in folder: where it went in files/; nullopt when it stays.
+    std::optional<std::filesystem::path> trash_item(const std::string& folder,
+                                                    const std::string& file);
 
     // The trash for the items of folder, made if needed; nullopt and refused set when none.
     std::optional<TrashDir> find_trash(const std::filesystem::path& folder);
@@ -253,6 +256,7 @@ private:
     const core::CancelToken& token_;
     const TransferCallbacks& callbacks_;
     std::filesystem::path source_;  // canonical
+    std::optional<OpenFolders> open_;
     TrashDir trash_;
     std::vector<SizedFolder> folders_;
     TransferResult result_;
@@ -294,11 +298,15 @@ std::optional<TrashDir> Trasher::find_trash(const std::filesystem::path& folder)
     return trash;
 }
 
-std::optional<std::filesystem::path> Trasher::trash_item(const std::string& name) {
+std::optional<std::filesystem::path> Trasher::trash_item(const std::string& folder,
+                                                         const std::string& file) {
+    const std::string name = folder.empty() ? file : std::format("{}/{}", folder, file);
     const std::filesystem::path item = source_ / name;
-    const std::optional<struct stat> info = status_of(item);
+    std::error_code unopened;
+    const int at = open_->at(folder, unopened);
+    const std::optional<struct stat> info = at < 0 ? std::nullopt : status_of(file, at);
     if (!info) {
-        error(name, last_error());
+        error(name, at < 0 ? unopened : last_error());
         return std::nullopt;
     }
     std::filesystem::path original = item;
@@ -311,7 +319,7 @@ std::optional<std::filesystem::path> Trasher::trash_item(const std::string& name
     }
     const std::string contents = trash_info(original, std::time(nullptr));
 
-    std::string base = item.filename().string();
+    std::string base = file;
     for (int id = 1;; ++id) {
         std::string candidate = trash_name(base, id);
         if (candidate.size() + kInfoSuffix.size() > NAME_MAX) {
@@ -340,7 +348,7 @@ std::optional<std::filesystem::path> Trasher::trash_item(const std::string& name
             unlink(info_file.c_str());
             return std::nullopt;
         }
-        const std::error_code moved = rename_new(item, trash_.path / "files" / candidate);
+        const std::error_code moved = rename_new(at, file, trash_.path / "files" / candidate);
         if (moved == std::errc::file_exists) {
             unlink(info_file.c_str());  // files/ holds one without its info: leave it be
             continue;
@@ -398,27 +406,32 @@ TransferResult Trasher::run() {
     }
 
     struct Group {
+        std::string folder;
         std::string name;
         std::vector<std::string> sidecars;
+
+        [[nodiscard]] std::string path(const std::string& file) const {
+            return folder.empty() ? file : std::format("{}/{}", folder, file);
+        }
     };
 
+    open_.emplace(source_, picked.disk);
     // The items and their sidecars; a sidecar picked along with its photo goes with it.
     std::vector<Group> groups;
     for (const ItemsIn& items : picked.folders) {
         const std::string prefix = items.folder.empty() ? "" : items.folder + "/";
-        const std::filesystem::path folder = source_ / prefix;
-        std::vector<std::string> listing;
+        std::error_code unopened;
+        const int folder = open_->at(items.folder, unopened);
         std::error_code ignored;
-        for (const std::filesystem::directory_entry& entry :
-             std::filesystem::directory_iterator{folder, ignored}) {
-            listing.push_back(entry.path().filename().string());
-        }
+        const std::vector<std::string> listing =
+            folder < 0 ? std::vector<std::string>{} : names_at(folder, ignored);
         const SidecarIndex sidecars{listing};
         for (const std::string& item : items.names) {
             const std::string name = prefix + item;
-            const std::optional<struct stat> info = status_of(source_ / name);
+            const std::optional<struct stat> info =
+                folder < 0 ? std::nullopt : status_of(item, folder);
             if (!info) {
-                error(name, last_error());
+                error(name, folder < 0 ? unopened : last_error());
                 continue;
             }
             if (within(trash_path, source_ / name)) {
@@ -429,20 +442,22 @@ TransferResult Trasher::run() {
                 result_.errors.push_back(core::trf("{}: in the trash already", name));
                 continue;
             }
-            Group& group = groups.emplace_back(Group{.name = name, .sidecars = {}});
+            Group& group =
+                groups.emplace_back(Group{.folder = items.folder, .name = item, .sidecars = {}});
             if (S_ISREG(info->st_mode)) {
-                for (const std::string& sidecar : sidecars.of(item)) {
-                    group.sidecars.push_back(prefix + sidecar);
-                }
+                group.sidecars = sidecars.of(item);
             }
         }
     }
-    std::unordered_set<std::string_view> following;
+    std::unordered_set<std::string> following;
     for (const Group& group : groups) {
-        following.insert(group.sidecars.begin(), group.sidecars.end());
+        for (const std::string& sidecar : group.sidecars) {
+            following.insert(group.path(sidecar));
+        }
     }
-    std::erase_if(groups,
-                  [&following](const Group& item) { return following.contains(item.name); });
+    std::erase_if(groups, [&following](const Group& item) {
+        return following.contains(item.path(item.name));
+    });
     for (const Group& group : groups) {
         progress_.files_total += 1 + group.sidecars.size();
     }
@@ -453,15 +468,16 @@ TransferResult Trasher::run() {
             result_.cancelled = true;
             break;
         }
-        progress_.current = group.name;
-        const std::optional<std::filesystem::path> trashed = trash_item(group.name);
+        const std::string name = group.path(group.name);
+        progress_.current = name;
+        const std::optional<std::filesystem::path> trashed = trash_item(group.folder, group.name);
         if (!trashed) {
             continue;  // the photo stays: its sidecars stay with it
         }
-        result_.placed.push_back(group.name);
-        result_.items.push_back({.from = source_ / group.name, .to = *trashed});
+        result_.placed.push_back(name);
+        result_.items.push_back({.from = source_ / name, .to = *trashed});
         for (const std::string& sidecar : group.sidecars) {
-            static_cast<void>(trash_item(sidecar));
+            static_cast<void>(trash_item(group.folder, sidecar));
         }
     }
     if (!folders_.empty()) {
@@ -759,7 +775,7 @@ bool Restorer::put_back(const Found& item, const std::filesystem::path& director
     const std::filesystem::path target = directory / name;
     std::error_code moved;
     if (!replace) {
-        moved = rename_new(item.item, target);
+        moved = rename_new(AT_FDCWD, item.item, target);
     } else if (std::rename(item.item.c_str(), target.c_str()) != 0) {
         moved = last_error();
     }

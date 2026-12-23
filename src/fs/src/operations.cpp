@@ -6,6 +6,7 @@
 #include <chrono>
 #include <climits>
 #include <cstdio>
+#include <dirent.h>
 #include <expected>
 #include <fcntl.h>
 #include <format>
@@ -479,31 +480,33 @@ std::optional<std::uint64_t> mount_of(const std::filesystem::path& path, std::er
     return (std::uint64_t{info.stx_dev_major} << 32U) | info.stx_dev_minor;
 }
 
-int open_below(const std::filesystem::path& root, const std::filesystem::path& folder,
+namespace {
+
+// Opens below, not empty, step by step from root; access is for the last folder. one_disk: all of
+// them must be on root's.
+int open_steps(int root, const std::filesystem::path& below, int access, bool one_disk,
                std::error_code& error) {
-    constexpr int flags = O_DIRECTORY | O_CLOEXEC;
-    const bool whole = root.empty() || folder.native().size() <= root.native().size();
-    int at = open(whole ? folder.c_str() : root.c_str(), flags | (whole ? O_RDONLY : O_PATH));
     struct stat top{};
-    if (at < 0 || fstat(at, &top) != 0) {
+    if (fstat(root, &top) != 0) {
         error = last_error();
+        return -1;
     }
-    if (whole || error) {
-        return at;
-    }
-    const std::filesystem::path below = folder.lexically_relative(root);
+    int at = root;
     for (auto part = below.begin(); part != below.end() && !error; ++part) {
-        const int access = std::next(part) == below.end() ? O_RDONLY : O_PATH;
+        const int how = std::next(part) == below.end() ? access : O_PATH;
         const int next =
-            *part == ".." ? -1 : openat(at, part->c_str(), flags | O_NOFOLLOW | access);
+            *part == ".." ? -1
+                          : openat(at, part->c_str(), O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW | how);
         struct stat info{};
         if (next < 0 || fstat(next, &info) != 0) {
             error =
                 *part == ".." ? std::make_error_code(std::errc::invalid_argument) : last_error();
-        } else if (info.st_dev != top.st_dev) {
+        } else if (one_disk && info.st_dev != top.st_dev) {
             error = std::make_error_code(std::errc::cross_device_link);
         }
-        close(at);
+        if (at != root) {
+            close(at);
+        }
         at = next;
     }
     if (error && at >= 0) {
@@ -511,6 +514,105 @@ int open_below(const std::filesystem::path& root, const std::filesystem::path& f
         at = -1;
     }
     return at;
+}
+
+}  // namespace
+
+int open_below(const std::filesystem::path& root, const std::filesystem::path& folder,
+               std::error_code& error) {
+    const bool whole = root.empty() || folder.native().size() <= root.native().size();
+    const int top = open(whole ? folder.c_str() : root.c_str(),
+                         O_DIRECTORY | O_CLOEXEC | (whole ? O_RDONLY : O_PATH));
+    if (top < 0) {
+        error = last_error();
+    }
+    if (whole || error) {
+        return top;
+    }
+    const int at = open_steps(top, folder.lexically_relative(root), O_RDONLY, true, error);
+    close(top);
+    return at;
+}
+
+int open_to_read(int at) {
+    // Through /proc, which needs only the right to read it, as opening it by name did: "." would
+    // need the right to enter it too (an empty folder of someone else's, r--).
+    constexpr int flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC;
+    const int fd = open(std::format("/proc/self/fd/{}", at).c_str(), flags);
+    return fd < 0 && errno == ENOENT ? openat(at, ".", flags) : fd;  // no /proc
+}
+
+std::vector<std::string> names_at(int at, std::error_code& error) {
+    std::vector<std::string> names;
+    const int fd = open_to_read(at);
+    DIR* const dir = fd < 0 ? nullptr : fdopendir(fd);
+    if (dir == nullptr) {
+        error = last_error();
+        if (fd >= 0) {
+            close(fd);
+        }
+        return names;
+    }
+    errno = 0;
+    while (const dirent* const entry = readdir(dir)) {
+        const std::string_view name{entry->d_name};
+        if (name != "." && name != "..") {
+            names.emplace_back(name);
+        }
+        errno = 0;
+    }
+    if (errno != 0) {
+        error = last_error();
+    }
+    closedir(dir);
+    return names;
+}
+
+OpenFolders::OpenFolders(const std::filesystem::path& source, std::optional<dev_t> disk)
+    : source_{::open(source.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC)}, disk_{disk} {
+    if (source_ < 0) {
+        unopened_ = last_error();
+    }
+}
+
+OpenFolders::OpenFolders(int source, std::optional<dev_t> disk) : source_{source}, disk_{disk} {}
+
+OpenFolders::~OpenFolders() {
+    for (const int fd : {source_, last_}) {
+        if (fd >= 0) {
+            close(fd);
+        }
+    }
+}
+
+int OpenFolders::open(const std::string& folder, std::error_code& error) const {
+    if (source_ < 0) {
+        error = unopened_;
+        return -1;
+    }
+    const int at = open_steps(source_, folder, O_PATH, false, error);
+    struct stat info{};
+    if (at >= 0 && disk_ && (fstat(at, &info) != 0 || info.st_dev != *disk_)) {
+        error = std::make_error_code(std::errc::cross_device_link);
+        close(at);
+        return -1;
+    }
+    return at;
+}
+
+int OpenFolders::at(const std::string& folder, std::error_code& error) {
+    if (folder.empty()) {
+        error = unopened_;
+        return source_;
+    }
+    if (last_ < 0 || name_ != folder) {
+        if (last_ >= 0) {
+            close(last_);
+        }
+        last_ = open(folder, error);
+        name_ = folder;
+    }
+    return last_;
 }
 
 std::vector<SourceItems> by_disk(const std::vector<std::filesystem::path>& paths) {
@@ -620,7 +722,6 @@ Picked by_folder(const std::filesystem::path& source, const std::vector<std::str
     };
 
     const std::unordered_set<std::string_view> named{paths.begin(), paths.end()};
-    std::optional<dev_t> disk;
     std::unordered_map<std::string_view, std::expected<std::size_t, std::errc>> places;
     for (const std::string& path : paths) {
         const std::string_view folder = parent_of(path);
@@ -640,10 +741,10 @@ Picked by_folder(const std::filesystem::path& source, const std::vector<std::str
             struct stat info{};
             if (stat((source / folder).c_str(), &info) != 0) {
                 it->second = std::unexpected{static_cast<std::errc>(errno)};
-            } else if (disk.value_or(info.st_dev) != info.st_dev) {
+            } else if (picked.disk.value_or(info.st_dev) != info.st_dev) {
                 it->second = std::unexpected{std::errc::cross_device_link};
             } else {
-                disk = info.st_dev;
+                picked.disk = info.st_dev;
                 picked.folders.push_back({.folder = std::string{folder}, .names = {}});
             }
         }

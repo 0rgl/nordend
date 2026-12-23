@@ -539,6 +539,8 @@ std::optional<struct stat> status_of(const std::filesystem::path& path) {
     return info;
 }
 
+constexpr std::string_view kOpenFolders = "/proc/self/fd/";  // Engine::open_folder()
+
 bool taken(const std::filesystem::path& path) { return status_of(path).has_value(); }
 
 // The folders a transfer goes from and to are followed, as Extract follows its folder (a
@@ -985,6 +987,11 @@ private:
     // A free hidden name next to target for a temporary.
     std::filesystem::path temporary(const std::filesystem::path& target);
 
+    // Where to take group's items from: its folder, or fd's path when that is below source, so a
+    // link put in its place is not followed. Empty, the error written, when it cannot be opened.
+    std::filesystem::path open_folder(const Group& group, const std::filesystem::path& source,
+                                      const std::string& where, std::optional<Fd>& fd);
+
     // The mount points under the request's folder (those the items are on aside), once a move
     // copies.
     void read_mounts();
@@ -1019,6 +1026,7 @@ private:
     bool windows_names_{false};         // data is copied to FAT, exFAT or NTFS (windows_names)
     std::filesystem::path source_dir_;  // the request's folder, links resolved
     std::vector<std::filesystem::path> item_folders_;  // the items', in it or below
+    std::optional<OpenFolders> folders_;               // the same, opened when needed
     std::vector<std::filesystem::path> mount_points_;  // under it, once a move copies
     std::atomic<unsigned> temporaries_{0};             // copiers ask for temporaries too
     PacedWriter paced_{
@@ -1334,8 +1342,9 @@ std::optional<Engine::Mounted> Engine::mount_within(const std::filesystem::path&
     // A move only goes into real folders under the request's: those need nothing resolved.
     // The request's own path first: it may lie under the resolved one (a link to a folder above).
     std::filesystem::path named;
+    const bool opened = path.native().starts_with(kOpenFolders);  // resolved below
     for (const std::filesystem::path& base : {request_.source, source_dir_}) {
-        if (inside(path, base)) {
+        if (!opened && inside(path, base)) {
             named = source_dir_ / path.lexically_relative(base);
             break;
         }
@@ -1611,6 +1620,20 @@ std::vector<Group> Engine::group(const std::filesystem::path& source,
     return groups;
 }
 
+std::filesystem::path Engine::open_folder(const Group& group, const std::filesystem::path& source,
+                                          const std::string& where, std::optional<Fd>& fd) {
+    if (group.folder.empty()) {
+        return source;
+    }
+    std::error_code unopened;
+    fd.emplace(folders_->open(group.folder, unopened));
+    if (fd->get() < 0) {
+        error(where, unopened);
+        return {};
+    }
+    return std::format("{}{}", kOpenFolders, fd->get());
+}
+
 // NOLINTNEXTLINE(misc-no-recursion): a folder's depth; a link is copied, never followed
 std::vector<Outcome> Engine::place_all(const std::filesystem::path& source,
                                        const std::filesystem::path& target,
@@ -1813,10 +1836,20 @@ std::vector<Outcome> Engine::place_all(const std::filesystem::path& source,
         if (merging) {
             // Here, once the loose files before it are done, so errors come in order.
             wait_for_copiers();
+            std::optional<Fd> opened;
+            const std::filesystem::path from = open_folder(group, source, label, opened);
+            if (from.empty()) {
+                continue;
+            }
             Outcome& outcome = outcomes[index];
             outcome.merged = true;
-            if (merge(group.in(source) / group.name, target / name, label, outcome.made)) {
+            if (merge(from / group.name, target / name, label, outcome.made)) {
                 outcome.name = name;
+            }
+            if (opened) {
+                for (PlacedItem& made : outcome.made) {
+                    made.from = group.in(source) / made.from.lexically_relative(from);
+                }
             }
             continue;
         }
@@ -1825,8 +1858,9 @@ std::vector<Outcome> Engine::place_all(const std::filesystem::path& source,
         auto item = [this, &source, &target, &group, &outcomes, sidecar_target, index, name, label,
                      where, replace, changes] {
             const bool there = replace && taken(target / name);
-            const std::filesystem::path from = group.in(source);
-            if (!place(from / group.name, target / name, label, replace)) {
+            std::optional<Fd> opened;
+            const std::filesystem::path from = open_folder(group, source, label, opened);
+            if (from.empty() || !place(from / group.name, target / name, label, replace)) {
                 return false;  // the photo did not arrive: its sidecars stay with it
             }
             {
@@ -2046,6 +2080,7 @@ TransferResult Engine::run() {
         }
     }
     source_dir_ = source_dir;
+    folders_.emplace(source_dir, picked.disk);
     if (moving_ && copying_) {
         // The mount points under the folder, once: nearly always none, and nothing more to do.
         // The folder's own mount does not count: moving out of a disk is what a move does.

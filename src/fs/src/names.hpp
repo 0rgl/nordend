@@ -57,6 +57,12 @@ std::optional<std::uint64_t> mount_of(const std::filesystem::path& path, std::er
 int open_below(const std::filesystem::path& root, const std::filesystem::path& folder,
                std::error_code& error);
 
+// The folder open at (O_PATH will do), opened again to be listed; -1 and errno when it cannot be.
+int open_to_read(int at);
+
+// The names in the folder open at (O_PATH will do), those read before an error too.
+std::vector<std::string> names_at(int at, std::error_code& error);
+
 // Items of one folder, below the request's ("" for that folder itself).
 struct ItemsIn {
     std::string folder;
@@ -66,6 +72,7 @@ struct ItemsIn {
 struct Picked {
     std::vector<ItemsIn> folders;
     std::vector<std::string> errors;  // what cannot be taken along, and why
+    std::optional<dev_t> disk;        // the folders'
 };
 
 // The items named ("x.jpg", "Trip/x.jpg") by their folders, which must be real ones on one disk.
@@ -73,6 +80,35 @@ struct Picked {
 // called stays.
 Picked by_folder(const std::filesystem::path& source, const std::vector<std::string>& names,
                  const std::optional<std::string>& stays = std::nullopt);
+
+// The folders of a request's items, each opened when needed and through real folders only: a link
+// put in the place of one that by_folder() passed is not followed.
+class OpenFolders {
+public:
+    // disk: the one the folders below source must be on; none allows any.
+    OpenFolders(const std::filesystem::path& source, std::optional<dev_t> disk);
+    // The same with source open already; closed here.
+    OpenFolders(int source, std::optional<dev_t> disk);
+    ~OpenFolders();
+    OpenFolders(const OpenFolders&) = delete;
+    OpenFolders& operator=(const OpenFolders&) = delete;
+    OpenFolders(OpenFolders&&) = delete;
+    OpenFolders& operator=(OpenFolders&&) = delete;
+
+    // A descriptor (O_PATH) of folder, "" for source itself, valid until the next call. -1 and
+    // error when it cannot be opened.
+    int at(const std::string& folder, std::error_code& error);
+
+    // The same for a folder below source, on any thread; the caller closes it.
+    [[nodiscard]] int open(const std::string& folder, std::error_code& error) const;
+
+private:
+    int source_;
+    std::error_code unopened_;  // why there is no source_
+    std::optional<dev_t> disk_;
+    std::string name_;
+    int last_{-1};
+};
 
 // A file system whose names follow Windows' rules. fuseblk is ntfs-3g or exfat-fuse.
 bool windows_names(std::string_view mount_type);

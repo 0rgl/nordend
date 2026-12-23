@@ -151,6 +151,41 @@ bool run_until(nordend::core::EventLoop& loop, const std::function<bool()>& done
 
 }  // namespace
 
+TEST_CASE("compress: a folder swapped for a link after the look at it leads nowhere") {
+    const TempDir dir;
+    const fs::path in = dir.path / "in";
+    const fs::path out = dir.path / "out";
+    for (const char* const name : {"in/b/Day/y", "in/b/x", "out/Day/y", "out/x"}) {
+        fs::create_directories((dir.path / name).parent_path());
+        write_file(dir.path / name, name);
+    }
+    int calls = 0;
+    // Before the walk, and before the first file is read.
+    for (const int at : {1, 6}) {
+        CAPTURE(at);
+        calls = 0;
+        const nordend::fs::TransferCallbacks swap{
+            .progress = {}, .resolve = {}, .wait_if_paused = [&] {
+                if (++calls == at) {
+                    fs::rename(in / "b", in / "away");
+                    fs::create_directory_symlink(out, in / "b");
+                }
+            }};
+        const TransferResult result = run_compress({.kind = TransferKind::compress,
+                                                    .source = in,
+                                                    .names = {"b/Day", "b/x"},
+                                                    .destination = dir.path,
+                                                    .archive_name = "x.zip"},
+                                                   {}, swap);
+        REQUIRE(fs::is_symlink(in / "b"));
+        CHECK_FALSE(result.refused.empty());
+        CHECK_FALSE(fs::exists(dir.path / "x.zip"));
+        CHECK(no_temporary(dir.path));
+        fs::remove(in / "b");
+        fs::rename(in / "away", in / "b");
+    }
+}
+
 TEST_CASE("compress: names proposed for an archive") {
     using nordend::fs::archive_name_for;
     CHECK(archive_name_for({"Trip"}, true, false) == "Trip.zip");
