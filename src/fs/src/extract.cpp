@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <format>
+#include <fstream>
 #include <linux/openat2.h>
 #include <memory>
 #include <optional>
@@ -30,6 +31,7 @@
 
 #include "names.hpp"
 #include "nordend/archive/archive.hpp"
+#include "nordend/core/file.hpp"
 #include "nordend/core/i18n.hpp"
 #include "nordend/fs/archive_folder.hpp"
 #include "nordend/fs/measure.hpp"
@@ -801,7 +803,10 @@ private:
         for (const Top& top : tops_) {
             struct stat info{};
             if (::fstatat(staging_.get(), top.out.c_str(), &info, AT_SYMLINK_NOFOLLOW) != 0) {
-                continue;  // nothing of it could be extracted
+                if (errno != ENOENT) {  // else nothing of it could be extracted: told already
+                    result_.errors.push_back(std::format("{}: {}", top.name, errno_text(errno)));
+                }
+                continue;
             }
             const bool folder = S_ISDIR(info.st_mode);
             std::string name = top.out;
@@ -850,6 +855,52 @@ private:
     std::string origin_;  // what a program extracted carries in user.xdg.origin.url
 };
 
+constexpr const char* kOpenedMark = ".nordend-opened";  // a line of file_mark() for each file
+
+// The same until a file is written to or replaced; allowing it to run does not count.
+std::string file_mark(const struct stat& info) {
+    return std::format("{} {} {}.{:09}\n", info.st_ino, info.st_size, info.st_mtim.tv_sec,
+                       info.st_mtim.tv_nsec);
+}
+
+// Removes a folder of extract_to_open if it holds nothing but the files its mark tells of:
+// anything else is somebody's work.
+void remove_opened(const std::filesystem::path& folder) {
+    const std::filesystem::path mark = folder / kOpenedMark;
+    const core::TextFile marked = core::read_text_file(mark, std::size_t{1} << 20U);
+    if (marked.status != core::TextFileStatus::ok) {
+        return;
+    }
+    std::unordered_set<std::string> known;
+    for (std::string_view left = marked.text; !left.empty();) {
+        const std::size_t end = std::min(left.find('\n'), left.size() - 1) + 1;
+        known.emplace(left.substr(0, end));
+        left.remove_prefix(end);
+    }
+    std::vector<std::filesystem::path> files;
+    std::error_code error;
+    for (std::filesystem::directory_iterator it{folder, error}, end; !error && it != end;
+         it.increment(error)) {
+        if (it->path() == mark) {
+            continue;
+        }
+        struct stat info{};
+        if (::lstat(it->path().c_str(), &info) != 0 || S_ISDIR(info.st_mode) ||
+            !known.contains(file_mark(info))) {
+            return;
+        }
+        files.push_back(it->path());
+    }
+    if (error) {
+        return;
+    }
+    for (const std::filesystem::path& file : files) {
+        ::unlink(file.c_str());
+    }
+    ::unlink(mark.c_str());
+    ::rmdir(folder.c_str());
+}
+
 }  // namespace
 
 TransferResult run_extract(const TransferRequest& request, const core::CancelToken& token,
@@ -890,7 +941,7 @@ ExtractedToOpen extract_to_open(const std::filesystem::path& source,
          it.increment(error)) {
         std::error_code ignored;
         if (std::filesystem::last_write_time(it->path(), ignored) < day_ago && !ignored) {
-            std::filesystem::remove_all(it->path(), ignored);
+            remove_opened(it->path());
         }
     }
     std::string pattern = (base / "XXXXXX").string();
@@ -910,6 +961,23 @@ ExtractedToOpen extract_to_open(const std::filesystem::path& source,
     if (out.result.cancelled && out.result.placed.empty() && !token.cancelled()) {
         out.result.refused = core::tr("It unpacks to far more than the archive weighs: not opened");
     }
+    // Read-only: a change saved here would not reach the archive.
+    constexpr std::filesystem::perms writable = std::filesystem::perms::owner_write |
+                                                std::filesystem::perms::group_write |
+                                                std::filesystem::perms::others_write;
+    std::string mark;
+    for (const PlacedItem& item : out.result.items) {
+        std::error_code ignored;
+        std::filesystem::permissions(
+            item.to, writable,
+            std::filesystem::perm_options::remove | std::filesystem::perm_options::nofollow,
+            ignored);
+        struct stat info{};
+        if (::lstat(item.to.c_str(), &info) == 0) {
+            mark += file_mark(info);
+        }
+    }
+    std::ofstream{out.folder / kOpenedMark, std::ios::binary | std::ios::noreplace} << mark;
     return out;
 }
 
