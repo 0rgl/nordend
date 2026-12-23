@@ -22,8 +22,8 @@
 // drag of files) over the point X,Y, which shows where it would drop.
 // --band X1,Y1,X2,Y2 presses at X1,Y1 and moves to X2,Y2 with the button down: a rubber band
 // when the press is on empty space.
-// --fake-disks adds two disks to the sidebar as udisks2 would: "kinetic", external and not mounted,
-// and "SD card", external and mounted on the folder shown (its eject icon).
+// --fake-disks adds three disks to the sidebar: "kinetic" (not mounted), "SD card" (mounted on the
+// folder shown) and "backup" (locked; refuses every passphrase).
 // --message shows TEXT in the status bar as opening a file would ("!TEXT": as an error).
 // --transfer shows TEXT as a transfer's progress, 40 % done; --conflict asks about NAME as a
 // paste would. --memory prints the memory report (ROADMAP 6.3b) at the end, once the workers'
@@ -569,6 +569,21 @@ int main(int argc, char** argv) {
                          .path = columns_dir,
                          .icon = "usb",
                          .disk = {.volume = "sdc1", .mounted = true, .ejectable = true}});
+                    places.push_back({.section = nordend::fs::Place::Section::drives,
+                                      .label = "backup",
+                                      .path = {},
+                                      .icon = "lock",
+                                      .disk = {.volume = "sdd1",
+                                               .mounted = false,
+                                               .ejectable = true,
+                                               .locked = true}});
+                    views::Devices devices;
+                    devices.mount = [](const std::string& /*volume*/,
+                                       const views::Devices::Mounted& done) { done({}, "in use"); };
+                    devices.unlock =
+                        [](const std::string& /*volume*/, std::string_view /*passphrase*/,
+                           const views::Devices::Unlocked& done) { done({}, "wrong passphrase"); };
+                    columns->set_devices(std::move(devices));
                 }
                 columns->set_places(std::move(places));
                 opener = std::make_unique<nordend::platform::Opener>(

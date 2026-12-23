@@ -9,6 +9,7 @@
 #include <string_view>
 #include <vector>
 
+#include "nordend/core/secret.hpp"
 #include "nordend/platform/dbus/error.hpp"
 #include "nordend/platform/dbus/limits.hpp"
 
@@ -99,7 +100,7 @@ private:
     std::size_t max_message_;
     std::size_t max_array_;
     std::size_t max_fds_;
-    std::vector<std::byte> data_;
+    core::WipedVector<std::byte> data_;  // may carry a passphrase
     std::string signature_;
     std::string type_stack_;
     std::vector<int> fds_;

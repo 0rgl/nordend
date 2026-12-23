@@ -8,6 +8,7 @@
 #include <string_view>
 #include <vector>
 
+#include "nordend/core/secret.hpp"
 #include "nordend/platform/dbus/error.hpp"
 #include "nordend/platform/dbus/limits.hpp"
 #include "nordend/platform/dbus/reader.hpp"
@@ -62,7 +63,7 @@ struct MessageView {
 
 // Owned encoded message ready to be sent over a transport, with its accompanying descriptors.
 struct Message {
-    std::vector<std::byte> bytes;
+    core::WipedVector<std::byte> bytes;
     std::vector<int> fds;
 };
 

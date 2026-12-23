@@ -33,6 +33,9 @@ struct Place {
         bool image{false};      // a disc image (.iso) on a loop device: ejecting lets it go
         // Its file system's UUID (udisks2's IdUUID); empty when it has none.
         std::string uuid{};  // NOLINT(readability-redundant-member-init): as Place::key
+        bool locked{false};  // an encrypted volume: it needs its passphrase before mounting
+        // Unlocked: the encrypted volume it comes from; the same as volume with no file system.
+        std::string encrypted{};  // NOLINT(readability-redundant-member-init): as Place::key
 
         bool operator==(const Disk&) const = default;
     };

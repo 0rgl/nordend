@@ -22,12 +22,14 @@ struct UdisksObject {
     std::string device;  // "/dev/sdb1"
     std::uint64_t size{0};
     std::string id_usage;  // "filesystem", "crypto", "other"...
+    std::string id_type;   // "ext4", "crypto_LUKS"...
     std::string id_label;
     std::string id_uuid;  // the file system's UUID; empty when it has none
     bool hint_ignore{false};
     bool hint_system{false};
     std::string drive;  // the Drive's object path; "/" for none
     bool read_only{false};
+    std::string crypto_backing_device{"/"};  // of an unlocked volume: the encrypted Block
 
     // org.freedesktop.UDisks2.Filesystem
     bool filesystem{false};
@@ -45,7 +47,7 @@ struct UdisksObject {
     std::filesystem::path backing_file;
 };
 
-// A file system the sidebar can show.
+// A file system the sidebar can show, or a locked LUKS volume that holds one.
 struct Volume {
     std::string object;  // its Block's object path
     std::string device;
@@ -56,6 +58,12 @@ struct Volume {
     std::filesystem::path image;  // a disc image's file, on a loop device; empty for a disk
     std::string uuid{};           // NOLINT(readability-redundant-member-init): GCC wants one
                                   // for designated initializers that leave it out
+    bool locked{false};           // a LUKS volume that needs its passphrase first
+    std::string encrypted{};      // NOLINT(readability-redundant-member-init): as uuid. Unlocked:
+                                  // the LUKS Block it comes from (object itself when no file
+                                  // system does)
+
+    bool operator==(const Volume&) const = default;
 };
 
 // "466 GB Volume", "1.0 TB Volume" (decimal units, as GNOME names a disk without a label).
@@ -75,6 +83,10 @@ struct Volume {
 // volume on the same drive (volume itself alone when it has none).
 [[nodiscard]] std::vector<const Volume*> on_same_drive(const std::vector<Volume>& volumes,
                                                        const std::string& volume);
+
+// The LUKS volumes to lock before the drive of volume can be powered off.
+[[nodiscard]] std::vector<std::string> unlocked_on_drive(const std::vector<UdisksObject>& objects,
+                                                         const Volume& volume);
 
 // Why udisks2 would not power a drive off, from its DeviceBusy message: the part after the last
 // ": " ("encrypted device /dev/sdb2 is unlocked"), or "in use" when there is none.

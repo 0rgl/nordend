@@ -6,6 +6,8 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include "nordend/core/event_loop.hpp"
@@ -36,12 +38,26 @@ public:
     static constexpr std::chrono::milliseconds kDefaultReconnectInitial{std::chrono::seconds{1}};
     static constexpr std::chrono::milliseconds kDefaultReconnectMax{std::chrono::seconds{30}};
 
+    // slow: mounting, unmounting, unlocking and locking, which may wait for a password or for
+    // unwritten data.
+    struct Timeouts {
+        std::chrono::milliseconds call{std::chrono::seconds{25}};
+        std::chrono::milliseconds slow{std::chrono::minutes{5}};
+    };
+
     // changed runs when volumes() changed.
     Udisks(core::EventLoop& loop, std::function<void()> changed);
     // Connects to an explicit D-Bus address (for tests on a private dbus-daemon).
     Udisks(core::EventLoop& loop, std::function<void()> changed, const dbus::Address& bus_address,
+           std::chrono::milliseconds reconnect_initial, std::chrono::milliseconds reconnect_max,
+           Timeouts timeouts);
+
+    Udisks(core::EventLoop& loop, std::function<void()> changed, const dbus::Address& bus_address,
            std::chrono::milliseconds reconnect_initial = kDefaultReconnectInitial,
-           std::chrono::milliseconds reconnect_max = kDefaultReconnectMax);
+           std::chrono::milliseconds reconnect_max = kDefaultReconnectMax)
+        : Udisks(loop, std::move(changed), bus_address, reconnect_initial, reconnect_max,
+                 Timeouts{}) {}
+
     ~Udisks();
 
     Udisks(const Udisks&) = delete;
@@ -56,7 +72,8 @@ public:
     // An error is udisks2's message, made readable; empty when it worked.
     using Done = std::function<void(const std::string& error)>;
 
-    // Mounts volume where udisks2 puts it (/run/media/USER/LABEL); done gets that folder.
+    // Mounts volume where udisks2 puts it (/run/media/USER/LABEL); done gets that folder. Waits
+    // for a volume just unlocked while udisks2 probes it.
     void mount(
         const std::string& volume,
         std::function<void(const std::filesystem::path& where, const std::string& error)> done);
@@ -71,8 +88,15 @@ public:
         const std::filesystem::path& file,
         std::function<void(const std::filesystem::path& where, const std::string& error)> done);
 
-    // Unmounts every file system on volume's drive, then powers the drive off (or ejects its
-    // medium): it can be unplugged then. A disc image: unmounted, its loop device let go.
+    // Unlocks a LUKS volume; done gets the object to mount, or an error ("wrong passphrase").
+    using Unlocked = std::function<void(const std::string& cleartext, const std::string& error)>;
+    void unlock(const std::string& volume, std::string_view passphrase, Unlocked done);
+
+    // Unmounts the file system on a LUKS volume (Volume::encrypted), then locks it.
+    void lock(const std::string& encrypted, Done done);
+
+    // Unmounts and locks everything on volume's drive, then powers it off (or ejects its medium).
+    // A disc image is unmounted and its loop device let go.
     void eject(const std::string& volume, Done done);
 
 private:

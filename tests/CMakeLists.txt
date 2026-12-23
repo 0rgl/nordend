@@ -23,6 +23,7 @@ add_executable(nordend-tests
     dbus_transport_test.cpp
     details_view_test.cpp
     devices_test.cpp
+    luks_test.cpp
     engines_test.cpp
     drag_drop_test.cpp
     directory_model_test.cpp

@@ -299,6 +299,10 @@ std::vector<PaletteItem> Browser::palette_items() {
         const std::string where = place.path.empty() ? place.disk.volume : place.path.string();
         add("go:" + where, core::trf("Go to {}", place_label(place)), "",
             [this, place] { open_place(place); });
+        if (place.section == fs::Place::Section::drives && !place.disk.encrypted.empty()) {
+            add("lock:" + place.disk.volume, core::trf("Lock {}", place_label(place)), "",
+                [this, place] { lock_place(place); });
+        }
         if (place.section == fs::Place::Section::drives && place.disk.mounted &&
             !place.disk.volume.empty()) {
             add("eject:" + place.disk.volume,
@@ -455,10 +459,10 @@ void Browser::set_default_palette() {
         --menu_loads_;
         // Leave Quick Look allowed (Ctrl+K works over it), but do not open over any modal
         // dialog, menu, inline editor or path bar that appeared while loading choices.
-        if (quit_confirm_.is_open() || conflict_.is_open() || confirm_.is_open() ||
-            rename_panel_.is_open() || disk_usage_panel_.is_open() || operations_panel_.is_open() ||
-            palette_.is_open() || menu_.is_open() || shortcuts_.is_open() || path_entry_.active() ||
-            editor_.active()) {
+        if (quit_confirm_.is_open() || passphrase_.is_open() || conflict_.is_open() ||
+            confirm_.is_open() || rename_panel_.is_open() || disk_usage_panel_.is_open() ||
+            operations_panel_.is_open() || palette_.is_open() || menu_.is_open() ||
+            shortcuts_.is_open() || path_entry_.active() || editor_.active()) {
             return;
         }
         open_set_default_palette(found.mime, found.apps);

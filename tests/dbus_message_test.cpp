@@ -484,7 +484,7 @@ TEST_CASE("dbus: hand-calculated wire vectors") {
         h.destination = "org.freedesktop.DBus";
         const auto built = dbus::build_message(h);
         REQUIRE(built.has_value());
-        CHECK(built->bytes == raw);
+        CHECK(std::ranges::equal(built->bytes, raw));
         CHECK(built->fds.empty());
     }
 
@@ -529,7 +529,7 @@ TEST_CASE("dbus: hand-calculated wire vectors") {
         h.sender = "org.freedesktop.DBus";
         const auto built = dbus::build_message(h, body);
         REQUIRE(built.has_value());
-        CHECK(built->bytes == raw);
+        CHECK(std::ranges::equal(built->bytes, raw));
     }
 
     SUBCASE("big-endian signal with a{sv}") {

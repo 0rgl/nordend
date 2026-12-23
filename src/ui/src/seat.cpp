@@ -540,6 +540,9 @@ void Seat::press(xkb_keycode_t keycode, bool repeat) {
     if (key_handler_) {
         key_handler_(event);
     }
+    // The key may have been typed into a passphrase.
+    ::explicit_bzero(event.text.data(), event.text.size());
+    ::explicit_bzero(buffer.data(), buffer.size());
 }
 
 void Seat::arm_repeat(xkb_keycode_t keycode) {

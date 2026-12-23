@@ -99,7 +99,7 @@ dbus::ReceivedMessage make_message(std::string_view member, const dbus::Writer& 
     REQUIRE(built.has_value());
 
     dbus::ReceivedMessage msg;
-    msg.bytes = std::move(built->bytes);
+    msg.bytes.assign(built->bytes.begin(), built->bytes.end());
     auto parsed = dbus::parse_message(msg.bytes);
     REQUIRE(parsed.has_value());
     msg.view = *parsed;
