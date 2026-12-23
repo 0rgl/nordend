@@ -554,12 +554,27 @@ std::optional<struct stat> folder_status_of(const std::filesystem::path& path) {
     return info;
 }
 
-// The names in directory, unsorted; empty when it cannot be read.
-std::vector<std::string> names_in(const std::filesystem::path& directory) {
+bool same_inode(const struct stat& one, const struct stat& other) {
+    return one.st_dev == other.st_dev && one.st_ino == other.st_ino;
+}
+
+// A share mounted twice may have two device numbers: the same dates to the nanosecond will do.
+// An unchanged file in a btrfs snapshot looks the same too, so only a move may ask.
+bool maybe_same(const struct stat& one, const struct stat& other) {
+    const auto equal = [](const timespec& a, const timespec& b) {
+        return a.tv_sec == b.tv_sec && a.tv_nsec == b.tv_nsec;
+    };
+    return same_inode(one, other) ||
+           (one.st_ino == other.st_ino && one.st_size == other.st_size &&
+            equal(one.st_ctim, other.st_ctim) && equal(one.st_mtim, other.st_mtim));
+}
+
+// The names in directory, unsorted; those read before an error too.
+std::vector<std::string> names_in(const std::filesystem::path& directory, std::error_code& error) {
     std::vector<std::string> names;
-    std::error_code ignored;
-    for (const std::filesystem::directory_entry& entry :
-         std::filesystem::directory_iterator{directory, ignored}) {
+    for (std::filesystem::directory_iterator it{directory, error}, end; !error && it != end;
+         it.increment(error)) {
+        const std::filesystem::directory_entry& entry = *it;
         names.push_back(entry.path().filename().string());
     }
     return names;
@@ -804,11 +819,18 @@ struct Outcome {
 
 // A moved file as it was copied: removed from the source only while still the same.
 struct Arrived {
+    Arrived(std::string entry, const struct stat& info)
+        : name{std::move(entry)},
+          size{info.st_size},
+          modified{info.st_mtim},
+          changed{info.st_ctim},
+          linked{info.st_nlink > 1} {}
+
     std::string name;
-    off_t size{0};
-    timespec modified{};
-    timespec changed{};
-    bool linked{false};
+    off_t size;
+    timespec modified;
+    timespec changed;
+    bool linked;
 
     // Links to one file: removing one changes the date of the others.
     [[nodiscard]] bool same(const struct stat& now) const {
@@ -902,6 +924,35 @@ private:
         report_locked();
     }
 
+    // A move's source is no longer as info has it, and the error is written. One that is gone
+    // has not changed: the copy is all there is of it.
+    bool changed(const std::filesystem::path& source, const struct stat& info,
+                 const std::string& where) {
+        const std::optional<struct stat> now = status_of(source);
+        if (!now) {
+            const std::error_code why = last_error();
+            if (why == std::errc::no_such_file_or_directory) {
+                return false;
+            }
+            error(where, why);
+            return true;
+        }
+        if (same_inode(*now, info) && Arrived{{}, info}.same(*now)) {
+            return false;
+        }
+        error(where, core::tr("changed while being copied"));
+        return true;
+    }
+
+    // The original of a loose file or link that arrived: a newer one stays.
+    void remove_original(const std::filesystem::path& source, const struct stat& info,
+                         const std::filesystem::path& target, const std::string& where) {
+        sync_directory(target.parent_path());
+        if (!changed(source, info, where) && unlink(source.c_str()) != 0 && errno != ENOENT) {
+            error(where, last_error());
+        }
+    }
+
     void add_renamed() {
         const std::scoped_lock lock{state_};
         ++result_.renamed;
@@ -946,11 +997,7 @@ private:
     void arrived(Building& folder, const std::string& name, const struct stat& info) {
         if (moving_) {
             const std::scoped_lock lock{state_};
-            folder.arrived.push_back({.name = name,
-                                      .size = info.st_size,
-                                      .modified = info.st_mtim,
-                                      .changed = info.st_ctim,
-                                      .linked = info.st_nlink > 1});
+            folder.arrived.emplace_back(name, info);
         }
     }
 
@@ -1131,8 +1178,9 @@ void Engine::count(const std::filesystem::path& path) {
     }
     if (S_ISDIR(info->st_mode)) {
         std::error_code ignored;
-        for (const std::filesystem::directory_entry& entry :
-             std::filesystem::directory_iterator{path, ignored}) {
+        for (std::filesystem::directory_iterator it{path, ignored}, end; !ignored && it != end;
+             it.increment(ignored)) {
+            const std::filesystem::directory_entry& entry = *it;
             if (cancelled()) {
                 return;
             }
@@ -1180,6 +1228,10 @@ bool Engine::copy_data(int from, int to, std::uint64_t size, const std::string& 
                 fallback = true;  // not across these file systems: plain reads and writes
                 continue;
             }
+            if (copied == 0 && done == 0 && size > 0) {
+                fallback = true;  // some file systems copy nothing and give no error
+                continue;
+            }
         } else {
             buffer.resize(kBuffer);
             copied = read(from, buffer.data(), buffer.size());
@@ -1204,6 +1256,10 @@ bool Engine::copy_data(int from, int to, std::uint64_t size, const std::string& 
             return false;
         }
         if (copied == 0) {
+            if (moving_ && std::cmp_less(done, size)) {
+                error(where, core::tr("changed while being copied"));
+                return false;
+            }
             if (drop && !drop->finish(done)) {
                 error(where, last_error());
                 return false;
@@ -1281,6 +1337,10 @@ bool Engine::copy_file(const std::filesystem::path& source, const struct stat& i
         give_up();
         return false;
     }
+    if (moving_ && !fresh && changed(source, info, where)) {
+        give_up();
+        return false;
+    }
     if (!moving_) {
         paced_.copied_to(to.get(), target.parent_path());
     }
@@ -1302,10 +1362,7 @@ bool Engine::copy_file(const std::filesystem::path& source, const struct stat& i
         paced_.add(kept, *room, where);
     }
     if (moving_ && !fresh) {
-        sync_directory(target.parent_path());
-        if (unlink(source.c_str()) != 0) {
-            error(where, last_error());
-        }
+        remove_original(source, info, target, where);
     }
     add_file();
     return true;
@@ -1337,8 +1394,8 @@ bool Engine::copy_link(const std::filesystem::path& source, const struct stat& i
             return false;
         }
     }
-    if (moving_ && !fresh && unlink(source.c_str()) != 0) {
-        error(where, last_error());
+    if (moving_ && !fresh) {
+        remove_original(source, info, target, where);
     }
     add_file();
     return true;
@@ -1479,15 +1536,16 @@ bool Engine::copy_folder(const std::filesystem::path& source, const struct stat&
 
 // NOLINTNEXTLINE(misc-no-recursion): a folder's depth; a link is copied, never followed
 void Engine::fill(Building& folder, std::deque<Building>& folders) {
+    std::error_code listed;
     const NewNames renamed = windows_names_
-                                 ? fitting_names(names_in(folder.source), {},
+                                 ? fitting_names(names_in(folder.source, listed), {},
                                                  [&folder](const std::string& name) {
                                                      return is_folder_at(folder.source / name);
                                                  })
                                  : NewNames{};
-    std::error_code listed;
-    for (const std::filesystem::directory_entry& entry :
-         std::filesystem::directory_iterator{folder.source, listed}) {
+    for (std::filesystem::directory_iterator it{folder.source, listed}, end; !listed && it != end;
+         it.increment(listed)) {
+        const std::filesystem::directory_entry& entry = *it;
         if (cancelled()) {
             return;
         }
@@ -1763,7 +1821,9 @@ std::vector<Outcome> Engine::place_all(const std::filesystem::path& source,
                 folders.insert(group.name);
             }
         }
-        std::vector<std::string> others = several ? std::vector<std::string>{} : names_in(source);
+        std::error_code ignored;
+        std::vector<std::string> others =
+            several ? std::vector<std::string>{} : names_in(source, ignored);
         std::erase_if(others, [&](const std::string& name) { return chosen.contains(name); });
         renamed = fitting_names(names, std::move(others), [&](const std::string& name) {
             return folders.contains(name) || is_folder_at(source / name);
@@ -1946,10 +2006,21 @@ bool Engine::merge(const std::filesystem::path& source, const std::filesystem::p
         error(where, core::tr("a disk is mounted there: not moved"));  // mounted since it started
         return false;
     }
+    // By their dates only at the end: in a snapshot's folder with the same dates files may differ.
+    const auto one_folder = [&source, &target](const auto& same) {
+        const std::optional<struct stat> from = status_of(source);
+        const std::optional<struct stat> to = status_of(target);
+        return from && to && same(*from, *to);
+    };
+    if (moving_ && one_folder(same_inode)) {
+        error(where, std::make_error_code(std::errc::file_exists));
+        return false;
+    }
     std::vector<std::string> names;
     std::error_code listed;
-    for (const std::filesystem::directory_entry& entry :
-         std::filesystem::directory_iterator{source, listed}) {
+    for (std::filesystem::directory_iterator it{source, listed}, end; !listed && it != end;
+         it.increment(listed)) {
+        const std::filesystem::directory_entry& entry = *it;
         names.push_back(entry.path().filename().string());
     }
     if (listed) {
@@ -1975,6 +2046,10 @@ bool Engine::merge(const std::filesystem::path& source, const std::filesystem::p
             made.push_back({.from = source / groups[index].name, .to = target / *outcome.name});
         }
     }
+    if (moving_ && complete && one_folder(maybe_same)) {
+        error(where, std::make_error_code(std::errc::file_exists));
+        return false;
+    }
     if (moving_ && complete && rmdir(source.c_str()) != 0) {
         error(where, last_error());
     }
@@ -1997,6 +2072,10 @@ bool Engine::place(const std::filesystem::path& source, const std::filesystem::p
     if (existing && folder != S_ISDIR(existing->st_mode)) {
         error(where, folder ? core::tr("a file has its name; a folder does not replace a file")
                             : core::tr("a folder has its name; a file does not replace a folder"));
+        return false;
+    }
+    if (moving_ && existing && maybe_same(*info, *existing)) {
+        error(where, std::make_error_code(std::errc::file_exists));  // it would remove itself
         return false;
     }
     if (existing && folder) {
@@ -2059,7 +2138,11 @@ TransferResult Engine::run() {
     const std::filesystem::path source_dir = std::filesystem::weakly_canonical(r.source, ignored);
     const std::filesystem::path target_dir =
         std::filesystem::weakly_canonical(r.destination, ignored);
-    const bool same_folder = source_dir == target_dir;
+    const auto is_target = [&](const std::filesystem::path& folder) {
+        const std::optional<struct stat> info = folder_status_of(folder);
+        return folder == target_dir || (info && same_inode(*info, *to));
+    };
+    const bool same_folder = is_target(source_dir);
     std::optional<std::string> stays;
     if (moving_) {
         const std::string below = target_dir.lexically_relative(source_dir).string();
@@ -2098,9 +2181,16 @@ TransferResult Engine::run() {
         };
         const std::filesystem::path folder = in(r.source);
         item_folders_.push_back(in(source_dir));
-        for (Group& group : group(folder, items.names, names_in(folder), items.folder)) {
+        std::error_code unread;
+        const std::vector<std::string> listing = names_in(folder, unread);
+        if (sidecars_unknown(unread)) {
+            error(items.folder.empty() ? r.source.string() : items.folder, unread);
+            continue;
+        }
+        const bool here = is_target(item_folders_.back());
+        for (Group& group : group(folder, items.names, listing, items.folder)) {
             group.folder = items.folder;
-            group.here = item_folders_.back() == target_dir;
+            group.here = here;
             groups.push_back(std::move(group));
         }
     }
@@ -2111,13 +2201,24 @@ TransferResult Engine::run() {
                std::ranges::mismatch(target_dir, folder).in1 == target_dir.end();
     });
 
+    std::vector<struct stat> around;  // the destination and the folders it is in
+    for (std::filesystem::path folder = target_dir;; folder = folder.parent_path()) {
+        if (const std::optional<struct stat> info = folder_status_of(folder)) {
+            around.push_back(*info);
+        }
+        if (!folder.has_relative_path()) {
+            break;
+        }
+    }
     for (const Group& group : groups) {
         if (!S_ISDIR(group.info.st_mode)) {
             continue;
         }
         const std::filesystem::path folder = group.in(source_dir) / group.name;
         const auto [end, rest] = std::ranges::mismatch(folder, target_dir);
-        if (end == folder.end()) {
+        if (end == folder.end() || std::ranges::any_of(around, [&](const struct stat& info) {
+                return moving_ ? maybe_same(group.info, info) : same_inode(group.info, info);
+            })) {
             result_.refused = moving_ ? core::trf("Cannot move {} into itself", group.name)
                                       : core::trf("Cannot copy {} into itself", group.name);
             return finished();

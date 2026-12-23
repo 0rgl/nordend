@@ -2241,6 +2241,79 @@ TEST_CASE("transfer: onto FAT, a changed name that is there is asked about, fold
     CHECK(read_file(t.to / "02_11" / "c") == "c");
 }
 
+TEST_CASE("transfer: a loose file written to while it moves to another disk stays") {
+    Tree t;
+    const fs::path source = t.from / "big.raw";
+    const std::string data(3U << 20U, 'x');
+    std::ofstream{source, std::ios::binary} << data;
+    bool written = false;
+    const auto run = [&] {
+        return t.run(TransferKind::move, {"big.raw"},
+                     {.progress =
+                          [&](const TransferProgress& progress) {
+                              if (progress.bytes_done > 0 && !written) {
+                                  written = true;
+                                  std::ofstream{source, std::ios::app} << "newer";
+                              }
+                          },
+                      .resolve = [](const Conflict& /*conflict*/) { return Resolution::replace; }},
+                     true);
+    };
+    SUBCASE("a free name") {
+        const TransferResult result = run();
+        CHECK(result.errors.size() == 1);
+        CHECK(result.items.empty());
+        CHECK(listing(t.to).empty());
+    }
+    SUBCASE("in place of another") {
+        std::ofstream{t.to / "big.raw"} << "old";
+        const TransferResult result = run();
+        CHECK(result.errors.size() == 1);
+        CHECK(result.items.empty());
+        CHECK(read_file(t.to / "big.raw") == "old");
+        CHECK(listing(t.to) == Names{"big.raw"});
+    }
+    REQUIRE(written);
+    const bool kept = read_file(source) == data + "newer";
+    CHECK(kept);
+}
+
+TEST_CASE("transfer: a file does not replace itself under its other name") {
+    Tree t;
+    std::ofstream{t.from / "one.txt"} << "one";
+    fs::create_hard_link(t.from / "one.txt", t.to / "one.txt");
+    for (const bool between_disks : {false, true}) {
+        const TransferResult result =
+            t.run(TransferKind::move, {"one.txt"},
+                  {.progress = nullptr,
+                   .resolve = [](const Conflict& /*conflict*/) { return Resolution::replace; }},
+                  between_disks);
+        CHECK(result.errors.size() == 1);
+        CHECK(result.items.empty());
+        CHECK(read_file(t.from / "one.txt") == "one");
+        CHECK(read_file(t.to / "one.txt") == "one");
+    }
+}
+
+TEST_CASE("transfer: a loose file deleted while it moves to another disk still arrives") {
+    Tree t;
+    const std::string data(3U << 20U, 'x');
+    std::ofstream{t.from / "big.raw", std::ios::binary} << data;
+    const TransferResult result = t.run(TransferKind::move, {"big.raw"},
+                                        {.progress =
+                                             [&](const TransferProgress& progress) {
+                                                 if (progress.bytes_done > 0) {
+                                                     fs::remove(t.from / "big.raw");
+                                                 }
+                                             },
+                                         .resolve = nullptr},
+                                        true);
+    CHECK(result.errors.empty());
+    CHECK(result.items.size() == 1);
+    const bool arrived = read_file(t.to / "big.raw") == data;
+    CHECK(arrived);
+}
+
 TEST_CASE("transfer: items found in / move to another disk") {
     Tree t;
     const TempDir elsewhere;

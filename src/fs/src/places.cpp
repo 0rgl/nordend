@@ -1164,8 +1164,9 @@ std::vector<std::string> sidebar_rule_notes(const SidebarRules& rules, const Pla
 
     std::vector<std::string> uuids;
     std::error_code error;
-    for (const std::filesystem::directory_entry& entry :
-         std::filesystem::directory_iterator{uuid_dir, error}) {
+    for (std::filesystem::directory_iterator it{uuid_dir, error}, end; !error && it != end;
+         it.increment(error)) {
+        const std::filesystem::directory_entry& entry = *it;
         uuids.push_back(entry.path().filename().string());
     }
     const auto drive_notes = [&](std::string_view key, const std::vector<std::string>& names) {
