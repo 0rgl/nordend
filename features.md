@@ -17,7 +17,8 @@ Nordend covers what you expect from a desktop file manager and adds a few things
       <li>Split view (<kbd>F3</kbd>) with two folders side by side.</li>
       <li>Command palette (<kbd>Ctrl</kbd>+<kbd>K</kbd>) with every command, place and tab.</li>
       <li>Fuzzy file search (<kbd>Ctrl</kbd>+<kbd>F</kbd>), with first results in milliseconds even among 270 000 files.</li>
-      <li>Sidebar with places, bookmarks, disks (mount, unmount, eject) and an optional folder tree.</li>
+      <li>Search results as a folder (<kbd>Ctrl</kbd>+<kbd>Enter</kbd>): sort, select, rename, copy, move or compress files found in different folders.</li>
+      <li>Sidebar with places, bookmarks, disks (mount, unmount, eject, unlock LUKS) and an optional folder tree.</li>
       <li>An info pane with a preview, dates, EXIF and folder sizes.</li>
       <li>A disk usage view as a treemap or a sunburst chart.</li>
     </ul>
@@ -38,6 +39,7 @@ Nordend covers what you expect from a desktop file manager and adds a few things
     <ul>
       <li>Copy and move on eight threads, about twice as fast as <code>cp</code>, with pause, resume and a queue.</li>
       <li>Clear conflict questions: replace, skip, keep both or merge folders.</li>
+      <li>Names that FAT, exFAT and NTFS refuse are changed as files are copied there, and undoing a move gives the old ones back.</li>
       <li>Undo and redo (<kbd>Ctrl</kbd>+<kbd>Z</kbd>), and a real freedesktop trash with restore.</li>
       <li>Batch renaming with find and replace, regular expressions and numbering, all shown before anything moves.</li>
       <li>Archives (zip, tar, tar.gz, .gz) open like folders. Extracting can never write outside the folder you chose.</li>
@@ -52,7 +54,7 @@ Nordend covers what you expect from a desktop file manager and adds a few things
       <li>"Show in Folder" from browsers and other apps opens Nordend with the file selected.</li>
       <li>Default applications and "Open With", resolved the way GLib does it.</li>
       <li>Theme colours that change as soon as your theme does, and fractional scaling.</li>
-      <li>One short <code>config.toml</code>, reloaded as you save it.</li>
+      <li>A settings panel (<kbd>Ctrl</kbd>+<kbd>,</kbd>) with a search, and one short <code>config.toml</code> it never rewrites.</li>
     </ul>
   </div>
 </div>
