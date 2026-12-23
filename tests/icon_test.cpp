@@ -51,6 +51,7 @@ TEST_CASE("icons: every name exists in the icon font") {
                                         "trash-filled",
                                         "usb",
                                         "database-off",
+                                        "lock",
                                         "minus",
                                         "square",
                                         "squares"}) {

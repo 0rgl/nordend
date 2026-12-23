@@ -287,8 +287,9 @@ method behind it ([Speed](#speed)), and each safety guarantee with how it is kep
 - Find files (<kbd>Ctrl</kbd>+<kbd>F</kbd>): fuzzy search of every file under the folder, first
   results in milliseconds even among 270 000
 - Sidebar: places, GTK bookmarks (renamed, pointed elsewhere and reordered in place), disks
-  through udisks2 (mount, unmount, eject), places and disks reordered or hidden from their menu
-  or `config.toml`, and a folder tree if you want one (`[sidebar] tree = true`)
+  through udisks2 (mount, unmount, eject, unlock and lock LUKS), places and disks reordered or
+  hidden from their menu or `config.toml`, and a folder tree if you want one
+  (`[sidebar] tree = true`)
 - Type a path (<kbd>Ctrl</kbd>+<kbd>L</kbd>): <kbd>Tab</kbd> completes folder names, red when
   nothing matches
 - Type the start of a name in a folder and the cursor goes to it

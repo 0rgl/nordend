@@ -4,6 +4,47 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-23 — Unlocking LUKS disks
+
+**Done**
+- A locked LUKS volume was missing from Drives, and one unlocked elsewhere kept Eject from
+  powering its drive off. `volumes_from()` now lists a Block with `IdType` `crypto_LUKS` while no
+  other Block names it as `CryptoBackingDevice`. The unlocked file system counts as being on the
+  drive of its LUKS partition, since udisks2 can give the mapped device no drive.
+- `Udisks::unlock()` and `lock()`. Eject unmounts, locks, then powers off. A mount right after
+  unlocking is retried while udisks2 probes the volume, as for a new loop device.
+- `PassphraseCard` keeps the passphrase in `core::Secret`, a fixed 512-byte buffer (cryptsetup's
+  limit) that is zeroed when it is handed over, on Escape and when the disk goes. The outgoing
+  D-Bus buffers use an allocator that zeroes memory before freeing it, which covers growth, errors
+  and a lost bus. `Seat` zeroes the text of each key after the handler has run.
+- An empty passphrase is never sent: udisks2 takes it as "use the one in crypttab".
+- The card takes keys before a transfer's question does, so a conflict that turns up in the middle
+  of typing gets neither the characters nor the Enter.
+- A test searches the process's own memory for the passphrase after an answer, a cancel and a lost
+  bus. With the allocator's zeroing taken out, it fails.
+- The card stays open when its disk goes or another program unlocks it. Closing it would send the
+  rest of the passphrase to the file view as shortcuts and type-ahead.
+- `AlreadyMounted` counts as mounted: Nordend asks udisks2 for the mount point. Mount, Unmount,
+  Lock and Unlock wait up to five minutes, because unmounting writes out pending data first. If
+  Mount gets no answer in that time, the volume is not locked again: it may still be mounted.
+- An unlocked LUKS volume with no file system to open (LVM, swap, not formatted) stays in Drives
+  with Lock and Eject.
+- Quitting while a disk is being unlocked, locked or ejected asks first. If you wait, Nordend
+  locks the disk and then quits, also when the disk was already being mounted. If the disk cannot
+  be locked, Nordend stays open and says so.
+- If udisks2 does not answer an unlock that was cancelled with Escape, Nordend says that the disk
+  may be unlocked.
+- `lock` added to the icon font.
+
+**Open**
+- Nordend cannot clear copies outside its own buffers: libwayland and xkbcommon, the
+  compositor, the kernel's socket buffers, the bus daemon, udisks2 and swap.
+- A volume has one UUID locked and another unlocked, so `drives_order` and `drives_hidden` treat
+  the two as different disks.
+- The new texts wait for the translations of 0.19.0.
+
+---
+
 ## 2026-12-23 — Extracting to FAT, exFAT and NTFS
 
 **Done**

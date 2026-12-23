@@ -53,6 +53,7 @@
 #include "nordend/views/name_editor.hpp"
 #include "nordend/views/operations_panel.hpp"
 #include "nordend/views/pane.hpp"
+#include "nordend/views/passphrase_card.hpp"
 #include "nordend/views/path_entry.hpp"
 #include "nordend/views/pick_bar.hpp"
 #include "nordend/views/quick_look.hpp"
@@ -137,6 +138,13 @@ struct Devices {
     std::function<void(const std::string& volume, Done done)> eject;
     // A disc image (.iso) mounted read-only; done gets its folder.
     std::function<void(const std::filesystem::path& image, Mounted done)> mount_image;
+    // Done gets the volume to mount. The passphrase is only valid during the call.
+    using Unlocked = std::function<void(const std::string& volume, const std::string& error)>;
+    std::function<void(const std::string& volume, std::string_view passphrase, Unlocked done)>
+        unlock{};  // NOLINT(readability-redundant-member-init): GCC wants one
+    // A LUKS volume (Place::Disk::encrypted) unmounted, then locked.
+    std::function<void(const std::string& encrypted, Done done)>
+        lock{};  // NOLINT(readability-redundant-member-init): as unlock
 };
 
 // A file Enter mounts instead of opening: an .iso (its type and the type's older names).
@@ -639,8 +647,10 @@ public:
 
     // A disk's place: mounted (then opened, when open), unmounted, or ejected (unmounted and
     // powered off, the view going home first when it shows that disk), with a message.
+    // A locked disk asks for its passphrase first.
     void mount_place(const fs::Place& place, bool open);
     void unmount_place(const fs::Place& place);
+    void lock_place(const fs::Place& place);
     void eject_place(const fs::Place& place);
 
     // A disc image (.iso): mounted read-only, then opened, with a message.
@@ -802,6 +812,8 @@ public:
     void follow_pick_cursor();
 
     [[nodiscard]] const ConfirmDialog& confirm_dialog() const noexcept { return confirm_; }
+
+    [[nodiscard]] const PassphraseCard& passphrase_card() const noexcept { return passphrase_; }
 
     [[nodiscard]] const ConfirmDialog& quit_dialog() const noexcept { return quit_confirm_; }
 
@@ -1209,6 +1221,7 @@ private:
     void set_initial_transfer_detail(std::string text);
     void update_transfer_bar();
     void confirm_exit(std::function<void()> action);
+    [[nodiscard]] std::string quit_title() const;
     void sync_quit_confirm();
     void ask(const fs::Conflict& conflict, std::function<void(fs::Resolution)> answer);
     [[nodiscard]] bool overlay_open() const;
@@ -1354,6 +1367,16 @@ private:
     ConflictDialog conflict_;
     ConfirmDialog confirm_;
     ConfirmDialog quit_confirm_;
+
+    struct UnlockRequest {
+        std::string volume;
+        std::string name;
+        bool open{false};  // its folder, once mounted
+    };
+
+    UnlockRequest unlock_;
+    std::vector<std::string> lock_pending_;  // being unlocked, locked or ejected
+    PassphraseCard passphrase_;
     RenamePanel rename_panel_;
     DiskUsagePanel disk_usage_panel_;
     OperationsPanel operations_panel_;
@@ -1435,6 +1458,19 @@ private:
     DragAndDrop dnd_;
     Devices devices_;
     // Leaves a folder on the disk at mount point before it goes: the view goes home.
+    [[nodiscard]] bool is_locked_disk(const std::string& volume) const;
+    void ask_passphrase(const fs::Place& place, bool open);
+    void unlock_disk(std::string_view passphrase);
+    // unlocked: the LUKS volume it comes from, locked again if mounting fails; or empty.
+    void mount_volume(const std::string& volume, const std::string& name, bool open,
+                      const std::string& unlocked);
+    // Says nothing unless it fails.
+    void lock_again(const std::string& encrypted, const std::string& name);
+    void give_up_unlocking();
+    // The lock failed: a quit that waited for it is dropped, so that its message is seen.
+    void keep_open();
+    // May run the exit that waited for it.
+    void lock_settled(const std::string& encrypted);
     void leave_disk(const std::filesystem::path& mount_point);
     std::optional<std::filesystem::path> bookmarks_file_;
     std::function<void()> places_reload_;

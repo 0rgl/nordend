@@ -220,6 +220,9 @@ Browser::Browser(core::EventLoop& loop, core::WorkerPool& pool, fs::DirectoryWat
       conflict_{redraw},
       confirm_{redraw},
       quit_confirm_{redraw},
+      passphrase_{{.redraw = redraw,
+                   .submit = [this](std::string_view passphrase) { unlock_disk(passphrase); },
+                   .cancel = [this] { unlock_ = {}; }}},
       rename_panel_{pool, redraw},
       disk_usage_panel_{
           loop,
@@ -1693,18 +1696,28 @@ void Browser::place_menu(const fs::Place& place, float x, float y) {
         ++menu_generation_;
         menu_loaders_.clear();
         std::vector<MenuItem> items;
+        const bool file_system = place.disk.volume != place.disk.encrypted;
         MenuItem mount;
-        mount.id = "mount";
-        mount.label = core::tr("Mount");
-        mount.enabled = !place.disk.mounted;
+        mount.id = place.disk.locked ? "unlock" : "mount";
+        mount.label = place.disk.locked ? core::tr("Unlock…") : core::tr("Mount");
+        mount.enabled = !place.disk.mounted && file_system;
         mount.action = [this, place] { mount_place(place, false); };
         items.push_back(std::move(mount));
-        MenuItem unmount;
-        unmount.id = "unmount";
-        unmount.label = core::tr("Unmount");
-        unmount.enabled = place.disk.mounted;
-        unmount.action = [this, place] { unmount_place(place); };
-        items.push_back(std::move(unmount));
+        if (!place.disk.locked) {
+            MenuItem unmount;
+            unmount.id = "unmount";
+            unmount.label = core::tr("Unmount");
+            unmount.enabled = place.disk.mounted;
+            unmount.action = [this, place] { unmount_place(place); };
+            items.push_back(std::move(unmount));
+        }
+        if (!place.disk.encrypted.empty()) {
+            MenuItem lock;
+            lock.id = "lock";
+            lock.label = core::tr("Lock");
+            lock.action = [this, place] { lock_place(place); };
+            items.push_back(std::move(lock));
+        }
         if (place.disk.ejectable) {
             MenuItem eject;
             eject.id = "eject";
@@ -1808,6 +1821,10 @@ void Browser::place_menu(const fs::Place& place, float x, float y) {
 
 void Browser::set_places(std::vector<fs::Place> places) {
     places_ = std::move(places);
+    if (passphrase_.is_open() && !passphrase_.is_busy() && !passphrase_.gave_up() &&
+        !is_locked_disk(unlock_.volume)) {
+        give_up_unlocking();
+    }
     show_places();
 }
 
@@ -2173,7 +2190,7 @@ void Browser::request_quit() { confirm_exit(quit_); }
 
 void Browser::confirm_exit(std::function<void()> action) {
     const std::size_t count = transfers_.pending();
-    if (count == 0) {
+    if (count == 0 && lock_pending_.empty()) {
         quit_confirm_.close();
         pending_exit_ = nullptr;
         if (action) {
@@ -2186,8 +2203,8 @@ void Browser::confirm_exit(std::function<void()> action) {
     }
     pending_exit_ = std::move(action);
     quit_confirm_.open(
-        core::trnf("Stop the transfer and quit?", "Stop {} transfers and quit?", count, count),
-        transfer_summary(), std::string{core::tr("Stop and Quit")},
+        quit_title(), transfer_summary(),
+        std::string{count > 0 ? core::tr("Stop and Quit") : core::tr("Quit")},
         [this](bool confirmed) {
             std::function<void()> exit = std::exchange(pending_exit_, nullptr);
             if (!confirmed) {
@@ -2202,16 +2219,25 @@ void Browser::confirm_exit(std::function<void()> action) {
             }
         },
         std::string{
-            core::tr("Files already done stay where they went; the one in progress is not kept.")},
+            lock_pending_.empty()
+                ? core::tr(
+                      "Files already done stay where they went; the one in progress is not kept.")
+                : core::tr("If you quit now, the disk may stay unlocked.")},
         ConfirmDialog::Default::cancel);
+}
+
+std::string Browser::quit_title() const {
+    const std::size_t count = transfers_.pending();
+    return count > 0 ? core::trnf("Stop the transfer and quit?", "Stop {} transfers and quit?",
+                                  count, count)
+                     : std::string{core::tr("Quit while a disk is being unlocked or locked?")};
 }
 
 void Browser::sync_quit_confirm() {
     if (!quit_confirm_.is_open()) {
         return;
     }
-    const std::size_t count = transfers_.pending();
-    if (count == 0) {
+    if (transfers_.pending() == 0 && lock_pending_.empty()) {
         quit_confirm_.close();
         std::function<void()> exit = std::exchange(pending_exit_, nullptr);
         if (exit) {
@@ -2219,8 +2245,7 @@ void Browser::sync_quit_confirm() {
         }
         return;
     }
-    quit_confirm_.set_title(
-        core::trnf("Stop the transfer and quit?", "Stop {} transfers and quit?", count, count));
+    quit_confirm_.set_title(quit_title());
     quit_confirm_.set_detail(transfer_summary());
 }
 
@@ -5007,6 +5032,7 @@ void Browser::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme::
     operations_panel_.draw(renderer, bounds, palette, icons, now);
     conflict_.draw(renderer, bounds, palette);  // over panels and views
     confirm_.draw(renderer, bounds, palette);
+    passphrase_.draw(renderer, bounds, palette);
     quit_confirm_.draw(renderer, bounds, palette);  // last: over every other card
     if (thumbnails_) {
         thumbnails_->end_frame();
@@ -5205,6 +5231,9 @@ ui::CursorShape Browser::cursor_at(float x, float y) const {
     if (quit_confirm_.is_open()) {
         return hand(quit_confirm_.clickable_at(x, y));
     }
+    if (passphrase_.is_open()) {
+        return hand(passphrase_.clickable_at(x, y));
+    }
     if (conflict_.is_open()) {
         return hand(conflict_.clickable_at(x, y));
     }
@@ -5273,10 +5302,10 @@ ui::CursorShape Browser::cursor_at(float x, float y) const {
 }
 
 bool Browser::overlay_open() const {
-    return quit_confirm_.is_open() || conflict_.is_open() || confirm_.is_open() ||
-           rename_panel_.is_open() || disk_usage_panel_.is_open() || operations_panel_.is_open() ||
-           palette_.is_open() || menu_.is_open() || shortcuts_.is_open() || settings_.is_open() ||
-           quick_look_.is_open();
+    return quit_confirm_.is_open() || passphrase_.is_open() || conflict_.is_open() ||
+           confirm_.is_open() || rename_panel_.is_open() || disk_usage_panel_.is_open() ||
+           operations_panel_.is_open() || palette_.is_open() || menu_.is_open() ||
+           shortcuts_.is_open() || settings_.is_open() || quick_look_.is_open();
 }
 
 void Browser::take_pointer(const ui::PointerEvent& event, Clock::time_point now) {
@@ -5305,6 +5334,10 @@ void Browser::take_pointer(const ui::PointerEvent& event, Clock::time_point now)
     }
     if (quit_confirm_.is_open()) {
         quit_confirm_.pointer(event);
+        return;
+    }
+    if (passphrase_.is_open()) {
+        passphrase_.pointer(event);
         return;
     }
     if (conflict_.is_open()) {
@@ -5859,10 +5892,10 @@ void Browser::set_window_header(std::optional<float> reserve) {
 }
 
 bool Browser::window_drag_at(float x, float y) const {
-    if (!header_reserve_ || quit_confirm_.is_open() || conflict_.is_open() || confirm_.is_open() ||
-        rename_panel_.is_open() || disk_usage_panel_.is_open() || operations_panel_.is_open() ||
-        palette_.is_open() || menu_.is_open() || shortcuts_.is_open() || settings_.is_open() ||
-        quick_look_.is_open()) {
+    if (!header_reserve_ || quit_confirm_.is_open() || passphrase_.is_open() ||
+        conflict_.is_open() || confirm_.is_open() || rename_panel_.is_open() ||
+        disk_usage_panel_.is_open() || operations_panel_.is_open() || palette_.is_open() ||
+        menu_.is_open() || shortcuts_.is_open() || settings_.is_open() || quick_look_.is_open()) {
         return false;
     }
     if (sidebar_top_.contains(x, y)) {
@@ -6758,11 +6791,24 @@ void Browser::mount_place(const fs::Place& place, bool open) {
     if (!devices_.mount || place.disk.volume.empty()) {
         return;
     }
-    show_message(core::trf("Mounting “{}”…", place.label), false);
+    if (place.disk.locked) {
+        ask_passphrase(place, open);
+        return;
+    }
+    if (place.disk.volume == place.disk.encrypted) {
+        show_message(core::trf("“{}” is unlocked, but has no file system to open", place.label),
+                     false);
+        return;
+    }
+    mount_volume(place.disk.volume, place.label, open, {});
+}
+
+void Browser::mount_volume(const std::string& volume, const std::string& name, bool open,
+                           const std::string& unlocked) {
+    show_message(core::trf("Mounting “{}”…", name), false);
     ++operations_;
-    devices_.mount(place.disk.volume, [this, alive = alive_, name = place.label, open](
-                                          const std::filesystem::path& where,
-                                          const std::string& error) {
+    devices_.mount(volume, [this, alive = alive_, volume, name, open, unlocked](
+                               const std::filesystem::path& where, const std::string& error) {
         if (!*alive) {
             return;
         }
@@ -6770,10 +6816,32 @@ void Browser::mount_place(const fs::Place& place, bool open) {
         if (!error.empty()) {
             show_message(core::trf("“{}” could not be mounted: {}", name, core::tr(error.c_str())),
                          true);
+            // After these it may be mounted all the same.
+            if (!quit_confirm_.is_open() &&
+                (error == "call timed out" || error == "already mounted")) {
+                lock_settled(unlocked);
+            } else if (!unlocked.empty()) {
+                lock_again(unlocked, name);
+            }
+            return;
+        }
+        if (!unlocked.empty() && quit_confirm_.is_open() && devices_.unmount) {
+            ++operations_;
+            devices_.unmount(volume, [this, alive, unlocked, name](const std::string& /*error*/) {
+                if (!*alive) {
+                    return;
+                }
+                --operations_;
+                lock_again(unlocked, name);  // says so when the volume is still in use
+            });
             return;
         }
         if (open) {
             this->open(where);
+        }
+        lock_settled(unlocked);
+        if (!*alive) {
+            return;
         }
         // A disk mounted read-only says why: NTFS left unclean by Windows or by a pull.
         ++operations_;
@@ -6794,6 +6862,119 @@ void Browser::mount_place(const fs::Place& place, bool open) {
                                        : core::trf("“{}” mounted", name),
                              read_only);
             });
+    });
+}
+
+bool Browser::is_locked_disk(const std::string& volume) const {
+    return std::ranges::any_of(places_, [&volume](const fs::Place& place) {
+        return place.disk.locked && place.disk.volume == volume;
+    });
+}
+
+void Browser::give_up_unlocking() {
+    // Closing the card would send the rest of the passphrase to the view.
+    const bool unlocked = std::ranges::any_of(
+        places_, [this](const fs::Place& place) { return place.disk.encrypted == unlock_.volume; });
+    passphrase_.give_up(unlocked ? core::tr("This disk is already unlocked")
+                                 : core::tr("This disk is no longer connected"));
+}
+
+void Browser::keep_open() {
+    if (quit_confirm_.is_open()) {
+        quit_confirm_.close();
+        pending_exit_ = nullptr;
+    }
+}
+
+void Browser::lock_settled(const std::string& encrypted) {
+    std::erase(lock_pending_, encrypted);
+    sync_quit_confirm();
+}
+
+void Browser::ask_passphrase(const fs::Place& place, bool open) {
+    if (!devices_.unlock) {
+        return;
+    }
+    if (std::ranges::contains(lock_pending_, place.disk.volume)) {
+        show_message(core::trf("“{}” is still being unlocked or locked", place.label), false);
+        return;
+    }
+    unlock_ = {.volume = place.disk.volume, .name = place.label, .open = open};
+    passphrase_.open(place.label);
+}
+
+void Browser::unlock_disk(std::string_view passphrase) {
+    lock_pending_.push_back(unlock_.volume);
+    ++operations_;
+    devices_.unlock(
+        unlock_.volume, passphrase,
+        [this, alive = alive_, request = unlock_](const std::string& volume,
+                                                  const std::string& error) {
+            if (!*alive) {
+                return;
+            }
+            --operations_;
+            // False after Escape.
+            const bool asked = passphrase_.is_open() && unlock_.volume == request.volume;
+            if (error.empty()) {
+                if (asked) {
+                    passphrase_.close();
+                    unlock_ = {};
+                }
+                if (!asked || quit_confirm_.is_open()) {
+                    lock_again(request.volume, request.name);
+                } else {
+                    mount_volume(volume, request.name, request.open, request.volume);
+                }
+                return;
+            }
+            const bool unanswered = error == "call timed out" || error == "connection lost";
+            if (unanswered) {
+                keep_open();
+            }
+            lock_settled(request.volume);
+            if (!*alive) {
+                return;
+            }
+            if (!asked) {
+                if (unanswered) {
+                    show_message(core::trf("“{}” may be unlocked: udisks2 did not "
+                                           "answer",
+                                           request.name),
+                                 true);
+                }
+                return;
+            }
+            if (error == "wrong passphrase") {
+                passphrase_.fail(core::tr("Wrong passphrase"));
+                return;
+            }
+            const std::string problem = core::tr(error.c_str());
+            if (is_locked_disk(request.volume)) {
+                passphrase_.fail(core::trf("Could not be unlocked: {}", problem));
+                return;
+            }
+            give_up_unlocking();
+        });
+}
+
+void Browser::lock_again(const std::string& encrypted, const std::string& name) {
+    if (!devices_.lock) {
+        lock_settled(encrypted);
+        return;
+    }
+    ++operations_;
+    devices_.lock(encrypted, [this, alive = alive_, encrypted, name](const std::string& error) {
+        if (!*alive) {
+            return;
+        }
+        --operations_;
+        if (!error.empty()) {
+            keep_open();
+            show_message(core::trf("“{}” is still unlocked: {}", name, core::tr(error.c_str())),
+                         true);
+        }
+        lock_settled(encrypted);
     });
 }
 
@@ -7005,6 +7186,35 @@ void Browser::unmount_place(const fs::Place& place) {
     });
 }
 
+void Browser::lock_place(const fs::Place& place) {
+    if (!devices_.lock || place.disk.encrypted.empty()) {
+        return;
+    }
+    leave_disk(place.path);
+    ++operations_;
+    lock_pending_.push_back(place.disk.encrypted);
+    devices_.lock(
+        place.disk.encrypted, [this, alive = alive_, name = place.label,
+                               encrypted = place.disk.encrypted](const std::string& error) {
+            if (!*alive) {
+                return;
+            }
+            --operations_;
+            if (!error.empty()) {
+                keep_open();
+            }
+            if (error == "in use") {
+                show_message(core::trf("“{}” is in use: close the files open from it", name), true);
+            } else if (!error.empty()) {
+                show_message(
+                    core::trf("“{}” could not be locked: {}", name, core::tr(error.c_str())), true);
+            } else {
+                show_message(core::trf("“{}” locked", name), false);
+            }
+            lock_settled(encrypted);
+        });
+}
+
 void Browser::eject_place(const fs::Place& place) {
     if (!devices_.eject || place.disk.volume.empty()) {
         return;
@@ -7012,12 +7222,23 @@ void Browser::eject_place(const fs::Place& place) {
     leave_disk(place.path);
     show_message(core::trf("Ejecting “{}”…", place.label), false);
     ++operations_;
-    devices_.eject(place.disk.volume, [this, alive = alive_, name = place.label,
+    // Another volume on the same drive may be the encrypted one.
+    const bool locks = std::ranges::any_of(
+        places_, [](const fs::Place& other) { return !other.disk.encrypted.empty(); });
+    const std::string pending =
+        place.disk.encrypted.empty() ? place.disk.volume : place.disk.encrypted;
+    if (locks) {
+        lock_pending_.push_back(pending);
+    }
+    devices_.eject(place.disk.volume, [this, alive = alive_, name = place.label, pending,
                                        image = place.disk.image](const std::string& error) {
         if (!*alive) {
             return;
         }
         --operations_;
+        if (!error.empty()) {
+            keep_open();
+        }
         if (error == "in use") {
             show_message(core::trf("“{}” is in use: close the files open from it", name), true);
         } else if (!error.empty()) {
@@ -7028,6 +7249,7 @@ void Browser::eject_place(const fs::Place& place) {
         } else {
             show_message(core::trf("“{}” can be unplugged now", name), false);
         }
+        lock_settled(pending);
     });
 }
 
@@ -7063,6 +7285,10 @@ bool Browser::take_key(const ui::KeyEvent& event, Clock::time_point now) {
     status_bar_.hide_tooltip();
     if (quit_confirm_.is_open()) {
         return quit_confirm_.key(event);
+    }
+    if (passphrase_.is_open()) {
+        // Before conflict_, which may open in the middle of typing.
+        return passphrase_.key(event);
     }
     if (drag_ && event.keysym == XKB_KEY_Escape && event.modifiers == ui::Modifiers{}) {
         if (dnd_.cancel) {

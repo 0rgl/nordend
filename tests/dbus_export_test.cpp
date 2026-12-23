@@ -90,7 +90,7 @@ dbus::ReceivedMessage make_call(std::uint32_t serial, std::string_view path,
     REQUIRE(built.has_value());
 
     dbus::ReceivedMessage msg;
-    msg.bytes = std::move(built->bytes);
+    msg.bytes.assign(built->bytes.begin(), built->bytes.end());
     auto parsed = dbus::parse_message(msg.bytes);
     REQUIRE(parsed.has_value());
     msg.view = *parsed;

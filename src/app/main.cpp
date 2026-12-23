@@ -1247,6 +1247,15 @@ int main(int argc, char** argv) {
                         [&](const std::filesystem::path& image, views::Devices::Mounted done) {
                             udisks->mount_image(image, std::move(done));
                         },
+                    .unlock =
+                        [&](const std::string& volume, std::string_view passphrase,
+                            views::Devices::Unlocked done) {
+                            udisks->unlock(volume, passphrase, std::move(done));
+                        },
+                    .lock =
+                        [&](const std::string& encrypted, views::Devices::Done done) {
+                            udisks->lock(encrypted, std::move(done));
+                        },
                 });
             }
             show_places();

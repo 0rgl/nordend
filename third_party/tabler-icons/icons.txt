@@ -33,6 +33,7 @@ layout-columns
 layout-grid
 link-off
 list-details
+lock
 mail
 markdown
 minus

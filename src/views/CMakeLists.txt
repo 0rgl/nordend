@@ -35,6 +35,7 @@ add_library(nordend_views
     src/name_editor.cpp
     src/operations_panel.cpp
     src/pane.cpp
+    src/passphrase_card.cpp
     src/path_entry.cpp
     src/scroll_bar.cpp
     src/settings_panel.cpp

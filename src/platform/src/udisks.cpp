@@ -34,11 +34,14 @@ constexpr std::string_view kManagerPath = "/org/freedesktop/UDisks2";
 constexpr std::string_view kObjectManager = "org.freedesktop.DBus.ObjectManager";
 constexpr std::string_view kBlock = "org.freedesktop.UDisks2.Block";
 constexpr std::string_view kFilesystem = "org.freedesktop.UDisks2.Filesystem";
+constexpr std::string_view kEncrypted = "org.freedesktop.UDisks2.Encrypted";
 constexpr std::string_view kDrive = "org.freedesktop.UDisks2.Drive";
 constexpr std::string_view kLoop = "org.freedesktop.UDisks2.Loop";
 constexpr std::string_view kManager = "org.freedesktop.UDisks2.Manager";
+constexpr std::string_view kProperties = "org.freedesktop.DBus.Properties";
 constexpr std::string_view kManagerObject = "/org/freedesktop/UDisks2/Manager";
-// A new loop device gets its Filesystem once udisks2 has probed it: try mounting that often.
+// A new loop device or a volume just unlocked gets its Filesystem once udisks2 has probed it: try
+// mounting that often.
 constexpr std::chrono::milliseconds kProbeWait{100};
 constexpr int kProbeTries = 40;
 // Signals come in bursts (a disk plugged in: a dozen objects): read the objects once after.
@@ -83,6 +86,14 @@ std::expected<void, dbus::Error> read_block_properties(dbus::Reader& reader, Udi
                 }
             } else if (key == "IdUsage") {
                 if (const auto r = value.read_string(object.id_usage); !r) {
+                    return std::unexpected(r.error());
+                }
+            } else if (key == "IdType") {
+                if (const auto r = value.read_string(object.id_type); !r) {
+                    return std::unexpected(r.error());
+                }
+            } else if (key == "CryptoBackingDevice") {
+                if (const auto r = value.read_object_path(object.crypto_backing_device); !r) {
                     return std::unexpected(r.error());
                 }
             } else if (key == "IdLabel") {
@@ -225,7 +236,7 @@ std::expected<void, dbus::Error> write_bool_option(dbus::Writer& body, std::stri
     return body.close();
 }
 
-// The loop device has no Filesystem yet (udisks2 still probing it), or never will.
+// The device has no Filesystem yet (udisks2 still probing it), or never will.
 bool no_filesystem(const dbus::CallError& error) {
     return error.kind == dbus::CallErrorKind::remote &&
            (error.name == "org.freedesktop.DBus.Error.UnknownMethod" ||
@@ -273,6 +284,13 @@ std::string readable(const dbus::CallError& error) {
         message = message.substr(colon + 2);
     }
     return message.empty() ? name : message;
+}
+
+// libblockdev's words for a passphrase that opens no key slot (EPERM before its 3.0).
+bool is_wrong_passphrase(const dbus::CallError& error) {
+    return error.kind == dbus::CallErrorKind::remote && error.name.ends_with(".Error.Failed") &&
+           (error.message.contains("Incorrect passphrase") ||
+            error.message.contains("Operation not permitted"));
 }
 
 std::expected<std::string, dbus::Error> read_single_string(const dbus::ReceivedMessage& reply) {
@@ -386,6 +404,7 @@ struct Udisks::Impl {
     core::EventLoop& loop;
     std::function<void()> changed;
     dbus::Address bus_address;
+    Timeouts timeouts;
     ReconnectBackoff backoff;
     std::unique_ptr<dbus::Connection> connection;
     std::unique_ptr<DbusLoop> bus;
@@ -395,13 +414,15 @@ struct Udisks::Impl {
     std::vector<Volume> volumes;
 
     core::EventLoop::SourceId settle{0};
-    // Loop devices waiting for their file system; each entry fails its caller on bus loss.
+    // New devices waiting for their file system; each entry fails its caller on bus loss.
     std::map<core::EventLoop::SourceId, std::function<void(const std::string&)>> probes;
 
     Impl(core::EventLoop& event_loop, std::function<void()> on_change,
-         std::chrono::milliseconds reconnect_initial, std::chrono::milliseconds reconnect_max)
+         std::chrono::milliseconds reconnect_initial, std::chrono::milliseconds reconnect_max,
+         Timeouts limits)
         : loop{event_loop},
           changed{std::move(on_change)},
+          timeouts{limits},
           backoff{"udisks", reconnect_initial, reconnect_max} {}
 
     ~Impl() {
@@ -567,7 +588,7 @@ struct Udisks::Impl {
     }
 
     void connect() {
-        auto conn = dbus::Connection::connect(bus_address);
+        auto conn = dbus::Connection::connect(bus_address, {.default_call_timeout = timeouts.call});
         if (!conn) {
             on_connect_failed(conn.error().reason);
             return;
@@ -628,11 +649,7 @@ struct Udisks::Impl {
                 }
                 objects = std::move(*parsed);
                 std::vector<Volume> fresh = volumes_from(objects);
-                const auto same = [](const Volume& a, const Volume& b) {
-                    return a.object == b.object && a.name == b.name &&
-                           a.mount_point == b.mount_point && a.external == b.external;
-                };
-                if (!std::ranges::equal(fresh, volumes, same)) {
+                if (fresh != volumes) {
                     volumes = std::move(fresh);
                     if (changed) {
                         const std::function<void()> on_change = changed;
@@ -731,11 +748,49 @@ struct Udisks::Impl {
         }
     }
 
-    // Mounts the new loop device at path, waiting for udisks2 to find its file system; on any
-    // failure the loop goes. Mounted, it is set to go away by itself when unmounted.
-    void mount_loop(
-        const std::string& path, int tries,
-        std::function<void(const std::filesystem::path& where, const std::string& error)> done) {
+    using MountDone =
+        std::function<void(const std::filesystem::path& where, const std::string& error)>;
+
+    // Where another program has mounted volume.
+    void find_mount(const std::string& volume, MountDone done) const {
+        dbus::Writer body;
+        if (!body.string(kFilesystem)) {
+            done({}, core::translatable("already mounted"));
+            return;
+        }
+        const dbus::CallParams params{
+            .destination = kService,
+            .path = volume,
+            .interface = kProperties,
+            .member = "GetAll",
+        };
+        auto finish = std::make_shared<MountDone>(std::move(done));
+        const auto sent = connection->call(
+            params, body,
+            [guard = alive, finish](std::expected<dbus::ReceivedMessage, dbus::CallError> reply) {
+                if (!*guard) {
+                    return;
+                }
+                UdisksObject object;
+                if (reply && reply->header().signature == "a{sv}") {
+                    dbus::Reader reader = reply->reader();
+                    if (read_filesystem_properties(reader, object) &&
+                        !object.mount_points.empty()) {
+                        (*finish)(object.mount_points.front(), {});
+                        return;
+                    }
+                }
+                (*finish)({}, core::translatable("already mounted"));
+            });
+        if (!sent) {
+            (*finish)({}, core::translatable("already mounted"));
+            return;
+        }
+        sync();
+    }
+
+    // Tried up to `tries` times: a device udisks2 is still probing has no Filesystem yet.
+    void mount_volume(const std::string& volume, int tries, MountDone done) {
         if (!available()) {
             done({}, core::tr("udisks2 is not running"));
             return;
@@ -747,16 +802,15 @@ struct Udisks::Impl {
         }
         const dbus::CallParams params{
             .destination = kService,
-            .path = path,
+            .path = volume,
             .interface = kFilesystem,
             .member = "Mount",
+            .timeout = timeouts.slow,
         };
-        using MountDone =
-            std::function<void(const std::filesystem::path& where, const std::string& error)>;
         auto finish = std::make_shared<MountDone>(std::move(done));
         const auto sent = connection->call(
             params, body,
-            [this, guard = alive, path, tries,
+            [this, guard = alive, volume, tries,
              finish](std::expected<dbus::ReceivedMessage, dbus::CallError> reply) {
                 if (!*guard) {
                     return;
@@ -764,34 +818,33 @@ struct Udisks::Impl {
                 if (reply) {
                     const auto where = read_single_string(*reply);
                     if (!where) {
-                        delete_loop(path, [finish](const std::string&) {
-                            (*finish)({}, "invalid udisks2 reply");
-                        });
+                        (*finish)({}, "invalid udisks2 reply");
                         return;
                     }
-                    set_autoclear(path);
                     (*finish)(*where, {});
+                    return;
+                }
+                if (reply.error().name.ends_with(".AlreadyMounted")) {
+                    find_mount(volume, std::move(*finish));
                     return;
                 }
                 if (no_filesystem(reply.error()) && tries > 1) {
                     auto id = std::make_shared<core::EventLoop::SourceId>(0);
                     *id = loop.add_timer(kProbeWait, std::chrono::milliseconds{0},
-                                         [this, guard, path, tries, finish, id] {
+                                         [this, guard, volume, tries, finish, id] {
                                              if (!*guard) {
                                                  return;
                                              }
                                              probes.erase(*id);
-                                             mount_loop(path, tries - 1, std::move(*finish));
+                                             mount_volume(volume, tries - 1, std::move(*finish));
                                          });
                     probes.emplace(*id,
                                    [finish](const std::string& error) { (*finish)({}, error); });
                     return;
                 }
-                const std::string why =
-                    no_filesystem(reply.error())
-                        ? std::string{core::tr("no file system Nordend can open")}
-                        : readable(reply.error());
-                delete_loop(path, [finish, why](const std::string&) { (*finish)({}, why); });
+                (*finish)({}, no_filesystem(reply.error())
+                                  ? std::string{core::tr("no file system Nordend can open")}
+                                  : readable(reply.error()));
             });
         if (!sent) {
             (*finish)({}, std::string{sent.error().reason});
@@ -800,7 +853,28 @@ struct Udisks::Impl {
         sync();
     }
 
-    void unmount_volume(const std::string& volume, Done done) const {
+    // Mounts the new loop device at path; on any failure the loop goes. Mounted, it is set to go
+    // away by itself when unmounted.
+    void mount_loop(const std::string& path, MountDone done) {
+        mount_volume(path, kProbeTries,
+                     [this, guard = alive, path, done = std::move(done)](
+                         const std::filesystem::path& where, const std::string& error) {
+                         if (!*guard) {
+                             return;
+                         }
+                         if (!error.empty()) {
+                             delete_loop(path,
+                                         [done, error](const std::string&) { done({}, error); });
+                             return;
+                         }
+                         set_autoclear(path);
+                         done(where, {});
+                     });
+    }
+
+    // For methods that take only options and return nothing.
+    void call_plain(const std::string& path, std::string_view interface, std::string_view member,
+                    Done done) const {
         if (!available()) {
             done(core::tr("udisks2 is not running"));
             return;
@@ -812,9 +886,10 @@ struct Udisks::Impl {
         }
         const dbus::CallParams params{
             .destination = kService,
-            .path = volume,
-            .interface = kFilesystem,
-            .member = "Unmount",
+            .path = path,
+            .interface = interface,
+            .member = member,
+            .timeout = timeouts.slow,
         };
         auto finish = std::make_shared<Done>(std::move(done));
         const auto sent = connection->call(
@@ -823,7 +898,9 @@ struct Udisks::Impl {
                 if (!*guard) {
                     return;
                 }
-                (*finish)(reply ? std::string{} : readable(reply.error()));
+                // NotMounted: unmounted already, the list is behind.
+                const bool worked = reply || reply.error().name.ends_with(".Error.NotMounted");
+                (*finish)(worked ? std::string{} : readable(reply.error()));
             });
         if (!sent) {
             (*finish)(std::string{sent.error().reason});
@@ -832,27 +909,50 @@ struct Udisks::Impl {
         sync();
     }
 
-    // Unmounts mounted[index..end) in sequence, then powers off or ejects `drive`.
-    void eject_next(std::vector<std::string> mounted, std::size_t index, std::string drive,
-                    Done done) {
-        if (index < mounted.size()) {
-            const std::string target = mounted[index];
-            unmount_volume(target, [this, guard = alive, mounted = std::move(mounted), index,
-                                    drive = std::move(drive),
-                                    done = std::move(done)](const std::string& error) mutable {
-                if (!*guard) {
-                    return;
-                }
-                if (!error.empty()) {
-                    done(error);
-                    return;
-                }
-                eject_next(std::move(mounted), index + 1, std::move(drive), std::move(done));
-            });
+    void unmount_volume(const std::string& volume, Done done) const {
+        call_plain(volume, kFilesystem, "Unmount", std::move(done));
+    }
+
+    struct Release {
+        std::vector<std::string> mounted;
+        std::vector<std::string> unlocked;
+    };
+
+    // Unmounts, then locks; the first failure stops it.
+    void release(Release steps, Done done) const {
+        const bool unmounts = !steps.mounted.empty();
+        std::vector<std::string>& next = unmounts ? steps.mounted : steps.unlocked;
+        if (next.empty()) {
+            done({});
             return;
         }
+        const std::string path = std::move(next.front());
+        next.erase(next.begin());
+        call_plain(path, unmounts ? kFilesystem : kEncrypted, unmounts ? "Unmount" : "Lock",
+                   [this, guard = alive, steps = std::move(steps),
+                    done = std::move(done)](const std::string& error) {
+                       if (!*guard) {
+                           return;
+                       }
+                       if (!error.empty()) {
+                           done(error);
+                           return;
+                       }
+                       release(steps, done);
+                   });
+    }
+
+    [[nodiscard]] std::vector<std::string> mounted_on_drive(const std::string& volume) const {
+        std::vector<std::string> mounted;
+        for (const Volume* other : on_same_drive(volumes, volume)) {
+            mounted.push_back(other->object);
+        }
+        return mounted;
+    }
+
+    void power_off(const std::string& drive, Done done) const {
         if (drive == "/") {
-            done({});  // nothing to power off: unmounted is all
+            done({});  // nothing to power off
             return;
         }
         if (!available()) {
@@ -911,7 +1011,7 @@ struct Udisks::Impl {
 
 Udisks::Udisks(core::EventLoop& loop, std::function<void()> changed)
     : impl_{std::make_unique<Impl>(loop, std::move(changed), kDefaultReconnectInitial,
-                                   kDefaultReconnectMax)} {
+                                   kDefaultReconnectMax, Timeouts{})} {
     const std::expected<dbus::Address, dbus::Error> address = dbus::system_bus_address();
     if (!address) {
         impl_->log_unavailable(address.error().reason);
@@ -923,8 +1023,9 @@ Udisks::Udisks(core::EventLoop& loop, std::function<void()> changed)
 
 Udisks::Udisks(core::EventLoop& loop, std::function<void()> changed,
                const dbus::Address& bus_address, std::chrono::milliseconds reconnect_initial,
-               std::chrono::milliseconds reconnect_max)
-    : impl_{std::make_unique<Impl>(loop, std::move(changed), reconnect_initial, reconnect_max)} {
+               std::chrono::milliseconds reconnect_max, Timeouts timeouts)
+    : impl_{std::make_unique<Impl>(loop, std::move(changed), reconnect_initial, reconnect_max,
+                                   timeouts)} {
     impl_->bus_address = bus_address;
     impl_->connect();
 }
@@ -938,47 +1039,9 @@ const std::vector<Volume>& Udisks::volumes() const noexcept { return impl_->volu
 void Udisks::mount(
     const std::string& volume,
     std::function<void(const std::filesystem::path& where, const std::string& error)> done) {
-    if (!available()) {
-        done({}, core::tr("udisks2 is not running"));
-        return;
-    }
-    dbus::Writer body;
-    if (const auto ok = write_empty_options(body); !ok) {
-        done({}, std::string{ok.error().reason});
-        return;
-    }
-    const dbus::CallParams params{
-        .destination = kService,
-        .path = volume,
-        .interface = kFilesystem,
-        .member = "Mount",
-    };
-    using MountDone =
-        std::function<void(const std::filesystem::path& where, const std::string& error)>;
-    auto finish = std::make_shared<MountDone>(std::move(done));
-    const auto sent =
-        impl_->connection->call(params, body,
-                                [guard = impl_->alive, finish](
-                                    std::expected<dbus::ReceivedMessage, dbus::CallError> reply) {
-                                    if (!*guard) {
-                                        return;
-                                    }
-                                    if (!reply) {
-                                        (*finish)({}, readable(reply.error()));
-                                        return;
-                                    }
-                                    const auto where = read_single_string(*reply);
-                                    if (!where) {
-                                        (*finish)({}, "invalid udisks2 reply");
-                                        return;
-                                    }
-                                    (*finish)(*where, {});
-                                });
-    if (!sent) {
-        (*finish)({}, std::string{sent.error().reason});
-        return;
-    }
-    impl_->sync();
+    // Not listed: just unlocked, udisks2 may still be probing it.
+    const bool listed = std::ranges::contains(impl_->volumes, volume, &Volume::object);
+    impl_->mount_volume(volume, listed ? 1 : kProbeTries, std::move(done));
 }
 
 void Udisks::unmount(const std::string& volume, Done done) {
@@ -1060,7 +1123,7 @@ void Udisks::mount_image(
                                         (*finish)({}, "invalid udisks2 reply");
                                         return;
                                     }
-                                    impl_->mount_loop(*loop, kProbeTries, std::move(*finish));
+                                    impl_->mount_loop(*loop, std::move(*finish));
                                 });
     if (!sent) {
         (*finish)({}, std::string{sent.error().reason});
@@ -1079,36 +1142,88 @@ void Udisks::eject(const std::string& volume, Done done) {
         done(core::tr("it is gone already"));
         return;
     }
-    if (!it->image.empty()) {  // a disc image: unmounted, then its loop device let go
-        const auto let_go = [this, guard = impl_->alive, volume, done] {
-            if (!*guard) {
-                return;
-            }
-            impl_->delete_loop(volume, done);
-        };
-        if (!it->mount_point) {
-            let_go();
+    Impl::Release steps{.mounted = impl_->mounted_on_drive(volume),
+                        .unlocked = unlocked_on_drive(impl_->objects, *it)};
+    const bool image = !it->image.empty();
+    const std::string loop = it->encrypted.empty() ? volume : it->encrypted;
+    const std::string last = image ? loop : it->drive;
+    impl_->release(std::move(steps), [this, guard = impl_->alive, image, last,
+                                      done = std::move(done)](const std::string& error) {
+        if (!*guard) {
             return;
         }
-        unmount(volume, [guard = impl_->alive, let_go, done](const std::string& error) {
+        if (!error.empty()) {
+            done(error);
+        } else if (image) {
+            impl_->delete_loop(last, done);
+        } else {
+            impl_->power_off(last, done);
+        }
+    });
+}
+
+void Udisks::unlock(const std::string& volume, std::string_view passphrase, Unlocked done) {
+    if (!available()) {
+        done({}, core::tr("udisks2 is not running"));
+        return;
+    }
+    if (passphrase.empty()) {
+        done({}, core::translatable("wrong passphrase"));  // udisks2 would look in crypttab
+        return;
+    }
+    // Writer, Message and the send queue zero their buffers.
+    dbus::Writer body;
+    if (const auto ok = body.string(passphrase); !ok) {
+        done({}, std::string{ok.error().reason});
+        return;
+    }
+    if (const auto ok = write_empty_options(body); !ok) {
+        done({}, std::string{ok.error().reason});
+        return;
+    }
+    const dbus::CallParams params{
+        .destination = kService,
+        .path = volume,
+        .interface = kEncrypted,
+        .member = "Unlock",
+        .timeout = impl_->timeouts.slow,
+    };
+    auto finish = std::make_shared<Unlocked>(std::move(done));
+    const auto sent = impl_->connection->call(
+        params, body,
+        [guard = impl_->alive,
+         finish](std::expected<dbus::ReceivedMessage, dbus::CallError> reply) {
             if (!*guard) {
                 return;
             }
-            if (!error.empty()) {
-                done(error);
+            if (!reply) {
+                (*finish)({}, is_wrong_passphrase(reply.error())
+                                  ? std::string{core::translatable("wrong passphrase")}
+                                  : readable(reply.error()));
                 return;
             }
-            let_go();
+            const auto cleartext = read_single_object_path(*reply);
+            if (!cleartext) {
+                (*finish)({}, "invalid udisks2 reply");
+                return;
+            }
+            (*finish)(*cleartext, {});
         });
+    if (!sent) {
+        (*finish)({}, std::string{sent.error().reason});
         return;
     }
-    const std::vector<const Volume*> siblings = on_same_drive(impl_->volumes, volume);
-    std::vector<std::string> mounted;
-    mounted.reserve(siblings.size());
-    for (const Volume* other : siblings) {
-        mounted.push_back(other->object);
+    impl_->sync();
+}
+
+void Udisks::lock(const std::string& encrypted, Done done) {
+    Impl::Release steps{.mounted = {}, .unlocked = {encrypted}};
+    for (const Volume& volume : impl_->volumes) {
+        if (volume.encrypted == encrypted && volume.mount_point) {
+            steps.mounted.push_back(volume.object);
+        }
     }
-    impl_->eject_next(std::move(mounted), 0, it->drive, std::move(done));
+    impl_->release(std::move(steps), std::move(done));
 }
 
 }  // namespace nordend::platform

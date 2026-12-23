@@ -638,17 +638,28 @@ README's [What's next](../README.md#whats-next).
   back to a folder above it, or a folder that cannot be read, loses its chevron and says why.
   Levels on a disk are let go before it is unmounted (0rgl's issue #33 and pull request).
 - **Disks:** through udisks2, a disk plugged in appears among the drives, quieter, without
-  mounting itself (encrypted ones come later); a click mounts it and opens it, and a disk that
+  mounting itself; a click mounts it and opens it, and a disk that
   mounts read-only says why (an NTFS disk not closed properly) and what fixes it. Mounted local
   disks show a thin used-space bar under their label (red at ≥90% used), measured asynchronously on
   a worker; bind mounts are skipped (btrfs subvolumes kept) and `/etc/fstab` `x-gvfs-show`,
   `x-gvfs-hide` and `x-gvfs-name` options are honored. The eject icon of
   an external disk unmounts every partition on it and powers it off, taking the view home first if
-  it shows that disk; "in use" says to close what is open there, and when udisks2 still will not
-  power it off (an encrypted partition left unlocked, a file system Nordend does not list) its
-  reason is said (0rgl's issue #41). The right click mounts, unmounts
-  and ejects. The list follows disks coming and going; nothing waits on udisks2. If the system bus
+  it shows that disk; LUKS volumes on it are locked in between. "In use" says to close what is
+  open there, and when udisks2 still will not power it off (a file system Nordend does not list)
+  its reason is said (0rgl's issue #41). The right click mounts, unmounts and ejects. The list follows disks coming and going; nothing waits on udisks2. If the system bus
   or udisks2 restarts, Nordend reconnects automatically and refreshes the list.
+- **Encrypted disks:** a locked LUKS1 or LUKS2 volume is listed with a padlock. A click asks for its
+  passphrase, then udisks2 unlocks it, and it is mounted and opened like any other disk. After a
+  wrong passphrase the card stays open for another try. If the disk is unplugged while you type, the
+  card stays open too and ignores the rest of the typing. "Lock" in the menu (or `Ctrl+K`) unmounts
+  the volume and locks it. If you press Escape while udisks2 is still unlocking it, or if it cannot
+  be mounted, Nordend locks it again. Quitting while a disk is being unlocked, locked or ejected
+  asks first, and Nordend stays open if the disk cannot be locked. An unlocked volume with no file
+  system to open, such as LVM or swap, stays listed so that it can be locked. Internal encrypted
+  partitions stay hidden until they are mounted, as other internal ones do; BitLocker and VeraCrypt
+  volumes are not offered. The passphrase is drawn as dots and cannot be copied or pasted. Nordend
+  does not save or log it, and clears its own copies from memory after use: the field, the key
+  events and the D-Bus message.
 - **Archives:** Enter (or a double click) on a zip, tar, tar.gz or .gz opens it like a folder, read
   by Nordend's own code in the sandboxed engine; folders inside open the same way, and Quick Look
   shows photos and texts from inside it without writing anything to disk. Nothing inside can be

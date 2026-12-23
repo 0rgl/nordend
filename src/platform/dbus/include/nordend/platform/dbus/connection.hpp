@@ -15,6 +15,7 @@
 #include <string_view>
 #include <vector>
 
+#include "nordend/core/secret.hpp"
 #include "nordend/platform/dbus/address.hpp"
 #include "nordend/platform/dbus/auth.hpp"
 #include "nordend/platform/dbus/error.hpp"
@@ -189,7 +190,7 @@ public:
 
 private:
     struct OutgoingMessage {
-        std::vector<std::byte> bytes;
+        core::WipedVector<std::byte> bytes;
         std::vector<UniqueFd> fds;
         std::size_t sent{0};
         CallId call_id{0};
