@@ -27,6 +27,8 @@ TIFF, DNG, the raw camera containers, lossless JPEG, archives, text, documents, 
 - Renames use `RENAME_NOREPLACE`, so an existing file is never replaced, not even one that appeared a moment ago.
 - Copies are written under a hidden name and appear only when complete. A cancelled copy leaves nothing behind.
 - Moving between disks deletes the original only after the copy is safely on the disk.
+- A file that changes while it is being moved to another disk stays where it was.
+- Files are only copied to and from phones and gvfs or kio-fuse folders, never moved, because a failed write there can look like a finished one.
 - Extracting an archive can never write outside the folder you chose, and archive bombs are asked about first.
 
 ## Nothing runs or connects by surprise

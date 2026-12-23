@@ -12,8 +12,8 @@ The latest release is **[{{ site.data.release.version }}]({{ site.repo }}/releas
 
 ## In progress: 0.20.0
 
-- A check of every place where Nordend removes, replaces or renames files, to see what is left after a cancel, an error, a full disk or a crash.
 - Network shares in the sidebar: Samba, SFTP, FTP, WebDAV and Nextcloud.
+- Copying files from phones and cameras over MTP.
 
 ## Next
 
