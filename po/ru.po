@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Nordend\n"
 "Report-Msgid-Bugs-To: https://github.com/0rgl/nordend/issues\n"
-"POT-Creation-Date: 2026-12-23 11:46+0100\n"
+"POT-Creation-Date: 2026-12-23 12:28+0100\n"
 "PO-Revision-Date: 2026-11-30 13:51+0100\n"
 "Last-Translator: Nordend\n"
 "Language-Team: Nordend\n"
@@ -552,7 +552,7 @@ msgstr "Шаблоны игнорирования"
 msgid "Git attributes"
 msgstr "Атрибуты Git"
 
-#: src/fs/src/archive_folder.cpp:274 src/fs/src/extract.cpp:592
+#: src/fs/src/archive_folder.cpp:274 src/fs/src/extract.cpp:749
 msgid "it could not be read"
 msgstr "не удалось прочитать"
 
@@ -631,7 +631,7 @@ msgstr "У архива нет имени"
 msgid "Nothing to put in the archive"
 msgstr "Нечего добавлять в архив"
 
-#: src/fs/src/compress.cpp:359 src/fs/src/extract.cpp:481
+#: src/fs/src/compress.cpp:359 src/fs/src/extract.cpp:638
 msgid "not a file, left out"
 msgstr "не файл, пропущено"
 
@@ -686,77 +686,77 @@ msgstr "{}: туда смонтирован диск"
 msgid "{}: a disk is mounted in it"
 msgstr "{}: в нём смонтирован диск"
 
-#: src/fs/src/extract.cpp:241
+#: src/fs/src/extract.cpp:259
 msgid "Not inside an archive"
 msgstr "Не внутри архива"
 
-#: src/fs/src/extract.cpp:248 src/views/src/browser.cpp:6826
+#: src/fs/src/extract.cpp:266 src/views/src/browser.cpp:6826
 #, c++-format
 msgid "The archive cannot be read: {}"
 msgstr "Не удалось прочитать архив: {}"
 
-#: src/fs/src/extract.cpp:252 src/views/include/nordend/views/browser.hpp:654
+#: src/fs/src/extract.cpp:270 src/views/include/nordend/views/browser.hpp:654
 msgid "Nothing inside an archive can be changed"
 msgstr "Содержимое архива изменить нельзя"
 
-#: src/fs/src/extract.cpp:257
+#: src/fs/src/extract.cpp:275
 #, c++-format
 msgid "the archive is damaged: {}"
 msgstr "архив повреждён: {}"
 
-#: src/fs/src/extract.cpp:302 src/fs/src/extract.cpp:315
+#: src/fs/src/extract.cpp:327 src/fs/src/extract.cpp:343
 #, c++-format
 msgid "{}: not in the archive"
 msgstr "{}: нет в архиве"
 
-#: src/fs/src/extract.cpp:362 src/fs/src/transfer.cpp:1861
+#: src/fs/src/extract.cpp:511 src/fs/src/transfer.cpp:1921
 #, c++-format
 msgid "Not enough space: {} needed, {} free"
 msgstr "Недостаточно места: нужно {}, свободно {}"
 
-#: src/fs/src/extract.cpp:375
+#: src/fs/src/extract.cpp:524
 #, c++-format
 msgid "It unpacks to {} from {}: {} times its size."
 msgstr "Распаковывается до {} (архив {}): в {} раз больше его размера."
 
-#: src/fs/src/extract.cpp:406
+#: src/fs/src/extract.cpp:555
 msgid "No free name for the extraction's folder"
 msgstr "Нет свободного имени для папки распаковки"
 
-#: src/fs/src/extract.cpp:456 src/fs/src/extract.cpp:534
+#: src/fs/src/extract.cpp:612 src/fs/src/extract.cpp:691
 msgid "a link leading outside, left out"
 msgstr "ссылка за пределы папки, пропущено"
 
-#: src/fs/src/extract.cpp:467
+#: src/fs/src/extract.cpp:624
 msgid "a link to a file not extracted, left out"
 msgstr "ссылка на нераспакованный файл, пропущено"
 
-#: src/fs/src/extract.cpp:535
+#: src/fs/src/extract.cpp:692
 msgid "a link to nothing extracted, left out"
 msgstr "ссылка на то, что не распаковано, пропущено"
 
-#: src/fs/src/extract.cpp:561 src/fs/src/extract.cpp:599
+#: src/fs/src/extract.cpp:718 src/fs/src/extract.cpp:756
 msgid "not the size the archive says, left out"
 msgstr "размер не совпадает с указанным в архиве, пропущено"
 
-#: src/fs/src/extract.cpp:572
+#: src/fs/src/extract.cpp:729
 msgid "encrypted, left out"
 msgstr "зашифровано, пропущено"
 
-#: src/fs/src/extract.cpp:576
+#: src/fs/src/extract.cpp:733
 msgid "compressed in a way not read yet, left out"
 msgstr "такое сжатие пока не читается, пропущено"
 
-#: src/fs/src/extract.cpp:707 src/fs/src/extract.cpp:723
+#: src/fs/src/extract.cpp:882 src/fs/src/extract.cpp:898
 #, c++-format
 msgid "No folder to extract into: {}"
 msgstr "Нет папки для распаковки: {}"
 
-#: src/fs/src/extract.cpp:708
+#: src/fs/src/extract.cpp:883
 msgid "HOME is not set"
 msgstr "HOME не задан"
 
-#: src/fs/src/extract.cpp:736
+#: src/fs/src/extract.cpp:911
 msgid "It unpacks to far more than the archive weighs: not opened"
 msgstr "Распакованное намного больше самого архива: не открыто"
 
@@ -827,75 +827,75 @@ msgstr "Корзина"
 msgid "File system"
 msgstr "Файловая система"
 
-#: src/fs/src/transfer.cpp:842
+#: src/fs/src/transfer.cpp:889
 #, c++-format
 msgid "incomplete, left on the rclone mount at {}"
 msgstr "не полностью, оставлено на монтировании rclone в {}"
 
-#: src/fs/src/transfer.cpp:1106 src/fs/src/transfer.cpp:1115
+#: src/fs/src/transfer.cpp:1153 src/fs/src/transfer.cpp:1162
 msgid "changed while being copied"
 msgstr "изменено во время копирования"
 
-#: src/fs/src/transfer.cpp:1266 src/fs/src/transfer.cpp:1370
-#: src/fs/src/transfer.cpp:1647
+#: src/fs/src/transfer.cpp:1313 src/fs/src/transfer.cpp:1421
+#: src/fs/src/transfer.cpp:1707
 msgid "a disk is mounted there: not moved"
 msgstr "туда смонтирован диск: не перемещено"
 
-#: src/fs/src/transfer.cpp:1273
+#: src/fs/src/transfer.cpp:1320
 #, c++-format
 msgid "it is on a disk mounted at {}: not moved"
 msgstr "находится на диске, смонтированном в {}: не перемещено"
 
-#: src/fs/src/transfer.cpp:1275
+#: src/fs/src/transfer.cpp:1322
 #, c++-format
 msgid "a disk is mounted in {} ({}): not moved"
 msgstr "в {} смонтирован диск ({}): не перемещено"
 
-#: src/fs/src/transfer.cpp:1285
+#: src/fs/src/transfer.cpp:1332
 msgid "a folder inside a copy: not expected here"
 msgstr "папка внутри копии: здесь не ожидается"
 
-#: src/fs/src/transfer.cpp:1395 src/fs/src/transfer.cpp:1738
+#: src/fs/src/transfer.cpp:1446 src/fs/src/transfer.cpp:1798
 msgid "a special file (device, socket, pipe): not copied"
 msgstr "особый файл (устройство, сокет, канал): не скопировано"
 
-#: src/fs/src/transfer.cpp:1576
+#: src/fs/src/transfer.cpp:1636
 msgid "an rclone mount does not replace files: not copied"
 msgstr "монтирование rclone не заменяет файлы: не скопировано"
 
-#: src/fs/src/transfer.cpp:1699
+#: src/fs/src/transfer.cpp:1759
 msgid "a file has its name; a folder does not replace a file"
 msgstr "это имя занято файлом; папка не заменяет файл"
 
-#: src/fs/src/transfer.cpp:1700
+#: src/fs/src/transfer.cpp:1760
 msgid "a folder has its name; a file does not replace a folder"
 msgstr "это имя занято папкой; файл не заменяет папку"
 
-#: src/fs/src/transfer.cpp:1720
+#: src/fs/src/transfer.cpp:1780
 msgid "an rclone mount takes copies only: not moved"
 msgstr "на монтирование rclone можно только копировать: не перемещено"
 
-#: src/fs/src/transfer.cpp:1757
+#: src/fs/src/transfer.cpp:1817
 #, c++-format
 msgid "{} is not a folder"
 msgstr "{} не папка"
 
-#: src/fs/src/transfer.cpp:1776
+#: src/fs/src/transfer.cpp:1836
 #, c++-format
 msgid "Cannot move into {}, an rclone mount: copy instead"
 msgstr "Нельзя переместить в {}, монтирование rclone: скопируйте вместо этого"
 
-#: src/fs/src/transfer.cpp:1792
+#: src/fs/src/transfer.cpp:1852
 #, c++-format
 msgid "Cannot move {} into itself"
 msgstr "Нельзя переместить {} в самого себя"
 
-#: src/fs/src/transfer.cpp:1793
+#: src/fs/src/transfer.cpp:1853
 #, c++-format
 msgid "Cannot copy {} into itself"
 msgstr "Нельзя скопировать {} в самого себя"
 
-#: src/fs/src/transfer.cpp:1820
+#: src/fs/src/transfer.cpp:1880
 #, c++-format
 msgid ""
 "“{}” cannot be moved to another disk: a disk is mounted at its sidecar “{}”. "
@@ -904,7 +904,7 @@ msgstr ""
 "Нельзя переместить «{}» на другой диск: на его сопутствующий файл «{}» "
 "смонтирован диск. Сначала отмонтируйте его."
 
-#: src/fs/src/transfer.cpp:1825
+#: src/fs/src/transfer.cpp:1885
 #, c++-format
 msgid ""
 "“{}” cannot be moved to another disk: a disk is mounted there. Unmount it "
@@ -913,7 +913,7 @@ msgstr ""
 "Нельзя переместить «{}» на другой диск: туда смонтирован диск. Сначала "
 "отмонтируйте его."
 
-#: src/fs/src/transfer.cpp:1830
+#: src/fs/src/transfer.cpp:1890
 #, c++-format
 msgid ""
 "“{}” cannot be moved to another disk: a disk is mounted in it ({}). Unmount "
@@ -922,7 +922,7 @@ msgstr ""
 "Нельзя переместить «{}» на другой диск: в нём смонтирован диск ({}). Сначала "
 "отмонтируйте его."
 
-#: src/fs/src/transfer.cpp:1901 src/views/src/format.cpp:16
+#: src/fs/src/transfer.cpp:1961 src/views/src/format.cpp:16
 #, c++-format
 msgid "{} byte"
 msgid_plural "{} bytes"
@@ -1281,7 +1281,7 @@ msgstr "Ничего не попадает в корзину: это нельз�
 
 #: src/views/include/nordend/views/pick_bar.hpp:111
 #: src/views/src/browser.cpp:3422 src/views/src/browser.cpp:3768
-#: src/views/src/browser.cpp:7637 src/views/src/browser_palette.cpp:82
+#: src/views/src/browser.cpp:7642 src/views/src/browser_palette.cpp:82
 #: src/views/src/pick_bar.cpp:50
 msgid "Open"
 msgstr "Открыть"
@@ -2116,8 +2116,8 @@ msgstr "Удаление навсегда нельзя отменить"
 msgid "“{}” has changed since it was made: not undone"
 msgstr "«{}»: изменено после создания, не отменено"
 
-#: src/views/src/browser.cpp:3245 src/views/src/browser.cpp:7289
-#: src/views/src/browser.cpp:7561
+#: src/views/src/browser.cpp:3245 src/views/src/browser.cpp:7294
+#: src/views/src/browser.cpp:7566
 msgid "The trash only gives back: right click, Restore"
 msgstr ""
 "Из корзины можно только восстанавливать: щелчок правой кнопкой, "
@@ -2475,12 +2475,12 @@ msgstr "Убрано из боковой панели: «{}»"
 msgid "Only folders go in the sidebar"
 msgstr "В боковую панель попадают только папки"
 
-#: src/views/src/browser.cpp:6761 src/views/src/browser.cpp:6929
+#: src/views/src/browser.cpp:6761 src/views/src/browser.cpp:6934
 #, c++-format
 msgid "Mounting “{}”…"
 msgstr "Подключение «{}»…"
 
-#: src/views/src/browser.cpp:6771 src/views/src/browser.cpp:6938
+#: src/views/src/browser.cpp:6771 src/views/src/browser.cpp:6943
 #, c++-format
 msgid "“{}” could not be mounted: {}"
 msgstr "Не удалось подключить «{}»: {}"
@@ -2520,11 +2520,11 @@ msgstr[0] "Распаковка {} файла для открытия…"
 msgstr[1] "Распаковка {} файлов для открытия…"
 msgstr[2] "Распаковка {} файлов для открытия…"
 
-#: src/views/src/browser.cpp:6897
+#: src/views/src/browser.cpp:6902
 msgid "Nothing could be extracted"
 msgstr "Ничего не удалось распаковать"
 
-#: src/views/src/browser.cpp:6904
+#: src/views/src/browser.cpp:6909
 #, c++-format
 msgid "{} could not be opened: {}"
 msgid_plural "{} could not be opened: {}"
@@ -2532,124 +2532,124 @@ msgstr[0] "Не удалось открыть {} файл: {}"
 msgstr[1] "Не удалось открыть {} файла: {}"
 msgstr[2] "Не удалось открыть {} файлов: {}"
 
-#: src/views/src/browser.cpp:6943
+#: src/views/src/browser.cpp:6948
 #, c++-format
 msgid "“{}” mounted, read-only"
 msgstr "Подключено только для чтения: «{}»"
 
-#: src/views/src/browser.cpp:6993 src/views/src/browser.cpp:7017
+#: src/views/src/browser.cpp:6998 src/views/src/browser.cpp:7022
 #, c++-format
 msgid "“{}” is in use: close the files open from it"
 msgstr "«{}» используется: закройте открытые с него файлы"
 
-#: src/views/src/browser.cpp:6996
+#: src/views/src/browser.cpp:7001
 #, c++-format
 msgid "“{}” could not be unmounted: {}"
 msgstr "Не удалось отключить «{}»: {}"
 
-#: src/views/src/browser.cpp:6998 src/views/src/browser.cpp:7022
+#: src/views/src/browser.cpp:7003 src/views/src/browser.cpp:7027
 #, c++-format
 msgid "“{}” unmounted"
 msgstr "Отключено: «{}»"
 
-#: src/views/src/browser.cpp:7008
+#: src/views/src/browser.cpp:7013
 #, c++-format
 msgid "Ejecting “{}”…"
 msgstr "Извлечение «{}»…"
 
-#: src/views/src/browser.cpp:7019
+#: src/views/src/browser.cpp:7024
 #, c++-format
 msgid "“{}” could not be ejected: {}"
 msgstr "Не удалось извлечь «{}»: {}"
 
-#: src/views/src/browser.cpp:7024
+#: src/views/src/browser.cpp:7029
 #, c++-format
 msgid "“{}” can be unplugged now"
 msgstr "«{}» можно отсоединить"
 
-#: src/views/src/browser.cpp:7311 src/views/src/browser.cpp:8063
+#: src/views/src/browser.cpp:7316 src/views/src/browser.cpp:8068
 msgid "A terminal cannot open inside an archive"
 msgstr "Терминал нельзя открыть внутри архива"
 
-#: src/views/src/browser.cpp:7405
+#: src/views/src/browser.cpp:7410
 msgid "Nothing is being copied, moved or deleted"
 msgstr "Ничего не копируется, не перемещается и не удаляется"
 
-#: src/views/src/browser.cpp:7482 src/views/src/browser.cpp:7582
-#: src/views/src/browser.cpp:8059
+#: src/views/src/browser.cpp:7487 src/views/src/browser.cpp:7587
+#: src/views/src/browser.cpp:8064
 msgid "Restore it first to open it"
 msgstr "Сначала восстановите, чтобы открыть"
 
-#: src/views/src/browser.cpp:7635
+#: src/views/src/browser.cpp:7640
 msgid "Save"
 msgstr "Сохранить"
 
-#: src/views/src/browser.cpp:7637
+#: src/views/src/browser.cpp:7642
 msgid "Select"
 msgstr "Выбрать"
 
-#: src/views/src/browser.cpp:7874
+#: src/views/src/browser.cpp:7879
 msgid "Choose a file"
 msgstr "Выберите файл"
 
-#: src/views/src/browser.cpp:7874
+#: src/views/src/browser.cpp:7879
 msgid "Choose files"
 msgstr "Выберите файлы"
 
-#: src/views/src/browser.cpp:7876
+#: src/views/src/browser.cpp:7881
 msgid "Folders cannot be chosen here, only files"
 msgstr "Здесь можно выбирать только файлы, не папки"
 
-#: src/views/src/browser.cpp:7899
+#: src/views/src/browser.cpp:7904
 msgid "Type a name for the file"
 msgstr "Введите имя файла"
 
-#: src/views/src/browser.cpp:7904
+#: src/views/src/browser.cpp:7909
 msgid "A name cannot hold “/”"
 msgstr "Имя не может содержать «/»"
 
-#: src/views/src/browser.cpp:7909
+#: src/views/src/browser.cpp:7914
 msgid "Nothing can be saved in the trash"
 msgstr "В корзину ничего нельзя сохранить"
 
-#: src/views/src/browser.cpp:7913
+#: src/views/src/browser.cpp:7918
 msgid "Nothing can be saved inside an archive"
 msgstr "Внутрь архива ничего нельзя сохранить"
 
-#: src/views/src/browser.cpp:7947
+#: src/views/src/browser.cpp:7952
 #, c++-format
 msgid "Replace “{}”?"
 msgstr "Заменить «{}»?"
 
-#: src/views/src/browser.cpp:7948
+#: src/views/src/browser.cpp:7953
 #, c++-format
 msgid "A file with this name is already in {}."
 msgstr "Файл с таким именем уже есть в {}."
 
-#: src/views/src/browser.cpp:7950 src/views/src/browser.cpp:8018
+#: src/views/src/browser.cpp:7955 src/views/src/browser.cpp:8023
 msgid "Replace"
 msgstr "Заменить"
 
-#: src/views/src/browser.cpp:7956
+#: src/views/src/browser.cpp:7961
 msgid "The application writes its file over it."
 msgstr "Приложение запишет свой файл поверх него."
 
-#: src/views/src/browser.cpp:7963
+#: src/views/src/browser.cpp:7968
 #, c++-format
 msgid "Still waiting for {} to answer"
 msgstr "Всё ещё жду ответа от {}"
 
-#: src/views/src/browser.cpp:8013
+#: src/views/src/browser.cpp:8018
 #, c++-format
 msgid "“{}” already in {}."
 msgstr "«{}» уже есть в {}."
 
-#: src/views/src/browser.cpp:8014
+#: src/views/src/browser.cpp:8019
 #, c++-format
 msgid "“{}” and {} more already in {}."
 msgstr "«{}» и ещё {} уже есть в {}."
 
-#: src/views/src/browser.cpp:8017
+#: src/views/src/browser.cpp:8022
 #, c++-format
 msgid "Replace a file?"
 msgid_plural "Replace {} files?"
@@ -2657,19 +2657,19 @@ msgstr[0] "Заменить {} файл?"
 msgstr[1] "Заменить {} файла?"
 msgstr[2] "Заменить {} файлов?"
 
-#: src/views/src/browser.cpp:8024
+#: src/views/src/browser.cpp:8029
 msgid "The application writes its files over them."
 msgstr "Приложение запишет свои файлы поверх них."
 
-#: src/views/src/browser.cpp:8032
+#: src/views/src/browser.cpp:8037
 msgid "Choose one file"
 msgstr "Выберите один файл"
 
-#: src/views/src/browser.cpp:8032
+#: src/views/src/browser.cpp:8037
 msgid "Choose one folder"
 msgstr "Выберите одну папку"
 
-#: src/views/src/browser.cpp:8037
+#: src/views/src/browser.cpp:8042
 msgid "What is inside an archive cannot be chosen"
 msgstr "Содержимое архива выбрать нельзя"
 

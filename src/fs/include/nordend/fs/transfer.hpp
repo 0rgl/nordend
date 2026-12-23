@@ -111,7 +111,7 @@ struct TransferResult {
     // undo cannot bring the old one back. Inside a merged folder, items holds what the merge
     // made there, not the folder.
     std::size_t replaced{0};
-    std::size_t renamed{0};  // copied under another name, as the disk refuses theirs
+    std::size_t renamed{0};  // written under another name, as the disk refuses theirs
     std::size_t files_done{0};
     std::uint64_t bytes_done{0};
     std::vector<std::string> errors;  // "Trip/P1.ORF: Permission denied"

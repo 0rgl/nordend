@@ -33,6 +33,8 @@ inline constexpr std::uint64_t kAskRatio = 100;
 // - Symbolic links are made only when they point inside what is extracted (relative, never
 //   above its top); hard links only to a file extracted in the same run. Encrypted entries, those
 //   compressed in a way not read yet, devices and fifos are skipped and said in errors.
+// - Onto FAT, exFAT or NTFS, names change as in a copy there, and links follow them. items keeps
+//   the archive's names.
 // - Refused before anything is written: more bytes than the destination has free; asked through
 //   callbacks.resolve (a Conflict with a question): more than kAskAbove that is more than
 //   kAskRatio times the archive's size. An entry never yields more bytes than the archive says.

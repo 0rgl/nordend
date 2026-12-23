@@ -3,11 +3,14 @@
 #include <cstddef>
 #include <fcntl.h>
 #include <format>
+#include <functional>
 #include <random>
 #include <string>
 #include <string_view>
 #include <sys/stat.h>
+#include <unordered_map>
 #include <utility>
+#include <vector>
 
 #include "nordend/fs/operations.hpp"
 
@@ -40,6 +43,19 @@ std::string folded(std::string_view text);
 // a and b are one name in another case ("a.JPG", "a.jpg"; "Ärger", "ärger"), by Unicode's case
 // folding (PCRE2). A trailing dot or space, which FAT also ignores, is another name.
 bool only_case_differs(std::string_view a, std::string_view b);
+
+// A file system whose names follow Windows' rules. fuseblk is ntfs-3g or exfat-fuse.
+bool windows_names(std::string_view mount_type);
+
+// name with "_" for what those refuse: "02:11" -> "02_11", "Wait." -> "Wait_".
+std::string fitting(std::string name);
+
+using NewNames = std::unordered_map<std::string, std::string>;
+
+// The names that change on such a disk, and their new ones: "a:b" next to "a_b" becomes "a_b 2".
+// names are those going there, others the rest of the folder.
+NewNames fitting_names(std::vector<std::string> names, std::vector<std::string> others,
+                       const std::function<bool(const std::string& name)>& is_folder);
 
 // from and to find the same file: two hard links, or one entry spelled otherwise where case does
 // not count (FAT, exFAT, casefold), which only the folder's listing tells apart.

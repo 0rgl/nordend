@@ -622,28 +622,6 @@ std::string numbered(const std::string& name, bool folder, int number) {
     return std::format("{} {}{}", name.substr(0, start), number, name.substr(start));
 }
 
-// A file system whose names follow Windows' rules. fuseblk is ntfs-3g or exfat-fuse.
-bool windows_names(std::string_view mount_type) {
-    constexpr std::array<std::string_view, 6> types{"vfat", "msdos", "exfat",
-                                                    "ntfs", "ntfs3", "fuseblk"};
-    return std::ranges::contains(types, mount_type);
-}
-
-// name with "_" for what those refuse: "02:11" -> "02_11", "Wait." -> "Wait_".
-std::string fitting(std::string name) {
-    for (char& c : name) {
-        if (static_cast<unsigned char>(c) < 0x20 || std::string_view{R"(\:*?"<>|)"}.contains(c)) {
-            c = '_';
-        }
-    }
-    if (name.ends_with('.') || name.ends_with(' ')) {
-        name.back() = '_';
-    }
-    return name;
-}
-
-using NewNames = std::unordered_map<std::string, std::string>;
-
 // The photos whose darktable sidecar a file called xmp would be, folded: "a_01.jpg.xmp" is
 // "a_01.jpg"'s or, as a duplicate's, "a.jpg"'s. None for any other name.
 std::vector<std::string> photos_of(std::string_view xmp) {
@@ -662,16 +640,48 @@ std::vector<std::string> photos_of(std::string_view xmp) {
     return photos;
 }
 
-// The names of one folder (names: all of them) that change on such a disk, and what they become,
-// whatever order they come in. A name that stays is never taken: "a:b" next to "a_b" becomes "a_b
-// 2". Sidecars are named after their photo, and no photo gets another's.
-NewNames fitting_names(const std::filesystem::path& folder, std::vector<std::string> names) {
+// Numbers free for a photo but not for its sidecars, before those are numbered on their own.
+constexpr int kMostTogether = 100;
+
+}  // namespace
+
+bool windows_names(std::string_view mount_type) {
+    constexpr std::array<std::string_view, 6> types{"vfat", "msdos", "exfat",
+                                                    "ntfs", "ntfs3", "fuseblk"};
+    return std::ranges::contains(types, mount_type);
+}
+
+std::string fitting(std::string name) {
+    for (char& c : name) {
+        if (static_cast<unsigned char>(c) < 0x20 || std::string_view{R"(\:*?"<>|)"}.contains(c)) {
+            c = '_';
+        }
+    }
+    if (name.ends_with('.') || name.ends_with(' ')) {
+        name.back() = '_';
+    }
+    return name;
+}
+
+NewNames fitting_names(std::vector<std::string> names, std::vector<std::string> others,
+                       const std::function<bool(const std::string& name)>& is_folder) {
     NewNames changed;
-    if (std::ranges::all_of(names, [](const std::string& name) { return fitting(name) == name; })) {
+    const auto tidy = [](std::vector<std::string>& list) {
+        std::ranges::sort(list);
+        list.erase(std::ranges::unique(list).begin(), list.end());
+    };
+    tidy(names);
+    tidy(others);
+    std::unordered_set<std::string> used;  // folded: case does not count there
+    if (std::ranges::all_of(names, [&](const std::string& name) {
+            return fitting(name) == name && used.insert(folded(name)).second;
+        })) {
         return changed;
     }
-    std::ranges::sort(names);
-    std::unordered_set<std::string> used;         // folded: case does not count there
+    used.clear();
+    std::vector<std::string> all;
+    all.reserve(names.size() + others.size());
+    std::ranges::set_union(names, others, std::back_inserter(all));
     std::unordered_set<std::string> has_sidecar;  // the photos the used sidecars belong to
     const auto use = [&](const std::string& name) {
         used.insert(folded(name));
@@ -679,9 +689,33 @@ NewNames fitting_names(const std::filesystem::path& folder, std::vector<std::str
             has_sidecar.insert(std::move(photo));
         }
     };
-    for (const std::string& name : names) {
-        if (fitting(name) == name) {
-            use(name);
+    // The names that stay: of those that differ only in case the first, and names before others.
+    // A photo and its sidecars stay together or not at all.
+    const SidecarIndex index{all};
+    std::unordered_set<std::string> settled;
+    std::unordered_set<std::string> following;  // the sidecars of photos that change
+    const auto settle = [&](const std::string& name) {
+        std::vector<std::string> unit = index.of(name);
+        std::erase_if(unit, [&](const std::string& sidecar) { return settled.contains(sidecar); });
+        unit.push_back(name);
+        if (std::ranges::all_of(unit, [&](const std::string& each) {
+                return fitting(each) == each && !used.contains(folded(each));
+            })) {
+            std::ranges::for_each(unit, use);
+            settled.insert(unit.begin(), unit.end());
+        } else {
+            unit.pop_back();
+            following.insert(unit.begin(), unit.end());
+        }
+    };
+    for (const std::vector<std::string>* const list : {&names, &others}) {
+        for (const bool sidecars : {false, true}) {  // photos first
+            for (const std::string& name : *list) {
+                if (name.ends_with(".xmp") == sidecars && !settled.contains(name) &&
+                    !following.contains(name)) {
+                    settle(name);
+                }
+            }
         }
     }
     const auto free = [&](const std::string& name) {
@@ -690,10 +724,11 @@ NewNames fitting_names(const std::filesystem::path& folder, std::vector<std::str
                std::ranges::none_of(photos_of(name),
                                     [&](const std::string& photo) { return used.contains(photo); });
     };
-    const SidecarIndex index{names};
+    // Where the numbers of each name wanted go on: thousands may want one.
+    std::unordered_map<std::string, int> next;
     const auto rename = [&](const std::string& name) {
         const std::string wanted = fitting(name);
-        const std::vector<std::string> sidecars = index.of(name);
+        std::vector<std::string> sidecars = index.of(name);
         std::string as = wanted;
         const auto fits = [&] {
             return free(as) && std::ranges::all_of(sidecars, [&](const std::string& sidecar) {
@@ -701,10 +736,15 @@ NewNames fitting_names(const std::filesystem::path& folder, std::vector<std::str
                    });
         };
         if (!fits()) {
-            const std::optional<struct stat> info = status_of(folder / name);
-            const bool is_folder = info && S_ISDIR(info->st_mode);
-            for (int number = 2; !fits(); ++number) {
-                as = numbered(wanted, is_folder, number);
+            const bool folder = is_folder(name);
+            int& number = next.try_emplace(folded(wanted) + (folder ? "/" : ""), 2).first->second;
+            as = numbered(wanted, folder, number);
+            for (int apart = 0; !fits();) {
+                if (free(as) && ++apart == kMostTogether) {
+                    sidecars.clear();
+                } else {
+                    as = numbered(wanted, folder, ++number);
+                }
             }
         }
         for (const std::string& sidecar : sidecars) {
@@ -716,14 +756,21 @@ NewNames fitting_names(const std::filesystem::path& folder, std::vector<std::str
         changed.insert_or_assign(name, std::move(as));
     };
     for (const bool sidecars : {false, true}) {  // photos first
-        for (const std::string& name : names) {
-            if (name.ends_with(".xmp") == sidecars && fitting(name) != name &&
+        for (const std::string& name : all) {
+            if (name.ends_with(".xmp") == sidecars && !settled.contains(name) &&
                 !changed.contains(name)) {
                 rename(name);
             }
         }
     }
     return changed;
+}
+
+namespace {
+
+bool is_folder_at(const std::filesystem::path& path) {
+    const std::optional<struct stat> info = status_of(path);
+    return info && S_ISDIR(info->st_mode);
 }
 
 // One top-level item and the sidecars that travel with it.
@@ -1332,8 +1379,12 @@ bool Engine::copy_folder(const std::filesystem::path& source, const struct stat&
 
 // NOLINTNEXTLINE(misc-no-recursion): a folder's depth; a link is copied, never followed
 void Engine::fill(Building& folder, std::deque<Building>& folders) {
-    const NewNames renamed =
-        windows_names_ ? fitting_names(folder.source, names_in(folder.source)) : NewNames{};
+    const NewNames renamed = windows_names_
+                                 ? fitting_names(names_in(folder.source), {},
+                                                 [&folder](const std::string& name) {
+                                                     return is_folder_at(folder.source / name);
+                                                 })
+                                 : NewNames{};
     std::error_code listed;
     for (const std::filesystem::directory_entry& entry :
          std::filesystem::directory_iterator{folder.source, listed}) {
@@ -1499,13 +1550,11 @@ std::vector<Outcome> Engine::place_all(const std::filesystem::path& source,
             chosen.insert(group.name);
             chosen.insert(group.sidecars.begin(), group.sidecars.end());
         }
-        std::vector<std::string> all = names;
-        for (std::string& name : names_in(source)) {
-            if (!chosen.contains(name)) {
-                all.push_back(std::move(name));
-            }
-        }
-        renamed = fitting_names(source, std::move(all));
+        std::vector<std::string> others = names_in(source);
+        std::erase_if(others, [&](const std::string& name) { return chosen.contains(name); });
+        renamed = fitting_names(names, std::move(others), [&source](const std::string& name) {
+            return is_folder_at(source / name);
+        });
     }
     // There, Keep both leaves the names of later items alone (folded: case does not count).
     std::unordered_set<std::string> planned;
@@ -1531,8 +1580,19 @@ std::vector<Outcome> Engine::place_all(const std::filesystem::path& source,
         const bool changes = other != renamed.end();
         const std::string wanted = changes ? other->second : wanted_names[index];
         std::string name = wanted;
-        const auto sidecar_target = [&group](const std::string& sidecar, const std::string& as) {
-            return sidecar_name(sidecar, group.name, as);
+        // Under the photo's wanted name, a sidecar may have been given one apart from it.
+        std::unordered_map<std::string, std::string> apart;
+        for (const std::string& sidecar : group.sidecars) {
+            const auto its = renamed.find(sidecar_name(sidecar, group.name, wanted_names[index]));
+            if (its != renamed.end()) {
+                apart.emplace(sidecar, its->second);
+            }
+        }
+        const auto sidecar_target = [&group, wanted, apart = std::move(apart)](
+                                        const std::string& sidecar, const std::string& as) {
+            const auto its = apart.find(sidecar);
+            return as == wanted && its != apart.end() ? its->second
+                                                      : sidecar_name(sidecar, group.name, as);
         };
         bool conflict = taken_here(name);
         for (const std::string& sidecar : group.sidecars) {

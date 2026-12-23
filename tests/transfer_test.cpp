@@ -1337,6 +1337,113 @@ TEST_CASE("transfer: onto FAT, letters beyond ASCII are one name in either case"
     CHECK(result.placed == Names{"Ä_1 2", "ä_1"});
 }
 
+TEST_CASE("transfer: onto FAT, of names that differ only in case the others get a number") {
+    const Names names{"A.txt",        "a.txt",  "Ä",         "ä",
+                      "P.jpg",        "p.jpg",  "P.jpg.xmp", "p.jpg.xmp",
+                      "p_01.jpg.xmp", "q.jpg",  "Q.jpg.xmp", "q.jpg.xmp",
+                      "a:.txt",       "A_.TXT", "alone"};
+    const std::vector<std::pair<std::string, std::string>> expected{
+        {"A.txt", "A.txt"},
+        {"a 2.txt", "a.txt"},
+        {"Ä", "Ä"},
+        {"ä 2", "ä"},
+        {"P.jpg", "P.jpg"},
+        {"P.jpg.xmp", "P.jpg.xmp"},
+        {"p 2.jpg", "p.jpg"},
+        {"p 2.jpg.xmp", "p.jpg.xmp"},
+        {"p 2_01.jpg.xmp", "p_01.jpg.xmp"},
+        // Its own sidecar stays with a photo, not the one that sorts first.
+        {"q.jpg", "q.jpg"},
+        {"q.jpg.xmp", "q.jpg.xmp"},
+        {"Q.jpg 2.xmp", "Q.jpg.xmp"},
+        {"A_.TXT", "A_.TXT"},
+        {"a_ 2.txt", "a:.txt"},
+        {"alone", "alone"},
+    };
+    Tree t;
+    const TempDir elsewhere;
+    fs::create_directories(t.from / "In" / "Day");
+    fs::create_directories(t.from / "In" / "day");
+    std::ofstream{t.from / "In" / "Day" / "x"} << "Day";
+    std::ofstream{t.from / "In" / "day" / "x"} << "day";
+    for (const std::string& name : names) {
+        std::ofstream{t.from / name} << name;
+        std::ofstream{t.from / "In" / name} << name;
+    }
+    Names all = names;
+    all.emplace_back("In");
+    TransferRequest request{.kind = TransferKind::copy,
+                            .source = t.from,
+                            .names = all,
+                            .destination = t.to,
+                            .mount_table = table_of(elsewhere.path, t.to, "vfat")};
+    const TransferResult result = nordend::fs::run_transfer(request, {}, {});
+    CHECK(result.errors.empty());
+    CHECK(result.renamed == 15);
+    for (const fs::path& folder : {t.to, t.to / "In"}) {
+        CAPTURE(folder);
+        for (const auto& [name, content] : expected) {
+            CAPTURE(name);
+            CHECK(read_file(folder / name) == content);
+        }
+    }
+    CHECK(read_file(t.to / "In" / "Day" / "x") == "Day");
+    CHECK(read_file(t.to / "In" / "day 2" / "x") == "day");
+
+    // Any other disk tells them apart.
+    fs::create_directories(t.to / "other");
+    request.destination = t.to / "other";
+    request.mount_table = table_of(elsewhere.path, t.to / "other", "ext4");
+    CHECK(nordend::fs::run_transfer(request, {}, {}).renamed == 0);
+    CHECK(read_file(t.to / "other" / "a.txt") == "a.txt");
+}
+
+TEST_CASE("transfer: onto FAT, a photo changes along with a sidecar whose name is taken") {
+    // p_01.jpg.xmp is a duplicate's of p.jpg, and one name with that of P_01.jpg.
+    const Names names{"P_01.jpg", "P_01.jpg.xmp", "p.jpg", "p_01.jpg.xmp"};
+    Tree t;
+    const TempDir elsewhere;
+    fs::create_directories(t.from / "In");
+    for (const std::string& name : names) {
+        std::ofstream{t.from / name} << name;
+        std::ofstream{t.from / "In" / name} << name;
+    }
+    Names all = names;
+    all.emplace_back("In");
+    const TransferResult result =
+        nordend::fs::run_transfer({.kind = TransferKind::copy,
+                                   .source = t.from,
+                                   .names = all,
+                                   .destination = t.to,
+                                   .mount_table = table_of(elsewhere.path, t.to, "vfat")},
+                                  {}, {});
+    CHECK(result.errors.empty());
+    for (const fs::path& folder : {t.to, t.to / "In"}) {
+        CAPTURE(folder);
+        CHECK(read_file(folder / "P_01.jpg.xmp") == "P_01.jpg.xmp");
+        CHECK(read_file(folder / "p 2.jpg") == "p.jpg");
+        CHECK(read_file(folder / "p 2_01.jpg.xmp") == "p_01.jpg.xmp");
+    }
+}
+
+TEST_CASE("transfer: onto FAT, a file left out does not take a name that differs only in case") {
+    Tree t;
+    const TempDir elsewhere;
+    std::ofstream{t.from / "A.txt"} << "A";
+    std::ofstream{t.from / "a.txt"} << "a";
+    const TransferResult result =
+        nordend::fs::run_transfer({.kind = TransferKind::move,
+                                   .source = t.from,
+                                   .names = {"a.txt"},
+                                   .destination = t.to,
+                                   .force_copy = true,
+                                   .mount_table = table_of(elsewhere.path, t.to, "vfat")},
+                                  {}, {});
+    CHECK(result.placed == Names{"a.txt"});
+    CHECK(result.renamed == 0);
+    CHECK(read_file(t.from / "A.txt") == "A");
+}
+
 TEST_CASE("transfer: onto FAT, a changed name gives no photo another's sidecar") {
     Tree t;
     const TempDir elsewhere;

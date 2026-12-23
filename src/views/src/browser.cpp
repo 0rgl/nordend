@@ -6888,8 +6888,13 @@ void Browser::open_from_archive(const Folder& folder, std::vector<fs::Entry> fil
             }
             std::vector<fs::Entry> opened;
             for (const fs::Entry& file : files) {
-                if (std::ranges::find(result.placed, file.name) != result.placed.end()) {
+                // By where it came from: a disk may have refused its name.
+                const auto item = std::ranges::find(result.items, file.name, [](const auto& each) {
+                    return each.from.filename().string();
+                });
+                if (item != result.items.end()) {
                     opened.push_back(file);
+                    opened.back().name = item->to.filename().string();
                 }
             }
             if (opened.empty()) {
