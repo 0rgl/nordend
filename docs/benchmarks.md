@@ -37,6 +37,9 @@ folder of 10 000 files:
 The extra 0.04 ms a frame is the Folder column. After Back, anonymous memory is 36.7 MB, against
 35.7 MB in the same folder when nothing was searched.
 
+Sorting 10 000 results from 1000 folders by the Folder column takes 8.2 ms, once for each click
+(`Listing::set_order()`, median of 21 runs in the same container). By name it takes 0.8 ms.
+
 ### 2026-12-22: settings panel, closed
 
 Measured in the rootless podman `fedora:45` container (headless Weston, `/dev/dri`, RX 9070 XT,

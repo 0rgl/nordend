@@ -602,19 +602,6 @@ std::error_code make_folders(const std::filesystem::path& path) {
     return last_error();
 }
 
-// The mount path is on, links followed: its mount ID, or its device where the kernel gives none.
-std::optional<std::uint64_t> mount_of(const std::filesystem::path& path, std::error_code& error) {
-    struct statx info{};
-    if (statx(AT_FDCWD, path.c_str(), 0, STATX_MNT_ID, &info) != 0) {
-        error = last_error();
-        return std::nullopt;
-    }
-    if ((info.stx_mask & STATX_MNT_ID) != 0) {
-        return info.stx_mnt_id;
-    }
-    return (std::uint64_t{info.stx_dev_major} << 32U) | info.stx_dev_minor;
-}
-
 // Whether a restore into directory can be a rename from the trash folder files: the nearest
 // folder of directory that exists, links followed (a link on the disk can lead off it), is on
 // the same mount (a rename between two mounts of one file system fails too). An error other than

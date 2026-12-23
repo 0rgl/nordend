@@ -13,7 +13,7 @@ namespace nordend::views {
 
 struct FileOperation {
     enum class Kind : std::uint8_t {
-        rename,   // items of one folder: from the old names to the new (their sidecars follow)
+        rename,   // from the old names to the new (their sidecars follow)
         create,   // one item: to = the new folder or file; from = its template, or empty
         copy,     // undone by trashing the copies
         move,     // undone by moving them back
@@ -31,6 +31,7 @@ struct FileOperation {
     // Copies and moves: files put in the place of others, not in items (the old ones are gone);
     // the undo says so.
     std::size_t replaced{0};
+    std::filesystem::path root{};  // renames only: as in fs::rename_paths()
 };
 
 // What the operation did, for "Undone: ..." and "Redone: ...": "“P1.ORF” is “Lake.ORF” again",

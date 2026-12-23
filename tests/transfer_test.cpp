@@ -1755,3 +1755,31 @@ TEST_CASE("transfer: onto FAT, a changed name that is there is asked about, fold
     CHECK(read_file(t.to / "02_11" / "a_b") == "old");
     CHECK(read_file(t.to / "02_11" / "c") == "c");
 }
+
+TEST_CASE("by_disk: one request for the folders of a disk, a linked folder its own") {
+    const TempDir dir;
+    const fs::path root = dir.path / "root";
+    fs::create_directories(root / "a" / "in");
+    fs::create_directories(root / "b");
+    fs::create_directories(dir.path / "real");
+    fs::create_directory_symlink(dir.path / "real", root / "link");
+    using nordend::fs::by_disk;
+    using nordend::fs::SourceItems;
+    const auto shown = [](const std::vector<SourceItems>& requests) {
+        std::vector<std::pair<fs::path, std::vector<std::string>>> out;
+        for (const SourceItems& items : requests) {
+            out.emplace_back(items.folder, items.names);
+        }
+        return out;
+    };
+    using Shown = std::vector<std::pair<fs::path, std::vector<std::string>>>;
+    CHECK(shown(by_disk({root / "a" / "x", root / "a" / "in" / "x", root / "a" / "y"})) ==
+          Shown{{root / "a", {"x", "y", "in/x"}}});
+    CHECK(shown(by_disk({root / "a" / "x", root / "b" / "x"})) == Shown{{root, {"a/x", "b/x"}}});
+    CHECK(shown(by_disk({root / "a" / "x", root / "link" / "x", root / "b" / "x"})) ==
+          Shown{{root, {"a/x", "b/x"}}, {root / "link", {"x"}}});
+    // What cannot be looked at goes on its own, and its transfer says why.
+    CHECK(shown(by_disk({root / "a" / "x", root / "gone" / "x"})) ==
+          Shown{{root / "a", {"x"}}, {root / "gone", {"x"}}});
+    CHECK(by_disk({}).empty());
+}

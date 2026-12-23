@@ -38,7 +38,8 @@ constexpr std::array kListSizeWords{
     std::pair{"largest", std::size_t{4}}};
 constexpr std::array kSortKeys{
     std::pair{"name", fs::SortKey::name}, std::pair{"size", fs::SortKey::size},
-    std::pair{"modified", fs::SortKey::modified}, std::pair{"type", fs::SortKey::type}};
+    std::pair{"modified", fs::SortKey::modified}, std::pair{"type", fs::SortKey::type},
+    std::pair{"folder", fs::SortKey::folder}};
 
 // The limits the views themselves keep (Sidebar, InfoPane, DetailsView, WindowOptions).
 constexpr float kSidebarMin = 140.0F;

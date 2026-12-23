@@ -4,6 +4,7 @@
 #include <functional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -28,7 +29,13 @@ bool set_collation(const char* locale);
 // The same for entries, by their sort_key when they have one.
 [[nodiscard]] int compare_names(const Entry& a, const Entry& b);
 
-enum class SortKey : std::uint8_t { name, size, modified, type };
+enum class SortKey : std::uint8_t {
+    name,
+    size,
+    modified,
+    type,
+    folder,  // search results only: elsewhere it sorts by name
+};
 
 struct SortOrder {
     SortKey key{SortKey::name};
@@ -89,6 +96,7 @@ public:
         entries_.clear();
         hidden_.clear();
         held_.clear();
+        folder_keys_.clear();
     }
 
     [[nodiscard]] const SortOrder& order() const noexcept { return order_; }
@@ -111,7 +119,21 @@ private:
 
     void merge(std::vector<Entry> chunk);
 
+    void add_folder_keys(const std::vector<Entry>& entries);
+
+    [[nodiscard]] bool before(const Entry& a, const Entry& b) const;
+
+    struct Hash {
+        using is_transparent = void;  // NOLINT(readability-identifier-naming): standard name
+
+        std::size_t operator()(std::string_view text) const noexcept {
+            return std::hash<std::string_view>{}(text);
+        }
+    };
+
     SortOrder order_;
+    // For SortKey::folder: too slow to make at every comparison.
+    std::unordered_map<std::string, std::string, Hash, std::equal_to<>> folder_keys_;
     std::vector<Entry> entries_;
     std::vector<Entry> hidden_;
     bool show_hidden_{true};

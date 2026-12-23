@@ -42,6 +42,12 @@ struct Entry {
         return std::string_view{name}.substr(name.rfind('/') + 1);
     }
 
+    // "Trip" for "Trip/P1.ORF", "" outside search results.
+    [[nodiscard]] std::string_view folder() const noexcept {
+        const std::size_t slash = name.rfind('/');
+        return std::string_view{name}.substr(0, slash == std::string::npos ? 0 : slash);
+    }
+
     [[nodiscard]] bool is_directory() const noexcept { return kind == EntryKind::directory; }
 };
 

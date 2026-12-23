@@ -619,8 +619,16 @@ README's [What's next](../README.md#whats-next).
   list has a Folder column, the grid a second line with the folder, and the column view shows them
   as one column. Show in Folder in the menu goes to where a file is, and Ctrl+Shift+C copies the
   paths of the selected files. What Nordend itself changes shows at once; F5 searches again for the
-  rest. Nothing can be copied, moved, renamed, deleted or pasted in the results yet, and their tab
-  is not saved for the next start.
+  rest. Their tab is not saved for the next start.
+- **Operations on the results:** copy, cut, Move to Trash, Delete Permanently, F2, Shift+F2,
+  Compress and dragging out work on the files you select, whichever folders they are in. One Ctrl+Z
+  undoes the whole operation, except a permanent delete. Files with the same name from different
+  folders are all kept, the later ones with a number, and a file that was in the destination before
+  is never replaced without a question. F2 and Shift+F2 change the names and leave each file in its
+  folder. A selected folder takes the selected files inside it along, and darktable sidecars go with
+  their photos. The archive goes into the deepest folder that holds everything selected, and the
+  status bar names it. A click on the Folder title sorts by folder. Nothing can be pasted, dropped
+  or made in the results.
 - **Sidebar:** Places (your home and its folders: Downloads, Pictures… in your language, from
   `user-dirs.dirs`, and the Trash), your GTK bookmarks (shared with other file managers) and
   Drives: the file system first, then the disks. A disk appears as soon as it is mounted and

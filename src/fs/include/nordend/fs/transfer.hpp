@@ -28,8 +28,8 @@ enum class TransferKind : std::uint8_t {
 struct TransferRequest {
     TransferKind kind{TransferKind::copy};
     std::filesystem::path source;  // the folder the items are in
-    // Copy, move, trash and erase take items of the folders below it too ("Trip/P1.ORF"), all on
-    // one disk: the caller makes a request for each.
+    // Copy, move, trash, erase and compress take items of the folders below it too
+    // ("Trip/P1.ORF"), all on one disk: the caller makes a request for each (by_disk()).
     std::vector<std::string> names;
     std::filesystem::path destination;  // the folder they go to
     // Tests: move by copying and deleting even on one file system (the path between disks).
@@ -58,6 +58,8 @@ struct TransferRequest {
     bool from_archive{false};
     // compress: the archive's name, and its kind (a zip, else a tar.gz).
     std::string archive_name{};  // NOLINT(readability-redundant-member-init): as trash_top
+    // compress: the folder source is below, as in rename_paths(); empty: not looked at.
+    std::filesystem::path root{};  // NOLINT(readability-redundant-member-init): as trash_top
     bool tar_gz{false};
 };
 
@@ -178,6 +180,15 @@ struct TransferCallbacks {
 [[nodiscard]] TransferResult run_transfer(const TransferRequest& request,
                                           const core::CancelToken& token,
                                           const TransferCallbacks& callbacks);
+
+struct SourceItems {
+    std::filesystem::path folder;
+    std::vector<std::string> names;  // or paths below folder
+};
+
+// One request's items for each disk, so that equal names are seen together. What is reached
+// through a link stays apart, as transfers refuse it. Blocking.
+[[nodiscard]] std::vector<SourceItems> by_disk(const std::vector<std::filesystem::path>& paths);
 
 // "3.4 GB", as the status bar writes sizes (decimal units).
 [[nodiscard]] std::string human_size(std::uint64_t bytes);

@@ -158,6 +158,9 @@ std::vector<std::string> list(int dir, std::error_code& error) {
     return names;
 }
 
+// "Trip/" for "Trip/P1.ORF", "" for a name.
+std::string_view folder_of(std::string_view path) { return path.substr(0, path.rfind('/') + 1); }
+
 // Marks what is in the way of items, until nothing new is: a blocked item keeps its name and its
 // sidecars theirs, which may block another one.
 void block(std::vector<PlannedRename>& items, std::span<const std::string> entries) {
@@ -176,14 +179,15 @@ void block(std::vector<PlannedRename>& items, std::span<const std::string> entri
                 }
             }
         }
-        const auto blocked = [&](const std::string& name) -> std::string {
+        const auto blocked = [&](const std::string& path) -> std::string {
+            const std::string_view name = std::string_view{path}.substr(folder_of(path).size());
             if (const std::optional<std::string> why = name_problem(name)) {
                 return *why;
             }
-            if (present.contains(name) && !leaving.contains(name)) {
+            if (present.contains(path) && !leaving.contains(path)) {
                 return core::trf("{} already exists", name);
             }
-            if (taken[name] > 1) {
+            if (taken[path] > 1) {
                 return core::tr("Another item would get this name");
             }
             return {};
@@ -385,6 +389,7 @@ RenamePlan plan_renames(std::span<const RenameItem> items, const RenameRules& ru
     // Find and replace, keeping the name and the extension apart for the numbering.
     struct Draft {
         const RenameItem* item{nullptr};
+        std::string_view folder;
         std::string stem;
         std::string extension;
         std::vector<std::string> sidecars;
@@ -398,8 +403,11 @@ RenamePlan plan_renames(std::span<const RenameItem> items, const RenameRules& ru
         const auto split = [&item](std::string_view name) {
             return item.folder ? std::pair{name, std::string_view{}} : split_extension(name);
         };
-        const auto [stem, extension] = split(item.name);
+        const std::string_view folder = folder_of(item.name);
+        const std::string_view name = std::string_view{item.name}.substr(folder.size());
+        const auto [stem, extension] = split(name);
         Draft draft{.item = &item,
+                    .folder = folder,
                     .stem = std::string{stem},
                     .extension = std::string{extension},
                     .sidecars = {},
@@ -425,7 +433,7 @@ RenamePlan plan_renames(std::span<const RenameItem> items, const RenameRules& ru
                     }
                     break;
                 case RenameRules::Part::both: {
-                    replaced = pattern.replace(item.name, rules.replace);
+                    replaced = pattern.replace(name, rules.replace);
                     const auto [new_stem, new_extension] = split(replaced.text);
                     draft.stem = new_stem;
                     draft.extension = new_extension;
@@ -444,7 +452,8 @@ RenamePlan plan_renames(std::span<const RenameItem> items, const RenameRules& ru
     std::set<std::string_view> followers;
     for (const Draft& draft : drafts) {
         if (!draft.problem.empty() ||
-            (rules.numbering.empty() && draft.stem + draft.extension == draft.item->name)) {
+            (rules.numbering.empty() && std::format("{}{}{}", draft.folder, draft.stem,
+                                                    draft.extension) == draft.item->name)) {
             continue;
         }
         for (const std::string& sidecar : draft.sidecars) {
@@ -470,12 +479,13 @@ RenamePlan plan_renames(std::span<const RenameItem> items, const RenameRules& ru
             number += step;
         }
         if (planned.problem.empty()) {
-            planned.to = draft.stem + draft.extension;
+            planned.to = std::format("{}{}{}", draft.folder, draft.stem, draft.extension);
         }
         if (planned.problem.empty() && planned.to != from) {
             if (draft.stem.empty()) {
                 planned.problem = core::tr("A name cannot be empty");  // not ".jpg", a hidden file
-            } else if (const std::optional<std::string> why = name_problem(planned.to)) {
+            } else if (const std::optional<std::string> why =
+                           name_problem(draft.stem + draft.extension)) {
                 planned.problem = *why;
             } else {
                 for (const std::string& sidecar : draft.sidecars) {
@@ -507,7 +517,9 @@ RenamePlan plan_one_name(std::span<const RenameItem> items, std::string_view nam
         }
     }
     const auto extension = [](const RenameItem& item) {
-        return item.folder ? std::string_view{} : split_extension(item.name).second;
+        const std::string_view path = item.name;
+        return item.folder ? std::string_view{}
+                           : split_extension(path.substr(folder_of(path).size())).second;
     };
     // Names of entries that go, folded: one of them spelled otherwise is in the way where case
     // does not count, until it goes, which rename_batch() does not wait for.
@@ -563,9 +575,10 @@ RenamePlan plan_one_name(std::span<const RenameItem> items, std::string_view nam
         }
     }
     const auto numbered_name = [&](std::size_t i, int number) {
+        const std::string_view folder = folder_of(items[i].name);
         const std::string_view suffix = extension(items[i]);
-        return number == 0 ? std::format("{}{}", name, suffix)
-                           : std::format("{} {}{}", name, number, suffix);
+        return number == 0 ? std::format("{}{}{}", folder, name, suffix)
+                           : std::format("{}{} {}{}", folder, name, number, suffix);
     };
     // The item to keep must be one that has the name and is not a sidecar following its photo;
     // else nothing changes.
@@ -681,7 +694,8 @@ RenamePlan plan_one_name(std::span<const RenameItem> items, std::string_view nam
         if (planned.to != from) {
             if (name.empty()) {
                 planned.problem = core::tr("A name cannot be empty");
-            } else if (const std::optional<std::string> why = name_problem(planned.to)) {
+            } else if (const std::optional<std::string> why = name_problem(
+                           std::string_view{planned.to}.substr(folder_of(from).size()))) {
                 planned.problem = *why;
             } else {
                 for (const std::string& sidecar : sidecars[i]) {
@@ -695,8 +709,14 @@ RenamePlan plan_one_name(std::span<const RenameItem> items, std::string_view nam
     return plan;
 }
 
-BatchRenamed rename_batch(const std::filesystem::path& directory,
-                          std::span<const NameChange> changes) {
+namespace {
+
+// What moves together: a change, and the sidecars that follow it.
+using Unit = std::vector<NameChange>;
+
+// moved takes a unit for each change; without it sidecars stay. root: as in rename_paths().
+BatchRenamed rename_in(const std::filesystem::path& root, const std::filesystem::path& directory,
+                       std::span<const NameChange> changes, std::vector<Unit>* moved) {
     BatchRenamed result;
     std::set<std::string_view> froms;
     for (const NameChange& change : changes) {
@@ -712,10 +732,11 @@ BatchRenamed rename_batch(const std::filesystem::path& directory,
             return result;
         }
     }
-    const int dir = open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    std::error_code unopened;
+    const int dir = open_below(root, directory, unopened);
     if (dir < 0) {
-        result.problem = core::trf("Cannot rename in {}: {}", directory.filename().string(),
-                                   last_error().message());
+        result.problem =
+            core::trf("Cannot rename in {}: {}", directory.filename().string(), unopened.message());
         return result;
     }
 
@@ -747,16 +768,20 @@ BatchRenamed rename_batch(const std::filesystem::path& directory,
             continue;
         }
         moves.push_back({.from = change.from, .to = change.to, .temporary = {}});
+        if (moved != nullptr) {
+            moved->push_back({change});
+        }
         struct stat info{};
         if (fstatat(dir, change.from.c_str(), &info, AT_SYMLINK_NOFOLLOW) != 0) {
             result.problem = core::trf("Cannot rename {}: {}", change.from, last_error().message());
             return result;
         }
-        if (!S_ISREG(info.st_mode)) {
+        if (moved == nullptr || !S_ISREG(info.st_mode)) {
             continue;
         }
         for (auto& [sidecar, renamed] : sidecar_renames(sidecars, change.from, change.to)) {
             if (!froms.contains(sidecar)) {
+                moved->back().push_back({.from = sidecar, .to = renamed});
                 moves.push_back(
                     {.from = std::move(sidecar), .to = std::move(renamed), .temporary = {}});
                 ++result.sidecars;
@@ -868,6 +893,117 @@ BatchRenamed rename_batch(const std::filesystem::path& directory,
         }
     }
     return result;
+}
+
+}  // namespace
+
+BatchRenamed rename_batch(const std::filesystem::path& directory,
+                          std::span<const NameChange> changes) {
+    std::vector<Unit> moved;
+    return rename_in({}, directory, changes, &moved);
+}
+
+namespace {
+
+struct FolderChanges {
+    std::filesystem::path folder;
+    std::vector<NameChange> names;
+    std::vector<Unit> moved{};
+};
+
+// Gives the old names back, to as many as can have them, and only to what was moved: a sidecar
+// that was there before stays. The rest go to failed.
+void rename_back(const std::filesystem::path& root, const FolderChanges& done,
+                 PathsRenamed& failed) {
+    std::vector<Unit> left;
+    std::vector<NameChange> all;
+    for (const Unit& unit : done.moved) {
+        Unit back;
+        for (const NameChange& name : unit) {
+            back.push_back({.from = name.to, .to = name.from});
+        }
+        all.insert(all.end(), back.begin(), back.end());
+        left.push_back(std::move(back));
+    }
+    if (rename_in(root, done.folder, all, nullptr).problem.empty()) {
+        return;
+    }
+    // One by one, again while that frees a name another one waits for.
+    for (std::size_t before = left.size() + 1; left.size() < before;) {
+        before = left.size();
+        std::erase_if(left, [&](const Unit& unit) {
+            return rename_in(root, done.folder, unit, nullptr).problem.empty();
+        });
+    }
+    for (const Unit& unit : left) {
+        const NameChange& name = unit.front();
+        failed.renamed.push_back({.from = done.folder / name.to, .to = done.folder / name.from});
+        failed.stranded.push_back(
+            core::trf("“{}” could not be named “{}” again", name.from, name.to));
+    }
+}
+
+}  // namespace
+
+PathsRenamed rename_paths(const std::filesystem::path& root, std::span<const PlacedItem> changes) {
+    PathsRenamed result;
+    result.root = root;
+    std::vector<FolderChanges> folders;
+    std::unordered_map<std::string, std::size_t> places;
+    for (const PlacedItem& change : changes) {
+        std::filesystem::path folder = change.from.parent_path();
+        if (change.to.parent_path() != folder) {
+            result.problem = core::trf("Cannot rename {}: {}", change.from.filename().string(),
+                                       std::make_error_code(std::errc::invalid_argument).message());
+            return result;
+        }
+        const auto [it, added] = places.try_emplace(folder.string(), folders.size());
+        if (added) {
+            folders.push_back({.folder = std::move(folder), .names = {}});
+        }
+        folders[it->second].names.push_back(
+            {.from = change.from.filename().string(), .to = change.to.filename().string()});
+    }
+    for (std::size_t i = 0; i < folders.size(); ++i) {
+        FolderChanges& at = folders[i];
+        BatchRenamed done = rename_in(root, at.folder, at.names, &at.moved);
+        if (done.problem.empty()) {
+            result.sidecars += done.sidecars;
+            for (const NameChange& name : done.renamed) {
+                result.renamed.push_back(
+                    {.from = at.folder / name.from, .to = at.folder / name.to});
+            }
+            continue;
+        }
+        PathsRenamed failed;
+        failed.root = root;
+        failed.problem = std::move(done.problem);
+        failed.stranded = std::move(done.stranded);
+        while (i-- > 0) {
+            rename_back(root, folders[i], failed);
+        }
+        std::ranges::reverse(failed.renamed);  // what is inside a folder before it again
+        return failed;
+    }
+    return result;
+}
+
+std::vector<std::string> paths_beside(const std::filesystem::path& root,
+                                      std::span<const RenameItem> paths) {
+    std::vector<std::string> beside;
+    std::unordered_set<std::string_view> seen;
+    for (const RenameItem& item : paths) {
+        const std::string_view folder = folder_of(item.name);
+        if (!seen.insert(folder).second) {
+            continue;
+        }
+        std::error_code error;
+        for (std::filesystem::directory_iterator at{root / folder, error}, end; !error && at != end;
+             at.increment(error)) {
+            beside.push_back(std::format("{}{}", folder, at->path().filename().string()));
+        }
+    }
+    return beside;
 }
 
 }  // namespace nordend::fs

@@ -4,6 +4,41 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-23 — Operations on Find Files results
+
+**Done**
+- Copy, cut, trash, delete, F2, Shift+F2, compress and dragging out work in the results (#217). The
+  menu and the palette offer them. Pasting, dropping, links and new files are still refused.
+- A selection is one request with paths below the searched folder. The search never leaves its
+  disk, so one request is enough. If a folder was replaced by a link or a mount after the search,
+  its items stay where they are and an error says so.
+- Files dropped or pasted from several folders used to make a transfer for each folder.
+  `by_disk()` now puts those on one disk into one request, so files with the same name are numbered
+  as they are in the results. A disk mounted in two places counts as two, because each place has its
+  own trash. The lookup runs on a worker, and files from one folder skip it.
+- `rename_paths()` renames in several folders, all or nothing. If one folder fails, the folders
+  already done get their old names back. A file whose old name was taken in the meantime keeps the
+  new one, and Ctrl+Z tries again. Each folder is opened step by step from the searched one without
+  following links. What is inside a renamed folder goes before the folder, and Ctrl+Z goes the other
+  way round.
+- `plan_renames()` and `plan_one_name()` take paths and change only the last part. The names already
+  in those folders are read on a worker, so Shift+F2 in the results opens after that.
+- Compress puts the archive into the deepest folder that holds everything selected, and the paths in
+  it start there. The searched folder may be far above the files.
+- The cursor stays in its place when its file leaves the results.
+- `SortKey::folder` compares folders name by name, so what is inside a folder comes right after it.
+  `Listing` keeps one sort key for each folder. The order is shared with the other views, and
+  outside the results it means by name.
+- Files that were cut are faded in the results and in their own folder.
+
+**Open**
+- Actions, scripts, Extract Here, Create Link and Allow Running as Program are not offered in the
+  results.
+- Links dropped with Alt from several folders still ask about equal names.
+- The file chooser does not offer the results.
+
+---
+
 ## 2026-12-23 — Find Files results as a folder
 
 **Done**

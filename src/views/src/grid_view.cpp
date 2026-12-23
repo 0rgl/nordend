@@ -331,7 +331,7 @@ void GridView::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme:
             }
             const fs::Entry& entry = entries[i];
             const float x = area_.x + kPadding + (static_cast<float>(column) * cell_width_);
-            const bool cut = cut_ != nullptr && cut_->holds(folder_->path(), entry);
+            const bool cut = cut_ != nullptr && cut_->holds(folder_->base(), entry);
             const ItemStyle style =
                 item_style(palette, entry,
                            {.selected = folder_->is_selected(entry.name),

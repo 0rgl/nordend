@@ -9,6 +9,7 @@
 #include <expected>
 #include <fcntl.h>
 #include <format>
+#include <map>
 #include <poll.h>
 #include <random>
 #include <span>
@@ -19,6 +20,7 @@
 
 #include "names.hpp"
 #include "nordend/core/i18n.hpp"
+#include "nordend/fs/transfer.hpp"
 
 namespace nordend::fs {
 namespace {
@@ -463,6 +465,122 @@ std::vector<std::string> templates_in(const std::filesystem::path& directory) {
     }
     std::ranges::sort(names);
     return names;
+}
+
+std::optional<std::uint64_t> mount_of(const std::filesystem::path& path, std::error_code& error) {
+    struct statx info{};
+    if (statx(AT_FDCWD, path.c_str(), 0, STATX_MNT_ID, &info) != 0) {
+        error = last_error();
+        return std::nullopt;
+    }
+    if ((info.stx_mask & STATX_MNT_ID) != 0) {
+        return info.stx_mnt_id;
+    }
+    return (std::uint64_t{info.stx_dev_major} << 32U) | info.stx_dev_minor;
+}
+
+int open_below(const std::filesystem::path& root, const std::filesystem::path& folder,
+               std::error_code& error) {
+    constexpr int flags = O_DIRECTORY | O_CLOEXEC;
+    const bool whole = root.empty() || folder.native().size() <= root.native().size();
+    int at = open(whole ? folder.c_str() : root.c_str(), flags | (whole ? O_RDONLY : O_PATH));
+    struct stat top{};
+    if (at < 0 || fstat(at, &top) != 0) {
+        error = last_error();
+    }
+    if (whole || error) {
+        return at;
+    }
+    const std::filesystem::path below = folder.lexically_relative(root);
+    for (auto part = below.begin(); part != below.end() && !error; ++part) {
+        const int access = std::next(part) == below.end() ? O_RDONLY : O_PATH;
+        const int next =
+            *part == ".." ? -1 : openat(at, part->c_str(), flags | O_NOFOLLOW | access);
+        struct stat info{};
+        if (next < 0 || fstat(next, &info) != 0) {
+            error =
+                *part == ".." ? std::make_error_code(std::errc::invalid_argument) : last_error();
+        } else if (info.st_dev != top.st_dev) {
+            error = std::make_error_code(std::errc::cross_device_link);
+        }
+        close(at);
+        at = next;
+    }
+    if (error && at >= 0) {
+        close(at);
+        at = -1;
+    }
+    return at;
+}
+
+std::vector<SourceItems> by_disk(const std::vector<std::filesystem::path>& paths) {
+    std::vector<SourceItems> folders;
+    std::unordered_map<std::string, std::size_t> places;
+    for (const std::filesystem::path& path : paths) {
+        std::filesystem::path folder = path.parent_path();
+        const auto [it, added] = places.try_emplace(folder.string(), folders.size());
+        if (added) {
+            folders.push_back({.folder = std::move(folder), .names = {}});
+        }
+        folders[it->second].names.push_back(path.filename().string());
+    }
+
+    // A disk mounted in two places has a trash in each, and no rename goes between them.
+    using Disk = std::pair<dev_t, std::uint64_t>;
+    std::map<Disk, std::filesystem::path> shared;  // the deepest folder above all
+    std::vector<std::optional<Disk>> disks;
+    for (const SourceItems& items : folders) {
+        struct stat info{};
+        std::error_code unknown;
+        const std::optional<std::uint64_t> mount = mount_of(items.folder, unknown);
+        // Where "a/../b" is cannot be told from its text.
+        if (!mount || items.folder != items.folder.lexically_normal() ||
+            stat(items.folder.c_str(), &info) != 0) {
+            disks.emplace_back();
+            continue;
+        }
+        const Disk disk{info.st_dev, *mount};
+        disks.emplace_back(disk);
+        const auto [it, added] = shared.try_emplace(disk, items.folder);
+        if (!added) {
+            std::filesystem::path common;
+            const auto end = std::ranges::mismatch(it->second, items.folder).in1;
+            for (auto part = it->second.begin(); part != end; ++part) {
+                common /= *part;
+            }
+            it->second = std::move(common);
+        }
+    }
+
+    std::vector<SourceItems> requests;
+    std::map<Disk, std::size_t> request_of;
+    for (std::size_t i = 0; i < folders.size(); ++i) {
+        SourceItems& items = folders[i];
+        bool alone = !disks[i];
+        if (!alone) {
+            const std::filesystem::path& top = shared.at(*disks[i]);
+            for (std::filesystem::path at = items.folder; !alone && at != top;
+                 at = at.parent_path()) {
+                struct stat info{};
+                alone = lstat(at.c_str(), &info) != 0 || S_ISLNK(info.st_mode);
+            }
+        }
+        if (alone) {
+            requests.push_back(std::move(items));
+            continue;
+        }
+        const std::filesystem::path& top = shared.at(*disks[i]);
+        const auto [it, added] = request_of.try_emplace(*disks[i], requests.size());
+        if (added) {
+            requests.push_back({.folder = top, .names = {}});
+        }
+        const std::filesystem::path below = items.folder.lexically_relative(top);
+        for (std::string& name : items.names) {
+            requests[it->second].names.push_back(below == "." ? std::move(name)
+                                                              : (below / name).string());
+        }
+    }
+    return requests;
 }
 
 Picked by_folder(const std::filesystem::path& source, const std::vector<std::string>& names,

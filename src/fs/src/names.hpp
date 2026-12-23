@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <fcntl.h>
 #include <filesystem>
 #include <format>
@@ -10,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <sys/stat.h>
+#include <system_error>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -26,9 +28,10 @@ inline std::pair<std::string_view, std::string_view> split_extension(std::string
 }
 
 // At the last dot alone, as darktable names a photo's sidecars: "a.tar.gz" -> {"a.tar", ".gz"}.
+// Folders do not count: "x.y/a.jpg" -> {"x.y/a", ".jpg"}.
 inline std::pair<std::string_view, std::string_view> split_last_extension(std::string_view name) {
     const std::size_t dot = name.rfind('.');
-    if (dot == std::string_view::npos || dot == 0) {
+    if (dot == std::string_view::npos || dot <= name.rfind('/') + 1) {
         return {name, {}};
     }
     return {name.substr(0, dot), name.substr(dot)};
@@ -45,6 +48,14 @@ std::string folded(std::string_view text);
 // a and b are one name in another case ("a.JPG", "a.jpg"; "Ärger", "ärger"), by Unicode's case
 // folding (PCRE2). A trailing dot or space, which FAT also ignores, is another name.
 bool only_case_differs(std::string_view a, std::string_view b);
+
+// The mount path is on, links followed: its mount ID, or its device where the kernel gives none.
+std::optional<std::uint64_t> mount_of(const std::filesystem::path& path, std::error_code& error);
+
+// Opens folder, reached from root by real folders of its disk alone; an empty root allows any
+// folder. -1 and error when it cannot be.
+int open_below(const std::filesystem::path& root, const std::filesystem::path& folder,
+               std::error_code& error);
 
 // Items of one folder, below the request's ("" for that folder itself).
 struct ItemsIn {

@@ -6,6 +6,7 @@
 #include <utility>
 #include <xkbcommon/xkbcommon-keysyms.h>
 
+#include "draw_helpers.hpp"
 #include "nordend/core/i18n.hpp"
 
 namespace nordend::views {
@@ -527,7 +528,7 @@ void RenamePanel::draw(ui::Renderer& renderer, const ui::Rect& bounds,
             }
             const bool changes = item.to != item.from;
             if (line >= first_row_) {
-                renderer.draw_text(item.from, left, text_y(line_y), kTextSize,
+                renderer.draw_text(last_part(item.from), left, text_y(line_y), kTextSize,
                                    changes ? palette.on_surface : palette.on_surface_variant, half,
                                    ui::Ellipsis::middle);
                 renderer.draw_text("→", left + half + 8.0F, text_y(line_y), kTextSize,
@@ -541,7 +542,7 @@ void RenamePanel::draw(ui::Renderer& renderer, const ui::Rect& bounds,
                     sidecars.empty() ? 0.0F : width_of(renderer, sidecars, kTextSize) + 12.0F;
                 const float to_x = left + half + 30.0F;
                 renderer.draw_text(
-                    item.to, to_x, text_y(line_y), kTextSize,
+                    last_part(item.to), to_x, text_y(line_y), kTextSize,
                     item.problem.empty() && changes ? palette.primary : palette.on_surface_variant,
                     right - to_x - sidecars_width, ui::Ellipsis::middle);
                 if (!sidecars.empty()) {

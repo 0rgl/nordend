@@ -107,7 +107,10 @@ public:
     // Search results only (DirectoryModel).
     void reload() { model_.reload(); }
 
-    void recheck(const std::vector<std::filesystem::path>& changed) { model_.recheck(changed); }
+    void recheck(const std::vector<std::filesystem::path>& changed,
+                 const std::vector<fs::PlacedItem>& renamed) {
+        model_.recheck(changed, renamed);
+    }
 
     // A folder inside an archive (0.9.0): read-only.
     [[nodiscard]] bool is_archive() const noexcept { return model_.is_archive(); }
@@ -297,6 +300,9 @@ struct Above {
 };
 
 [[nodiscard]] Above above(const std::filesystem::path& path);
+
+// Outside search results, sorting by folder is by name.
+[[nodiscard]] fs::SortKey shown_sort(const fs::SortOrder& order, const Folder* folder);
 
 // The glob for what is typed to select by name (Ctrl+S): as typed when it has a wildcard (*, ? or
 // [), else the text anywhere in a name ("ORF" is "*ORF*"). Empty when nothing is typed.

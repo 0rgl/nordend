@@ -23,6 +23,7 @@ void NameEditor::start(std::shared_ptr<Folder> folder, std::string name, bool di
     busy_ = false;
     ++session_;
     slot_ = EditSlot{.folder = folder_.get(), .name = name, .rect = std::nullopt};
+    name.erase(0, name.rfind('/') + 1);
     // The name without its extension, as the part one usually changes; a folder's whole name.
     const std::size_t end = directory ? name.size() : fs::extension_start(name);
     original_ = name;
@@ -43,8 +44,8 @@ void NameEditor::start(std::shared_ptr<Folder> folder, std::vector<std::string> 
     folder_ = std::move(folder);
     busy_ = false;
     ++session_;
-    const std::string& first = names.front();
-    slot_ = EditSlot{.folder = folder_.get(), .name = first, .rect = std::nullopt};
+    slot_ = EditSlot{.folder = folder_.get(), .name = names.front(), .rect = std::nullopt};
+    const std::string first = names.front().substr(names.front().rfind('/') + 1);
     original_ = directory ? first : first.substr(0, fs::extension_start(first));
     names_ = std::move(names);
     field_.set_text(original_);

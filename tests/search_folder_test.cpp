@@ -601,7 +601,7 @@ TEST_CASE("results as a folder: Show in Folder goes to the file") {
     }));
 }
 
-TEST_CASE("results as a folder: nothing is changed from it") {
+TEST_CASE("results as a folder: nothing is pasted or made in it") {
     for (const Browser::Mode mode :
          {Browser::Mode::details, Browser::Mode::grid, Browser::Mode::columns}) {
         CAPTURE(static_cast<int>(mode));
@@ -616,18 +616,10 @@ TEST_CASE("results as a folder: nothing is changed from it") {
         f.folder()->select_name("photos/shot.orf");
 
         const std::vector<std::pair<std::string, std::function<void()>>> operations{
-            {"Delete", [&f] { f.press(key(XKB_KEY_Delete)); }},
-            {"Shift+Delete", [&f] { f.press(key(XKB_KEY_Delete, kShift)); }},
-            {"F2", [&f] { f.press(key(XKB_KEY_F2)); }},
-            {"Shift+F2", [&f] { f.press(key(XKB_KEY_F2, kShift)); }},
             {"Ctrl+V", [&f] { f.press(key(XKB_KEY_v, kCtrl)); }},
             {"Ctrl+Shift+N", [&f] { f.press(key(XKB_KEY_N, kCtrlShift)); }},
             {"new file", [&f] { f.browser.new_file("new.txt", {}); }},
-            {"compress", [&f] { f.browser.compress(false); }},
             {"links", [&f] { f.browser.create_links(); }},
-            {"rename", [&f] { f.browser.rename_entries({{"photos/shot.orf", "x.orf"}}); }},
-            {"Ctrl+X", [&f] { f.press(key(XKB_KEY_x, kCtrl)); }},
-            {"Ctrl+C", [&f] { f.press(key(XKB_KEY_c, kCtrl)); }},
         };
         for (const auto& [name, run] : operations) {
             CAPTURE(name);
@@ -635,48 +627,515 @@ TEST_CASE("results as a folder: nothing is changed from it") {
             run();
             CHECK(f.browser.status_bar().message() ==
                   "Not available in search results. Use Show in Folder first.");
-            CHECK_FALSE(f.browser.confirm_dialog().is_open());
             CHECK_FALSE(f.browser.name_editor().active());
-            // Enter would confirm a question or a name.
             REQUIRE(f.settle());
             wait(f.loop, 5ms);
             CHECK(tree(f.dir.path) == before);
         }
-
-        // What was cut or copied there is not on the clipboard: one.txt still is.
-        f.browser.open(f.a / "photos");
-        REQUIRE(f.settle());
-        f.browser.paste();
-        REQUIRE(f.settle());
-        CHECK(fs::exists(f.a / "photos" / "one.txt"));
-        CHECK(read_file(f.a / "photos" / "shot.orf") == "photos");
-        CHECK(read_file(f.a / "shot.orf") == "top");
     }
 }
 
-TEST_CASE("results as a folder: the menu and the palette offer nothing that changes files") {
+TEST_CASE("results as a folder: the menu and the palette offer what works there") {
     Fixture f;
     f.results("shot");
     f.folder()->select_name("photos/shot.orf");
     const Names ids = f.menu_ids();
-    CHECK(std::ranges::contains(ids, "open"));
-    CHECK(std::ranges::contains(ids, "show_in_folder"));
-    CHECK(std::ranges::contains(ids, "copy_path"));
+    CHECK(ids == Names{"open", "show_in_folder", "compress_zip", "compress_tar", "copy", "cut",
+                       "copy_path", "rename", "batch_rename", "trash", "erase", "sort"});
     Names palette;
     for (const nordend::views::PaletteItem& item : f.browser.palette_items()) {
         palette.push_back(item.id);
     }
-    CHECK(std::ranges::contains(palette, "command:refresh"));
-    CHECK(std::ranges::contains(palette, "command:show_in_folder"));
-    for (const std::string name : {"cut", "copy", "paste", "trash", "erase", "delete", "rename",
-                                   "batch_rename", "create_link", "compress", "compress_zip",
-                                   "extract_here", "new_folder", "new_file", "add_bookmark"}) {
+    for (const std::string name :
+         {"refresh", "show_in_folder", "copy", "cut", "rename", "batch_rename", "trash", "erase"}) {
         CAPTURE(name);
-        CHECK_FALSE(std::ranges::contains(ids, name));
+        CHECK(std::ranges::contains(palette, "command:" + name));
+    }
+    CHECK(std::ranges::contains(palette, "sort:folder"));
+    for (const std::string name :
+         {"paste", "create_link", "new_folder", "new_file", "add_bookmark"}) {
+        CAPTURE(name);
         CHECK_FALSE(std::ranges::contains(palette, "command:" + name));
     }
     f.folder()->set_cursor(std::nullopt);
     CHECK(f.menu_ids() == Names{"refresh", "copy_path", "sort"});
+}
+
+namespace {
+
+// The three shots, one of them with a sidecar, and an empty folder outside the one searched.
+struct Operations : Fixture {
+    fs::path to = dir.path / "to";
+    Names before;
+
+    Operations() {
+        write_file(a / "photos" / "shot.orf.xmp", "photos' edits");
+        fs::create_directories(to);
+        results("shot.orf");
+        before = tree(a);
+    }
+
+    void select(const Names& wanted) {
+        const std::vector<Entry>& entries = folder()->entries();
+        std::vector<std::size_t> rows;
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+            if (std::ranges::contains(wanted, entries[i].name)) {
+                rows.push_back(i);
+            }
+        }
+        REQUIRE(rows.size() == wanted.size());
+        folder()->select_rows(rows, false);
+    }
+
+    void select_shots() { select({"photos/album/shot.orf", "photos/shot.orf", "shot.orf"}); }
+
+    void paste_into(const fs::path& folder) {
+        browser.open(folder);
+        REQUIRE(settle());
+        browser.paste();
+        REQUIRE(settle());
+    }
+
+    void undo() {
+        REQUIRE(press(key(XKB_KEY_z, kCtrl)));
+        REQUIRE(settle());
+    }
+
+    void redo() {
+        REQUIRE(press(key(XKB_KEY_Z, kCtrlShift)));
+        REQUIRE(settle());
+    }
+
+    // The files of folder's tree by what is in them, whatever their names.
+    static Names contents(const fs::path& folder) {
+        Names found;
+        for (const fs::directory_entry& entry : fs::recursive_directory_iterator{folder}) {
+            if (entry.is_regular_file()) {
+                found.push_back(read_file(entry.path()));
+            }
+        }
+        std::ranges::sort(found);
+        return found;
+    }
+
+    [[nodiscard]] std::string cursor() {
+        const Entry* const entry = folder()->cursor_entry();
+        return entry == nullptr ? "" : entry->name;
+    }
+
+    void rename_to(const std::string& name) {
+        browser.name_editor().paste(name);
+        REQUIRE(press(key(XKB_KEY_Return)));
+        REQUIRE(run_until(loop, [this] { return !browser.name_editor().active(); }));
+        REQUIRE(settle());
+    }
+};
+
+const Names kAll{"album", "photos", "photos' edits", "top"};
+
+}  // namespace
+
+TEST_CASE("results: files of one name copied together are all kept, one Ctrl+Z") {
+    Operations f;
+    f.select_shots();
+    REQUIRE(f.press(key(XKB_KEY_c, kCtrl)));
+    f.paste_into(f.to);
+    CHECK_FALSE(f.browser.conflict_dialog().is_open());
+    CHECK(Operations::contents(f.to) == kAll);
+    CHECK(tree(f.a) == f.before);
+    // The sidecar has its own photo's name.
+    for (const fs::directory_entry& entry : fs::directory_iterator{f.to}) {
+        if (entry.path().extension() == ".xmp") {
+            CHECK(read_file(f.to / entry.path().stem()) == "photos");
+        }
+    }
+    f.undo();
+    CHECK(tree(f.to).empty());
+    CHECK(tree(f.a) == f.before);
+    f.redo();
+    CHECK(Operations::contents(f.to) == kAll);
+}
+
+TEST_CASE("results: what is there already is asked about, never replaced unasked") {
+    Operations f;
+    write_file(f.to / "shot.orf", "mine");
+    Names all = Operations::contents(f.a);
+    all.emplace_back("mine");
+    f.select_shots();
+    f.browser.take_selection(true);
+    f.browser.open(f.to);
+    REQUIRE(f.settle());
+    f.browser.paste();
+    // Each of the three wants the name: moved beside it, left where it is, moved beside it.
+    for (const auto answer :
+         std::to_array<xkb_keysym_t>({XKB_KEY_Return, XKB_KEY_s, XKB_KEY_Return})) {
+        REQUIRE(run_until(f.loop, [&f] { return f.browser.conflict_dialog().is_open(); }));
+        CHECK(read_file(f.to / "shot.orf") == "mine");
+        f.press(key(answer));
+    }
+    REQUIRE(f.settle());
+    CHECK(Operations::contents(f.to).size() >= 3);
+    CHECK(read_file(f.to / "shot.orf") == "mine");
+    Names after = Operations::contents(f.a);
+    const Names there = Operations::contents(f.to);
+    after.insert(after.end(), there.begin(), there.end());
+    CHECK(sorted(after) == sorted(all));
+}
+
+TEST_CASE("results: cut files move, fade wherever they are shown, and go back") {
+    Operations f;
+    f.select_shots();
+    REQUIRE(f.press(key(XKB_KEY_x, kCtrl)));
+    const nordend::views::CutMarks marks = f.browser.cut_marks();
+    CHECK(marks.holds(f.a, {.name = "photos/shot.orf"}));
+    CHECK(marks.holds(f.a / "photos", {.name = "shot.orf"}));
+    CHECK_FALSE(marks.holds(f.a / "photos", {.name = "one.txt"}));
+    CHECK_FALSE(marks.holds(f.to, {.name = "shot.orf"}));
+    f.browser.open_in_other_pane(f.to);
+    f.browser.switch_pane();
+    REQUIRE(f.settle());
+    if (f.folder()->is_search()) {
+        f.browser.switch_pane();
+    }
+    REQUIRE(f.folder()->path() == f.to);
+    f.browser.paste();
+    REQUIRE(f.settle());
+    CHECK(Operations::contents(f.to) == kAll);
+    CHECK(Operations::contents(f.a) == Names{"x"});
+    f.browser.switch_pane();
+    REQUIRE(f.becomes({}));
+    f.undo();
+    CHECK(tree(f.a) == f.before);
+    CHECK(tree(f.to).empty());
+    CHECK(
+        f.becomes({"photos/album/shot.orf", "photos/shot.orf", "photos/shot.orf.xmp", "shot.orf"}));
+}
+
+TEST_CASE("results: Delete trashes files of several folders, undone and redone as one") {
+    Operations f;
+    f.select({"photos/shot.orf", "shot.orf"});
+    REQUIRE(f.press(key(XKB_KEY_Delete)));
+    CHECK(f.cursor() == "photos/album/shot.orf");
+    REQUIRE(f.settle());
+    REQUIRE(f.becomes({"photos/album/shot.orf"}));
+    CHECK(f.cursor() == "photos/album/shot.orf");
+    CHECK(Operations::contents(f.a) == Names{"album", "x"});
+    f.undo();
+    CHECK(tree(f.a) == f.before);
+    CHECK(
+        f.becomes({"photos/album/shot.orf", "photos/shot.orf", "photos/shot.orf.xmp", "shot.orf"}));
+    f.redo();
+    CHECK(Operations::contents(f.a) == Names{"album", "x"});
+    f.undo();
+    CHECK(tree(f.a) == f.before);
+}
+
+TEST_CASE("results: a folder picked with what is in it goes once") {
+    for (const bool erase : {false, true}) {
+        CAPTURE(erase);
+        Operations f;
+        f.browser.open(f.a);
+        REQUIRE(f.settle());
+        write_file(f.a / "zoo.txt", "zoo");
+        f.before = tree(f.a);
+        f.results("*o*");  // photos, photos/shot.orf, photos/album/shot.orf, one.txt...
+        f.select({"photos", "photos/shot.orf", "photos/album/shot.orf"});
+        if (erase) {
+            REQUIRE(f.press(key(XKB_KEY_Delete, kShift)));
+            REQUIRE(f.browser.confirm_dialog().is_open());
+            CHECK(tree(f.a) == f.before);
+            f.press(key(XKB_KEY_Return));
+        } else {
+            REQUIRE(f.press(key(XKB_KEY_Delete)));
+        }
+        REQUIRE(f.settle());
+        CHECK(tree(f.a) == Names{"one.txt=x", "shot.orf=top", "zoo.txt=zoo"});
+        CHECK_FALSE(f.browser.status_bar().message().contains("could not"));
+        CHECK(f.becomes({"one.txt", "shot.orf", "zoo.txt"}));
+        CHECK_FALSE(f.cursor().empty());
+        if (!erase) {
+            f.undo();
+            CHECK(tree(f.a) == f.before);
+        }
+    }
+}
+
+TEST_CASE("results: Shift+Delete asks, and takes only what was picked") {
+    Operations f;
+    f.select({"photos/album/shot.orf", "photos/shot.orf"});
+    REQUIRE(f.press(key(XKB_KEY_Delete, kShift)));
+    REQUIRE(f.browser.confirm_dialog().is_open());
+    f.press(key(XKB_KEY_Escape));
+    REQUIRE(f.settle());
+    CHECK(tree(f.a) == f.before);
+    REQUIRE(f.press(key(XKB_KEY_Delete, kShift)));
+    f.press(key(XKB_KEY_Return));
+    REQUIRE(f.settle());
+    CHECK(tree(f.a) == Names{"one.txt=x", "photos", "photos/album", "shot.orf=top"});
+    CHECK(f.becomes({"shot.orf"}));
+    CHECK(f.cursor() == "shot.orf");
+}
+
+TEST_CASE("results: what the engine refuses stays, and is said to") {
+    for (const xkb_keysym_t pressed : std::to_array<xkb_keysym_t>({XKB_KEY_Delete, XKB_KEY_x})) {
+        CAPTURE(pressed);
+        Operations f;
+        // Another program put a link where the folder was: nothing is taken through it.
+        fs::rename(f.a / "photos" / "album", f.dir.path / "album");
+        fs::create_directory_symlink(f.dir.path / "album", f.a / "photos" / "album");
+        f.select_shots();
+        if (pressed == XKB_KEY_x) {
+            REQUIRE(f.press(key(pressed, kCtrl)));
+            f.paste_into(f.to);
+        } else {
+            REQUIRE(f.press(key(pressed)));
+            REQUIRE(f.settle());
+        }
+        CHECK(read_file(f.dir.path / "album" / "shot.orf") == "album");
+        CHECK(fs::is_symlink(f.a / "photos" / "album"));
+        CHECK_FALSE(fs::exists(f.a / "shot.orf"));
+        CHECK_FALSE(fs::exists(f.a / "photos" / "shot.orf"));
+        CHECK(f.browser.status_bar().message().contains("photos/album/shot.orf: Not a directory"));
+    }
+}
+
+TEST_CASE("results: F2 edits the last part of the path, in the file's own folder") {
+    Operations f;
+    f.folder()->select_name("photos/shot.orf");
+    REQUIRE(f.press(key(XKB_KEY_F2)));
+    REQUIRE(f.browser.name_editor().active());
+    CHECK(f.browser.name_editor().field().text() == "shot.orf");
+    CHECK(f.browser.name_editor().field().selected_text() == "shot");
+    f.rename_to("shot.orf new");  // "shot.orf new.orf"
+    CHECK(tree(f.a) == Names{"one.txt=x", "photos", "photos/album", "photos/album/shot.orf=album",
+                             "photos/shot.orf new.orf.xmp=photos' edits",
+                             "photos/shot.orf new.orf=photos", "shot.orf=top"});
+    REQUIRE(run_until(f.loop, [&f] { return f.cursor() == "photos/shot.orf new.orf"; }));
+    CHECK(f.folder()->is_selected("photos/shot.orf new.orf"));
+    f.undo();
+    CHECK(tree(f.a) == f.before);
+    CHECK(run_until(f.loop, [&f] { return f.cursor() == "photos/shot.orf"; }));
+
+    // A name taken in that folder is refused, one taken in another is not.
+    write_file(f.a / "photos" / "taken.orf", "taken");
+    const Names with = tree(f.a);
+    REQUIRE(f.press(key(XKB_KEY_F2)));
+    f.browser.name_editor().paste("taken");
+    REQUIRE(f.press(key(XKB_KEY_Return)));
+    REQUIRE(f.settle());
+    CHECK(f.browser.name_editor().active());
+    CHECK(tree(f.a) == with);
+    f.press(key(XKB_KEY_Escape));
+}
+
+TEST_CASE("results: a new name that does not match leaves, the cursor on its neighbour") {
+    Operations f;
+    const std::vector<Entry>& entries = f.folder()->entries();
+    REQUIRE(entries.size() == 4);
+    const std::string next = entries[1].name;
+    f.folder()->set_cursor(0);
+    const std::string first = f.cursor();
+    REQUIRE(f.press(key(XKB_KEY_F2)));
+    f.rename_to("other");
+    REQUIRE(run_until(f.loop, [&] { return !std::ranges::contains(f.names(), first); }));
+    CHECK(f.cursor() == next);
+    CHECK(f.folder()->is_selected(next));
+}
+
+TEST_CASE("results: F2 on several gives one name, numbered, each in its folder") {
+    Operations f;
+    f.select_shots();
+    REQUIRE(f.press(key(XKB_KEY_F2)));
+    CHECK(f.browser.name_editor().field().text() == "shot");
+    f.rename_to("shot.orf");
+    std::vector<std::string> numbers;
+    for (const fs::directory_entry& entry : fs::recursive_directory_iterator{f.a}) {
+        if (entry.path().extension() == ".orf") {
+            numbers.push_back(entry.path().filename().string());
+        }
+    }
+    CHECK(sorted(numbers) == Names{"shot.orf 1.orf", "shot.orf 2.orf", "shot.orf 3.orf"});
+    CHECK(Operations::contents(f.a / "photos" / "album") == Names{"album"});
+    CHECK(Operations::contents(f.a / "photos") == Names{"album", "photos", "photos' edits"});
+    CHECK(run_until(f.loop, [&f] { return f.folder()->selected_count() == 3; }));
+    f.undo();
+    CHECK(tree(f.a) == f.before);
+    f.redo();
+    CHECK_FALSE(fs::exists(f.a / "shot.orf"));
+    f.undo();
+    CHECK(tree(f.a) == f.before);
+}
+
+TEST_CASE("results: Shift+F2 sees every name in each folder, and renames all or none") {
+    Operations f;
+    write_file(f.a / "photos" / "album" / "1.orf", "one");  // not among the results
+    f.before = tree(f.a);
+    f.select_shots();
+    REQUIRE(f.press(key(XKB_KEY_F2, kShift)));
+    REQUIRE(run_until(f.loop, [&f] { return f.browser.rename_panel().is_open(); }));
+    f.press(key(XKB_KEY_Tab));
+    f.press(key(XKB_KEY_Tab));
+    KeyEvent one = key(XKB_KEY_1);
+    one.text = "1";
+    f.press(one);
+    REQUIRE(run_until(f.loop, [&f] { return !f.browser.rename_panel().planning(); }));
+    CHECK_FALSE(f.browser.rename_panel().ready());
+    CHECK(std::ranges::count_if(f.browser.rename_panel().plan().items, [](const auto& item) {
+              return item.problem == "1.orf already exists";
+          }) == 1);
+    fs::remove(f.a / "photos" / "album" / "1.orf");
+    f.press(key(XKB_KEY_Escape));
+
+    REQUIRE(f.press(key(XKB_KEY_F2, kShift)));
+    REQUIRE(run_until(f.loop, [&f] { return f.browser.rename_panel().is_open(); }));
+    REQUIRE(run_until(f.loop, [&f] { return f.browser.rename_panel().ready(); }));
+    f.press(key(XKB_KEY_Return));
+    REQUIRE(f.settle());
+    CHECK(tree(f.a) == Names{"1.orf=top", "one.txt=x", "photos", "photos/1.orf.xmp=photos' edits",
+                             "photos/1.orf=photos", "photos/album", "photos/album/1.orf=album"});
+    f.undo();
+    std::erase(f.before, "photos/album/1.orf=one");
+    CHECK(tree(f.a) == f.before);
+
+    // One of them cannot be: the others get their names back.
+    write_file(f.a / "photos" / "x.orf", "x");
+    f.before = tree(f.a);
+    f.browser.rename_entries({{.from = "shot.orf", .to = "x.orf"},
+                              {.from = "photos/shot.orf", .to = "photos/x.orf"},
+                              {.from = "photos/album/shot.orf", .to = "photos/album/x.orf"}});
+    REQUIRE(f.settle());
+    CHECK(tree(f.a) == f.before);
+    CHECK(f.browser.status_bar().message() == "x.orf already exists");
+    // Never into another folder.
+    f.browser.rename_entries({{.from = "photos/shot.orf", .to = "y.orf"}});
+    REQUIRE(f.settle());
+    CHECK(tree(f.a) == f.before);
+}
+
+TEST_CASE("results: a folder renamed with a file in it, there and back twice") {
+    Operations f;
+    f.browser.rename_entries({{.from = "photos", .to = "pictures"},
+                              {.from = "photos/album", .to = "photos/book"},
+                              {.from = "photos/album/shot.orf", .to = "photos/album/new.orf"}});
+    REQUIRE(f.settle());
+    const Names after = tree(f.a);
+    CHECK(after == Names{"one.txt=x", "pictures", "pictures/book", "pictures/book/new.orf=album",
+                         "pictures/shot.orf.xmp=photos' edits", "pictures/shot.orf=photos",
+                         "shot.orf=top"});
+    for (int i = 0; i < 2; ++i) {
+        f.undo();
+        CHECK(tree(f.a) == f.before);
+        f.redo();
+        CHECK(tree(f.a) == after);
+    }
+}
+
+TEST_CASE("results: an archive goes into the folder that holds them all, each in its own") {
+    Operations f;
+    f.select({"photos/album/shot.orf", "photos/shot.orf"});
+    REQUIRE(f.choose("compress_zip"));
+    REQUIRE(f.settle());
+    REQUIRE(fs::exists(f.a / "photos" / "Archive.zip"));
+    CHECK(f.browser.status_bar().message() == "Compressed 2 files into “photos/Archive.zip”");
+    CHECK_FALSE(f.browser.name_editor().active());
+    f.browser.extract_here(f.a / "photos" / "Archive.zip");
+    REQUIRE(f.settle());
+    REQUIRE(run_until(f.loop, [&f] { return fs::exists(f.a / "photos" / "Archive"); }));
+    REQUIRE(f.settle());
+    CHECK(tree(f.a / "photos" / "Archive") ==
+          Names{"album", "album/shot.orf=album", "shot.orf=photos"});
+
+    f.select({"photos/album/shot.orf"});
+    REQUIRE(f.choose("compress_tar"));
+    REQUIRE(f.settle());
+    CHECK(fs::exists(f.a / "photos" / "album" / "shot.tar.gz"));
+
+    f.select({"shot.orf", "photos/shot.orf"});
+    REQUIRE(f.choose("compress_zip"));
+    REQUIRE(f.settle());
+    CHECK(fs::exists(f.a / "Archive.zip"));
+    CHECK(f.browser.status_bar().message() == "Compressed 2 files into “a/Archive.zip”");
+}
+
+TEST_CASE("results: a folder replaced by a link since the search renames nothing behind it") {
+    Operations f;
+    const fs::path outside = f.dir.path / "outside";
+    fs::rename(f.a / "photos" / "album", outside);
+    fs::create_directory_symlink(outside, f.a / "photos" / "album");
+    const Names before = tree(outside);
+
+    f.select({"photos/album/shot.orf"});
+    f.press(key(XKB_KEY_F2));
+    f.browser.name_editor().paste("x.orf");
+    f.press(key(XKB_KEY_Return));
+    REQUIRE(run_until(f.loop, [&f] { return !f.browser.status_bar().message().empty(); }));
+    REQUIRE(f.settle());
+    CHECK(tree(outside) == before);
+    f.press(key(XKB_KEY_Escape));
+
+    f.browser.rename_entries(
+        {{.from = "shot.orf", .to = "x.orf"}, {.from = "photos/album/shot.orf", .to = "x.orf"}});
+    REQUIRE(f.settle());
+    CHECK(tree(outside) == before);
+    CHECK(fs::exists(f.a / "shot.orf"));
+
+    f.select({"photos/album/shot.orf"});
+    REQUIRE(f.choose("compress_zip"));
+    REQUIRE(f.settle());
+    CHECK(tree(outside) == before);
+}
+
+TEST_CASE("results: names passed on in one batch, the selection and the cursor on their files") {
+    Fixture f;
+    write_file(f.a / "P1.raw", "1");
+    write_file(f.a / "P2.raw", "2");
+    f.results("raw");
+    f.folder()->select_name("P1.raw");
+    f.browser.rename_entries(
+        {{.from = "P1.raw", .to = "P2.raw"}, {.from = "P2.raw", .to = "P3.raw"}});
+    REQUIRE(run_until(f.loop, [&f] { return f.names() == Names{"P2.raw", "P3.raw"}; }));
+    CHECK(f.folder()->selected_names() == Names{"P2.raw"});
+    CHECK(f.folder()->cursor_entry()->name == "P2.raw");
+    CHECK(read_file(f.a / "P2.raw") == "1");
+
+    // A swap leaves the same names, on each other's files.
+    f.browser.rename_entries(
+        {{.from = "P2.raw", .to = "P3.raw"}, {.from = "P3.raw", .to = "P2.raw"}});
+    REQUIRE(run_until(f.loop, [&f] { return f.folder()->selected_names() == Names{"P3.raw"}; }));
+    CHECK(read_file(f.a / "P3.raw") == "1");
+}
+
+TEST_CASE("results: hiding hidden files selects the file the cursor goes to") {
+    Fixture f;
+    for (const char* name : {"a.raw", ".b.raw", ".c.raw", "d.raw", "e.raw", "f.raw"}) {
+        write_file(f.a / name);
+    }
+    f.browser.set_show_hidden(true);
+    f.results("raw");
+    REQUIRE(run_until(f.loop, [&f] { return f.names().size() == 6; }));
+    f.folder()->select_name(".c.raw");
+    f.folder()->set_show_hidden(false, false);
+    REQUIRE(f.folder()->cursor_entry() != nullptr);
+    CHECK(f.folder()->selected_names() == Names{f.folder()->cursor_entry()->name});
+}
+
+TEST_CASE("results: a click on Folder sorts by it, a real folder then by name") {
+    Fixture f;
+    write_file(f.a / "photos 10" / "shot.orf");
+    write_file(f.a / "photos 9" / "shot.orf");
+    f.results("shot");
+    f.browser.details().sort_by(nordend::views::DetailsView::Field::folder);
+    CHECK(f.names() == Names{"shot.orf", "photos/shot.orf", "photos/album/shot.orf",
+                             "photos 9/shot.orf", "photos 10/shot.orf"});
+    f.browser.details().sort_by(nordend::views::DetailsView::Field::folder);
+    CHECK(f.names().front() == "photos 10/shot.orf");
+    f.browser.open(f.a);
+    REQUIRE(f.settle());
+    CHECK(f.names().front() == "photos 10");
+    CHECK(f.names().back() == "one.txt");
+    f.browser.details().sort_by(nordend::views::DetailsView::Field::name);
+    CHECK(f.names().front() == "photos");
+    CHECK(f.browser.sort_order().key == nordend::fs::SortKey::name);
 }
 
 TEST_CASE("results as a folder: changes made in the other pane show, another program's after F5") {

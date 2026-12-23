@@ -22,6 +22,7 @@
 #include <vector>
 #include <zlib.h>
 
+#include "names.hpp"
 #include "nordend/core/i18n.hpp"
 #include "nordend/core/utf8.hpp"
 #include "nordend/fs/operations.hpp"
@@ -270,13 +271,27 @@ public:
             result_.refused = core::tr("No name for the archive");
             return std::move(result_);
         }
+        std::error_code away;
+        const int source = open_below(request_.root, request_.source, away);
+        if (source < 0) {
+            result_.refused = core::trf("Cannot make a file in {}: {}",
+                                        request_.source.filename().string(), away.message());
+            return std::move(result_);
+        }
+        close(source);
         progress_.preparing = true;
         report();
-        for (const std::string& name : request_.names) {
-            walk(request_.source / name, name);
-            if (transfer_stopped(token_, callbacks_)) {
-                result_.cancelled = true;
-                return std::move(result_);
+        Picked picked = by_folder(request_.source, request_.names);
+        result_.errors = std::move(picked.errors);
+        for (const ItemsIn& items : picked.folders) {
+            const std::string prefix = items.folder.empty() ? "" : items.folder + "/";
+            for (const std::string& item : items.names) {
+                const std::string name = prefix + item;
+                walk(request_.source / name, name);
+                if (transfer_stopped(token_, callbacks_)) {
+                    result_.cancelled = true;
+                    return std::move(result_);
+                }
             }
         }
         if (items_.empty()) {
