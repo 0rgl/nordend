@@ -1489,6 +1489,54 @@ TEST_CASE("transfer: items of several folders go together, none replacing anothe
     }
 }
 
+TEST_CASE("transfer: a folder swapped for a link after the look at it leads nowhere") {
+    for (const bool copies : {true, false}) {
+        for (const TransferKind kind : {TransferKind::copy, TransferKind::move}) {
+            CAPTURE(copies);
+            Tree t;
+            const TempDir elsewhere;
+            const fs::path& out = elsewhere.path;
+            for (const fs::path& folder : {t.from / "a", t.from / "b", out}) {
+                fs::create_directories(folder / "Day");
+                for (const char* const name : {"x.jpg", "x.jpg.xmp", "Day/y"}) {
+                    std::ofstream{folder / name} << folder.filename().string();
+                }
+            }
+            fs::create_directories(t.to / "Day");
+            const TransferCallbacks swap{
+                .progress =
+                    [&](const TransferProgress& /*progress*/) {
+                        if (!fs::is_symlink(t.from / "b")) {
+                            fs::rename(t.from / "b", t.from / "away");
+                            fs::create_directory_symlink(out, t.from / "b");
+                        }
+                    },
+                .resolve = [](const Conflict& /*conflict*/) { return Resolution::replace; }};
+            const TransferResult result =
+                t.run(kind, {"a/x.jpg", "b/x.jpg", "b/Day"}, swap, copies);
+            CHECK(result.placed == Names{"x.jpg"});
+            CHECK(result.errors.size() == 2);
+            CHECK(listing(out) == Names{"Day", "x.jpg", "x.jpg.xmp"});
+            CHECK(fs::exists(out / "Day" / "y"));
+            CHECK(listing(t.from / "away") == Names{"Day", "x.jpg", "x.jpg.xmp"});
+            CHECK(listing(t.to) == Names{"Day", "x.jpg", "x.jpg.xmp"});
+            CHECK(fs::is_empty(t.to / "Day"));
+        }
+    }
+}
+
+TEST_CASE("transfer: a folder merged from below the source is known by its own path") {
+    Tree t;
+    fs::create_directories(t.from / "b" / "Day" / "in");
+    std::ofstream{t.from / "b" / "Day" / "in" / "y"} << "y";
+    fs::create_directories(t.to / "Day" / "in");
+    Answer merge{.resolution = Resolution::replace};
+    const TransferResult result = t.run(TransferKind::move, {"b/Day"}, merge.callbacks());
+    CHECK(result.errors.empty());
+    CHECK(result.items == std::vector{PlacedItem{.from = t.from / "b" / "Day" / "in" / "y",
+                                                 .to = t.to / "Day" / "in" / "y"}});
+}
+
 TEST_CASE("transfer: an item moved to a folder it is in stays, and is not replaced") {
     Tree t;
     for (const char* const folder : {"a", "b"}) {
@@ -1878,6 +1926,25 @@ TEST_CASE("transfer: onto FAT, a changed name that is there is asked about, fold
     CHECK(asked == Names{"02_11", "a_b"});
     CHECK(read_file(t.to / "02_11" / "a_b") == "old");
     CHECK(read_file(t.to / "02_11" / "c") == "c");
+}
+
+TEST_CASE("transfer: items found in / move to another disk") {
+    Tree t;
+    const TempDir elsewhere;
+    const fs::path table = elsewhere.path / "mountinfo";
+    std::ofstream{table} << "1 0 0:1 / / rw - ext4 /dev/a rw\n"
+                         << "2 1 0:2 / /proc rw - proc proc rw\n";
+    const fs::path item = fs::canonical(t.from / "Trip" / "a.jpg");
+    const TransferResult result = nordend::fs::run_transfer({.kind = TransferKind::move,
+                                                             .source = "/",
+                                                             .names = {item.relative_path()},
+                                                             .destination = t.to,
+                                                             .force_copy = true,
+                                                             .mount_table = table},
+                                                            {}, {});
+    CHECK(result.errors.empty());
+    CHECK(fs::exists(t.to / "a.jpg"));
+    CHECK_FALSE(fs::exists(item));
 }
 
 TEST_CASE("by_disk: one request for the folders of a disk, a linked folder its own") {

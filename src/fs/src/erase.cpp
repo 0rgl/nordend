@@ -37,7 +37,8 @@ std::string error_text(int code) {
 // One item to delete and what goes with it.
 struct Group {
     std::filesystem::path item;
-    std::string name;  // as the user knows it
+    std::string folder;  // the item's, below its trash's files/ or the request's source
+    std::string name;    // as the user knows it
     std::vector<std::filesystem::path> sidecars;
     std::filesystem::path trash;  // the trash it is in; empty outside the trash
 };
@@ -77,32 +78,35 @@ std::vector<std::string> names_in(const std::filesystem::path& folder) {
 
 using Mounted = std::vector<MountedItem>;
 
+constexpr std::string_view kTrashedFiles = "files";
+
 // The groups a file system is mounted at or in, at the item or a sidecar, leave groups for mounted
 // (ErasePlan::mounted).
 void leave_mounted(std::vector<Group>& groups, Mounted& mounted,
-                   const std::filesystem::path& mount_table) {
+                   const std::filesystem::path& source, const std::filesystem::path& mount_table) {
     const std::vector<std::filesystem::path> points =
         every_mount_point(read_proc_file(mount_table));
-    // As the mount table names a path: the folders on the way resolved (once each), the path
-    // itself not, as a link to a mount point is only a link.
+    // As the mount table names a path: source or the trash resolved (once each). What is below it
+    // is not: only real folders are gone through, and a link to a mount point is only a link.
     std::map<std::filesystem::path, std::filesystem::path> resolved;
-    const auto named = [&](const std::filesystem::path& path) {
-        const std::filesystem::path folder = path.parent_path();
-        auto [found, fresh] = resolved.try_emplace(folder);
+    const auto named = [&](const Group& group, const std::filesystem::path& path) {
+        const std::filesystem::path top =
+            group.trash.empty() ? source : group.trash / kTrashedFiles;
+        auto [found, fresh] = resolved.try_emplace(top);
         if (fresh) {
             std::error_code error;
-            found->second = std::filesystem::weakly_canonical(folder, error);
+            found->second = std::filesystem::weakly_canonical(top, error);
             if (error) {
-                found->second = folder;
+                found->second = top;
             }
         }
-        return found->second / path.filename();
+        return found->second / group.folder / path.filename();
     };
     std::erase_if(groups, [&](const Group& group) {
         std::vector<std::filesystem::path> paths{group.item};
         paths.insert(paths.end(), group.sidecars.begin(), group.sidecars.end());
         for (const std::filesystem::path& path : paths) {
-            const std::filesystem::path name = named(path);
+            const std::filesystem::path name = named(group, path);
             const std::vector<std::filesystem::path> within = mounts_within(name, points);
             if (!within.empty()) {
                 const bool at_item = std::ranges::find(within, name) != within.end();
@@ -117,21 +121,23 @@ void leave_mounted(std::vector<Group>& groups, Mounted& mounted,
 }
 
 // The items of request (ErasePlan's comment), grouped with their sidecars; those a file system is
-// mounted at or in go to mounted instead.
+// mounted at or in go to mounted instead. folders gets the request's source, unless the items are
+// in a trash.
 std::vector<Group> groups_of(const TransferRequest& request, std::vector<std::string>& errors,
-                             Mounted& mounted) {
+                             Mounted& mounted, std::optional<OpenFolders>& folders) {
     std::vector<Group> groups;
     if (request.kind == TransferKind::empty_trash) {
         for (const std::string& trash : request.names) {
             const std::filesystem::path files = std::filesystem::path{trash} / "files";
             for (std::string& name : names_in(files)) {
                 groups.push_back({.item = files / name,
+                                  .folder = {},
                                   .name = std::move(name),
                                   .sidecars = {},
                                   .trash = trash});
             }
         }
-        leave_mounted(groups, mounted, request.mount_table);
+        leave_mounted(groups, mounted, request.source, request.mount_table);
         return groups;
     }
     if (is_trash(request.source)) {
@@ -145,6 +151,7 @@ std::vector<Group> groups_of(const TransferRequest& request, std::vector<std::st
                 continue;
             }
             groups.push_back({.item = std::move(group->item),
+                              .folder = {},
                               .name = group->info.original.filename().string(),
                               .sidecars = std::move(group->sidecars),
                               .trash = paths[i].parent_path().parent_path()});
@@ -152,18 +159,29 @@ std::vector<Group> groups_of(const TransferRequest& request, std::vector<std::st
     } else {
         Picked picked = by_folder(request.source, request.names);
         std::ranges::move(picked.errors, std::back_inserter(errors));
+        folders.emplace(request.source, picked.disk);
         for (const ItemsIn& items : picked.folders) {
             const std::string prefix = items.folder.empty() ? "" : items.folder + "/";
-            const std::vector<std::string> listing = names_in(request.source / prefix);
+            std::error_code unopened;
+            const int folder = folders->at(items.folder, unopened);
+            std::error_code unread;
+            const std::vector<std::string> listing =
+                folder < 0 ? std::vector<std::string>{} : names_at(folder, unread);
             const SidecarIndex sidecars{listing};
             for (const std::string& name : items.names) {
                 const std::filesystem::path item = request.source / (prefix + name);
                 struct stat info{};
-                if (lstat(item.c_str(), &info) != 0) {
-                    errors.push_back(std::format("{}{}: {}", prefix, name, error_text(errno)));
+                if (folder < 0 || fstatat(folder, name.c_str(), &info, AT_SYMLINK_NOFOLLOW) != 0) {
+                    errors.push_back(
+                        std::format("{}{}: {}", prefix, name,
+                                    folder < 0 ? unopened.message() : error_text(errno)));
                     continue;
                 }
-                Group group{.item = item, .name = prefix + name, .sidecars = {}, .trash = {}};
+                Group group{.item = item,
+                            .folder = items.folder,
+                            .name = prefix + name,
+                            .sidecars = {},
+                            .trash = {}};
                 if (S_ISREG(info.st_mode)) {
                     for (const std::string& sidecar : sidecars.of(name)) {
                         group.sidecars.push_back(request.source / (prefix + sidecar));
@@ -180,7 +198,7 @@ std::vector<Group> groups_of(const TransferRequest& request, std::vector<std::st
     }
     std::erase_if(groups,
                   [&following](const Group& group) { return following.contains(group.item); });
-    leave_mounted(groups, mounted, request.mount_table);
+    leave_mounted(groups, mounted, request.source, request.mount_table);
     return groups;
 }
 
@@ -212,10 +230,6 @@ private:
     // Removes name in the folder parent, what it holds first; false when anything stays. shown:
     // the name in messages ("Trip/P1.ORF").
     bool remove(int parent, const std::string& name, const std::string& shown);
-
-    bool remove(const std::filesystem::path& path, const std::string& shown) {
-        return remove(AT_FDCWD, path.string(), shown);
-    }
 
     // Removes what the folder name in parent holds.
     bool empty_folder(int parent, const std::string& name, const struct stat& info,
@@ -293,12 +307,7 @@ bool Eraser::empty_folder(int parent, const std::string& name, const struct stat
             [[maybe_unused]] const int opened_up = fchmodat(parent, name.c_str(), mode, 0);
         }
     }
-    // Reopened through /proc, which needs only the right to read it, as opening it by name did:
-    // "." would need the right to enter it too (an empty folder of someone else's, r--).
-    int fd = open(std::format("/proc/self/fd/{}", at).c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (fd < 0 && errno == ENOENT) {
-        fd = openat(at, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);  // no /proc
-    }
+    const int fd = open_to_read(at);
     close(at);
     if (fd < 0) {
         result_.errors.push_back(std::format("{}: {}", shown, error_text(errno)));
@@ -329,7 +338,8 @@ void Eraser::forget(const Group& group, const std::filesystem::path& item, bool 
 
 TransferResult Eraser::run() {
     Mounted mounted;
-    std::vector<Group> groups = groups_of(request_, result_.errors, mounted);
+    std::optional<OpenFolders> folders;
+    std::vector<Group> groups = groups_of(request_, result_.errors, mounted, folders);
     // empty_trash leaves them, as its card said; erase was asked for all or nothing.
     if (!mounted.empty() && request_.kind != TransferKind::empty_trash) {
         for (const MountedItem& item : mounted) {
@@ -351,15 +361,28 @@ TransferResult Eraser::run() {
     progress_.bytes_total = counter.tally().bytes;
     report();
 
+    std::filesystem::path opened;  // the trash folders is of
     for (const Group& group : groups) {
         if (transfer_stopped(token_, callbacks_)) {
             result_.cancelled = true;
             break;
         }
         progress_.current = group.name;
+        if (group.trash != opened) {
+            folders.emplace(group.trash / kTrashedFiles, std::nullopt);
+            opened = group.trash;
+        }
+        std::error_code unopened;
+        const int parent = folders->at(group.folder, unopened);
+        if (parent < 0) {
+            result_.errors.push_back(std::format("{}: {}", group.name, unopened.message()));
+            continue;
+        }
+        const std::string item = group.item.filename().string();
         struct stat info{};
-        const bool folder = lstat(group.item.c_str(), &info) == 0 && S_ISDIR(info.st_mode);
-        if (!remove(group.item, group.name)) {
+        const bool folder =
+            fstatat(parent, item.c_str(), &info, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(info.st_mode);
+        if (!remove(parent, item, group.name)) {
             if (folder) {
                 sized_.insert(group.trash);  // what it held is less now
             }
@@ -372,7 +395,8 @@ TransferResult Eraser::run() {
             result_.erased_folders.push_back(group.item);
         }
         for (const std::filesystem::path& sidecar : group.sidecars) {
-            if (remove(sidecar, sidecar.filename().string())) {
+            const std::string name = sidecar.filename().string();
+            if (remove(parent, name, name)) {
                 forget(group, sidecar, false);
             }
         }
@@ -412,7 +436,8 @@ TransferResult Eraser::run() {
 
 ErasePlan plan_erase(const TransferRequest& request, const core::CancelToken& token) {
     ErasePlan plan;
-    std::vector<Group> groups = groups_of(request, plan.errors, plan.mounted);
+    std::optional<OpenFolders> folders;
+    std::vector<Group> groups = groups_of(request, plan.errors, plan.mounted, folders);
     if (!plan.mounted.empty() && request.kind != TransferKind::empty_trash) {
         return plan;  // refused whole: nothing counted, nothing to read on a dead share
     }

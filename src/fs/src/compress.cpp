@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <climits>
 #include <cstdint>
 #include <cstring>
 #include <ctime>
@@ -10,6 +11,7 @@
 #include <filesystem>
 #include <format>
 #include <functional>
+#include <optional>
 #include <random>
 #include <span>
 #include <string>
@@ -49,11 +51,17 @@ struct Stop {
 
 // What goes in: its path in the archive ('/' between parts), and what it is on disk.
 struct Item {
-    std::string name;  // "Trip/day 1/a.jpg"
-    std::filesystem::path disk;
+    std::string name;  // "Trip/day 1/a.jpg", also its path below the request's source
     struct stat info{};
     std::string link;  // a symbolic link's target
 };
+
+// "Trip/day 1/a.jpg" -> {"Trip/day 1", "a.jpg"}.
+std::pair<std::string, std::string> split(const std::string& path) {
+    const std::size_t slash = path.rfind('/');
+    return slash == std::string::npos ? std::pair{std::string{}, path}
+                                      : std::pair{path.substr(0, slash), path.substr(slash + 1)};
+}
 
 // The archive's bytes, through a buffer, counted.
 class Out {
@@ -183,11 +191,14 @@ private:
 // Reads a regular file's bytes, piece by piece, checked against what the walk saw.
 class Reader {
 public:
-    Reader(const Item& item, const core::CancelToken& token, const TransferCallbacks& callbacks)
+    // folder: the one the file is in, open.
+    Reader(const Item& item, int folder, const core::CancelToken& token,
+           const TransferCallbacks& callbacks)
         : item_{item},
           token_{token},
           callbacks_{callbacks},
-          fd_{::open(item.disk.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)} {
+          fd_{::openat(folder, split(item.name).second.c_str(),
+                       O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)} {
         struct stat now{};
         if (fd_ < 0 || ::fstat(fd_, &now) != 0 || !S_ISREG(now.st_mode) ||
             now.st_dev != item.info.st_dev || now.st_ino != item.info.st_ino) {
@@ -278,7 +289,7 @@ public:
                                         request_.source.filename().string(), away.message());
             return std::move(result_);
         }
-        close(source);
+        folders_.emplace(source, std::nullopt);  // a disk mounted in a folder goes too
         progress_.preparing = true;
         report();
         Picked picked = by_folder(request_.source, request_.names);
@@ -286,8 +297,7 @@ public:
         for (const ItemsIn& items : picked.folders) {
             const std::string prefix = items.folder.empty() ? "" : items.folder + "/";
             for (const std::string& item : items.names) {
-                const std::string name = prefix + item;
-                walk(request_.source / name, name);
+                walk(prefix + item);
                 if (transfer_stopped(token_, callbacks_)) {
                     result_.cancelled = true;
                     return std::move(result_);
@@ -342,25 +352,33 @@ private:
         result_.errors.push_back(std::format("{}: {}", name, why));
     }
 
-    // Everything at path, in name order, without following links (a stack, not recursion: a
+    // Everything at top, in name order, without following links (a stack, not recursion: a
     // tree may be deeper than the stack would allow).
-    void walk(const std::filesystem::path& top, const std::string& top_name) {
-        std::vector<std::pair<std::filesystem::path, std::string>> waiting{{top, top_name}};
+    void walk(const std::string& top) {
+        std::vector<std::string> waiting{top};
         while (!waiting.empty() && !transfer_stopped(token_, callbacks_)) {
-            auto [path, name] = std::move(waiting.back());
+            const std::string name = std::move(waiting.back());
             waiting.pop_back();
-            Item item{.name = name, .disk = path, .info = {}, .link = {}};
-            if (::lstat(path.c_str(), &item.info) != 0) {
+            const auto [folder, file] = split(name);
+            std::error_code failed;
+            const int at = folders_->at(folder, failed);
+            if (at < 0) {
+                error(name, failed.message());
+                continue;
+            }
+            Item item{.name = name, .info = {}, .link = {}};
+            if (::fstatat(at, file.c_str(), &item.info, AT_SYMLINK_NOFOLLOW) != 0) {
                 error(name, errno_text(errno));
                 continue;
             }
             if (S_ISLNK(item.info.st_mode)) {
-                std::error_code failed;
-                item.link = std::filesystem::read_symlink(path, failed).string();
-                if (failed) {
-                    error(name, failed.message());
+                std::array<char, PATH_MAX> target{};
+                const ssize_t length = ::readlinkat(at, file.c_str(), target.data(), target.size());
+                if (length < 0) {
+                    error(name, errno_text(errno));
                     continue;
                 }
+                item.link.assign(target.data(), static_cast<std::size_t>(length));
                 items_.push_back(std::move(item));
                 continue;
             }
@@ -375,19 +393,16 @@ private:
                 continue;
             }
             items_.push_back(std::move(item));
-            std::vector<std::string> children;
-            std::error_code failed;
-            for (std::filesystem::directory_iterator it{path, failed}, end; !failed && it != end;
-                 it.increment(failed)) {
-                children.push_back(it->path().filename().string());
-            }
+            const int inside = folders_->at(name, failed);
+            std::vector<std::string> children =
+                inside < 0 ? std::vector<std::string>{} : names_at(inside, failed);
             if (failed) {
                 error(name, failed.message());
             }
             // Last pushed, first taken: in name order.
             std::ranges::sort(children, std::greater{});
             for (const std::string& child : children) {
-                waiting.emplace_back(path / child, std::format("{}/{}", name, child));
+                waiting.push_back(std::format("{}/{}", name, child));
             }
         }
     }
@@ -415,7 +430,12 @@ private:
     void read_file(const Item& item, const Use& use) {
         progress_.current = item.name;
         report();
-        Reader reader{item, token_, callbacks_};
+        std::error_code unopened;
+        const int folder = folders_->at(split(item.name).first, unopened);
+        if (folder < 0) {
+            throw Stop{std::format("{}: {}", item.name, unopened.message())};
+        }
+        Reader reader{item, folder, token_, callbacks_};
         reader.each(piece_, [&](std::span<const std::uint8_t> bytes) {
             use(bytes);
             progress_.bytes_done += bytes.size();
@@ -743,6 +763,7 @@ private:
     const TransferRequest& request_;
     const core::CancelToken& token_;
     const TransferCallbacks& callbacks_;
+    std::optional<OpenFolders> folders_;
     std::vector<Item> items_;
     std::vector<std::uint8_t> piece_;
     TransferProgress progress_;
