@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Nordend\n"
 "Report-Msgid-Bugs-To: https://github.com/0rgl/nordend/issues\n"
-"POT-Creation-Date: 2026-12-23 21:26+0100\n"
+"POT-Creation-Date: 2026-12-23 22:31+0100\n"
 "PO-Revision-Date: 2026-11-30 13:51+0100\n"
 "Last-Translator: Nordend\n"
 "Language-Team: Nordend\n"
@@ -718,7 +718,7 @@ msgstr "o arquivo está danificado: {}"
 msgid "{}: not in the archive"
 msgstr "{}: não está no arquivo"
 
-#: src/fs/src/extract.cpp:513 src/fs/src/transfer.cpp:2298
+#: src/fs/src/extract.cpp:513 src/fs/src/transfer.cpp:2348
 #, c++-format
 msgid "Not enough space: {} needed, {} free"
 msgstr "Espaço insuficiente: são necessários {}, há {} livres"
@@ -756,16 +756,16 @@ msgstr "cifrado, omitido"
 msgid "compressed in a way not read yet, left out"
 msgstr "comprimido de uma forma ainda não suportada, omitido"
 
-#: src/fs/src/extract.cpp:933 src/fs/src/extract.cpp:949
+#: src/fs/src/extract.cpp:958 src/fs/src/extract.cpp:974
 #, c++-format
 msgid "No folder to extract into: {}"
 msgstr "Não há pasta onde extrair: {}"
 
-#: src/fs/src/extract.cpp:934
+#: src/fs/src/extract.cpp:959
 msgid "HOME is not set"
 msgstr "HOME não está definido"
 
-#: src/fs/src/extract.cpp:962
+#: src/fs/src/extract.cpp:987
 msgid "It unpacks to far more than the archive weighs: not opened"
 msgstr "Descomprime para muito mais do que o arquivo pesa: não foi aberto"
 
@@ -837,77 +837,101 @@ msgstr "Lixo"
 msgid "File system"
 msgstr "Sistema de ficheiros"
 
-#: src/fs/src/transfer.cpp:943 src/fs/src/transfer.cpp:1260
-#: src/fs/src/transfer.cpp:1285 src/fs/src/transfer.cpp:1294
-#: src/fs/src/transfer.cpp:1675
+#: src/fs/src/transfer.cpp:943 src/fs/src/transfer.cpp:1280
+#: src/fs/src/transfer.cpp:1314 src/fs/src/transfer.cpp:1323
+#: src/fs/src/transfer.cpp:1705
 msgid "changed while being copied"
 msgstr "foi alterado durante a cópia"
 
-#: src/fs/src/transfer.cpp:987
+#: src/fs/src/transfer.cpp:968
+#, c++-format
+msgid "Cannot move to or from {}, a phone or network folder: copy instead"
+msgstr ""
+"Não é possível mover para ou de {} (telemóvel ou pasta de rede): copie em "
+"vez disso"
+
+#: src/fs/src/transfer.cpp:1003
 #, c++-format
 msgid "incomplete, left on the rclone mount at {}"
 msgstr "incompleto, deixado na montagem rclone em {}"
 
-#: src/fs/src/transfer.cpp:1451 src/fs/src/transfer.cpp:1580
-#: src/fs/src/transfer.cpp:2006
+#: src/fs/src/transfer.cpp:1286
+msgid "shorter than the device said: not replaced"
+msgstr "mais curto do que o dispositivo indicou: não substituído"
+
+#: src/fs/src/transfer.cpp:1289
+msgid ""
+"shorter than the device said: check the copy before deleting the original"
+msgstr ""
+"mais curto do que o dispositivo indicou: verifique a cópia antes de eliminar "
+"o original"
+
+#: src/fs/src/transfer.cpp:1481 src/fs/src/transfer.cpp:1610
+#: src/fs/src/transfer.cpp:2042
 msgid "a disk is mounted there: not moved"
 msgstr "há um disco montado aí: não movido"
 
-#: src/fs/src/transfer.cpp:1458
+#: src/fs/src/transfer.cpp:1488
 #, c++-format
 msgid "it is on a disk mounted at {}: not moved"
 msgstr "está num disco montado em {}: não movido"
 
-#: src/fs/src/transfer.cpp:1460
+#: src/fs/src/transfer.cpp:1490
 #, c++-format
 msgid "a disk is mounted in {} ({}): not moved"
 msgstr "há um disco montado em {} ({}): não movido"
 
-#: src/fs/src/transfer.cpp:1470
+#: src/fs/src/transfer.cpp:1500
 msgid "a folder inside a copy: not expected here"
 msgstr "uma pasta dentro de uma cópia: não esperada aqui"
 
-#: src/fs/src/transfer.cpp:1608 src/fs/src/transfer.cpp:2116
+#: src/fs/src/transfer.cpp:1638 src/fs/src/transfer.cpp:2161
 msgid "a special file (device, socket, pipe): not copied"
 msgstr "um ficheiro especial (dispositivo, socket, canal): não copiado"
 
-#: src/fs/src/transfer.cpp:1919
+#: src/fs/src/transfer.cpp:1951
 msgid "an rclone mount does not replace files: not copied"
 msgstr "uma montagem rclone não substitui ficheiros: não copiado"
 
-#: src/fs/src/transfer.cpp:2073
+#: src/fs/src/transfer.cpp:1954
+msgid "files on a phone or network folder are not replaced: not copied"
+msgstr ""
+"os ficheiros de um telemóvel ou de uma pasta de rede não são substituídos: "
+"não copiado"
+
+#: src/fs/src/transfer.cpp:2118
 msgid "a file has its name; a folder does not replace a file"
 msgstr "um ficheiro tem esse nome; uma pasta não substitui um ficheiro"
 
-#: src/fs/src/transfer.cpp:2074
+#: src/fs/src/transfer.cpp:2119
 msgid "a folder has its name; a file does not replace a folder"
 msgstr "uma pasta tem esse nome; um ficheiro não substitui uma pasta"
 
-#: src/fs/src/transfer.cpp:2098
+#: src/fs/src/transfer.cpp:2143
 msgid "an rclone mount takes copies only: not moved"
 msgstr "uma montagem rclone só aceita cópias: não movido"
 
-#: src/fs/src/transfer.cpp:2134
+#: src/fs/src/transfer.cpp:2179
 #, c++-format
 msgid "{} is not a folder"
 msgstr "{} não é uma pasta"
 
-#: src/fs/src/transfer.cpp:2170
+#: src/fs/src/transfer.cpp:2215
 #, c++-format
 msgid "Cannot move into {}, an rclone mount: copy instead"
 msgstr "Não é possível mover para {}, uma montagem rclone: copie em vez disso"
 
-#: src/fs/src/transfer.cpp:2222
+#: src/fs/src/transfer.cpp:2272
 #, c++-format
 msgid "Cannot move {} into itself"
 msgstr "Não é possível mover {} para dentro de si próprio"
 
-#: src/fs/src/transfer.cpp:2223
+#: src/fs/src/transfer.cpp:2273
 #, c++-format
 msgid "Cannot copy {} into itself"
 msgstr "Não é possível copiar {} para dentro de si próprio"
 
-#: src/fs/src/transfer.cpp:2254
+#: src/fs/src/transfer.cpp:2304
 #, c++-format
 msgid ""
 "“{}” cannot be moved to another disk: a disk is mounted at its sidecar “{}”. "
@@ -916,7 +940,7 @@ msgstr ""
 "Não é possível mover “{}” para outro disco: há um disco montado no seu "
 "ficheiro auxiliar “{}”. Desmonte-o primeiro."
 
-#: src/fs/src/transfer.cpp:2259
+#: src/fs/src/transfer.cpp:2309
 #, c++-format
 msgid ""
 "“{}” cannot be moved to another disk: a disk is mounted there. Unmount it "
@@ -925,7 +949,7 @@ msgstr ""
 "Não é possível mover “{}” para outro disco: há um disco montado aí. Desmonte-"
 "o primeiro."
 
-#: src/fs/src/transfer.cpp:2264
+#: src/fs/src/transfer.cpp:2314
 #, c++-format
 msgid ""
 "“{}” cannot be moved to another disk: a disk is mounted in it ({}). Unmount "
@@ -934,7 +958,7 @@ msgstr ""
 "Não é possível mover “{}” para outro disco: tem um disco montado dentro "
 "({}). Desmonte-o primeiro."
 
-#: src/fs/src/transfer.cpp:2525 src/views/src/format.cpp:16
+#: src/fs/src/transfer.cpp:2575 src/views/src/format.cpp:16
 #, c++-format
 msgid "{} byte"
 msgid_plural "{} bytes"

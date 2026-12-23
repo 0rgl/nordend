@@ -1357,6 +1357,118 @@ TEST_CASE("transfer: onto rclone, no move and no file replaced; folders merge, n
     CHECK(read_file(t.to / "notes 2.txt") == "notes.txt");
 }
 
+TEST_CASE("transfer: on gvfs and MTP mounts nothing is moved or replaced, only copied") {
+    for (const std::string_view type : {"fuse.gvfsd-fuse", "fuse.jmtpfs", "fuse.aft-mtp-mount"}) {
+        CAPTURE(type);
+        Tree t;
+        const TempDir elsewhere;
+        const fs::path table = table_of(elsewhere.path, t.to, type);
+        const auto run = [&](TransferKind kind, Names names, Resolution resolution) {
+            Answer answer{.resolution = resolution};
+            return nordend::fs::run_transfer({.kind = kind,
+                                              .source = t.from,
+                                              .names = std::move(names),
+                                              .destination = t.to,
+                                              .mount_table = table},
+                                             {}, answer.callbacks());
+        };
+
+        TransferResult result = run(TransferKind::move, {"notes.txt"}, Resolution::replace);
+        CHECK(result.refused ==
+              std::format("Cannot move to or from {}, a phone or network folder: copy instead",
+                          t.to.string()));
+        CHECK(read_file(t.from / "notes.txt") == "notes.txt");
+        CHECK(listing(t.to).empty());
+
+        std::ofstream{t.to / "notes.txt"} << "there";
+        fs::create_directories(t.to / "Trip");
+        std::ofstream{t.to / "Trip" / "a.jpg"} << "there";
+        result = run(TransferKind::copy, {"notes.txt", "Trip"}, Resolution::replace);
+        CHECK(result.errors.size() == 2);
+        CHECK(result.no_undo);
+        CHECK(read_file(t.to / "notes.txt") == "there");
+        CHECK(read_file(t.to / "Trip" / "a.jpg") == "there");
+        CHECK(read_file(t.to / "Trip" / "deep" / "b.jpg") == "Trip/deep/b.jpg");  // merged
+
+        result = run(TransferKind::copy, {"notes.txt"}, Resolution::keep_both);
+        CHECK(result.errors.empty());
+        CHECK(read_file(t.to / "notes 2.txt") == "notes.txt");
+    }
+}
+
+TEST_CASE("transfer: nothing is moved off a gvfs mount onto another disk") {
+    std::string pattern = "/dev/shm/nordend-test-XXXXXX";
+    if (mkdtemp(pattern.data()) == nullptr) {
+        MESSAGE("no /dev/shm: skipped");
+        return;
+    }
+    const Removed phone{fs::path{pattern}};
+    Tree t;
+    if (stat_of(phone.path).st_dev == stat_of(t.to).st_dev) {
+        MESSAGE("/dev/shm on the same file system as the temporary folder: skipped");
+        return;
+    }
+    std::ofstream{phone.path / "a.txt"} << "a";
+    const TempDir elsewhere;
+    TransferRequest request{.kind = TransferKind::move,
+                            .source = phone.path,
+                            .names = {"a.txt"},
+                            .destination = t.to,
+                            .mount_table = table_of(elsewhere.path, phone.path, "fuse.gvfsd-fuse")};
+    TransferResult result = nordend::fs::run_transfer(request, {}, {});
+    CHECK(result.refused ==
+          std::format("Cannot move to or from {}, a phone or network folder: copy instead",
+                      phone.path.string()));
+    CHECK(fs::exists(phone.path / "a.txt"));
+
+    request.kind = TransferKind::copy;
+    result = nordend::fs::run_transfer(request, {}, {});
+    CHECK(result.errors.empty());
+    CHECK_FALSE(result.no_undo);
+    CHECK(read_file(t.to / "a.txt") == "a");
+}
+
+TEST_CASE("transfer: a file shorter than its device said is copied, and said to be") {
+    const fs::path device = "/sys/kernel";  // its files give 4096 bytes as their size
+    const std::string name = "uevent_seqnum";
+    struct stat info{};
+    if (::stat((device / name).c_str(), &info) != 0 || info.st_size < 4096) {
+        MESSAGE("no sysfs: skipped");
+        return;
+    }
+    Tree t;
+    const TempDir elsewhere;
+    const TransferResult result =
+        nordend::fs::run_transfer({.kind = TransferKind::copy,
+                                   .source = device,
+                                   .names = {name},
+                                   .destination = t.to,
+                                   .mount_table = table_of(elsewhere.path, device, "fuse.jmtpfs")},
+                                  {}, {});
+    CHECK(
+        result.errors ==
+        std::vector<std::string>{
+            name + ": shorter than the device said: check the copy before deleting the original"});
+    CHECK_FALSE(read_file(t.to / name).empty());
+
+    fs::remove(t.to / name);  // read-only, as in sysfs
+    std::ofstream{t.to / name} << "whole";
+    REQUIRE(read_file(t.to / name) == "whole");
+    const TransferResult replacing = nordend::fs::run_transfer(
+        {.kind = TransferKind::copy,
+         .source = device,
+         .names = {name},
+         .destination = t.to,
+         .mount_table = table_of(elsewhere.path, device, "fuse.jmtpfs")},
+        {}, {.progress = nullptr, .resolve = [](const Conflict& /*conflict*/) {
+                 return Resolution::replace;
+             }});
+    CHECK(replacing.errors ==
+          std::vector<std::string>{name + ": shorter than the device said: not replaced"});
+    CHECK(read_file(t.to / name) == "whole");
+    CHECK(std::distance(fs::directory_iterator{t.to}, fs::directory_iterator{}) == 1);
+}
+
 TEST_CASE("transfer: a move off rclone onto another disk cannot be undone") {
     std::string pattern = "/dev/shm/nordend-test-XXXXXX";
     if (mkdtemp(pattern.data()) == nullptr) {

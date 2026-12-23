@@ -108,6 +108,18 @@ bool is_network_fs_type(std::string_view type) {
     return std::ranges::find(kNetworkTypes, type) != kNetworkTypes.end();
 }
 
+bool takes_copies_only(std::string_view mount_type) {
+    static constexpr std::array<std::string_view, 6> kTypes{
+        "fuse.gvfsd-fuse",   "fuse.mtpfs",         "fuse.jmtpfs",
+        "fuse.simple-mtpfs", "fuse.aft-mtp-mount", "fuse.gphotofs",
+    };
+    return std::ranges::find(kTypes, mount_type) != kTypes.end();
+}
+
+bool takes_copies_only(dev_t device) {
+    return takes_copies_only(mount_type_of(read_proc_file("/proc/self/mountinfo"), device));
+}
+
 bool is_removable_fs_type(std::string_view type) {
     static constexpr std::array<std::string_view, 6> kRemovableTypes{
         "fuse.gphotofs", "fuse.ifuse",  "fuse.jmtpfs",
