@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <expected>
 #include <fcntl.h>
 #include <format>
 #include <fstream>
@@ -422,9 +423,13 @@ TransferResult Trasher::run() {
         const std::string prefix = items.folder.empty() ? "" : items.folder + "/";
         std::error_code unopened;
         const int folder = open_->at(items.folder, unopened);
-        std::error_code ignored;
+        std::error_code unread;
         const std::vector<std::string> listing =
-            folder < 0 ? std::vector<std::string>{} : names_at(folder, ignored);
+            folder < 0 ? std::vector<std::string>{} : names_at(folder, unread);
+        if (sidecars_unknown(unread)) {
+            error(items.folder.empty() ? source_.string() : items.folder, unread);
+            continue;
+        }
         const SidecarIndex sidecars{listing};
         for (const std::string& item : items.names) {
             const std::string name = prefix + item;
@@ -652,13 +657,13 @@ struct Found {
     bool regular{false};
 };
 
-// The items of one trash with their info, read once per trash.
-std::vector<Found> read_trash(const std::filesystem::path& trash) {
+// The items of one trash with their info, read once per trash; those read before an error too.
+std::vector<Found> read_trash(const std::filesystem::path& trash, std::error_code& error) {
     std::vector<Found> found;
     const std::filesystem::path base = relative_base(trash);
-    std::error_code ignored;
-    for (const std::filesystem::directory_entry& entry :
-         std::filesystem::directory_iterator{trash / "info", ignored}) {
+    for (std::filesystem::directory_iterator it{trash / "info", error}, end; !error && it != end;
+         it.increment(error)) {
+        const std::filesystem::directory_entry& entry = *it;
         const std::string file = entry.path().filename().string();
         if (!file.ends_with(kInfoSuffix)) {
             continue;
@@ -677,13 +682,16 @@ std::vector<Found> read_trash(const std::filesystem::path& trash) {
                          .directory = S_ISDIR(status->st_mode),
                          .regular = S_ISREG(status->st_mode)});
     }
+    if (error == std::errc::no_such_file_or_directory) {
+        error.clear();
+    }
     return found;
 }
 
 // One trash's items read for restoring, found by their path, with their darktable sidecars.
 class Trashed {
 public:
-    explicit Trashed(const std::filesystem::path& trash) : found_{read_trash(trash)} {
+    explicit Trashed(const std::filesystem::path& trash) : found_{read_trash(trash, unread_)} {
         for (std::size_t i = 0; i < found_.size(); ++i) {
             const Found& item = found_[i];
             by_item_.emplace(item.item, i);
@@ -696,10 +704,19 @@ public:
         }
     }
 
-    // The item at path (in files/), or nullptr.
-    [[nodiscard]] const Found* find(const std::filesystem::path& path) const {
+    // The item at path (in files/), or why it cannot go, ready to show.
+    [[nodiscard]] std::expected<Found, std::string> find(const std::filesystem::path& path) const {
         const auto it = by_item_.find(path);
-        return it == by_item_.end() ? nullptr : &found_[it->second];
+        const bool here = it != by_item_.end();
+        if (sidecars_unknown(unread_) && (!here || found_[it->second].regular)) {
+            return std::unexpected{
+                std::format("{}: {}", path.filename().string(), unread_.message())};
+        }
+        if (!here) {
+            return std::unexpected{
+                core::trf("{}: not in the trash any more", path.filename().string())};
+        }
+        return found_[it->second];
     }
 
     // The darktable sidecars that go with item (a regular file) when it leaves the trash: trashed
@@ -728,6 +745,7 @@ private:
         std::optional<SidecarIndex> index;  // over names, made when first asked
     };
 
+    std::error_code unread_;
     std::vector<Found> found_;
     std::map<std::filesystem::path, std::size_t> by_item_;
     std::map<std::filesystem::path, std::size_t> newest_;  // by the original path
@@ -805,10 +823,9 @@ TransferResult Restorer::run() {
     for (const std::string& name : request_.names) {
         const std::filesystem::path item{name};
         Trashed& trash = trash_of(item.parent_path().parent_path());
-        const Found* const found = trash.find(item);
-        if (found == nullptr) {
-            result_.errors.push_back(
-                core::trf("{}: not in the trash any more", item.filename().string()));
+        const std::expected<Found, std::string> found = trash.find(item);
+        if (!found) {
+            result_.errors.push_back(found.error());
             continue;
         }
         groups.push_back({.item = *found, .sidecars = trash.sidecars(*found)});
@@ -1155,7 +1172,8 @@ std::optional<TrashInfo> parse_trash_info(std::string_view text,
 std::vector<TrashedItem> list_trash(const TrashSources& sources) {
     std::vector<TrashedItem> items;
     for (const TrashDir& trash : existing_trashes(sources)) {
-        for (Found& found : read_trash(trash.path)) {
+        std::error_code ignored;
+        for (Found& found : read_trash(trash.path, ignored)) {
             std::string name = found.info.original.filename().string();
             if (name.empty()) {
                 continue;
@@ -1199,17 +1217,17 @@ std::filesystem::path info_file_of(const std::filesystem::path& item) {
            (item.filename().string() + std::string{kInfoSuffix});
 }
 
-std::vector<std::optional<TrashedGroup>> trashed_groups(
+std::vector<std::expected<TrashedGroup, std::string>> trashed_groups(
     std::span<const std::filesystem::path> items) {
     std::map<std::filesystem::path, Trashed> trashes;
-    std::vector<std::optional<TrashedGroup>> groups;
+    std::vector<std::expected<TrashedGroup, std::string>> groups;
     groups.reserve(items.size());
     for (const std::filesystem::path& item : items) {
         const std::filesystem::path trash = item.parent_path().parent_path();
         Trashed& trashed = trashes.try_emplace(trash, trash).first->second;
-        const Found* const found = trashed.find(item);
-        if (found == nullptr) {
-            groups.emplace_back();
+        const std::expected<Found, std::string> found = trashed.find(item);
+        if (!found) {
+            groups.emplace_back(std::unexpected{found.error()});
             continue;
         }
         TrashedGroup group{.item = found->item, .info = found->info, .sidecars = {}};

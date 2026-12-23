@@ -68,6 +68,8 @@ struct TransferRequest {
     // A copy out of an archive, for the words people read ("Extracting"); the queue finds out by
     // itself which copies are.
     bool from_archive{false};
+    // empty_trash: the items asked about (ErasePlan::items); one trashed since stays. Empty: all.
+    std::vector<std::filesystem::path> only{};  // NOLINT(readability-redundant-member-init)
     // compress: the archive's name, and its kind (a zip, else a tar.gz).
     std::string archive_name{};  // NOLINT(readability-redundant-member-init): as trash_top
     // compress: the folder source is below, as in rename_paths(); empty: not looked at.

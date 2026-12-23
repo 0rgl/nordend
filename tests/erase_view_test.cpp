@@ -242,8 +242,15 @@ TEST_CASE("erase: in the trash folder, Delete and Empty Trash delete for good") 
     CHECK(f.browser->confirm_dialog().title() == "Empty the trash?");
     REQUIRE(f.settle());
     CHECK(f.browser->confirm_dialog().detail().starts_with("3 items · "));
+    // Trashed after the question was asked: not what was answered.
+    make(f.sources.home / "files" / "late.txt", "late");
+    make(f.sources.home / "info" / "late.txt.trashinfo", "[Trash Info]\nPath=/late.txt\n");
     CHECK(f.press(key(XKB_KEY_Return)));
     REQUIRE(f.settle());
+    CHECK(listing(f.sources.home / "files") == Names{"late.txt"});
+    CHECK(listing(f.sources.home / "info") == Names{"late.txt.trashinfo"});
+    fs::remove(f.sources.home / "files" / "late.txt");
+    fs::remove(f.sources.home / "info" / "late.txt.trashinfo");
     CHECK(f.browser->status_bar().message().starts_with("Emptied the trash: 3 items deleted"));
     for (const fs::path& trash_dir : {f.sources.home, disk_trash}) {
         CHECK(listing(trash_dir / "files").empty());
