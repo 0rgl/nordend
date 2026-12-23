@@ -26,6 +26,9 @@ struct Crumb {
     bool operator==(const Crumb&) const = default;
 };
 
+// "Results for “*.ORF”": the last step of search results, and their tab.
+[[nodiscard]] std::string results_title(std::string_view query);
+
 // folder's steps: from the home (an icon) when folder is in it, else from the root.
 [[nodiscard]] std::vector<Crumb> crumbs_of(const std::filesystem::path& folder,
                                            const std::filesystem::path& home);

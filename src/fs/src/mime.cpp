@@ -483,6 +483,7 @@ struct MimeDatabase::Impl {
     // case-sensitive match beats the case-insensitive ones. Distinct types, highest weight first,
     // then longest pattern, then file order. More than one type: the content has to decide.
     [[nodiscard]] std::vector<MimeId> name_candidates(std::string_view name) const {
+        name.remove_prefix(name.rfind('/') + 1);  // a search result's name is a path
         const std::string lower = ascii_lower(name);
         std::vector<Candidate> matches;
         // Case-sensitive globs match the name as is, the others its lower-case form.

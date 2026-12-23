@@ -137,6 +137,7 @@ void FileFinder::start(const std::filesystem::path& root, bool hidden) {
         [root, options](const core::CancelToken& token, auto emit) {
             return fs::walk(root, options, token, [&emit](fs::PathBatch batch) {
                 emit(std::make_shared<const fs::PathBatch>(std::move(batch)));
+                return true;
             });
         },
         [this, alive = alive_](Batch batch) {

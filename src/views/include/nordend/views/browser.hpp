@@ -544,6 +544,9 @@ public:
     // The folder shown could not be listed (gone, unreadable, or nothing mounted where fstab
     // mounts something): says why and true, so nothing is made or pasted into it.
     bool refuse_writing(const Folder& folder);
+    // Search results hold files of many folders: nothing is copied, moved, renamed, deleted or
+    // made there. Shows a message and returns true for them.
+    bool refuse_results(const Folder& folder);
 
     // Ctrl+C, Ctrl+X: the selection (or the entry under the cursor) is what Ctrl+V will copy or
     // move.
@@ -1144,6 +1147,14 @@ private:
     void open_set_default_palette(const std::string& mime, const std::vector<AppChoice>& apps);
     // The palette's list from the finder's results.
     void refresh_found();
+    // "Show All Results" for what is typed, when anything is.
+    void offer_results(const std::string& query);
+    // The search results in every tab; recheck_results() has them look at what an operation
+    // changed.
+    std::vector<std::shared_ptr<Folder>> shown_results();
+    void recheck_results(const std::vector<std::filesystem::path>& changed);
+    void recheck_results(const fs::TransferRequest& request, const fs::TransferResult& result);
+    std::vector<MenuItem> results_menu();
     void refresh_pattern(const std::string& typed);
     void select_pattern(const std::string& glob, bool add);
     void erase_done(const fs::TransferRequest& request, const fs::TransferResult& result);

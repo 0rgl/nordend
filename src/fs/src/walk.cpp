@@ -47,7 +47,7 @@ struct Pending {
 }  // namespace
 
 WalkResult walk(const std::filesystem::path& root, const WalkOptions& options,
-                const core::CancelToken& token, const std::function<void(PathBatch)>& emit) {
+                const core::CancelToken& token, const std::function<bool(PathBatch)>& emit) {
     WalkResult result;
     struct stat root_stat{};
     if (::stat(root.c_str(), &root_stat) != 0 || !S_ISDIR(root_stat.st_mode)) {
@@ -63,14 +63,14 @@ WalkResult walk(const std::filesystem::path& root, const WalkOptions& options,
 
     PathBatch batch;
     const auto flush = [&] {
-        if (!batch.empty()) {
+        if (!batch.empty() && !result.cancelled) {
             batch.shrink_to_fit();
-            emit(std::exchange(batch, {}));
+            result.cancelled = !emit(std::exchange(batch, {}));
         }
     };
     std::deque<Pending> folders{{.relative = {}, .depth = 0}};
     std::string path;
-    while (!folders.empty() && !result.truncated) {
+    while (!folders.empty() && !result.truncated && !result.cancelled) {
         if (token.cancelled()) {
             result.cancelled = true;
             break;
@@ -125,6 +125,9 @@ WalkResult walk(const std::filesystem::path& root, const WalkOptions& options,
             }
             if (batch.size() >= options.batch) {
                 flush();
+                if (result.cancelled) {
+                    break;
+                }
             }
         }
     }

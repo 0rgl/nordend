@@ -1629,7 +1629,7 @@ void QuickLook::draw_image(ui::Renderer& renderer, const ui::Rect& area,
     const ui::Texture* const texture =
         slot.image_texture ? slot.image_texture.get() : slot.thumbnail_texture.get();
 
-    std::string caption = entry.name;
+    std::string caption{entry.file_name()};
     if (loaded != nullptr && loaded->full_width > 0) {
         caption += std::format("   {} × {}", loaded->full_width, loaded->full_height);
     }
@@ -1696,7 +1696,7 @@ void QuickLook::draw_video_thumbnail(ui::Renderer& renderer, const ui::Rect& are
                             .shown_height = slot.thumbnail_shown_height},
                            fade, now);
     if (stage != ImageStage::blank && stage != ImageStage::fallback) {
-        std::string caption = entry.name;
+        std::string caption{entry.file_name()};
         if (slot.thumbnail_full_width > 0 && slot.thumbnail_full_height > 0) {
             caption +=
                 std::format("   {} × {}", slot.thumbnail_full_width, slot.thumbnail_full_height);
@@ -1841,7 +1841,7 @@ void QuickLook::draw_text(ui::Renderer& renderer, const ui::Rect& area,
     text_bar_.draw(renderer, palette, fade);
 
     // name   C++   UTF-8   CRLF   3449 lines   120 kB
-    std::string caption = entry.name;
+    std::string caption{entry.file_name()};
     if (!text.language.empty()) {
         caption += "   " + translated(text.language);
         if (!text.extracted && text::looks_minified(text)) {
@@ -1982,7 +1982,8 @@ void QuickLook::draw_markdown(ui::Renderer& renderer, const ui::Rect& area,
     text_bar_.draw(renderer, palette, fade);
 
     const std::size_t count = text.lines.size();
-    std::string caption = entry.name + "   " + translated(text.language) + "   ";
+    std::string caption =
+        std::string{entry.file_name()} + "   " + translated(text.language) + "   ";
     if (text.truncated || doc.truncated) {
         caption += core::trnf("first {} line", "first {} lines", count, count);
     } else {
@@ -2038,7 +2039,7 @@ void QuickLook::draw_card(ui::Renderer& renderer, const ui::Rect& area,
         kCardIcon,
         (entry.is_directory() ? palette.primary : palette.on_surface_variant).with_alpha(fade));
     y += kCardIcon + 20.0F;
-    draw_centered(renderer, entry.name, card, y, 15.0F, palette.on_surface.with_alpha(fade));
+    draw_centered(renderer, entry.file_name(), card, y, 15.0F, palette.on_surface.with_alpha(fade));
     y += 24.0F;
     draw_centered(renderer, type, card, y, 12.0F, palette.on_surface_variant.with_alpha(fade));
     y += 20.0F + 4.0F;
@@ -2101,7 +2102,7 @@ void QuickLook::draw_archive(ui::Renderer& renderer, const ui::Rect& area,
     icons.draw(renderer, fs::icon_name(*mime_, typed), card.x + ((width - kArchiveIcon) / 2.0F), y,
                kArchiveIcon, palette.on_surface_variant.with_alpha(fade));
     y += kArchiveIcon + 16.0F;
-    draw_centered(renderer, entry.name, card, y, 15.0F, palette.on_surface.with_alpha(fade));
+    draw_centered(renderer, entry.file_name(), card, y, 15.0F, palette.on_surface.with_alpha(fade));
     y += 24.0F;
     draw_centered(renderer, type, card, y, 12.0F, palette.on_surface_variant.with_alpha(fade));
     y += 20.0F + 4.0F;
@@ -2196,7 +2197,7 @@ void QuickLook::draw_pdf(ui::Renderer& renderer, const ui::Rect& area,
     icons.draw(renderer, fs::icon_name(*mime_, typed), card.x + ((width - kArchiveIcon) / 2.0F), y,
                kArchiveIcon, palette.on_surface_variant.with_alpha(fade));
     y += kArchiveIcon + 16.0F;
-    draw_centered(renderer, entry.name, card, y, 15.0F, palette.on_surface.with_alpha(fade));
+    draw_centered(renderer, entry.file_name(), card, y, 15.0F, palette.on_surface.with_alpha(fade));
     y += 24.0F;
     draw_centered(renderer, type, card, y, 12.0F, palette.on_surface_variant.with_alpha(fade));
     y += 20.0F + 4.0F;

@@ -20,6 +20,7 @@ add_library(nordend_fs
     src/places.cpp
     src/probe_lanes.cpp
     src/scripts.cpp
+    src/search.cpp
     src/sort.cpp
     src/storage_kind.cpp
     src/transfer.cpp

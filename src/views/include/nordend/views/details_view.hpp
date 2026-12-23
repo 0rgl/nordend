@@ -47,7 +47,8 @@ class DetailsView {
 public:
     using Clock = ui::Scroller::Clock;
 
-    enum class Field : std::uint8_t { name, size, modified, type };
+    // folder: in search results only, where each one is.
+    enum class Field : std::uint8_t { name, size, modified, type, folder };
 
     static constexpr float kRowHeight = kListSizes[kUsualListSize].row;  // at the usual size
     static constexpr float kHeaderHeight = 30.0F;
@@ -173,9 +174,9 @@ private:
     // Where each column starts, from the last layout; a narrow table leaves out the type, then
     // the date, then the size, so that the name keeps its minimum width.
     struct Layout {
-        std::array<float, 4> left{};
-        std::array<float, 4> width{};
-        std::array<bool, 4> shown{true, true, true, true};
+        std::array<float, 5> left{};
+        std::array<float, 5> width{};
+        std::array<bool, 5> shown{true, true, true, true, false};
     };
 
     void enter();
@@ -226,8 +227,8 @@ private:
     ListSize size_{kListSizes[kUsualListSize]};
     ui::Scroller scroller_;
     ScrollBar scroll_bar_{ScrollBar::Axis::vertical, 5.0F};  // clear of the info pane's edge
-    // Widths of size, modified and type; the name takes the rest.
-    std::array<float, 4> widths_{0.0F, 96.0F, 150.0F, 220.0F};
+    // Widths of size, modified, type and folder; the name takes the rest.
+    std::array<float, 5> widths_{0.0F, 96.0F, 150.0F, 220.0F, 220.0F};
     Layout layout_;
 
     struct Drag {

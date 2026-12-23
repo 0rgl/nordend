@@ -90,6 +90,7 @@ Walked walk_all(const fs::path& root, WalkOptions options, const CancelToken& to
             out.paths.emplace_back(batch.path(i));
             out.directories.push_back(batch.directory(i));
         }
+        return true;
     });
     return out;
 }

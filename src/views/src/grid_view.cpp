@@ -23,6 +23,8 @@ constexpr float kCellInset = 4.0F;       // highlight box inside the cell
 constexpr float kNameMargin = 8.0F;      // either side of the name
 constexpr float kCellMinWidth = 132.0F;  // and room for a short name (P1234567.ORF)
 constexpr float kThumbnailRadius = 4.0F;
+constexpr float kPlaceHeight = 17.0F;  // a search result's folder, under its name
+constexpr float kPlaceSize = 11.0F;
 
 }  // namespace
 
@@ -169,7 +171,10 @@ float GridView::drawn_icon_size() const {
                               : icon_size();
 }
 
-float GridView::cell_height() const { return drawn_icon_size() + kCellExtraHeight; }
+float GridView::cell_height() const {
+    return drawn_icon_size() + kCellExtraHeight +
+           (folder_ && folder_->is_search() ? kPlaceHeight : 0.0F);
+}
 
 std::size_t GridView::rows() const {
     const std::size_t count = folder_ ? folder_->entries().size() : 0;
@@ -196,13 +201,14 @@ void GridView::enter() {
 }
 
 void GridView::go_up() {
-    const std::filesystem::path current = folder_->path();
-    const std::filesystem::path parent = current.parent_path();
-    if (parent == current || current.filename().empty()) {
+    Above up = above(folder_->path());
+    if (up.folder.empty()) {
         return;  // at the root
     }
-    open(parent);
-    folder_->select_name(current.filename().string());
+    open(up.folder);
+    if (!up.child.empty()) {
+        folder_->select_name(std::move(up.child));
+    }
 }
 
 void GridView::set_size_index(std::size_t index) {
@@ -393,12 +399,21 @@ void GridView::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme:
                 continue;
             }
             const ui::TextLayout& name = fonts.layout(
-                entry.name, kTextSize, renderer.scale(),
+                entry.file_name(), kTextSize, renderer.scale(),
                 std::max(1.0F, cell_width_ - (2.0F * kNameMargin)), ui::Ellipsis::middle);
             const float name_width = name.width / renderer.scale();
             name_width_.push_back(name_width);
             renderer.draw_layout(name, x + ((cell_width_ - name_width) / 2.0F),
                                  y + kIconTop + icon + kNameGap, style.text);
+            if (folder_->is_search()) {
+                const ui::TextLayout& place = fonts.layout(
+                    folder_->place_of(entry), kPlaceSize, renderer.scale(),
+                    std::max(1.0F, cell_width_ - (2.0F * kNameMargin)), ui::Ellipsis::middle);
+                renderer.draw_layout(
+                    place, x + ((cell_width_ - (place.width / renderer.scale())) / 2.0F),
+                    y + kIconTop + icon + kNameGap + kPlaceHeight,
+                    folder_->is_selected(entry.name) ? style.text : palette.on_surface_variant);
+            }
         }
     }
 
@@ -406,7 +421,7 @@ void GridView::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme:
     if (model.error()) {
         draw_centered(renderer, model.problem(), area_, area_.y + 24.0F, 14.0F, palette.error);
     } else if (entries.empty() && !model.loading()) {
-        draw_centered(renderer, core::tr("Empty folder"), area_, area_.y + 24.0F, 14.0F,
+        draw_centered(renderer, empty_text(*folder_), area_, area_.y + 24.0F, 14.0F,
                       palette.on_surface_variant);
     }
 

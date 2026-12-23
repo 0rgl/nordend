@@ -611,6 +611,16 @@ README's [What's next](../README.md#whats-next).
   files are left out unless Ctrl+H shows them; links are not followed and
   other disks mounted inside are not entered; the search stops at 300 000 entries and says so. The
   memory the paths took (about 85 bytes each) goes back to the system when the card closes.
+- **Find Files results as a folder:** Ctrl+Enter in the card, or a click on Show All Results at its
+  bottom, opens what matches in the current tab, and Back returns. Only names count here: every
+  word you typed has to be in the name, or match it as a glob (`*.orf`). Up to 10 000 files and
+  folders are listed, nearest folders first, and the status bar says when there are more. They
+  sort, select and open as in any folder, in all three views, with thumbnails and Quick Look. The
+  list has a Folder column, the grid a second line with the folder, and the column view shows them
+  as one column. Show in Folder in the menu goes to where a file is, and Ctrl+Shift+C copies the
+  paths of the selected files. What Nordend itself changes shows at once; F5 searches again for the
+  rest. Nothing can be copied, moved, renamed, deleted or pasted in the results yet, and their tab
+  is not saved for the next start.
 - **Sidebar:** Places (your home and its folders: Downloads, Pictures… in your language, from
   `user-dirs.dirs`, and the Trash), your GTK bookmarks (shared with other file managers) and
   Drives: the file system first, then the disks. A disk appears as soon as it is mounted and

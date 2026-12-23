@@ -1,12 +1,13 @@
 // Finding files benchmark (ROADMAP 8b). Not installed.
 //
-//   nordend-bench-find [--hidden] [--runs N] DIR QUERY...
+//   nordend-bench-find [--hidden] [--runs N] [--results] DIR QUERY...
 //
 // Per run and query, as Ctrl+F does it: FileFinder starts listing DIR on the worker pool and the
 // query is set at once (typed as the palette opens). Prints the time to the first results, to the
 // end of the listing, and how many entries; then the time to match the whole list again with each
 // query (a new query typed once the listing is done). Run 1 after dropping the caches is the cold
-// number (`echo 3 | sudo tee /proc/sys/vm/drop_caches` before it).
+// number (`echo 3 | sudo tee /proc/sys/vm/drop_caches` before it). --results times the results as
+// a folder (Ctrl+Enter) instead: until the first files and until all are in.
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -20,6 +21,10 @@
 #include "nordend/core/event_loop.hpp"
 #include "nordend/core/memory.hpp"
 #include "nordend/core/worker_pool.hpp"
+#include "nordend/fs/directory_model.hpp"
+#include "nordend/fs/directory_watcher.hpp"
+#include "nordend/fs/mime.hpp"
+#include "nordend/fs/search.hpp"
 #include "nordend/views/file_finder.hpp"
 
 namespace {
@@ -38,12 +43,15 @@ int main(int argc, char** argv) {
     try {
         core::give_back_large_blocks();
         bool hidden = false;
+        bool results = false;
         int runs = 3;
         std::vector<std::string> args;
         for (int i = 1; i < argc; ++i) {
             const std::string_view arg = argv[i];
             if (arg == "--hidden") {
                 hidden = true;
+            } else if (arg == "--results") {
+                results = true;
             } else if (arg == "--runs" && i + 1 < argc) {
                 runs = std::atoi(argv[++i]);
             } else {
@@ -51,7 +59,8 @@ int main(int argc, char** argv) {
             }
         }
         if (args.size() < 2) {
-            std::fputs("usage: nordend-bench-find [--hidden] [--runs N] DIR QUERY...\n", stderr);
+            std::fputs("usage: nordend-bench-find [--hidden] [--runs N] [--results] DIR QUERY...\n",
+                       stderr);
             return 2;
         }
         const std::filesystem::path root = args[0];
@@ -64,6 +73,33 @@ int main(int argc, char** argv) {
         };
         std::printf("anonymous memory at start: %.1f MB\n", anonymous_mb());
         std::printf("%u workers\n", static_cast<unsigned>(pool.thread_count()));
+        if (results) {
+            nordend::fs::DirectoryWatcher watcher{loop};
+            const auto mime = nordend::fs::MimeDatabase::load();
+            for (int run = 1; run <= runs; ++run) {
+                for (const std::string& query : queries) {
+                    nordend::fs::DirectoryModel model{loop, pool, watcher, mime};
+                    double first = -1.0;
+                    const Clock::time_point start = Clock::now();
+                    model.set_change_handler([&](const auto& /*change*/) {
+                        if (first < 0.0 && !model.listing().entries().empty()) {
+                            first = ms_since(start);
+                        }
+                        if (!model.loading()) {
+                            loop.quit(0);
+                        }
+                    });
+                    model.set_filter(hidden, {});
+                    model.open(nordend::fs::search_path(root, query));
+                    loop.run();
+                    std::printf("run %d  %-12s first %8.2f ms  all %8.2f ms  %6zu files%s\n", run,
+                                query.c_str(), first, ms_since(start),
+                                model.listing().entries().size(),
+                                model.problem().empty() ? "" : " (stopped)");
+                }
+            }
+            return 0;
+        }
         for (int run = 1; run <= runs; ++run) {
             for (const std::string& query : queries) {
                 double first = -1.0;

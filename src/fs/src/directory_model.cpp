@@ -9,6 +9,7 @@
 #include <memory>
 #include <optional>
 #include <string_view>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <unordered_set>
 #include <utility>
@@ -87,6 +88,7 @@ DirectoryModel::~DirectoryModel() { stop(); }
 void DirectoryModel::open(std::filesystem::path path) {
     stop();
     path_ = std::move(path);
+    search_ = search_place(path_);
     listing_.clear();
     names_.clear();
     error_.clear();
@@ -97,6 +99,10 @@ void DirectoryModel::open(std::filesystem::path path) {
         writable_ = false;
         loading_ = true;
         load_trash();
+        return;
+    }
+    if (is_search()) {
+        load_search();
         return;
     }
     loading_ = true;
@@ -128,7 +134,11 @@ void DirectoryModel::set_order(SortOrder order) {
 }
 
 void DirectoryModel::set_filter(bool show_hidden, std::string keep) {
+    const bool more = show_hidden && !listing_.shows_hidden();
     moved(listing_.set_filter(show_hidden, std::move(keep)));
+    if (more && is_search()) {
+        reload();  // hidden files were not looked for
+    }
 }
 
 void DirectoryModel::set_only(Listing::Only only) { moved(listing_.set_only(std::move(only))); }
@@ -148,17 +158,7 @@ void DirectoryModel::moved(Listing::Moved moved) {
 void DirectoryModel::start_load() {
     loading_ = true;
     load_ = load_directory(
-        pool_, path_,
-        [this](std::vector<Entry> chunk) {
-            ModelChange change;
-            change.added.reserve(chunk.size());
-            for (const Entry& entry : chunk) {
-                names_.insert(entry.name);
-                change.added.push_back(entry.name);
-            }
-            listing_.add(std::move(chunk));
-            notify(change);
-        },
+        pool_, path_, [this](std::vector<Entry> chunk) { add_chunk(std::move(chunk)); },
         [this](const ReadResult& result) {
             loading_ = false;
             if (result.error) {
@@ -166,12 +166,201 @@ void DirectoryModel::start_load() {
                 return;
             }
             writable_ = result.writable;
-            notify(loaded_change());
-            if (!dirty_.empty() || check_writable_) {
-                schedule_refresh();  // changes that happened while loading
-            }
+            loaded();
         },
         options_);
+}
+
+void DirectoryModel::add_chunk(std::vector<Entry> chunk) {
+    ModelChange change;
+    change.added.reserve(chunk.size());
+    for (const Entry& entry : chunk) {
+        names_.insert(entry.name);
+        change.added.push_back(entry.name);
+    }
+    listing_.add(std::move(chunk));
+    notify(change);
+}
+
+void DirectoryModel::loaded() {
+    notify(loaded_change());
+    if (!dirty_.empty() || check_writable_) {
+        schedule_refresh();  // changes that happened while loading
+    }
+}
+
+SearchOptions DirectoryModel::search_options() const {
+    return {.mime = options_.mime, .fstab = options_.fstab, .hidden = listing_.shows_hidden()};
+}
+
+void DirectoryModel::when_root_answers(std::function<void()> then) {
+    refresh_job_ = watcher_.probe(
+        search_.root,
+        [root = search_.root](const core::CancelToken& /*token*/) {
+            struct stat info{};
+            return ::stat(root.c_str(), &info) == 0;
+        },
+        [then = std::move(then)](bool /*there*/) { then(); });
+}
+
+void DirectoryModel::load_search() {
+    loading_ = true;
+    writable_ = false;
+    when_root_answers([this] { start_search(); });
+}
+
+void DirectoryModel::start_search() {
+    load_ = pool_.submit_streaming(
+        core::Priority::visible,
+        [place = search_, options = search_options()](const core::CancelToken& token, auto emit) {
+            return search_folder(place, options, token,
+                                 [&emit](std::vector<Entry> found) { emit(std::move(found)); });
+        },
+        [this](std::vector<Entry> found) { add_chunk(std::move(found)); },
+        [this](const SearchResult& result) {
+            loading_ = false;
+            if (result.error) {
+                fail_with(result.error, result.problem);
+                return;
+            }
+            set_truncated(result.truncated);
+            loaded();
+        });
+}
+
+void DirectoryModel::reload() {
+    if (!is_search()) {
+        return;
+    }
+    if (loading_ || error_) {
+        open(path_);
+        return;
+    }
+
+    stop();
+    writable_ = false;
+    refresh_running_ = true;
+    when_root_answers([this] { search_whole(); });
+}
+
+void DirectoryModel::search_whole() {
+    struct Found {
+        SearchResult result;
+        std::vector<Entry> entries;
+    };
+
+    refresh_job_ = pool_.submit(
+        core::Priority::visible,
+        [place = search_, options = search_options()](const core::CancelToken& token) {
+            Found found;
+            found.result =
+                search_folder(place, options, token, [&found](std::vector<Entry> entries) {
+                    found.entries.insert(found.entries.end(),
+                                         std::make_move_iterator(entries.begin()),
+                                         std::make_move_iterator(entries.end()));
+                });
+            return found;
+        },
+        [this](Found found) {
+            refresh_running_ = false;
+            if (found.result.error) {
+                fail_with(found.result.error, found.result.problem);
+                return;
+            }
+            set_truncated(found.result.truncated);
+            notify(replace_all(std::move(found.entries), nullptr));
+            if (!dirty_.empty()) {
+                schedule_refresh();
+            }
+        });
+}
+
+void DirectoryModel::recheck(const std::vector<std::filesystem::path>& changed) {
+    if (!is_search() || error_) {
+        return;
+    }
+    std::string below = search_.root.string();
+    if (!below.ends_with('/')) {
+        below += '/';
+    }
+    for (const std::filesystem::path& path : changed) {
+        const std::string& text = path.native();
+        if (text.empty()) {
+            continue;
+        }
+        if (text.size() > below.size() && text.starts_with(below)) {
+            dirty_.insert(text.substr(below.size()));
+        } else if (below.starts_with(text + '/')) {
+            reload();  // the searched folder itself
+            return;
+        }
+    }
+    if (!dirty_.empty() && !loading_) {
+        schedule_refresh();
+    }
+}
+
+void DirectoryModel::refresh_search() {
+    refresh_running_ = true;
+    when_root_answers([this] { search_changed(); });
+}
+
+void DirectoryModel::search_changed() {
+    struct Found {
+        ChangedPaths changed;
+        FoundAgain again;
+    };
+
+    std::vector<std::string> changed(dirty_.begin(), dirty_.end());
+    dirty_.clear();
+    refresh_job_ = pool_.submit(
+        core::Priority::visible,
+        [place = search_, changed = std::move(changed),
+         options = search_options()](const core::CancelToken& token) {
+            ChangedPaths paths{changed};
+            FoundAgain again = search_again(place, paths, options, token);
+            return Found{.changed = std::move(paths), .again = std::move(again)};
+        },
+        [this](Found found) {
+            refresh_running_ = false;
+            if (found.again.truncated) {
+                reload();  // which ones are the nearest takes the whole search
+                return;
+            }
+            std::vector<std::string> names;
+            std::vector<std::optional<Entry>> entries;
+            std::unordered_set<std::string> seen;
+            for (const Entry& entry : found.again.entries) {
+                seen.insert(entry.name);
+            }
+            for (const std::string& name : names_) {
+                if (!seen.contains(name) && found.changed.covers(name)) {
+                    names.push_back(name);
+                    entries.emplace_back(std::nullopt);
+                }
+            }
+            std::size_t listed = names_.size() - names.size();
+            for (Entry& entry : found.again.entries) {
+                if (!names_.contains(entry.name)) {
+                    if (listed == kMaxSearchResults) {
+                        set_truncated(true);
+                        continue;
+                    }
+                    ++listed;
+                }
+                names.push_back(entry.name);
+                entries.emplace_back(std::move(entry));
+            }
+            apply(names, std::move(entries), {});
+            if (!dirty_.empty()) {
+                schedule_refresh();
+            }
+        });
+}
+
+void DirectoryModel::set_truncated(bool truncated) {
+    problem_ = truncated ? std::string{core::tr("more files match, the nearest are shown")}
+                         : std::string{};
 }
 
 void DirectoryModel::stop() {
@@ -367,51 +556,16 @@ void DirectoryModel::apply_trash(TrashListing listing) {
     }
     trash_watches_ = std::move(watches);
 
-    // What changed, by name.
-    std::unordered_map<std::string_view, const Entry*> listed;
-    listed.reserve(listing_.entries().size() + listing_.hidden().size());
-    for (const auto* list : {&listing_.entries(), &listing_.hidden()}) {
-        for (const Entry& entry : *list) {
-            listed.emplace(entry.name, &entry);
-        }
-    }
     std::unordered_map<std::string, TrashedItem> items;
-    ModelChange change;
-    std::vector<Entry> present;
     for (std::size_t i = 0; i < listing.items.size(); ++i) {
-        Entry& entry = listing.entries[i];
-        const std::string name = entry.name;
-        const auto before = listed.find(name);
-        const TrashedItem* const was = trashed(name);
-        if (before == listed.end()) {
-            change.added.push_back(name);
-            present.push_back(std::move(entry));
-        } else if (was == nullptr || was->path != listing.items[i].path ||
-                   before->second->size != entry.size ||
-                   before->second->modified_ns != entry.modified_ns ||
-                   before->second->kind != entry.kind) {
-            change.updated.push_back(name);
-            present.push_back(std::move(entry));
-        }
-        items.emplace(name, std::move(listing.items[i]));
+        items.emplace(listing.entries[i].name, std::move(listing.items[i]));
     }
-    std::unordered_set<std::string> gone;
-    for (const auto* list : {&listing_.entries(), &listing_.hidden()}) {
-        for (const Entry& entry : *list) {
-            if (!items.contains(entry.name)) {
-                gone.insert(entry.name);
-                change.removed.push_back(entry.name);
-            }
-        }
-    }
-    listing_.replace(gone, std::move(present));
+    const ModelChange change =
+        replace_all(std::move(listing.entries), [this, &items](const std::string& name) {
+            const TrashedItem* const was = trashed(name);
+            return was == nullptr || was->path != items.at(name).path;
+        });
     trashed_ = std::move(items);
-    names_.clear();
-    for (const auto* list : {&listing_.entries(), &listing_.hidden()}) {
-        for (const Entry& entry : *list) {
-            names_.insert(entry.name);
-        }
-    }
     const bool first = loading_;
     loading_ = false;
     if (!change.added.empty() || !change.removed.empty() || !change.updated.empty()) {
@@ -420,6 +574,42 @@ void DirectoryModel::apply_trash(TrashListing listing) {
     if (first) {
         notify(loaded_change());
     }
+}
+
+ModelChange DirectoryModel::replace_all(
+    std::vector<Entry> entries, const std::function<bool(const std::string& name)>& changed) {
+    std::unordered_map<std::string_view, const Entry*> listed;
+    listed.reserve(listing_.entries().size() + listing_.hidden().size());
+    for (const auto* list : {&listing_.entries(), &listing_.hidden()}) {
+        for (const Entry& entry : *list) {
+            listed.emplace(entry.name, &entry);
+        }
+    }
+    ModelChange change;
+    std::vector<Entry> present;
+    names_.clear();
+    for (Entry& entry : entries) {
+        names_.insert(entry.name);
+        const auto before = listed.find(entry.name);
+        if (before == listed.end()) {
+            change.added.push_back(entry.name);
+            present.push_back(std::move(entry));
+        } else if ((changed && changed(entry.name)) || before->second->size != entry.size ||
+                   before->second->modified_ns != entry.modified_ns ||
+                   before->second->kind != entry.kind || before->second->mode != entry.mode) {
+            change.updated.push_back(entry.name);
+            present.push_back(std::move(entry));
+        }
+    }
+    std::unordered_set<std::string> gone;
+    for (const auto& [name, entry] : listed) {
+        if (!names_.contains(entry->name)) {
+            gone.insert(entry->name);
+            change.removed.push_back(entry->name);
+        }
+    }
+    listing_.replace(gone, std::move(present));
+    return change;
 }
 
 void DirectoryModel::on_events(const std::vector<DirectoryEvent>& events) {
@@ -505,6 +695,10 @@ void DirectoryModel::schedule_refresh() {
 }
 
 void DirectoryModel::refresh() {
+    if (is_search()) {
+        refresh_search();
+        return;
+    }
     if (dirty_.empty() && !check_writable_) {
         return;
     }

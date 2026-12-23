@@ -4,6 +4,42 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-23 — Find Files results as a folder
+
+**Done**
+- Ctrl+Enter in Find Files, or Show All Results at the bottom of the card, opens the matches in the
+  current tab (#217). The card keeps its limit of 200, and the folder lists up to 10 000.
+- The results have a path, `search:///?QUERY/FOLDER`, as the trash has `trash:///`. Back, Forward,
+  a new tab and split view work with it unchanged, and going back to it searches again, so
+  nothing is kept in memory for a tab that shows something else.
+- `Entry::name` is the path below the searched folder and `file_name()` its last part, which the
+  views show. The type, sort key, type-ahead and Select by Pattern use the last part.
+  `Folder::path_of()` gives the real path and `Folder::base()` the searched folder.
+- `search_folder()` walks the tree on a worker, reads the matches a folder at a time and sends them
+  in chunks. It stops at the first match over the limit, stays on one disk and follows no links.
+- The card also finds names that only have the typed letters scattered in them, and ranks them
+  last. A folder sorted by name would mix them in with the rest, so there every word has to be in
+  the name, or match it as a glob.
+- There is no inotify watch on the folders of the results, as there may be thousands. After each
+  of Nordend's own operations the results look again at the paths it changed, at what is inside
+  them and at their darktable sidecars. After a transfer of over 1000 items they search again.
+- F5 searches again and keeps the selection and the scroll position.
+- Before each search the searched folder is looked at on its own disk's thread, so a network share
+  that stopped answering does not hold a worker. When fstab names the share but it is not mounted,
+  the results say so instead of showing an empty list.
+- Copy, cut, paste, delete, rename, compress, links, new files and drops are refused in the
+  results, and the menu leaves them out. A path built by mistake from the folder's own path would
+  not exist on disk.
+- The tab is left out of the session, and the results have no entry in the per-folder views.
+- `walk()` stops when its callback returns false.
+- `nordend-bench-find --results` times it.
+
+**Open**
+- Operations on the results: copy, cut, trash, delete, rename, compress and dragging out.
+- The Folder title does not sort, and the file chooser does not offer the results.
+
+---
+
 ## 2026-12-23 — One operation on items of several folders
 
 **Done**

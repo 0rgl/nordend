@@ -4,6 +4,7 @@
 #include <cmath>
 #include <format>
 #include <string_view>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -12,6 +13,7 @@
 #include "nordend/archive/archive.hpp"
 #include "nordend/core/i18n.hpp"
 #include "nordend/fs/icon.hpp"
+#include "nordend/views/breadcrumb.hpp"
 #include "nordend/views/format.hpp"
 
 namespace nordend::views {
@@ -322,8 +324,23 @@ void InfoPane::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme:
         if (selection.folders > 0) {
             std::vector<std::filesystem::path> roots;
             std::string key = folder.path().string();
-            for (const std::string& name : folder.selected_names()) {
-                roots.push_back(folder.path() / name);
+            const std::vector<std::string> names = folder.selected_names();
+            const std::unordered_set<std::string_view> selected{names.begin(), names.end()};
+            // Search results may hold a folder and what is in it: counted once.
+            const auto counted = [&selected](std::string_view name) {
+                for (std::size_t slash = name.rfind('/'); slash != std::string_view::npos;
+                     slash = name.rfind('/')) {
+                    name = name.substr(0, slash);
+                    if (selected.contains(name)) {
+                        return true;
+                    }
+                }
+                return false;
+            };
+            for (const std::string& name : names) {
+                if (!counted(name)) {
+                    roots.push_back(folder.base() / name);
+                }
                 key += '\0' + name;
             }
             measure(std::move(roots), std::move(key));
@@ -353,7 +370,7 @@ void InfoPane::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme:
     }
 
     const fs::MimeDatabase& mime = folder.mime();
-    const std::filesystem::path path = single == nullptr ? folder.path() : folder.path_of(*single);
+    const std::filesystem::path path = single == nullptr ? folder.base() : folder.path_of(*single);
     fs::Entry typed;
     preview::Kind kind = preview::Kind::info;
     if (single != nullptr) {
@@ -369,7 +386,9 @@ void InfoPane::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme:
     } else {
         measure({}, {});
     }
-    if (in_archive) {
+    // For search results as a whole the pane shows only how many there are.
+    const bool results = single == nullptr && folder.is_search();
+    if (in_archive || results) {
         forget_summary();
     } else {
         request(path, single == nullptr ? 0 : single->modified_ns,
@@ -409,7 +428,7 @@ void InfoPane::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme:
         video_thumbnail = thumbnails_->lookup(path, single->modified_ns, preview_size());
     }
     if (single == nullptr) {
-        icon("folder", palette.primary);
+        icon(results ? "files" : "folder", palette.primary);
     } else if (kind == preview::Kind::image) {
         // A square as wide as the pane (at most half its height), always reserved: nothing
         // moves when the thumbnail arrives.
@@ -455,9 +474,13 @@ void InfoPane::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme:
     }
 
     // Name and type.
-    std::string name = single == nullptr ? folder.path().filename().string() : single->name;
+    std::string name =
+        single == nullptr ? path.filename().string() : std::string{single->file_name()};
     if (name.empty()) {
-        name = folder.path().string();  // the root
+        name = path.string();  // the root
+    }
+    if (results) {
+        name = results_title(folder.model().search().query);
     }
     out.centered(name, 15.0F, palette.on_surface, 22.0F);
     std::string type = core::tr("Folder");
@@ -465,7 +488,9 @@ void InfoPane::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme:
         type =
             typed.mime == fs::kUnknownMime ? std::string{"…"} : std::string{mime.name(typed.mime)};
     }
-    out.centered(type, kSmallSize, palette.on_surface_variant, 20.0F);
+    if (!results) {
+        out.centered(type, kSmallSize, palette.on_surface_variant, 20.0F);
+    }
 
     // What it is.
     out.section(core::tr("INFORMATION"));

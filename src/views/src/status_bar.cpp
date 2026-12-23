@@ -61,6 +61,9 @@ std::string status_of(const Folder& folder) {
     if (folder.selected_count() > 1) {
         return status + core::trf("{} of {} selected", folder.selected_count(), count);
     }
+    if (model.searching()) {
+        return core::trnf("Searching… {} item", "Searching… {} items", count, count);
+    }
     if (model.loading()) {
         return status + core::trnf("{} item, loading…", "{} items, loading…", count, count);
     }
@@ -110,7 +113,7 @@ void StatusBar::update(const Folder& folder) {
     known_ = true;
     job_ = pool_.submit(
         core::Priority::visible,
-        [path = path_](const core::CancelToken& /*token*/) { return free_space_of(path); },
+        [path = folder.base()](const core::CancelToken& /*token*/) { return free_space_of(path); },
         [this, alive = alive_](std::optional<FreeSpace> space) {
             if (!*alive) {
                 return;
@@ -275,7 +278,9 @@ void StatusBar::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme
             text += core::trf("  ·  {} free of {}", format_size(free_->free),
                               format_size(free_->total));
         }
-        color = folder.model().problem().empty() ? palette.on_surface_variant : palette.error;
+        const bool problem =
+            !folder.model().problem().empty() && (!folder.is_search() || folder.model().error());
+        color = problem ? palette.error : palette.on_surface_variant;
     }
     const float room = std::max(1.0F, text_right - (bounds.x + kPadding));
     renderer.draw_text(text, bounds.x + kPadding, bounds.y + ((kHeight - kTextSize) / 2.0F) - 2.0F,
