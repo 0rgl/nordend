@@ -16,8 +16,10 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 - Every disk a transfer meets is checked, so a phone mounted inside a folder that is being merged is
   covered too.
 - Files dragged between two folders of such a mount are copied, because a move would be refused.
-- The mount types are `fuse.gvfsd-fuse`, `fuse.mtpfs`, `fuse.jmtpfs`, `fuse.simple-mtpfs`,
-  `fuse.aft-mtp-mount` and `fuse.gphotofs` (`takes_copies_only()`).
+- The mount types are `fuse.gvfsd-fuse`, `fuse.kio-fuse`, `fuse.mtpfs`, `fuse.jmtpfs`,
+  `fuse.simple-mtpfs`, `fuse.aft-mtp-mount` and `fuse.gphotofs` (`takes_copies_only()`).
+- On KDE, programs reach phones through kio-fuse. It passes on write errors, but a wrong file size
+  does the same harm there.
 - A copy from there that ends before the reported size is kept, with a warning to check it before
   deleting the original. The size may have been wrong, or the file may be incomplete. It never
   replaces a file.
