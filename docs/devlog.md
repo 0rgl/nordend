@@ -49,7 +49,8 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
   items that were listed (`TransferRequest::only`).
 - A file opened from an archive lies in the cache, and its folder was deleted after a day, together
   with any changes saved there. The file is now read-only, and the folder is deleted only if nothing
-  in it has changed since. Folders left there by earlier versions are left alone.
+  in it has changed since. What an interrupted extraction left there is also removed after a day,
+  as nothing in it was opened yet. Other folders left by earlier versions are left alone.
 - A read error in the middle of a folder listing ended the program. It is now reported like other
   errors. A photo whose folder cannot be listed is not copied, moved, trashed or deleted, since its
   darktable sidecars would be left behind. For the same reason a photo is not restored from a trash

@@ -863,11 +863,36 @@ std::string file_mark(const struct stat& info) {
                        info.st_mtim.tv_nsec);
 }
 
+// Removes what an interrupted extraction left in a folder of extract_to_open. Nothing in it was
+// opened yet.
+void remove_unfinished(const std::filesystem::path& folder) {
+    std::vector<std::filesystem::path> unfinished;
+    std::error_code error;
+    for (std::filesystem::directory_iterator it{folder, error}, end; !error && it != end;
+         it.increment(error)) {
+        if (!it->path().filename().string().starts_with(kStaging)) {
+            return;
+        }
+        unfinished.push_back(it->path());
+    }
+    if (error) {
+        return;
+    }
+    for (const std::filesystem::path& staging : unfinished) {
+        std::filesystem::remove_all(staging, error);
+    }
+    ::rmdir(folder.c_str());
+}
+
 // Removes a folder of extract_to_open if it holds nothing but the files its mark tells of:
 // anything else is somebody's work.
 void remove_opened(const std::filesystem::path& folder) {
     const std::filesystem::path mark = folder / kOpenedMark;
     const core::TextFile marked = core::read_text_file(mark, std::size_t{1} << 20U);
+    if (marked.status == core::TextFileStatus::missing) {
+        remove_unfinished(folder);
+        return;
+    }
     if (marked.status != core::TextFileStatus::ok) {
         return;
     }
@@ -977,7 +1002,12 @@ ExtractedToOpen extract_to_open(const std::filesystem::path& source,
             mark += file_mark(info);
         }
     }
-    std::ofstream{out.folder / kOpenedMark, std::ios::binary | std::ios::noreplace} << mark;
+    std::ofstream marked{out.folder / kOpenedMark, std::ios::binary | std::ios::noreplace};
+    if (!(marked << mark).flush()) {  // without it the folder would never be removed
+        out.result.refused = std::format("{}: {}", out.folder.string(), errno_text(errno));
+        std::error_code ignored;
+        std::filesystem::remove_all(out.folder, ignored);
+    }
     return out;
 }
 
