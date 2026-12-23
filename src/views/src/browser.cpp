@@ -1769,6 +1769,9 @@ void Browser::ask_erase(fs::TransferRequest request, std::string title,
                 return;
             }
             erase_->request = complete;
+            if (emptying) {
+                erase_->request.only = plan.items;
+            }
             erase_->planned = true;
             confirm_.set_detail(erase_detail(plan, emptying));
             if (erase_->confirmed) {

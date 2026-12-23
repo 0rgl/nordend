@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <dirent.h>
+#include <expected>
 #include <fcntl.h>
 #include <filesystem>
 #include <format>
@@ -127,9 +128,13 @@ std::vector<Group> groups_of(const TransferRequest& request, std::vector<std::st
                              Mounted& mounted, std::optional<OpenFolders>& folders) {
     std::vector<Group> groups;
     if (request.kind == TransferKind::empty_trash) {
+        const std::set<std::filesystem::path> only{request.only.begin(), request.only.end()};
         for (const std::string& trash : request.names) {
             const std::filesystem::path files = std::filesystem::path{trash} / "files";
             for (std::string& name : names_in(files)) {
+                if (!only.empty() && !only.contains(files / name)) {
+                    continue;
+                }
                 groups.push_back({.item = files / name,
                                   .folder = {},
                                   .name = std::move(name),
@@ -142,12 +147,11 @@ std::vector<Group> groups_of(const TransferRequest& request, std::vector<std::st
     }
     if (is_trash(request.source)) {
         std::vector<std::filesystem::path> paths{request.names.begin(), request.names.end()};
-        std::vector<std::optional<TrashedGroup>> found = trashed_groups(paths);
+        std::vector<std::expected<TrashedGroup, std::string>> found = trashed_groups(paths);
         for (std::size_t i = 0; i < paths.size(); ++i) {
-            std::optional<TrashedGroup>& group = found[i];
+            std::expected<TrashedGroup, std::string>& group = found[i];
             if (!group) {
-                errors.push_back(
-                    core::trf("{}: not in the trash any more", paths[i].filename().string()));
+                errors.push_back(std::move(group.error()));
                 continue;
             }
             groups.push_back({.item = std::move(group->item),
@@ -167,6 +171,12 @@ std::vector<Group> groups_of(const TransferRequest& request, std::vector<std::st
             std::error_code unread;
             const std::vector<std::string> listing =
                 folder < 0 ? std::vector<std::string>{} : names_at(folder, unread);
+            if (sidecars_unknown(unread)) {
+                errors.push_back(std::format(
+                    "{}: {}", items.folder.empty() ? request.source.string() : items.folder,
+                    unread.message()));
+                continue;
+            }
             const SidecarIndex sidecars{listing};
             for (const std::string& name : items.names) {
                 const std::filesystem::path item = request.source / (prefix + name);

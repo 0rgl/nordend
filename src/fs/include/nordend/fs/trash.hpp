@@ -1,6 +1,7 @@
 #pragma once
 
 #include <ctime>
+#include <expected>
 #include <filesystem>
 #include <optional>
 #include <span>
@@ -129,9 +130,9 @@ struct TrashedGroup {
     std::vector<std::filesystem::path> sidecars;
 };
 
-// items (paths in trashes' files/) with their info and sidecars, each trash read once; nullopt
-// for an item that is not in a trash any more (or has no .trashinfo).
-[[nodiscard]] std::vector<std::optional<TrashedGroup>> trashed_groups(
+// items (paths in trashes' files/) with their info and sidecars, each trash read once; or why not,
+// ready to show: not in a trash any more (or without a .trashinfo), or its trash cannot be read.
+[[nodiscard]] std::vector<std::expected<TrashedGroup, std::string>> trashed_groups(
     std::span<const std::filesystem::path> items);
 
 // The .trashinfo of an item in a trash's files/.
