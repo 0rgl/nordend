@@ -109,7 +109,7 @@ msgstr "Mantieni visibili le barre di scorrimento invece di farle sfumare"
 
 #: src/core/include/nordend/core/config_keys.hpp:327
 msgid "Tint every other row in the details view"
-msgstr ""
+msgstr "Colora una riga sì e una no nella vista dettagli"
 
 #: src/core/include/nordend/core/config_keys.hpp:329
 msgid "Syntax colour for keywords"
@@ -657,7 +657,7 @@ msgstr "Non è montato nulla in {}: {} non è montato"
 
 #: src/fs/src/directory_model.cpp:388
 msgid "more files match, the nearest are shown"
-msgstr ""
+msgstr "altri file corrispondono, sono mostrati i più vicini"
 
 #: src/fs/src/directory_model.cpp:472
 msgid "no such folder in the archive"
@@ -964,10 +964,9 @@ msgid "{}: it holds the trash"
 msgstr "{}: contiene il Cestino"
 
 #: src/fs/src/trash.cpp:429
-#, fuzzy, c++-format
-#| msgid "These are in the trash already"
+#, c++-format
 msgid "{}: in the trash already"
-msgstr "Questi elementi sono già nel Cestino"
+msgstr "{}: già nel Cestino"
 
 #: src/fs/src/trash.cpp:768 src/fs/src/trash.cpp:836
 #, c++-format
@@ -1249,7 +1248,7 @@ msgstr "udisks2 non è in esecuzione"
 #: src/platform/src/udisks.cpp:758 src/platform/src/udisks.cpp:783
 #: src/platform/src/udisks.cpp:786
 msgid "already mounted"
-msgstr ""
+msgstr "già montato"
 
 #: src/platform/src/udisks.cpp:846
 msgid "no file system Nordend can open"
@@ -1261,7 +1260,7 @@ msgstr "è già scomparso"
 
 #: src/platform/src/udisks.cpp:1171 src/platform/src/udisks.cpp:1201
 msgid "wrong passphrase"
-msgstr ""
+msgstr "passphrase errata"
 
 #: src/platform/src/volumes.cpp:42
 #, c++-format
@@ -1346,10 +1345,9 @@ msgid "read-only"
 msgstr "sola lettura"
 
 #: src/views/src/breadcrumb.cpp:32
-#, fuzzy, c++-format
-#| msgid "Replace “{}”?"
+#, c++-format
 msgid "Results for “{}”"
-msgstr "Sostituire «{}»?"
+msgstr "Risultati per «{}»"
 
 #: src/views/src/browser.cpp:102 src/views/src/browser.cpp:7368
 msgid "Getting ready to extract…"
@@ -1435,8 +1433,8 @@ msgstr "Percorso «{}» copiato"
 #, c++-format
 msgid "A window can have at most {} tab"
 msgid_plural "A window can have at most {} tabs"
-msgstr[0] ""
-msgstr[1] ""
+msgstr[0] "Una finestra può avere al massimo {} scheda"
+msgstr[1] "Una finestra può avere al massimo {} schede"
 
 #: src/views/src/browser.cpp:666
 #, c++-format
@@ -1515,12 +1513,11 @@ msgid "Copied {}"
 msgstr "Copiato: {}"
 
 #: src/views/src/browser.cpp:1157
-#, fuzzy, c++-format
-#| msgid "Copied {}"
+#, c++-format
 msgid "Copied {} path"
 msgid_plural "Copied {} paths"
-msgstr[0] "Copiato: {}"
-msgstr[1] "Copiato: {}"
+msgstr[0] "Copiato {} percorso"
+msgstr[1] "Copiati {} percorsi"
 
 #: src/views/src/browser.cpp:1196
 msgid "The clipboard could not be read"
@@ -1694,7 +1691,7 @@ msgstr "Monta"
 
 #: src/views/src/browser.cpp:1783
 msgid "Unlock…"
-msgstr ""
+msgstr "Sblocca…"
 
 #: src/views/src/browser.cpp:1790
 msgid "Unmount"
@@ -1702,7 +1699,7 @@ msgstr "Smonta"
 
 #: src/views/src/browser.cpp:1798
 msgid "Lock"
-msgstr ""
+msgstr "Blocca"
 
 #: src/views/src/browser.cpp:1805
 msgid "Eject"
@@ -1802,7 +1799,7 @@ msgstr ""
 
 #: src/views/src/browser.cpp:2306
 msgid "If you quit now, the disk may stay unlocked."
-msgstr ""
+msgstr "Se esci ora, il disco potrebbe restare sbloccato."
 
 #: src/views/src/browser.cpp:2312
 #, c++-format
@@ -1813,7 +1810,7 @@ msgstr[1] "Interrompere {} trasferimenti e uscire?"
 
 #: src/views/src/browser.cpp:2314
 msgid "Quit while a disk is being unlocked or locked?"
-msgstr ""
+msgstr "Uscire mentre un disco viene sbloccato o bloccato?"
 
 #: src/views/src/browser.cpp:2361
 msgid "Extract"
@@ -1938,8 +1935,8 @@ msgstr "{} ({})"
 #, c++-format
 msgid "{} · {} name changed to one the disk accepts"
 msgid_plural "{} · {} names changed to ones the disk accepts"
-msgstr[0] ""
-msgstr[1] ""
+msgstr[0] "{} · {} nome cambiato in uno accettato dal disco"
+msgstr[1] "{} · {} nomi cambiati in altri accettati dal disco"
 
 #: src/views/src/browser.cpp:2733
 msgid "Stopped: no archive made"
@@ -2134,6 +2131,8 @@ msgstr "«{}» è cambiato dopo la sua creazione: non annullato"
 #: src/views/src/browser.cpp:3458
 msgid "Not available in search results. Use Show in Folder first."
 msgstr ""
+"Non disponibile nei risultati della ricerca. Usa prima «Mostra nella "
+"cartella»."
 
 #: src/views/src/browser.cpp:3468 src/views/src/browser.cpp:7857
 #: src/views/src/browser.cpp:8136
@@ -2189,10 +2188,8 @@ msgid "Set Default Application…"
 msgstr "Imposta applicazione predefinita…"
 
 #: src/views/src/browser.cpp:3752 src/views/src/browser_palette.cpp:136
-#, fuzzy
-#| msgid "Show Hidden Files"
 msgid "Show in Folder"
-msgstr "Mostra file nascosti"
+msgstr "Mostra nella cartella"
 
 #: src/views/src/browser.cpp:3759
 msgid "Extract Here"
@@ -2288,10 +2285,8 @@ msgid "New File"
 msgstr "Nuovo file"
 
 #: src/views/src/browser.cpp:3964 src/views/src/browser_palette.cpp:140
-#, fuzzy
-#| msgid "Search"
 msgid "Search Again"
-msgstr "Cerca"
+msgstr "Cerca di nuovo"
 
 #: src/views/src/browser.cpp:4019
 msgid "Scripts"
@@ -2500,10 +2495,9 @@ msgid "Only folders go in the sidebar"
 msgstr "Nel pannello laterale vanno solo le cartelle"
 
 #: src/views/src/browser.cpp:7136
-#, fuzzy, c++-format
-#| msgid "“{}” is a program but is not allowed to run"
+#, c++-format
 msgid "“{}” is unlocked, but has no file system to open"
-msgstr "«{}» è un programma ma non è autorizzato all'esecuzione"
+msgstr "«{}» è sbloccato, ma non ha un file system da aprire"
 
 #: src/views/src/browser.cpp:7145 src/views/src/browser.cpp:7452
 #, c++-format
@@ -2531,39 +2525,35 @@ msgstr "«{}» montato"
 
 #: src/views/src/browser.cpp:7215
 msgid "This disk is already unlocked"
-msgstr ""
+msgstr "Questo disco è già sbloccato"
 
 #: src/views/src/browser.cpp:7216
 msgid "This disk is no longer connected"
-msgstr ""
+msgstr "Questo disco non è più collegato"
 
 #: src/views/src/browser.cpp:7236
-#, fuzzy, c++-format
-#| msgid "“{}” still cannot run"
+#, c++-format
 msgid "“{}” is still being unlocked or locked"
-msgstr "«{}» continua a non poter essere eseguito"
+msgstr "«{}» è ancora in fase di sblocco o blocco"
 
 #: src/views/src/browser.cpp:7278
 #, c++-format
 msgid "“{}” may be unlocked: udisks2 did not answer"
-msgstr ""
+msgstr "«{}» potrebbe essere sbloccato: udisks2 non ha risposto"
 
 #: src/views/src/browser.cpp:7286
 msgid "Wrong passphrase"
-msgstr ""
+msgstr "Passphrase errata"
 
 #: src/views/src/browser.cpp:7291
-#, fuzzy, c++-format
-#| msgid "{} could not be opened: {}"
-#| msgid_plural "{} could not be opened: {}"
+#, c++-format
 msgid "Could not be unlocked: {}"
-msgstr "Impossibile aprire {} file: {}"
+msgstr "Impossibile sbloccare: {}"
 
 #: src/views/src/browser.cpp:7311
-#, fuzzy, c++-format
-#| msgid "“{}” still cannot run"
+#, c++-format
 msgid "“{}” is still unlocked: {}"
-msgstr "«{}» continua a non poter essere eseguito"
+msgstr "«{}» è ancora sbloccato: {}"
 
 #: src/views/src/browser.cpp:7343
 msgid "The archive is empty"
@@ -2618,16 +2608,14 @@ msgid "“{}” unmounted"
 msgstr "«{}» smontato"
 
 #: src/views/src/browser.cpp:7547
-#, fuzzy, c++-format
-#| msgid "“{}” could not be read: {}"
+#, c++-format
 msgid "“{}” could not be locked: {}"
-msgstr "Impossibile leggere «{}»: {}"
+msgstr "Impossibile bloccare «{}»: {}"
 
 #: src/views/src/browser.cpp:7549
-#, fuzzy, c++-format
-#| msgid "“{}” mounted"
+#, c++-format
 msgid "“{}” locked"
-msgstr "«{}» montato"
+msgstr "«{}» bloccato"
 
 #: src/views/src/browser.cpp:7560
 #, c++-format
@@ -2907,10 +2895,8 @@ msgid "Sort by Type"
 msgstr "Ordina per tipo"
 
 #: src/views/src/browser_palette.cpp:262
-#, fuzzy
-#| msgid "Sort by Modified"
 msgid "Sort by Folder"
-msgstr "Ordina per data di modifica"
+msgstr "Ordina per cartella"
 
 #: src/views/src/browser_palette.cpp:272
 msgid "Sort Ascending"
@@ -2965,7 +2951,7 @@ msgstr "Vai a {}"
 #: src/views/src/browser_palette.cpp:315
 #, c++-format
 msgid "Lock {}"
-msgstr ""
+msgstr "Blocca {}"
 
 #: src/views/src/browser_palette.cpp:321
 #, c++-format
@@ -3027,7 +3013,7 @@ msgstr "Trova in {}"
 
 #: src/views/src/browser_palette.cpp:557
 msgid "Show All Results"
-msgstr ""
+msgstr "Mostra tutti i risultati"
 
 #: src/views/src/browser_palette.cpp:573
 msgid "Nothing is selected by name while saving"
@@ -3455,25 +3441,22 @@ msgid "Recent"
 msgstr "Recenti"
 
 #: src/views/src/passphrase_card.cpp:35
-#, fuzzy, c++-format
-#| msgid "“{}”"
+#, c++-format
 msgid "Unlock “{}”"
-msgstr "«{}»"
+msgstr "Sblocca «{}»"
 
 #: src/views/src/passphrase_card.cpp:171
 msgid "Type the passphrase of this encrypted disk"
-msgstr ""
+msgstr "Digita la passphrase di questo disco cifrato"
 
 #: src/views/src/passphrase_card.cpp:202
-#, fuzzy
-#| msgid "Counting…"
 msgid "Unlocking…"
-msgstr "Conteggio…"
+msgstr "Sblocco…"
 
 #. TRANSLATORS: a button; the key after the spaces presses it, keep it
 #: src/views/src/passphrase_card.cpp:212
 msgid "Unlock   ↵"
-msgstr ""
+msgstr "Sblocca   ↵"
 
 #: src/views/src/path_entry.cpp:499
 #, c++-format
@@ -3706,7 +3689,7 @@ msgstr "Barre di scorrimento sempre visibili"
 
 #: src/views/src/settings_panel.cpp:85
 msgid "Alternating row colours"
-msgstr ""
+msgstr "Colori delle righe alternati"
 
 #: src/views/src/settings_panel.cpp:87
 msgid "Keywords"
@@ -3901,7 +3884,7 @@ msgstr "Trova file nella cartella"
 
 #: src/views/src/shortcuts.cpp:121
 msgid "Search again (results as a folder)"
-msgstr ""
+msgstr "Cerca di nuovo (risultati come cartella)"
 
 #: src/views/src/shortcuts.cpp:127
 msgid "These shortcuts"
