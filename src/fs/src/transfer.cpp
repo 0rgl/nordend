@@ -799,15 +799,34 @@ struct Outcome {
     std::vector<PlacedItem> made;  // merged: what it put there that was not there
 };
 
-// A folder being copied: finished (permissions, dates, the source removed on a move) only once
-// every file in it has been copied, bottom-up.
+// A moved file as it was copied: removed from the source only while still the same.
+struct Arrived {
+    std::string name;
+    off_t size{0};
+    timespec modified{};
+    timespec changed{};
+    bool linked{false};
+
+    // Links to one file: removing one changes the date of the others.
+    [[nodiscard]] bool same(const struct stat& now) const {
+        const auto equal = [](const timespec& one, const timespec& other) {
+            return one.tv_sec == other.tv_sec && one.tv_nsec == other.tv_nsec;
+        };
+        return now.st_size == size && equal(now.st_mtim, modified) &&
+               (linked || equal(now.st_ctim, changed));
+    }
+};
+
+// A folder being copied: finished (permissions, dates) only once every file in it has been
+// copied, bottom-up.
 struct Building {
     std::filesystem::path source;
     std::filesystem::path made;  // its hidden name, or its own inside another being built
     struct stat info{};
     std::string where;
     Building* parent{nullptr};
-    bool failed{false};  // something in it did not arrive (Engine::state_)
+    bool failed{false};              // something in it did not arrive (Engine::state_)
+    std::vector<Arrived> arrived{};  // a move's files and links to remove (Engine::state_)
 };
 
 // Work for the copiers: a file inside a folder being built, or a loose file and its sidecars.
@@ -907,6 +926,17 @@ private:
         }
     }
 
+    void arrived(Building& folder, const std::string& name, const struct stat& info) {
+        if (moving_) {
+            const std::scoped_lock lock{state_};
+            folder.arrived.push_back({.name = name,
+                                      .size = info.st_size,
+                                      .modified = info.st_mtim,
+                                      .changed = info.st_ctim,
+                                      .linked = info.st_nlink > 1});
+        }
+    }
+
     // The copiers: started at the first file handed over, stopped by the destructor.
     void hand_over(Job job);
     void wait_for_copiers();  // until every file handed over is done
@@ -915,6 +945,8 @@ private:
     // Inside the folder an outermost copy is building, once its files are done: each folder
     // finished, the deepest first.
     bool finish(std::deque<Building>& folders);
+    // Removes what arrived from the folders moved.
+    void remove_moved(std::deque<Building>& folders);
 
     void count(const std::filesystem::path& path);
     // Moves or copies one item to target; where names it in messages. false when it failed or
@@ -1238,7 +1270,7 @@ bool Engine::copy_file(const std::filesystem::path& source, const struct stat& i
     if (room && kept.get() >= 0) {
         paced_.add(kept, *room, where);
     }
-    if (moving_) {
+    if (moving_ && !fresh) {
         sync_directory(target.parent_path());
         if (unlink(source.c_str()) != 0) {
             error(where, last_error());
@@ -1274,7 +1306,7 @@ bool Engine::copy_link(const std::filesystem::path& source, const struct stat& i
             return false;
         }
     }
-    if (moving_ && unlink(source.c_str()) != 0) {
+    if (moving_ && !fresh && unlink(source.c_str()) != 0) {
         error(where, last_error());
     }
     add_file();
@@ -1376,6 +1408,10 @@ bool Engine::copy_folder(const std::filesystem::path& source, const struct stat&
         return false;
     }
     const bool complete = finish(folders);
+    if (moving_ && cancelled()) {
+        give_up();
+        return false;
+    }
     if (rclone_) {
         if (!complete) {
             incomplete(where, target);
@@ -1385,11 +1421,10 @@ bool Engine::copy_folder(const std::filesystem::path& source, const struct stat&
         give_up();
         return false;
     }
-    if (moving_ && complete) {
+    if (moving_) {
+        // Only now: until the rename a cancel or an error drops the copy.
         sync_directory(target.parent_path());
-        if (rmdir(source.c_str()) != 0) {
-            error(where, last_error());
-        }
+        remove_moved(folders);
     }
     return complete;
 }
@@ -1422,10 +1457,11 @@ void Engine::fill(Building& folder, std::deque<Building>& folders) {
         if (S_ISREG(info->st_mode)) {
             hand_over({.work =
                            [this, source = entry.path(), target, info = *info,
-                            where = std::move(where), changes] {
+                            where = std::move(where), changes, &folder] {
                                if (!copy_file(source, info, target, where, false, true)) {
                                    return false;
                                }
+                               arrived(folder, source.filename().string(), info);
                                if (changes) {
                                    add_renamed();
                                }
@@ -1456,7 +1492,10 @@ void Engine::fill(Building& folder, std::deque<Building>& folders) {
         } else if (S_ISLNK(info->st_mode)) {
             if (!copy_link(entry.path(), *info, target, where, false, true)) {
                 fail(&folder);
-            } else if (changes) {
+                continue;
+            }
+            arrived(folder, name, *info);
+            if (changes) {
                 add_renamed();
             }
         } else {
@@ -1474,6 +1513,9 @@ bool Engine::finish(std::deque<Building>& folders) {
     // folders is in walking order, every folder before those inside it: backwards, the deepest
     // come first, and a folder's date is set after nothing more is made in it.
     for (Building& building : std::views::reverse(folders)) {
+        if (moving_ && cancelled()) {
+            return false;
+        }
         bool failed = false;
         {
             const std::scoped_lock lock{state_};
@@ -1481,6 +1523,9 @@ bool Engine::finish(std::deque<Building>& folders) {
             if (failed && building.parent != nullptr) {
                 building.parent->failed = true;  // incomplete inside: so is the folder around it
             }
+        }
+        if (moving_) {
+            sync_directory(building.made);  // its files are removed from the source later
         }
         // As cp and mv: a copied folder keeps its sticky bit, and the setgid it took from the
         // folder it was made in, not its own; a moved one keeps all with its owner and group.
@@ -1494,17 +1539,48 @@ bool Engine::finish(std::deque<Building>& folders) {
         chmod(building.made.c_str(), mode);
         const std::array<timespec, 2> times{building.info.st_atim, building.info.st_mtim};
         utimensat(AT_FDCWD, building.made.c_str(), times.data(), 0);
-        if (moving_ && !failed && building.parent != nullptr) {
-            // Its files were flushed and deleted one by one; the outermost goes after the rename.
-            if (rmdir(building.source.c_str()) != 0) {
-                error(building.where, last_error());
-                const std::scoped_lock lock{state_};
-                building.parent->failed = true;
-            }
-        }
     }
     const std::scoped_lock lock{state_};
     return !folders.front().failed;
+}
+
+void Engine::remove_moved(std::deque<Building>& folders) {
+    for (Building& building : std::views::reverse(folders)) {
+        const Fd at{open(building.source.c_str(), O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)};
+        if (at.get() < 0) {
+            error(building.where, last_error());
+            building.failed = true;
+        }
+        for (const Arrived& file : building.arrived) {
+            if (at.get() < 0) {
+                break;
+            }
+            struct stat now{};
+            if (fstatat(at.get(), file.name.c_str(), &now, AT_SYMLINK_NOFOLLOW) != 0) {
+                if (errno != ENOENT) {
+                    error(std::format("{}/{}", building.where, file.name), last_error());
+                    building.failed = true;
+                }
+                continue;
+            }
+            // Written to since it was copied: the newer one stays.
+            if (!file.same(now)) {
+                error(std::format("{}/{}", building.where, file.name),
+                      core::tr("changed while being copied"));
+                building.failed = true;
+            } else if (unlinkat(at.get(), file.name.c_str(), 0) != 0) {
+                error(std::format("{}/{}", building.where, file.name), last_error());
+                building.failed = true;
+            }
+        }
+        if (!building.failed && rmdir(building.source.c_str()) != 0) {
+            error(building.where, last_error());
+            building.failed = true;
+        }
+        if (building.failed && building.parent != nullptr) {
+            building.parent->failed = true;
+        }
+    }
 }
 
 std::vector<Group> Engine::group(const std::filesystem::path& source,

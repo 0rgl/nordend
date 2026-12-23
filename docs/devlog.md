@@ -4,6 +4,27 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-23 — A stopped move of a folder keeps its files
+
+**Done**
+- A folder moved to another disk is built under a hidden name, and each file was removed from the
+  old place as soon as its copy was there. When the move was cancelled, or the folder's name was
+  taken meanwhile, the hidden folder was deleted and the files already moved were lost. This has
+  been so since 0.1.0.
+- The originals now stay until the folder has its name in the new place (`Engine::remove_moved()`).
+  If the move stops before that, the old folder is still whole and the unfinished copy is removed.
+- A file written to after it was copied is not removed: both versions stay and an error names it.
+- When the folder has arrived but something of the old one stays, the move can still be undone.
+
+**Decisions**
+- Each folder being moved remembers the name, size and dates of the files that arrived, until the
+  move ends. The time of the last change of any kind (`ctime`) is one of them, so a file replaced by
+  one of the same size and date stays too. A new file put into the old folder in the meantime is
+  never removed.
+- The new folders are flushed to the disk once each, not after every file.
+
+---
+
 ## 2026-12-23 — Translations for 0.19.0
 
 **Done**
