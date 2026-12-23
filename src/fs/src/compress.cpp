@@ -25,6 +25,7 @@
 #include <zlib.h>
 
 #include "names.hpp"
+#include "nordend/core/file.hpp"
 #include "nordend/core/i18n.hpp"
 #include "nordend/core/utf8.hpp"
 #include "nordend/fs/operations.hpp"
@@ -34,6 +35,7 @@ namespace nordend::fs {
 namespace {
 
 constexpr std::size_t kPiece = std::size_t{128} * 1024;  // read from a file at a time
+constexpr off_t kWriteback = off_t{8} << 20U;            // written out at a time
 constexpr std::size_t kBuffer = std::size_t{1} << 20;    // written to the archive at a time
 constexpr int kLevel = 6;                                // zlib's default: size and speed
 constexpr std::uint32_t kMax32 = 0xFFFFFFFF;
@@ -116,15 +118,34 @@ public:
             }
             done += static_cast<std::size_t>(wrote);
         }
+        written_ += static_cast<off_t>(done);
         buffer_.clear();
+        if (written_ - started_ >= kWriteback) {
+            // The disk keeps up with the archive: a cancel does not wait for it at the end.
+            write_out(
+                waited_, started_,
+                SYNC_FILE_RANGE_WAIT_BEFORE | SYNC_FILE_RANGE_WRITE | SYNC_FILE_RANGE_WAIT_AFTER);
+            write_out(started_, written_, SYNC_FILE_RANGE_WRITE);
+            waited_ = std::exchange(started_, written_);
+        }
     }
 
     [[nodiscard]] std::uint64_t offset() const { return offset_; }
 
 private:
+    void write_out(off_t begin, off_t end, unsigned flags) const {
+        if (end > begin && ::sync_file_range(fd_, begin, end - begin, flags) != 0 &&
+            errno != EINVAL && errno != ESPIPE && errno != ENOSYS && errno != EOPNOTSUPP) {
+            throw Stop{core::trf("the archive could not be written: {}", errno_text(errno))};
+        }
+    }
+
     int fd_;
     std::vector<std::uint8_t> buffer_;
     std::uint64_t offset_{0};
+    off_t written_{0};
+    off_t started_{0};  // writeback started up to here
+    off_t waited_{0};   // on the disk up to here
 };
 
 // Bytes deflated into out: raw (zip) or gzip-wrapped (tar.gz).
@@ -320,6 +341,9 @@ public:
                 write_zip(out);
             }
             out.flush();
+            if (transfer_stopped(token_, callbacks_)) {
+                throw Stop{};
+            }
         } catch (const Stop& stop) {
             ::close(fd_);
             ::unlink(temporary_.c_str());
@@ -330,11 +354,18 @@ public:
             }
             return std::move(result_);
         }
-        // NFS and FUSE may tell a write error only here: an archive that was not written whole
-        // never takes its name.
-        if (::close(fd_) != 0) {
-            result_.refused = std::format("{}: {}", request_.archive_name, errno_text(errno));
+        // An archive that was not written whole never takes its name, and one that has it is on
+        // the disk: what it holds may be deleted next.
+        const int unsynced = ::fsync(fd_) == 0 || errno == EINVAL ? 0 : errno;
+        if (::close(fd_) != 0 || unsynced != 0) {
+            result_.refused = std::format("{}: {}", request_.archive_name,
+                                          errno_text(unsynced != 0 ? unsynced : errno));
             ::unlink(temporary_.c_str());
+            return std::move(result_);
+        }
+        if (transfer_stopped(token_, callbacks_)) {
+            ::unlink(temporary_.c_str());
+            result_.cancelled = true;
             return std::move(result_);
         }
         publish();
@@ -748,6 +779,8 @@ private:
             error = place_new_at(AT_FDCWD, temporary_.c_str(), AT_FDCWD,
                                  (request_.destination / name).c_str());
             if (!error) {
+                [[maybe_unused]] const std::error_code ignored =
+                    core::sync_directory(request_.destination);
                 result_.placed.push_back(name);
                 result_.items.push_back({.from = {}, .to = request_.destination / name});
                 return;

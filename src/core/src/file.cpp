@@ -194,7 +194,11 @@ std::error_code write_file_atomically(const std::filesystem::path& given, std::s
     // a file in the link's place.
     std::filesystem::path path = given;
     struct stat old{};
-    const bool link = ::lstat(given.c_str(), &old) == 0 && S_ISLNK(old.st_mode);
+    const bool there = ::lstat(given.c_str(), &old) == 0;
+    if (!there && errno != ENOENT && errno != ENOTDIR) {
+        return last_error();
+    }
+    const bool link = there && S_ISLNK(old.st_mode);
     if (link && options.through_links) {
         std::error_code error;
         path = std::filesystem::canonical(given, error);
