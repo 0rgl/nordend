@@ -51,7 +51,10 @@ README's [What's next](../README.md#whats-next).
   path shows them when there are two or more: a click shows a tab, its × or a middle click
   closes it, + opens one. Ctrl+Tab and Ctrl+Shift+Tab go round them, Alt+1…9 picks one, Ctrl+W
   closes the one shown (never the last), and Ctrl+Shift+T brings back the one closed last, where
-  it was, with its view, zoom and history (the last ten; 0rgl's issue #38). Each tab keeps its own zoom too. A middle click on a folder, or the context menu's Open in
+  it was, with its view, zoom and history (the last ten; 0rgl's issue #38). When the tabs do not
+  fit, the bar scrolls with the wheel or the touchpad and brings the tab shown into view; the +
+  stays at the right, beside a button with the number of tabs that lists them all. A window
+  opens at most 32 tabs; a saved session with more comes back whole. Each tab keeps its own zoom too. A middle click on a folder, or the context menu's Open in
   New Tab (Tabs, for several folders), opens it in a tab behind the one shown; a middle click on
   a selected folder opens every selected folder. The order, hidden files, the sidebar and the info pane
   are the window's, the same in every tab.
@@ -769,8 +772,8 @@ README's [What's next](../README.md#whats-next).
   in `config.toml`; kobzar's issue #217): instead of opening another window from a launcher or key
   shortcut, asks a running Nordend window over D-Bus (`org.freedesktop.Application` at
   `io.github._0rgl.Nordend`) to come to the front through xdg-activation. With `DIR`, opens it in a
-  new tab (or switches to the tab already showing it); a missing folder is logged and only raises
-  the window. When no window is running or the session bus is unavailable, opens a new window as
+  new tab (or switches to the tab already showing it; with 32 tabs open, the tab shown goes there);
+  a missing folder is logged and only raises the window. When no window is running or the session bus is unavailable, opens a new window as
   usual. `--new-window` always opens a new window even when `activate_existing = true`. Normal
   windows queue for the bus name without blocking startup so closing the first window hands
   ownership to the next; `--pick`, `--reveal`, `--properties` and `--test-scene` never claim the

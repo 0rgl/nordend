@@ -4,6 +4,8 @@
 #include <utility>
 #include <xkbcommon/xkbcommon-keysyms.h>
 
+#include "nordend/ui/scroller.hpp"
+
 namespace nordend::views {
 namespace {
 
@@ -66,12 +68,18 @@ void ContextMenu::open(float x, float y, std::vector<MenuItem> items, bool keybo
     open_sub_.reset();
     sub_.reset();
     in_sub_ = false;
+    scroll_ = 0.0F;
+    const auto checked = std::ranges::find(items_, true, &MenuItem::checked);
+    reveal_ = checked != items_.end()
+                  ? std::optional{static_cast<std::size_t>(checked - items_.begin())}
+                  : std::nullopt;
     panel_ = {};
     sub_panel_ = {};
     rects_.clear();
     sub_rects_.clear();
     if (keyboard) {
         main_ = step(items_, std::nullopt, 1);
+        reveal_ = main_;
     }
     redraw_();
 }
@@ -129,6 +137,8 @@ void ContextMenu::open_submenu(std::size_t index, bool keyboard) {
     if (keyboard) {
         sub_ = step(items_[index].children, std::nullopt, 1);
     }
+    sub_scroll_ = 0.0F;
+    sub_reveal_.reset();
     redraw_();
 }
 
@@ -198,6 +208,7 @@ bool ContextMenu::key(const ui::KeyEvent& event) {
         default:
             break;
     }
+    (in_sub ? sub_reveal_ : reveal_) = highlighted;
     redraw_();
     return true;
 }
@@ -240,6 +251,29 @@ bool ContextMenu::pointer(const ui::PointerEvent& event) {
             }
             redraw_();
             break;
+        case Kind::scroll: {
+            const float by =
+                event.wheel_y != 0.0F ? event.wheel_y * ui::Scroller::kWheelStep : event.scroll_y;
+            const bool over_main = !over_sub && contains(panel_, event.x, event.y);
+            if (!over_sub && !over_main) {
+                break;
+            }
+            float& scroll = over_sub ? sub_scroll_ : scroll_;
+            const float to =
+                std::clamp(scroll + by, 0.0F, over_sub ? sub_most_scroll_ : most_scroll_);
+            if (to == scroll) {
+                break;
+            }
+            scroll = to;
+            sub_.reset();
+            if (over_main) {
+                main_.reset();
+                open_sub_.reset();  // its item moved from under it
+                in_sub_ = false;
+            }
+            redraw_();
+            break;
+        }
         case Kind::press:
             if (over_sub) {
                 if (sub_index && children != nullptr && *sub_index < children->size() &&
@@ -282,7 +316,8 @@ ui::Rect ContextMenu::measure(ui::Renderer& renderer, const std::vector<MenuItem
 }
 
 void ContextMenu::draw_panel(ui::Renderer& renderer, const ui::Rect& panel,
-                             const std::vector<MenuItem>& items,
+                             const std::vector<MenuItem>& items, float& scroll,
+                             std::optional<std::size_t> reveal,
                              std::optional<std::size_t> highlighted, std::vector<ui::Rect>& rects,
                              const theme::Palette& palette) {
     renderer.draw_shadow({panel.x, panel.y + 4.0F, panel.width, panel.height},
@@ -293,7 +328,19 @@ void ContextMenu::draw_panel(ui::Renderer& renderer, const ui::Rect& panel,
                               .border = palette.outline_variant});
     rects.clear();
     const float label_x = panel.x + kTextInset + (has_radio(items) ? kMarkWidth : 0.0F);
-    float y = panel.y + kPadding;
+    float content = 2.0F * kPadding;
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        content += items[i].separator ? kSeparatorHeight : 0.0F;
+        if (reveal == i) {
+            scroll = std::clamp(
+                scroll, content + kItemHeight - panel.height,
+                std::max(content - (2.0F * kPadding), content + kItemHeight - panel.height));
+        }
+        content += kItemHeight;
+    }
+    scroll = std::clamp(scroll, 0.0F, std::max(0.0F, content - panel.height));
+    renderer.push_clip({panel.x, panel.y + 1.0F, panel.width, panel.height - 2.0F});
+    float y = panel.y + kPadding - scroll;
     for (std::size_t i = 0; i < items.size(); ++i) {
         const MenuItem& item = items[i];
         if (item.separator) {
@@ -335,6 +382,7 @@ void ContextMenu::draw_panel(ui::Renderer& renderer, const ui::Rect& panel,
         renderer.draw_text(item.label, label_x, text_y, kTextSize, text, std::max(room, 1.0F));
         y += kItemHeight;
     }
+    renderer.pop_clip();
 }
 
 void ContextMenu::draw(ui::Renderer& renderer, const ui::Rect& bounds,
@@ -344,16 +392,20 @@ void ContextMenu::draw(ui::Renderer& renderer, const ui::Rect& bounds,
     }
     const ui::Rect size = measure(renderer, items_);
     const float width = std::min(size.width, bounds.width - (2.0F * kEdge));
+    const float tallest = bounds.height - (2.0F * kEdge);
+    const float height = std::min(size.height, tallest);
     float x = x_;
     float y = y_;
     if (x + width > bounds.right() - kEdge) {
         x = std::max(bounds.x + kEdge, x - width);  // opens to the left of the point
     }
-    if (y + size.height > bounds.bottom() - kEdge) {
-        y = std::max(bounds.y + kEdge, bounds.bottom() - kEdge - size.height);
+    if (y + height > bounds.bottom() - kEdge) {
+        y = std::max(bounds.y + kEdge, bounds.bottom() - kEdge - height);
     }
-    panel_ = {x, y, width, size.height};
-    draw_panel(renderer, panel_, items_, main_, rects_, palette);
+    panel_ = {x, y, width, height};
+    most_scroll_ = size.height - height;
+    draw_panel(renderer, panel_, items_, scroll_, std::exchange(reveal_, std::nullopt), main_,
+               rects_, palette);
 
     sub_panel_ = {};
     sub_rects_.clear();
@@ -363,16 +415,20 @@ void ContextMenu::draw(ui::Renderer& renderer, const ui::Rect& bounds,
     const std::vector<MenuItem> children = shown_children(items_[*open_sub_]);
     const ui::Rect sub_size = measure(renderer, children);
     const float sub_width = std::min(sub_size.width, bounds.width - (2.0F * kEdge));
+    const float sub_height = std::min(sub_size.height, tallest);
     float sub_x = panel_.right() - kOverlap;
     if (sub_x + sub_width > bounds.right() - kEdge) {
         sub_x = std::max(bounds.x + kEdge, panel_.x - sub_width + kOverlap);
     }
-    float sub_y = rects_[*open_sub_].y - kPadding;
-    if (sub_y + sub_size.height > bounds.bottom() - kEdge) {
-        sub_y = std::max(bounds.y + kEdge, bounds.bottom() - kEdge - sub_size.height);
+    // Its item may be scrolled half out of the menu.
+    float sub_y = std::max(bounds.y + kEdge, rects_[*open_sub_].y - kPadding);
+    if (sub_y + sub_height > bounds.bottom() - kEdge) {
+        sub_y = std::max(bounds.y + kEdge, bounds.bottom() - kEdge - sub_height);
     }
-    sub_panel_ = {sub_x, sub_y, sub_width, sub_size.height};
-    draw_panel(renderer, sub_panel_, children, sub_, sub_rects_, palette);
+    sub_panel_ = {sub_x, sub_y, sub_width, sub_height};
+    sub_most_scroll_ = sub_size.height - sub_height;
+    draw_panel(renderer, sub_panel_, children, sub_scroll_,
+               std::exchange(sub_reveal_, std::nullopt), sub_, sub_rects_, palette);
 }
 
 }  // namespace nordend::views
