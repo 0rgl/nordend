@@ -36,6 +36,7 @@ nordend::core::Config make_base_config() {
     base.view.per_folder = true;
     base.view.scrollbar_always_visible = true;
     base.view.alternate_rows = true;
+    base.view.split_view = true;
     base.syntax.colours.at(0) = 0x112233U;
     base.syntax.background = 0x010203U;
     base.sidebar.tree = true;
@@ -64,8 +65,9 @@ bool same_config(const nordend::core::Config& a, const nordend::core::Config& b)
         a.terminal.program != b.terminal.program || a.terminal.args != b.terminal.args ||
         a.open.programs != b.open.programs || a.view.per_folder != b.view.per_folder ||
         a.view.scrollbar_always_visible != b.view.scrollbar_always_visible ||
-        a.view.alternate_rows != b.view.alternate_rows || a.syntax != b.syntax ||
-        a.sidebar.tree != b.sidebar.tree || a.sidebar.places_order != b.sidebar.places_order ||
+        a.view.alternate_rows != b.view.alternate_rows || a.view.split_view != b.view.split_view ||
+        a.syntax != b.syntax || a.sidebar.tree != b.sidebar.tree ||
+        a.sidebar.places_order != b.sidebar.places_order ||
         a.sidebar.places_hidden != b.sidebar.places_hidden ||
         a.sidebar.drives_order != b.sidebar.drives_order ||
         a.sidebar.drives_hidden != b.sidebar.drives_hidden ||

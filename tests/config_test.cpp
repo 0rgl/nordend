@@ -466,6 +466,14 @@ TEST_CASE("view: scrollbar_always_visible is off unless turned on") {
     CHECK_FALSE(wrong.config.view.scrollbar_always_visible);
 }
 
+TEST_CASE("view: split_view is off unless turned on") {
+    CHECK_FALSE(parse("").config.view.split_view);
+    CHECK(parse("[view]\nsplit_view = true\n").config.view.split_view);
+    const auto wrong = parse("[view]\nsplit_view = 1\n");
+    REQUIRE(wrong.problems.size() == 1);
+    CHECK_FALSE(wrong.config.view.split_view);
+}
+
 TEST_CASE("view: alternate_rows is off unless turned on") {
     CHECK_FALSE(parse("").config.view.alternate_rows);
     const auto on = parse("[view]\nalternate_rows = true\n");
@@ -970,6 +978,12 @@ TEST_CASE("config keys table matches config.example.toml and Config defaults") {
             case ConfigKeyId::view_scrollbar_always_visible:
                 CHECK(defaults.view.scrollbar_always_visible == key.default_bool);
                 CHECK(example.view.scrollbar_always_visible == key.default_bool);
+                CHECK_FALSE(key.optional);
+                CHECK(key.live);
+                break;
+            case ConfigKeyId::view_split_view:
+                CHECK(defaults.view.split_view == key.default_bool);
+                CHECK(example.view.split_view == key.default_bool);
                 CHECK_FALSE(key.optional);
                 CHECK(key.live);
                 break;

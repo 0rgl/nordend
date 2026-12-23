@@ -269,6 +269,92 @@ TEST_CASE("split view: state.toml round-trip, restore_tabs and Ctrl+Shift+T reop
     CHECK(static_cast<double>(again.split_fraction()) == doctest::Approx(0.35));
 }
 
+TEST_CASE("split view: with split_view on, new tabs open with two panes") {
+    SplitFixture f;
+    f.browser.split_first_tab();
+    CHECK_FALSE(f.browser.is_split());  // off
+    f.browser.set_split_new_tabs(true);
+    CHECK_FALSE(f.browser.is_split());  // the tab open stays as it is
+    f.browser.split_first_tab();
+    REQUIRE(f.settle());
+    CHECK(f.browser.tab_titles() == Names{"alpha | alpha"});
+    CHECK_FALSE(f.browser.secondary_active());
+    CHECK(f.browser.state().tabs.empty());  // as one tab: the saved session stays
+
+    f.browser.open(f.right);
+    CHECK(f.browser.state().tabs.empty());
+    f.browser.new_tab();
+    REQUIRE(f.settle());
+    CHECK(f.browser.tab_titles() == Names{"beta | alpha", "beta | beta"});
+    CHECK_FALSE(f.browser.secondary_active());
+    CHECK(f.active_path() == f.right);
+
+    f.browser.open_tab(f.extra, false);
+    REQUIRE(f.settle());
+    CHECK(f.browser.tab_titles() == Names{"beta | alpha", "beta | beta", "gamma | gamma"});
+    CHECK(f.browser.active_tab() == 1);
+
+    // A pane closed stays closed when the session and the tab come back.
+    f.browser.close_split();
+    const State saved = f.browser.state();
+    Browser again{f.loop, f.pool, f.watcher, MimeDatabase::load(), [] {}, [](CursorShape) {}};
+    again.set_split_new_tabs(true);
+    REQUIRE(again.restore_tabs(saved.tabs, saved.shown_tab, {.folder = f.extra, .opened = {}}));
+    REQUIRE(run_until(f.loop, [&] { return !again.loading(); }));
+    CHECK(again.tab_titles() == Names{"beta | alpha", "beta", "gamma | gamma"});
+    again.close_tab(1);
+    again.reopen_tab();
+    REQUIRE(run_until(f.loop, [&] { return again.tab_count() == 3 && !again.loading(); }));
+    CHECK(again.tab_titles().at(1) == "beta");
+}
+
+TEST_CASE("split view: with split_view on, F3 makes a lone tab a session to save") {
+    SplitFixture f;
+    f.browser.set_split_new_tabs(true);
+    f.browser.split_first_tab();
+    f.browser.toggle_split();
+    f.browser.toggle_split();
+    REQUIRE(f.settle());
+    CHECK(f.browser.is_split());
+    CHECK(f.browser.state().tabs.size() == 1);
+}
+
+TEST_CASE("split view: with split_view on, a session that is gone starts with two panes") {
+    SplitFixture f;
+    f.browser.toggle_split();
+    f.browser.open(f.right);
+    REQUIRE(f.settle());
+    const State saved = f.browser.state();
+    fs::remove_all(f.left);
+    fs::remove_all(f.right);
+    Browser again{f.loop, f.pool, f.watcher, MimeDatabase::load(), [] {}, [](CursorShape) {}};
+    again.set_split_new_tabs(true);
+    bool opened = false;
+    REQUIRE(again.restore_tabs(saved.tabs, saved.shown_tab,
+                               {.folder = f.extra, .opened = [&opened] { opened = true; }}));
+    REQUIRE(run_until(f.loop, [&] { return opened && !again.loading(); }));
+    CHECK(again.tab_titles() == Names{"gamma | gamma"});
+    CHECK(again.state().tabs.empty());
+}
+
+TEST_CASE("split view: with split_view on, Show in Folder splits its tabs, a chooser never") {
+    SplitFixture f;
+    f.browser.set_split_new_tabs(true);
+    f.browser.show_items({f.right / "two.txt"}, false);
+    REQUIRE(run_until(f.loop, [&] { return f.browser.tab_titles() == Names{"beta"}; }));
+    f.browser.show_items({f.right / "two.txt", f.extra / "three.txt"}, false, true);
+    REQUIRE(run_until(f.loop, [&] { return f.browser.tab_count() == 2 && !f.browser.loading(); }));
+    CHECK(f.browser.tab_titles() == Names{"beta | beta", "gamma | gamma"});
+    CHECK(f.active_path() == f.right);
+
+    Browser chooser{f.loop, f.pool, f.watcher, MimeDatabase::load(), [] {}, [](CursorShape) {}};
+    chooser.set_split_new_tabs(true);
+    chooser.set_pick(Browser::Pick{}, [](const Browser::Picked&) {}, [] {});
+    chooser.open(f.left);
+    chooser.split_first_tab();
+    CHECK_FALSE(chooser.is_split());
+}
+
 TEST_CASE("split view: invalid split fields in state.toml leave out only the split") {
     const StateResult bad = parse_state(R"([[tab]]
 folder = "/tmp"

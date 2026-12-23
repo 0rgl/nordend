@@ -185,7 +185,8 @@ public:
     // (as the specification says); a folder that is gone is left out. details: the info pane
     // shown, "More details" open (ShowItemProperties). Shown once the folders have been looked at
     // off the window's thread.
-    void show_items(const std::vector<std::filesystem::path>& items, bool details);
+    void show_items(const std::vector<std::filesystem::path>& items, bool details,
+                    bool first_tab = false);
 
     void set_mode(Mode mode);
 
@@ -199,6 +200,12 @@ public:
     void set_per_folder(bool on);
 
     void set_alternate_rows(bool on);
+
+    // [view] split_view: tabs opened from now on have two panes; those open stay as they are.
+    void set_split_new_tabs(bool on) noexcept { split_new_tabs_ = on; }
+
+    // The same for the tab a window starts with.
+    void split_first_tab();
 
     [[nodiscard]] bool per_folder() const noexcept { return per_folder_; }
 
@@ -1022,6 +1029,7 @@ private:
         std::unique_ptr<Pane> primary{nullptr};
         std::unique_ptr<Pane> secondary{nullptr};
         bool secondary_active{false};
+        bool split_by_option{false};  // [view] split_view: alone, it is no session to save
         float split_fraction{kDefaultSplitFraction};
     };
 
@@ -1295,6 +1303,9 @@ private:
 
     void activate_pane(bool secondary);
     void activate_pane_at(float x, float y);
+    // A second pane on directory; the first stays the active one.
+    void add_second_pane(const std::filesystem::path& directory);
+    void split_new_tab(const std::filesystem::path& directory);  // when split_new_tabs_
     void sync_pane_info(Tab& tab) noexcept;
     void reset_split_drag() noexcept;
     [[nodiscard]] bool on_split_divider(float x, float y) const;
@@ -1601,6 +1612,7 @@ private:
     fs::SidebarRules sidebar_menu_;   // the menu's, over config.toml's
     bool per_folder_{false};
     bool alternate_rows_{false};
+    bool split_new_tabs_{false};
     State::FolderViews folder_views_;
     // With per_folder: the order chosen last, for folders with no order of their own.
     fs::SortKey chosen_sort_{fs::SortKey::name};

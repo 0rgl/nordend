@@ -70,6 +70,9 @@ README's [What's next](../README.md#whats-next).
   Swap Panes and Open Same Folder in Other Pane (the shortcuts card lists F3 and Tab), and folder
   context menus add Open in Split View / Open in Other Pane. Split tabs show `left | right` in the
   tab bar and are saved in `state.toml` and restored by Ctrl+Shift+T with both histories.
+  `[view] split_view = true` (off by default) opens every new tab and window with two panes on the
+  same folder, the left one active. F3 still closes a pane, and the tabs of the last session come
+  back as they were left.
 - **One folder, three ways of looking at it.** Switching views keeps the cursor, the selection and
   the file types already detected. The status bar has a button for each view, a split-view toggle
   and the shortcuts button, each with a hover tooltip showing its shortcut.
