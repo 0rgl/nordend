@@ -63,6 +63,12 @@ int open_to_read(int at);
 // The names in the folder open at (O_PATH will do), those read before an error too.
 std::vector<std::string> names_at(int at, std::error_code& error);
 
+// A listing that failed leaves an item's sidecars unknown: the item is not touched. Not so in a
+// folder that may be entered but not read, which never tells them.
+inline bool sidecars_unknown(const std::error_code& unread) {
+    return unread && unread != std::errc::permission_denied;
+}
+
 // Items of one folder, below the request's ("" for that folder itself).
 struct ItemsIn {
     std::string folder;

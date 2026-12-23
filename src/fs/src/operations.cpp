@@ -455,8 +455,9 @@ Saved save_text(const std::filesystem::path& directory, std::string_view text,
 std::vector<std::string> templates_in(const std::filesystem::path& directory) {
     std::vector<std::string> names;
     std::error_code error;
-    for (const std::filesystem::directory_entry& entry :
-         std::filesystem::directory_iterator{directory, error}) {
+    for (std::filesystem::directory_iterator it{directory, error}, end; !error && it != end;
+         it.increment(error)) {
+        const std::filesystem::directory_entry& entry = *it;
         std::string name = entry.path().filename().string();
         std::error_code ignored;
         if (name.starts_with('.') || name.ends_with('~') || !entry.is_regular_file(ignored)) {
