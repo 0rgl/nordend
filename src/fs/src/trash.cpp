@@ -22,6 +22,7 @@
 #include <utility>
 #include <vector>
 
+#include "names.hpp"
 #include "nordend/core/file.hpp"
 #include "nordend/core/i18n.hpp"
 #include "nordend/fs/operations.hpp"
@@ -245,8 +246,8 @@ private:
     // Trashes source/name: where it went in files/; nullopt when it stays.
     std::optional<std::filesystem::path> trash_item(const std::string& name);
 
-    // The trash for the items of source, made if needed; nullopt and refused set when none.
-    std::optional<TrashDir> find_trash();
+    // The trash for the items of folder, made if needed; nullopt and refused set when none.
+    std::optional<TrashDir> find_trash(const std::filesystem::path& folder);
 
     const TransferRequest& request_;
     const core::CancelToken& token_;
@@ -258,10 +259,10 @@ private:
     TransferProgress progress_;
 };
 
-std::optional<TrashDir> Trasher::find_trash() {
-    struct stat folder{};
-    if (stat(source_.c_str(), &folder) != 0) {
-        result_.refused = std::format("{}: {}", source_.string(), last_error().message());
+std::optional<TrashDir> Trasher::find_trash(const std::filesystem::path& folder) {
+    struct stat info{};
+    if (stat(folder.c_str(), &info) != 0) {
+        result_.refused = std::format("{}: {}", folder.string(), last_error().message());
         return std::nullopt;
     }
     const std::filesystem::path& home = request_.destination;
@@ -272,7 +273,7 @@ std::optional<TrashDir> Trasher::find_trash() {
             return std::nullopt;
         }
         struct stat there{};
-        if (stat(home.c_str(), &there) == 0 && there.st_dev == folder.st_dev) {
+        if (stat(home.c_str(), &there) == 0 && there.st_dev == info.st_dev) {
             if (const std::error_code made = make_directory(home / "files");
                 made || make_directory(home / "info")) {
                 result_.refused = core::trf("Cannot make the trash {}: {}", home.string(),
@@ -283,12 +284,12 @@ std::optional<TrashDir> Trasher::find_trash() {
         }
     }
     const std::filesystem::path top =
-        request_.trash_top.empty() ? mount_top(source_) : request_.trash_top;
+        request_.trash_top.empty() ? mount_top(folder) : request_.trash_top;
     std::error_code why;
     std::optional<TrashDir> trash = top_trash(top, geteuid(), why);
     if (!trash) {
         result_.refused = core::trf("No trash on the disk of {}: {} cannot hold one ({})",
-                                    source_.filename().string(), top.string(), why.message());
+                                    folder.filename().string(), top.string(), why.message());
     }
     return trash;
 }
@@ -310,7 +311,7 @@ std::optional<std::filesystem::path> Trasher::trash_item(const std::string& name
     }
     const std::string contents = trash_info(original, std::time(nullptr));
 
-    std::string base = name;
+    std::string base = item.filename().string();
     for (int id = 1;; ++id) {
         std::string candidate = trash_name(base, id);
         if (candidate.size() + kInfoSuffix.size() > NAME_MAX) {
@@ -375,7 +376,12 @@ TransferResult Trasher::run() {
         result_.refused = std::format("{}: {}", request_.source.string(), canonical.message());
         return result_;
     }
-    std::optional<TrashDir> trash = find_trash();
+    Picked picked = by_folder(source_, request_.names);
+    result_.errors = std::move(picked.errors);
+    if (picked.folders.empty()) {
+        return result_;
+    }
+    std::optional<TrashDir> trash = find_trash(source_ / picked.folders.front().folder);
     if (!trash) {
         return result_;
     }
@@ -391,36 +397,45 @@ TransferResult Trasher::run() {
         return result_;
     }
 
-    // The items and their sidecars; a sidecar picked along with its photo goes with it.
-    std::vector<std::string> listing;
-    {
-        std::error_code ignored;
-        for (const std::filesystem::directory_entry& entry :
-             std::filesystem::directory_iterator{source_, ignored}) {
-            listing.push_back(entry.path().filename().string());
-        }
-    }
-
     struct Group {
         std::string name;
         std::vector<std::string> sidecars;
     };
 
-    const SidecarIndex sidecars{listing};
+    // The items and their sidecars; a sidecar picked along with its photo goes with it.
     std::vector<Group> groups;
-    for (const std::string& name : request_.names) {
-        const std::optional<struct stat> info = status_of(source_ / name);
-        if (!info) {
-            error(name, last_error());
-            continue;
+    for (const ItemsIn& items : picked.folders) {
+        const std::string prefix = items.folder.empty() ? "" : items.folder + "/";
+        const std::filesystem::path folder = source_ / prefix;
+        std::vector<std::string> listing;
+        std::error_code ignored;
+        for (const std::filesystem::directory_entry& entry :
+             std::filesystem::directory_iterator{folder, ignored}) {
+            listing.push_back(entry.path().filename().string());
         }
-        if (within(trash_path, source_ / name)) {
-            result_.errors.push_back(core::trf("{}: it holds the trash", name));
-            continue;
+        const SidecarIndex sidecars{listing};
+        for (const std::string& item : items.names) {
+            const std::string name = prefix + item;
+            const std::optional<struct stat> info = status_of(source_ / name);
+            if (!info) {
+                error(name, last_error());
+                continue;
+            }
+            if (within(trash_path, source_ / name)) {
+                result_.errors.push_back(core::trf("{}: it holds the trash", name));
+                continue;
+            }
+            if (within(source_ / name, trash_path)) {
+                result_.errors.push_back(core::trf("{}: in the trash already", name));
+                continue;
+            }
+            Group& group = groups.emplace_back(Group{.name = name, .sidecars = {}});
+            if (S_ISREG(info->st_mode)) {
+                for (const std::string& sidecar : sidecars.of(item)) {
+                    group.sidecars.push_back(prefix + sidecar);
+                }
+            }
         }
-        groups.push_back(
-            {.name = name,
-             .sidecars = S_ISREG(info->st_mode) ? sidecars.of(name) : std::vector<std::string>{}});
     }
     std::unordered_set<std::string_view> following;
     for (const Group& group : groups) {

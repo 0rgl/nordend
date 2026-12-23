@@ -182,6 +182,31 @@ TEST_CASE("trash: into the home trash, sidecars along, folders in directorysizes
     CHECK_FALSE(fs::exists(home / "info" / "lost.txt.trashinfo"));
 }
 
+TEST_CASE("trash: items of several folders go together") {
+    const TempDir dir;
+    const fs::path home = dir.path / "Trash";
+    for (const char* const name : {"a/x.jpg", "a/x.jpg.xmp", "b/x.jpg", "b/y"}) {
+        fs::create_directories((dir.path / name).parent_path());
+        std::ofstream{dir.path / name} << name;
+    }
+    const TransferResult result =
+        nordend::fs::run_trash({.kind = TransferKind::trash,
+                                .source = dir.path,
+                                .names = {"a/x.jpg", "b/x.jpg", "Trash/files/x"},
+                                .destination = home},
+                               {}, {});
+    CHECK(result.items.size() == 2);
+    CHECK(result.items.at(1).from == fs::canonical(dir.path) / "b" / "x.jpg");
+    CHECK(result.errors.size() == 1);
+    CHECK_FALSE(fs::exists(dir.path / "a" / "x.jpg.xmp"));
+    CHECK(fs::exists(dir.path / "b" / "y"));
+    // Nothing named "a" or "b" in it: only the files' own names.
+    for (const fs::directory_entry& entry : fs::directory_iterator{home / "files"}) {
+        CHECK(entry.path().filename().string().starts_with("x"));
+        CHECK(entry.is_regular_file());
+    }
+}
+
 TEST_CASE("trash: what cannot go stays, and leaves no info behind") {
     const TempDir dir;
     const fs::path home = dir.path / "Trash";

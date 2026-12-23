@@ -14,6 +14,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -1320,6 +1321,207 @@ TEST_CASE("transfer: onto FAT, a changed name never takes another item's") {
         CHECK(read_file(folder / "a_b 3.jpg.xmp") == "a?b.jpg.xmp");
         CHECK(read_file(folder / "a_b 3_01.jpg.xmp") == "a?b_01.jpg.xmp");
     }
+}
+
+TEST_CASE("transfer: items of several folders go together, none replacing another") {
+    for (const bool copies : {true, false}) {
+        CAPTURE(copies);
+        for (const TransferKind kind : {TransferKind::copy, TransferKind::move}) {
+            Tree t;
+            for (const char* const folder : {"a", "b", "b/c"}) {
+                fs::create_directories(t.from / folder);
+                std::ofstream{t.from / folder / "x.jpg"} << folder;
+                std::ofstream{t.from / folder / "x.jpg.xmp"} << folder << " xmp";
+            }
+            fs::create_directories(t.from / "a" / "Day");
+            fs::create_directories(t.from / "b" / "Day");
+            std::ofstream{t.from / "b" / "Day" / "in"} << "in";
+            std::ofstream{t.to / "x.jpg"} << "old";
+            int asked = 0;
+            const TransferCallbacks replace{.progress = {},
+                                            .resolve = [&asked](const Conflict& /*conflict*/) {
+                                                ++asked;
+                                                return Resolution::replace;
+                                            }};
+            const TransferResult result = t.run(kind,
+                                                {"a/x.jpg", "b/x.jpg", "b/x.jpg.xmp", "b/c",
+                                                 "b/c/x.jpg", "a/Day", "b/Day", "notes.txt"},
+                                                replace, copies);
+            CHECK(result.errors.empty());
+            CHECK(asked == 1);  // the file that was there before, only
+            CHECK(read_file(t.to / "x.jpg") == "a");
+            CHECK(read_file(t.to / "x.jpg.xmp") == "a xmp");
+            CHECK(read_file(t.to / "x 2.jpg") == "b");
+            CHECK(read_file(t.to / "x 2.jpg.xmp") == "b xmp");
+            CHECK(read_file(t.to / "c" / "x.jpg") == "b/c");
+            CHECK(fs::is_empty(t.to / "Day"));
+            CHECK(read_file(t.to / "Day 2" / "in") == "in");
+            CHECK_FALSE(fs::exists(t.to / "x 3.jpg"));
+            CHECK(std::ranges::contains(
+                result.items,
+                nordend::fs::PlacedItem{.from = t.from / "b" / "x.jpg", .to = t.to / "x 2.jpg"}));
+            CHECK(fs::exists(t.from / "b" / "x.jpg") == (kind == TransferKind::copy));
+        }
+    }
+}
+
+TEST_CASE("transfer: an item moved to a folder it is in stays, and is not replaced") {
+    Tree t;
+    for (const char* const folder : {"a", "b"}) {
+        fs::create_directories(t.from / folder);
+        std::ofstream{t.from / folder / "x.jpg"} << folder;
+    }
+    const TransferCallbacks replace{.progress = {}, .resolve = [](const Conflict& /*conflict*/) {
+                                        return Resolution::replace;
+                                    }};
+    const auto run = [&](TransferKind kind) {
+        return nordend::fs::run_transfer({.kind = kind,
+                                          .source = t.from,
+                                          .names = {"b/x.jpg", "a/x.jpg"},
+                                          .destination = t.from / "a"},
+                                         {}, replace);
+    };
+    CHECK(run(TransferKind::copy).errors.empty());
+    CHECK(read_file(t.from / "a" / "x.jpg") == "a");
+    CHECK(read_file(t.from / "a" / "x 2.jpg") == "b");
+    CHECK(read_file(t.from / "a" / "x 3.jpg") == "a");
+    const TransferResult moved = run(TransferKind::move);
+    CHECK(moved.errors.empty());
+    CHECK(moved.items.size() == 1);
+    CHECK(read_file(t.from / "a" / "x.jpg") == "a");
+    CHECK(read_file(t.from / "a" / "x 4.jpg") == "b");
+    CHECK_FALSE(fs::exists(t.from / "b" / "x.jpg"));
+}
+
+TEST_CASE("transfer: a folder that stays does not keep what was picked in it") {
+    Tree t;
+    const TransferResult result = nordend::fs::run_transfer({.kind = TransferKind::move,
+                                                             .source = t.from,
+                                                             .names = {"Trip/", "Trip/a.jpg"},
+                                                             .destination = t.from},
+                                                            {}, {});
+    CHECK(result.errors.empty());
+    CHECK(result.items.size() == 1);
+    CHECK(fs::exists(t.from / "a.jpg"));
+    CHECK_FALSE(fs::exists(t.from / "Trip" / "a.jpg"));
+    CHECK(fs::exists(t.from / "Trip" / "deep" / "b.jpg"));
+}
+
+TEST_CASE("transfer: a merge does not replace an item picked in the destination") {
+    for (const bool copies : {true, false}) {
+        CAPTURE(copies);
+        Tree t;
+        for (const char* const folder : {"a", "b"}) {
+            fs::create_directories(t.from / folder / "Day");
+            std::ofstream{t.from / folder / "Day" / "x.jpg"} << folder;
+        }
+        const TransferCallbacks replace{
+            .progress = {}, .resolve = [](const Conflict& /*c*/) { return Resolution::replace; }};
+        const TransferResult result = nordend::fs::run_transfer({.kind = TransferKind::move,
+                                                                 .source = t.from,
+                                                                 .names = {"b/Day", "a/Day/x.jpg"},
+                                                                 .destination = t.from / "a",
+                                                                 .force_copy = copies},
+                                                                {}, replace);
+        CHECK(result.errors.empty());
+        CHECK(read_file(t.from / "a" / "x.jpg") == "a");
+        CHECK(read_file(t.from / "a" / "Day" / "x.jpg") == "b");
+    }
+}
+
+TEST_CASE("transfer: a sidecar does not end up beside another folder's photo") {
+    for (const Names& names : {Names{"a/x.jpg", "b/x.jpg.xmp"}, Names{"b/x.jpg.xmp", "a/x.jpg"}}) {
+        Tree t;
+        for (const std::string& name : names) {
+            fs::create_directories((t.from / name).parent_path());
+            std::ofstream{t.from / name} << name;
+        }
+        const TransferResult result = t.run(TransferKind::move, names);
+        CHECK(result.errors.empty());
+        CHECK(listing(t.to).size() == 2);
+        CHECK_FALSE((fs::exists(t.to / "x.jpg") && fs::exists(t.to / "x.jpg.xmp")));
+        CHECK_FALSE((fs::exists(t.to / "x 2.jpg") && fs::exists(t.to / "x 2.jpg.xmp")));
+    }
+}
+
+TEST_CASE("transfer: a duplicate's sidecar is not taken for one of another folder") {
+    Tree t;
+    fs::create_directories(t.from / "a");
+    for (const char* const name : {"P1.jpg", "P1_01.jpg", "P1_01.jpg.xmp"}) {
+        std::ofstream{t.from / "a" / name} << name;
+    }
+    CHECK(t.run(TransferKind::copy, {"a/P1.jpg", "a/P1_01.jpg"}).errors.empty());
+    CHECK(listing(t.to) == Names{"P1.jpg", "P1_01.jpg", "P1_01.jpg.xmp"});
+}
+
+TEST_CASE("transfer: a refused item is not told as placed") {
+    Tree t;
+    const TransferResult result = nordend::fs::run_transfer({.kind = TransferKind::move,
+                                                             .source = t.from,
+                                                             .names = {"gone/x.jpg"},
+                                                             .destination = t.from},
+                                                            {}, {});
+    CHECK(result.errors.size() == 1);
+    CHECK(result.placed.empty());
+}
+
+TEST_CASE("transfer: nothing is taken through a link to a folder") {
+    Tree t;
+    fs::create_directory_symlink("Trip", t.from / "way");
+    const TransferResult result =
+        nordend::fs::run_transfer({.kind = TransferKind::copy,
+                                   .source = t.from,
+                                   .names = {"way", "way/deep", "way/a.jpg", "notes.txt"},
+                                   .destination = t.from / "Trip" / "deep"},
+                                  {}, {});
+    CHECK(result.errors.size() == 2);
+    CHECK(listing(t.from / "Trip" / "deep") == Names{"b.jpg", "notes.txt", "way"});
+}
+
+TEST_CASE("transfer: items move off a disk mounted below the folder, not one mounted in them") {
+    Tree t;
+    const TempDir elsewhere;
+    const fs::path disk = t.from / "usb";
+    fs::create_directories(disk / "Day" / "inner");
+    std::ofstream{disk / "x.jpg"} << "x";
+    const auto run = [&](const Names& names, const fs::path& mounted) {
+        return nordend::fs::run_transfer({.kind = TransferKind::move,
+                                          .source = t.from,
+                                          .names = names,
+                                          .destination = t.to,
+                                          .force_copy = true,
+                                          .mount_table = table_of(elsewhere.path, mounted, "ext4")},
+                                         {}, {});
+    };
+    CHECK(run({"usb/x.jpg"}, disk).refused.empty());
+    CHECK(read_file(t.to / "x.jpg") == "x");
+    CHECK_FALSE(run({"usb/Day"}, disk / "Day" / "inner").refused.empty());
+    CHECK(fs::exists(disk / "Day" / "inner"));
+}
+
+TEST_CASE("transfer: onto FAT, names of several folders that differ in case are numbered") {
+    Tree t;
+    const TempDir elsewhere;
+    for (const char* const name : {"a/X:.jpg", "b/x_.jpg", "c/x:.jpg"}) {
+        fs::create_directories((t.from / name).parent_path());
+        std::ofstream{t.from / name} << name;
+    }
+    const TransferResult result =
+        nordend::fs::run_transfer({.kind = TransferKind::copy,
+                                   .source = t.from,
+                                   .names = {"a/X:.jpg", "b/x_.jpg", "c/x:.jpg"},
+                                   .destination = t.to,
+                                   .mount_table = table_of(elsewhere.path, t.to, "vfat")},
+                                  {}, {});
+    CHECK(result.errors.empty());
+    CHECK(read_file(t.to / "x_.jpg") == "b/x_.jpg");
+    std::set<std::string> names;
+    for (const fs::directory_entry& entry : fs::directory_iterator{t.to}) {
+        std::string name = entry.path().filename().string();
+        std::ranges::replace(name, 'X', 'x');
+        CHECK(names.insert(name).second);
+    }
+    CHECK(names.size() == 3);
 }
 
 TEST_CASE("transfer: onto FAT, letters beyond ASCII are one name in either case") {

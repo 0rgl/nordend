@@ -2,8 +2,10 @@
 
 #include <cstddef>
 #include <fcntl.h>
+#include <filesystem>
 #include <format>
 #include <functional>
+#include <optional>
 #include <random>
 #include <string>
 #include <string_view>
@@ -43,6 +45,23 @@ std::string folded(std::string_view text);
 // a and b are one name in another case ("a.JPG", "a.jpg"; "Ärger", "ärger"), by Unicode's case
 // folding (PCRE2). A trailing dot or space, which FAT also ignores, is another name.
 bool only_case_differs(std::string_view a, std::string_view b);
+
+// Items of one folder, below the request's ("" for that folder itself).
+struct ItemsIn {
+    std::string folder;
+    std::vector<std::string> names;
+};
+
+struct Picked {
+    std::vector<ItemsIn> folders;
+    std::vector<std::string> errors;  // what cannot be taken along, and why
+};
+
+// The items named ("x.jpg", "Trip/x.jpg") by their folders, which must be real ones on one disk.
+// An item inside another named one goes with it and is left out, unless that one is in the folder
+// called stays.
+Picked by_folder(const std::filesystem::path& source, const std::vector<std::string>& names,
+                 const std::optional<std::string>& stays = std::nullopt);
 
 // A file system whose names follow Windows' rules. fuseblk is ntfs-3g or exfat-fuse.
 bool windows_names(std::string_view mount_type);
