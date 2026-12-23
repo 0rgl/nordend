@@ -7,11 +7,13 @@
 #include <cstdint>
 #include <fcntl.h>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <functional>
 #include <string>
 #include <string_view>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/xattr.h>
 #include <system_error>
 #include <vector>
@@ -119,6 +121,29 @@ TransferResult extract(const fs::path& source, std::vector<std::string> names,
                         .force_copy = false,
                         .extract_into = std::move(into)},
                        token, callbacks);
+}
+
+// Extracted as if destination were on a disk of this type.
+TransferResult extract_onto(std::string_view type, const fs::path& source,
+                            std::vector<std::string> names, const fs::path& destination,
+                            std::string into = {}) {
+    nordend::fs::forget_archive_trees();
+    struct stat info{};
+    REQUIRE(::stat(destination.c_str(), &info) == 0);
+    const TempDir elsewhere;
+    const fs::path table = elsewhere.path / "mountinfo";
+    std::ofstream{table} << std::format("1 0 {}:{} / {} rw - {} source rw\n", major(info.st_dev),
+                                        minor(info.st_dev), fs::canonical(destination).string(),
+                                        type);
+    const nordend::core::CancelToken token;
+    return run_extract({.kind = TransferKind::copy,
+                        .source = source,
+                        .names = std::move(names),
+                        .destination = destination,
+                        .force_copy = false,
+                        .mount_table = table,
+                        .extract_into = std::move(into)},
+                       token, {});
 }
 
 bool run_until(nordend::core::EventLoop& loop, const std::function<bool()>& done) {
@@ -428,4 +453,190 @@ TEST_CASE("extract: an item is placed without replacing, with or without RENAME_
         CHECK(fs::is_symlink(dir.path / "link"));
         CHECK(place("missing", "elsewhere") == std::errc::no_such_file_or_directory);
     }
+}
+
+TEST_CASE("extract: onto FAT, exFAT and NTFS, names they refuse get underscores at any depth") {
+    TempDir dir;
+    // No entry for "02:11/sub.": a folder made up from the name under it.
+    dir.write("names.tar", tar_member("02:11/", "", '5') + tar_member("02:11/sub./a?b.", "deep") +
+                               tar_member("notes.txt", "plain") + tar_end());
+    for (const std::string_view type : {"vfat", "msdos", "exfat", "ntfs", "ntfs3", "fuseblk"}) {
+        CAPTURE(type);
+        const fs::path out = dir.path / type;
+        fs::create_directories(out);
+        const TransferResult result =
+            extract_onto(type, dir.path / "names.tar", {"02:11", "notes.txt"}, out);
+        CHECK(result.errors.empty());
+        CHECK(result.renamed == 3);
+        CHECK(result.placed == std::vector<std::string>{"02_11", "notes.txt"});
+        CHECK(
+            result.items.front() ==
+            nordend::fs::PlacedItem{.from = dir.path / "names.tar" / "02:11", .to = out / "02_11"});
+        CHECK(read_file(out / "02_11" / "sub_" / "a_b_") == "deep");
+        CHECK(no_staging(out));
+    }
+
+    const fs::path out = dir.path / "vfat";
+    // Again: the changed name is taken, it gets "02_11 2".
+    CHECK(extract_onto("vfat", dir.path / "names.tar", {"02:11"}, out).placed ==
+          std::vector<std::string>{"02_11 2"});
+    // From a folder inside.
+    const TransferResult inside =
+        extract_onto("vfat", dir.path / "names.tar" / "02:11" / "sub.", {"a?b."}, out);
+    CHECK(inside.placed == std::vector<std::string>{"a_b_"});
+    CHECK(inside.renamed == 1);
+    CHECK(inside.items.front().from == dir.path / "names.tar" / "02:11" / "sub." / "a?b.");
+    // Into a new folder, whose name changes too.
+    const TransferResult into =
+        extract_onto("vfat", dir.path / "names.tar", {"02:11", "notes.txt"}, out, "Trip: 1");
+    CHECK(into.placed == std::vector<std::string>{"Trip_ 1"});
+    CHECK(into.renamed == 4);
+    CHECK(into.items.front() ==
+          nordend::fs::PlacedItem{.from = dir.path / "names.tar", .to = out / "Trip_ 1"});
+    CHECK(read_file(out / "Trip_ 1" / "02_11" / "sub_" / "a_b_") == "deep");
+
+    // Any other disk takes them as they are.
+    const fs::path other = dir.path / "other";
+    fs::create_directories(other);
+    const TransferResult same =
+        extract_onto("ext4", dir.path / "names.tar", {"02:11", "notes.txt"}, other);
+    CHECK(same.errors.empty());
+    CHECK(same.renamed == 0);
+    CHECK(read_file(other / "02:11" / "sub." / "a?b.") == "deep");
+}
+
+TEST_CASE("extract: onto FAT, a changed name never takes another entry's") {
+    TempDir dir;
+    std::string tar;
+    for (const std::string folder : {"", "In/"}) {
+        for (const std::string name :
+             {"a?b.jpg", "a:b.jpg", "A_b.jpg", "a?b.jpg.xmp", "a?b_01.jpg.xmp", "d:"}) {
+            tar += tar_member(folder + name, name);
+        }
+        tar += tar_member(folder + "d_/x", "x");
+    }
+    dir.write("names.tar", tar + tar_end());
+    const fs::path out = dir.path / "out";
+    fs::create_directories(out);
+    const std::vector<std::string> all{"a:b.jpg",        "a?b.jpg", "A_b.jpg", "a?b.jpg.xmp",
+                                       "a?b_01.jpg.xmp", "d:",      "d_",      "In"};
+    const TransferResult result = extract_onto("vfat", dir.path / "names.tar", all, out);
+    CHECK(result.errors.empty());
+    CHECK(result.renamed == 10);
+    for (const fs::path& folder : {out, out / "In"}) {
+        CAPTURE(folder);
+        CHECK(read_file(folder / "A_b.jpg") == "A_b.jpg");
+        CHECK(read_file(folder / "a_b 2.jpg") == "a:b.jpg");
+        CHECK(read_file(folder / "a_b 3.jpg") == "a?b.jpg");
+        CHECK(read_file(folder / "a_b 3.jpg.xmp") == "a?b.jpg.xmp");
+        CHECK(read_file(folder / "a_b 3_01.jpg.xmp") == "a?b_01.jpg.xmp");
+        CHECK(read_file(folder / "d_ 2") == "d:");
+        CHECK(read_file(folder / "d_" / "x") == "x");
+    }
+
+    // The same name when it is extracted alone.
+    fs::create_directories(dir.path / "alone");
+    CHECK(extract_onto("vfat", dir.path / "names.tar", {"a?b.jpg"}, dir.path / "alone").placed ==
+          std::vector<std::string>{"a_b 3.jpg"});
+}
+
+TEST_CASE("extract: onto FAT, of names that differ only in case the others get a number") {
+    TempDir dir;
+    dir.write("names.tar", tar_member("A.txt", "A") + tar_member("a.txt", "a") +
+                               tar_member("Day/x", "Day") + tar_member("day/x", "day") +
+                               tar_member("link", "", '2', "day/x") + tar_end());
+    const fs::path out = dir.path / "out";
+    fs::create_directories(out);
+    const TransferResult result =
+        extract_onto("vfat", dir.path / "names.tar", {"A.txt", "a.txt", "Day", "day", "link"}, out);
+    CHECK(result.errors.empty());
+    CHECK(result.renamed == 2);
+    CHECK(read_file(out / "A.txt") == "A");
+    CHECK(read_file(out / "a 2.txt") == "a");
+    CHECK(read_file(out / "Day" / "x") == "Day");
+    CHECK(read_file(out / "day 2" / "x") == "day");
+    CHECK(fs::read_symlink(out / "link") == "day 2/x");
+
+    // One on its own keeps its name.
+    const fs::path alone = dir.path / "alone";
+    fs::create_directories(alone);
+    CHECK(extract_onto("vfat", dir.path / "names.tar", {"a.txt"}, alone).placed ==
+          std::vector<std::string>{"a.txt"});
+}
+
+TEST_CASE("extract: onto FAT, many entries wanting one name each get their own") {
+    TempDir dir;
+    std::string tar;
+    std::vector<std::string> names;
+    constexpr std::string_view refused = R"(:*?"<>|)";
+    for (const char a : refused) {
+        for (const char b : refused) {
+            for (const char c : refused) {
+                names.push_back({a, b, c});
+                tar += tar_member(names.back(), names.back());
+            }
+        }
+    }
+    dir.write("names.tar", tar + tar_end());
+    const fs::path out = dir.path / "out";
+    fs::create_directories(out);
+    const TransferResult result = extract_onto("vfat", dir.path / "names.tar", names, out);
+    CHECK(result.errors.empty());
+    CHECK(result.renamed == names.size());
+    std::vector<std::string> contents;
+    for (const std::string& name : names_in(out)) {
+        contents.push_back(read_file(out / name));
+    }
+    std::ranges::sort(contents);
+    std::ranges::sort(names);
+    CHECK(contents == names);
+}
+
+TEST_CASE("extract: onto NTFS, links follow the entries whose names changed") {
+    TempDir dir;
+    fs::create_directories(dir.path / "outside");
+    dir.write("outside/secret", "secret\n");
+    dir.write(
+        "links.tar",
+        tar_member("t:p/", "", '5') + tar_member("t:p/s:b/f?", "inside\n") +
+            tar_member("t:p/hard:", "", '1', "t:p/s:b/f?") +
+            tar_member("t:p/file", "", '2', "s:b/f?") + tar_member("t:p/dir:", "", '2', ".//s:b/") +
+            // Through a link, whose folder has names of its own.
+            tar_member("t:p/through", "", '2', "dir:/f?") +
+            tar_member("t:p/s:b/back", "", '2', "../hard:") +
+            tar_member("t:p/linked/up", "", '2', "../dir:/../hard:") +
+            tar_member("t:p/loop:", "", '2', "loop:/x") + tar_member("t:p/lost", "", '2', "gone:") +
+            tar_member("t:p/absolute", "", '2', "/etc/passwd") +
+            tar_member("t:p/above", "", '2', "../t:p/s:b/f?") + tar_member("t:p/s", "", '2', ".") +
+            tar_member("t:p/out:", "", '2', "s/s/../../outside/secret") + tar_end());
+    const fs::path out = dir.path / "out";
+    fs::create_directories(out);
+    const TransferResult result = extract_onto("ntfs3", dir.path / "links.tar", {"t:p"}, out);
+    CHECK(result.placed == std::vector<std::string>{"t_p"});
+    const fs::path top = out / "t_p";
+    CHECK(fs::hard_link_count(top / "s_b" / "f_") == 2);
+    CHECK(read_file(top / "hard_") == "inside\n");
+    CHECK(fs::read_symlink(top / "file") == "s_b/f_");
+    CHECK(fs::read_symlink(top / "dir_") == ".//s_b/");
+    CHECK(fs::read_symlink(top / "through") == "dir_/f_");
+    CHECK(fs::read_symlink(top / "s_b" / "back") == "../hard_");
+    CHECK(fs::read_symlink(top / "linked" / "up") == "../dir_/../hard_");
+    for (const fs::path& link :
+         {top / "file", top / "through", top / "s_b" / "back", top / "linked" / "up"}) {
+        CAPTURE(link);
+        CHECK(read_file(link) == "inside\n");
+    }
+    // Errors name the entries as the archive does.
+    std::vector<std::string> errors = result.errors;
+    std::ranges::sort(errors);
+    REQUIRE(errors.size() == 5);
+    CHECK(errors[0] == "t:p/above: a link leading outside, left out");
+    CHECK(errors[1] == "t:p/absolute: a link leading outside, left out");
+    CHECK(errors[2] == "t:p/loop:: a link to nothing extracted, left out");
+    CHECK(errors[3] == "t:p/lost: a link to nothing extracted, left out");
+    CHECK(errors[4] == "t:p/out:: a link leading outside, left out");
+    CHECK(names_in(top) ==
+          std::vector<std::string>{"dir_", "file", "hard_", "linked", "s", "s_b", "through"});
+    CHECK(result.renamed == 5);  // t:p, s:b, f?, hard:, dir:
+    CHECK(no_staging(out));
 }

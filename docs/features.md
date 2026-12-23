@@ -400,8 +400,9 @@ README's [What's next](../README.md#whats-next).
   - copying to FAT, exFAT or NTFS, or moving there from another disk, replaces each
     `\ : * ? " < > |` and control character in a name with `_`, and does the same with a dot or
     space at the end ("02:11" becomes "02_11"), for files inside folders too. If another file in
-    the source folder has the new name, a number is added ("02_11 2"). darktable sidecars are
-    renamed with their photo. The status bar says how many names changed;
+    the source folder has the new name, a number is added ("02_11 2"). Of names that differ only
+    in case, the first stays and the others get a number ("a 2.txt" next to "A.txt"). darktable
+    sidecars are renamed with their photo. The status bar says how many names changed;
   - moving off another disk (an SD card, a USB drive) deletes the original only after its copy is
     flushed to disk;
   - a copy is done when its disk has it: files are written out as the copy goes, at most 128 MiB
@@ -666,11 +667,12 @@ README's [What's next](../README.md#whats-next).
   (the archive's own, or `nordend:extracted`), so Enter asks before it first runs, and where
   that cannot be written it loses the bits instead; a copy keeps the mark, and a copy or a
   move to a disk without user attributes loses the execute bits instead; links that lead
-  outside left out, encrypted entries said; more than the free space is
-  refused, and an archive that unpacks to more than 100 times its size (over 1 GiB) is asked
-  about. Shift+Esc stops it, leaving nothing behind. Where the disk refuses a rename that never
-  replaces (NFS, NTFS-3G and other FUSE file systems), a file takes its name through a hard link
-  and a folder after a check, as copies do.
+  outside left out, encrypted entries said. On FAT, exFAT and NTFS, names those disks refuse are
+  changed as in a copy, at every depth, and links in the archive point to the new names. More than
+  the free space is refused, and an archive that unpacks to more than 100 times its size (over
+  1 GiB) is asked about. Shift+Esc stops it, leaving nothing behind. Where the disk refuses a
+  rename that never replaces (NFS, NTFS-3G and other FUSE file systems), a file takes its name
+  through a hard link and a folder after a check, as copies do.
   Making archives: "Compress to .zip" or "Compress to .tar.gz" in the menu puts the selection
   into one archive next to it, named after it and ready to rename; links are kept as links,
   permissions and times kept, ZIP64 when large; it is written under a hidden name and appears

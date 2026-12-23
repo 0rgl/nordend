@@ -24,12 +24,15 @@
 #include <system_error>
 #include <unistd.h>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
+#include "names.hpp"
 #include "nordend/archive/archive.hpp"
 #include "nordend/core/i18n.hpp"
 #include "nordend/fs/archive_folder.hpp"
+#include "nordend/fs/measure.hpp"
 #include "nordend/fs/operations.hpp"
 #include "nordend/fs/origin.hpp"
 #include "nordend/fs/places.hpp"
@@ -39,6 +42,9 @@ namespace {
 
 constexpr std::string_view kStaging = ".nordend-extract-";  // hidden, recognisable
 constexpr int kMostNames = 1000;                            // "x 2" … tried before giving up
+constexpr int kMostLinks = 40;  // followed on the way to one folder, as the kernel does
+// Parts of link targets walked in one extraction, against an archive made to stall it.
+constexpr std::size_t kMostParts = 4'000'000;
 
 std::string errno_text(int error) {
     return std::error_code{error, std::generic_category()}.message();
@@ -123,6 +129,11 @@ std::pair<std::string, std::string> split(const std::string& path) {
         return {"", path};
     }
     return {path.substr(0, slash), path.substr(slash + 1)};
+}
+
+// "a/b" and "c" -> "a/b/c"; "" and "c" -> "c".
+std::string join(std::string_view folder, std::string_view name) {
+    return folder.empty() ? std::string{name} : std::format("{}/{}", folder, name);
 }
 
 // Folders inside the staging folder, made as needed and opened one part at a time beneath it.
@@ -229,6 +240,13 @@ struct Item {
     const archive::Entry* entry{nullptr};
 };
 
+// An item asked for: its name in the archive's folder (or extract_into), and under the staging
+// folder.
+struct Top {
+    std::string name;
+    std::string out;
+};
+
 class Extractor {
 public:
     Extractor(const TransferRequest& request, const core::CancelToken& token,
@@ -277,6 +295,13 @@ public:
                 std::format("{}: {}", request_.destination.string(), errno_text(errno));
             return std::move(result_);
         }
+        struct stat info{};
+        windows_names_ =
+            ::fstat(destination_.get(), &info) == 0 &&
+            windows_names(mount_type_of(read_proc_file(request_.mount_table), info.st_dev));
+        if (windows_names_) {
+            fit_names();
+        }
         if (!make_staging()) {
             return std::move(result_);
         }
@@ -295,17 +320,20 @@ private:
     // What is asked for: every entry at or under each name, its path made relative to the
     // folder the names are in (and put inside extract_into).
     void gather(const ArchiveLocation& where) {
-        const std::string prefix = where.inner.empty() ? std::string{} : where.inner + "/";
+        prefix_ = where.inner.empty() ? std::string{} : where.inner + "/";
         for (const std::string& name : request_.names) {
-            const std::optional<std::string> clean = clean_inner_path(prefix + name);
+            const std::optional<std::string> clean = clean_inner_path(prefix_ + name);
             if (!clean || clean->empty()) {
                 result_.errors.push_back(core::trf("{}: not in the archive", name));
                 continue;
             }
+            if (request_.extract_into.empty()) {
+                tops_.push_back({.name = name, .out = clean->substr(prefix_.size())});
+            }
             bool found = false;
             tree_->each_under(*clean, [&](const std::string& path, const archive::Entry* entry) {
                 found = true;
-                std::string out = path.substr(prefix.size());
+                std::string out = path.substr(prefix_.size());
                 if (!request_.extract_into.empty()) {
                     out.insert(0, request_.extract_into + '/');
                 }
@@ -315,8 +343,9 @@ private:
                 result_.errors.push_back(core::trf("{}: not in the archive", name));
             }
         }
-        tops_ = request_.extract_into.empty() ? request_.names
-                                              : std::vector<std::string>{request_.extract_into};
+        if (!request_.extract_into.empty()) {
+            tops_.push_back({.name = request_.extract_into, .out = request_.extract_into});
+        }
         // Folders first (shallow before deep), then files in the archive's order (a tar.gz is
         // inflated once), then links (a hard link needs its file out first).
         const auto rank = [](const Item& item) {
@@ -351,6 +380,126 @@ private:
                 ++progress_.files_total;
             }
         }
+    }
+
+    // The names of the archive's folder that change on this disk.
+    const NewNames& new_names(const std::string& folder) {
+        static const NewNames kNone;
+        const std::vector<Entry>* const entries = tree_->folder(folder);
+        if (entries == nullptr) {
+            return kNone;
+        }
+        const auto [it, added] = new_names_.try_emplace(folder);
+        if (added) {
+            const bool top = join(folder, "") == prefix_;  // where the items asked for are
+            std::unordered_set<std::string_view> asked;
+            if (top) {
+                asked.insert(request_.names.begin(), request_.names.end());
+            }
+            std::vector<std::string> names;
+            std::vector<std::string> others;
+            for (const Entry& entry : *entries) {
+                (top && !asked.contains(entry.name) ? others : names).push_back(entry.name);
+            }
+            it->second =
+                fitting_names(std::move(names), std::move(others), [&](const std::string& name) {
+                    return tree_->folder(join(folder, name)) != nullptr;
+                });
+        }
+        return it->second;
+    }
+
+    std::string new_name(const std::string& folder, const std::string& name) {
+        const NewNames& changed = new_names(folder);
+        const auto it = changed.find(name);
+        return it == changed.end() ? name : it->second;
+    }
+
+    // Every path to make, with the names this disk accepts.
+    void fit_names() {
+        const std::string into = fitting(request_.extract_into);
+        const auto fit = [&](const std::string& inner) {
+            std::string out = into;
+            std::size_t start = prefix_.size();
+            while (start < inner.size()) {
+                const std::size_t slash = std::min(inner.find('/', start), inner.size());
+                out = join(out, new_name(inner.substr(0, start == 0 ? 0 : start - 1),
+                                         inner.substr(start, slash - start)));
+                start = slash + 1;
+            }
+            return out;
+        };
+        for (Item& item : items_) {
+            item.out = fit(item.inner);
+        }
+        if (!into.empty()) {
+            tops_.front().out = into;
+            return;
+        }
+        for (Top& top : tops_) {
+            top.out = fit(prefix_ + top.out);
+        }
+    }
+
+    // The archive's folder that part leads to from folder, links followed; nullopt when none.
+    std::optional<std::string> enter(std::string folder, std::string_view part) {
+        std::vector<std::string_view> ahead{part};  // the next one last
+        int links = 0;
+        while (!ahead.empty()) {
+            if (++parts_walked_ > kMostParts) {
+                return std::nullopt;
+            }
+            const std::string_view next = ahead.back();
+            ahead.pop_back();
+            if (next.empty() || next == ".") {
+                continue;
+            }
+            if (next == "..") {
+                if (folder.empty()) {
+                    return std::nullopt;
+                }
+                folder = split(folder).first;
+                continue;
+            }
+            std::string path = join(folder, next);
+            if (tree_->folder(path) != nullptr) {
+                folder = std::move(path);
+                continue;
+            }
+            const archive::Entry* const entry = tree_->entry(path);
+            if (entry == nullptr || entry->type != archive::Type::symlink ||
+                entry->link.starts_with('/') || ++links > kMostLinks) {
+                return std::nullopt;
+            }
+            std::string_view rest = entry->link;
+            while (!rest.empty()) {  // from its end: the first part comes next
+                const std::size_t slash = rest.rfind('/');
+                const std::size_t start = slash == std::string_view::npos ? 0 : slash + 1;
+                ahead.push_back(rest.substr(start));
+                rest = rest.substr(0, start == 0 ? 0 : slash);
+                ++parts_walked_;
+            }
+        }
+        return folder;
+    }
+
+    // A symbolic link's target with the names on this disk. ".." never changes.
+    std::string new_target(const Item& item) {
+        const std::string& target = item.entry->link;
+        std::string out;
+        std::optional<std::string> folder = split(item.inner).first;
+        std::size_t start = 0;
+        while (folder && start < target.size()) {
+            const std::size_t slash = std::min(target.find('/', start), target.size());
+            const std::string part = target.substr(start, slash - start);
+            out += new_name(*folder, part);
+            if (slash < target.size()) {
+                out += '/';
+                folder = enter(std::move(*folder), part);
+            }
+            start = slash + 1;
+        }
+        return start < target.size() ? out + target.substr(start) : out;
     }
 
     // The free space, and an archive that unpacks to far more than it weighs.
@@ -407,8 +556,14 @@ private:
         return false;
     }
 
+    // The item for people to read, by its names in the archive.
+    std::string label(const Item& item) const {
+        return windows_names_ ? join(request_.extract_into, item.inner.substr(prefix_.size()))
+                              : item.out;
+    }
+
     void fail(const Item& item, std::string_view why) {
-        result_.errors.push_back(std::format("{}: {}", item.out, why));
+        result_.errors.push_back(std::format("{}: {}", label(item), why));
     }
 
     void extract(const std::filesystem::path& archive) {
@@ -451,15 +606,17 @@ private:
                         written.push_back(&item);
                     }
                     break;
-                case archive::Type::symlink:
-                    if (!link_stays_inside(item.out, entry->link)) {
+                case archive::Type::symlink: {
+                    const std::string target = windows_names_ ? new_target(item) : entry->link;
+                    if (!link_stays_inside(item.out, target)) {
                         fail(item, core::tr("a link leading outside, left out"));
-                    } else if (::symlinkat(entry->link.c_str(), dir, name.c_str()) != 0) {
+                    } else if (::symlinkat(target.c_str(), dir, name.c_str()) != 0) {
                         fail(item, errno_text(errno));
                     } else {
                         links.push_back(&item);
                     }
                     break;
+                }
                 case archive::Type::hardlink: {
                     const std::optional<std::string> target = clean_inner_path(entry->link);
                     const auto it = target ? made.find(*target) : made.end();
@@ -576,7 +733,7 @@ private:
             fail(item, core::tr("compressed in a way not read yet, left out"));
             return false;
         }
-        progress_.current = item.out;
+        progress_.current = label(item);
         if (callbacks_.progress) {
             callbacks_.progress(progress_);
         }
@@ -626,27 +783,40 @@ private:
         return true;
     }
 
+    // The names changed among what was made.
+    std::size_t count_renamed() const {
+        const auto renamed = [this](const Item& item) {
+            struct stat info{};
+            return split(item.out).second != split(item.inner).second &&
+                   ::fstatat(staging_.get(), item.out.c_str(), &info, AT_SYMLINK_NOFOLLOW) == 0;
+        };
+        const bool into = !request_.extract_into.empty() && tops_.front().out != tops_.front().name;
+        return static_cast<std::size_t>(std::ranges::count_if(items_, renamed)) + (into ? 1 : 0);
+    }
+
     // Each item made, renamed into the destination under its name or the first free "x 2";
     // never over anything.
     void publish() {
-        for (const std::string& top : tops_) {
+        const std::size_t renamed = windows_names_ ? count_renamed() : 0;
+        for (const Top& top : tops_) {
             struct stat info{};
-            if (::fstatat(staging_.get(), top.c_str(), &info, AT_SYMLINK_NOFOLLOW) != 0) {
+            if (::fstatat(staging_.get(), top.out.c_str(), &info, AT_SYMLINK_NOFOLLOW) != 0) {
                 continue;  // nothing of it could be extracted
             }
             const bool folder = S_ISDIR(info.st_mode);
-            std::string name = top;
+            std::string name = top.out;
             bool placed = false;
             for (int attempt = 0; attempt < kMostNames && !placed; ++attempt) {
                 if (attempt > 0) {
-                    name = free_name(request_.destination, top, folder, {});
+                    name = free_name(request_.destination, top.out, folder, {});
                 }
                 const std::error_code error =
-                    place_new_at(staging_.get(), top.c_str(), destination_.get(), name.c_str());
+                    place_new_at(staging_.get(), top.out.c_str(), destination_.get(), name.c_str());
                 if (!error) {
                     placed = true;
                 } else if (error != std::errc::file_exists) {
-                    result_.errors.push_back(std::format("{}: {}", top, errno_text(error.value())));
+                    result_.errors.push_back(
+                        std::format("{}: {}", top.name, errno_text(error.value())));
                     break;
                 }
             }
@@ -654,11 +824,12 @@ private:
                 result_.placed.push_back(name);
                 // From where a copy would take it again (Ctrl+Shift+Z): the archive's folder.
                 result_.items.push_back({.from = request_.extract_into.empty()
-                                                     ? request_.source / top
+                                                     ? request_.source / top.name
                                                      : request_.source,
                                          .to = request_.destination / name});
             }
         }
+        result_.renamed = result_.placed.empty() ? 0 : renamed;
     }
 
     const TransferRequest& request_;
@@ -666,7 +837,11 @@ private:
     const TransferCallbacks& callbacks_;
     std::shared_ptr<const ArchiveTree> tree_;
     std::vector<Item> items_;
-    std::vector<std::string> tops_;
+    std::vector<Top> tops_;
+    std::string prefix_;         // of every Item::inner: the source folder and '/'
+    bool windows_names_{false};  // extracted to FAT, exFAT or NTFS (windows_names)
+    std::unordered_map<std::string, NewNames> new_names_;  // by the archive's folder
+    std::size_t parts_walked_{0};                          // of link targets (kMostParts)
     TransferProgress progress_;
     TransferResult result_;
     Fd destination_;

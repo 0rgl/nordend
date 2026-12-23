@@ -4,6 +4,34 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-23 — Extracting to FAT, exFAT and NTFS
+
+**Done**
+- An archive entry named "02:11" failed with "Invalid argument" on these disks. `run_extract()` now
+  changes names by the same rule as a copy, at every depth and in the name of the folder that
+  "Extract Here" makes. `TransferResult::renamed` counts them. `items` keeps the archive's names,
+  which Ctrl+Shift+Z needs to extract them again.
+- `fitting_names()` is shared through `names.hpp` and asks its caller which names are folders. For
+  an archive, names and answers come from the listing of the whole folder, including the entries
+  that are not extracted.
+- Symbolic links are rewritten to the new names, even when a target passes through another link.
+  The checks that keep links inside the extracted folder run on the rewritten target.
+- Numbering many names that become the same one took quadratic time, in copies too. Now 262,144 of
+  them take 0.16 s. If a photo's sidecars do not fit after 100 free numbers, they are numbered
+  separately from it. Rewriting link targets stops after 4 million path parts; a link left with an
+  old name is dropped and listed as an error.
+- "A.txt" and "a.txt" are one name on these disks: on extraction the second file failed with "File
+  exists", and two such folders were merged. The first now keeps its name and the others get a
+  number ("a 2.txt"), in copies too. Files left out of the copy or extraction do not count here, so
+  "a.txt" copied alone stays "a.txt". A photo and its sidecars change together.
+- Enter on a file in an archive also works when the disk with the cache folder does not accept the
+  file's name.
+
+**Open**
+- A link copied to NTFS keeps its target, so it breaks if the copy renames the file it points to.
+
+---
+
 ## 2026-12-23 — More tabs than the bar has room for
 
 **Done**
@@ -46,7 +74,6 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 **Open**
 - Ctrl+Z after a move does not restore names changed inside a moved folder.
-- Extracting an archive to such a disk does not change names yet.
 
 ---
 
