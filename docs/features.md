@@ -34,6 +34,8 @@ README's [What's next](../README.md#whats-next).
 - **Details** (Ctrl+3): a table of name, size, date and type. Click a title to sort by it and
   click again to reverse; drag a column's edge to widen it. By size, folders keep their name
   order; by type, unknown types come last. The order you choose is used in the other views too.
+  `[view] alternate_rows` tints every other row, live; the selected and hovered rows keep their
+  own colour (off by default; by didntchooseaname, #282).
 - **Zoom in the lists** too: Ctrl+plus, Ctrl+minus or Ctrl+wheel make the rows of the columns and
   the details larger or smaller (five sizes: row, icon and text grow together, the details' other
   columns with them), Ctrl+0 the usual size; the cursor's row stays where it is on screen. The

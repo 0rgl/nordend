@@ -4,6 +4,17 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-23 — Alternating rows in the details view
+
+**Done**
+- `[view] alternate_rows` (#282, by didntchooseaname) tints every other row of the details view,
+  off by default and followed live. The key goes through the key table, the reader, the
+  `settings.toml` overlay and the panel. Nordend draws a selected or hovered row without the
+  tint: its own fill is inset, so the tint would show as a thin rim around it.
+- The panel's label and the key's hint wait for the translations of 0.19.0.
+
+---
+
 ## 2026-12-22 — CONTRIBUTING after the settings panel
 
 **Done**
