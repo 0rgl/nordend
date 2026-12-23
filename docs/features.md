@@ -438,6 +438,9 @@ README's [What's next](../README.md#whats-next).
     of their names in one step; if a name was taken meanwhile nothing moves, and the status bar
     says which; a move goes back where it came from, across disks too; a Delete is restored; a
     restore goes back to the trash;
+  - a move to FAT, exFAT or NTFS also gets back the names it changed, inside folders too, a
+    photo and its darktable sidecars together. A name that was taken meanwhile is not given back,
+    nor are those past the first 10 000, and the status bar says how many ("2 names inside folders stay changed");
   - copies and new folders or files go to the trash, never deleted, so even an undo can be
     undone; a new folder only while it is empty, a new file only while it is as it was made;
   - after a merge only what the copy or move put there that was not there goes (a move's files

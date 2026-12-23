@@ -4,6 +4,35 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-23 — Undo gives back the names inside moved folders
+
+**Done**
+- A move to FAT, exFAT or NTFS changes the names those disks refuse, inside folders too. Ctrl+Z
+  brought such a folder back with the changed names in it and still said "Undone". The move now
+  records each changed name (`TransferResult::changed_names`), and the undo gives them back
+  (`TransferRequest::give_back`). Redo changes and records them again.
+- The names are given back once the folder is in its old place, starting with the deepest ones,
+  because a folder's own name may have changed as well. These renames never replace a file. If a
+  name is taken or the file is gone, the file stays as it is and the status bar says how many names
+  stay changed.
+- A photo and its darktable sidecars get their names back together or not at all, and a sidecar made
+  on the other disk follows its photo.
+- If a file cannot be read during the undo, its folder comes back without it. The names of what
+  came back are restored there too, and Redo leaves such a folder alone.
+- The undo can be repeated for a file that did not come back. If a sidecar is still on the other
+  disk, or came back earlier without its photo, the photo keeps the changed name too.
+- Only changed names are recorded, at most 10 000 for a transfer. The status bar counts the rest as
+  names that stay changed. A copy records none, as its undo moves the copies to the trash.
+- `move_back()` in `undo.cpp` makes the transfers that undo a move.
+
+**Open**
+- A sidecar made on the other disk may come back before its photo, if the photo cannot be read the
+  first time. It then looks like a file that was in the folder before, and keeps its name when the
+  photo gets the old one.
+- The status bar message is not tested in `Browser`, which reads the real mount table.
+
+---
+
 ## 2026-12-23 — A folder swapped for a link during an operation
 
 **Done**

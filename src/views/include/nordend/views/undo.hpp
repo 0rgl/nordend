@@ -32,7 +32,14 @@ struct FileOperation {
     // the undo says so.
     std::size_t replaced{0};
     std::filesystem::path root{};  // renames only: as in fs::rename_paths()
+    // Moves only: TransferResult::changed_names and changed_names_lost.
+    std::vector<fs::ChangedName> changed_names{};
+    std::size_t changed_names_lost{0};
 };
+
+// What takes a move's items back where they came from, under the names they had: one transfer for
+// each pair of folders.
+[[nodiscard]] std::vector<fs::TransferRequest> move_back(const FileOperation& operation);
 
 // What the operation did, for "Undone: ..." and "Redone: ...": "“P1.ORF” is “Lake.ORF” again",
 // "12 items renamed", "3 items moved to the trash", "“a.txt” restored", "2 items back in photos",

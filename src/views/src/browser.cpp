@@ -2541,6 +2541,12 @@ void Browser::transfer_done(fs::TransferId id, const fs::TransferRequest& reques
         Batch& done = batch->second;
         done.items.insert(done.items.end(), result.items.begin(), result.items.end());
         done.replaced += result.replaced;
+        done.changed_names.insert(done.changed_names.end(), result.changed_names.begin(),
+                                  result.changed_names.end());
+        done.changed_names_lost += result.changed_names_lost;
+        if (done.purpose != Purpose::user) {
+            undo_names_left_ += result.not_given_back;
+        }
         done.no_undo = done.no_undo || result.no_undo;
         done.failed =
             done.failed || result.cancelled || !result.errors.empty() || !result.refused.empty();
@@ -2550,6 +2556,8 @@ void Browser::transfer_done(fs::TransferId id, const fs::TransferRequest& reques
             if (completed.no_undo) {
                 completed.items.clear();
                 completed.replaced = 0;
+                completed.changed_names.clear();
+                completed.changed_names_lost = 0;
                 if (completed.purpose == Purpose::user) {
                     undo_.reset();  // an older operation would not undo this one
                     redo_.reset();
@@ -2559,7 +2567,9 @@ void Browser::transfer_done(fs::TransferId id, const fs::TransferRequest& reques
             record({.kind = completed.kind,
                     .items = std::move(completed.items),
                     .modes = {},
-                    .replaced = completed.replaced},
+                    .replaced = completed.replaced,
+                    .changed_names = std::move(completed.changed_names),
+                    .changed_names_lost = completed.changed_names_lost},
                    completed.purpose, completed.failed);
         }
     }
@@ -3035,6 +3045,12 @@ std::string cannot_undo(std::size_t replaced) {
                       "{} replaced files cannot be brought back", replaced, replaced);
 }
 
+// Names a disk refused, which an undo could not give back.
+std::string names_left(std::size_t count) {
+    return core::trnf("{} name inside a folder stays changed",
+                      "{} names inside folders stay changed", count, count);
+}
+
 }  // namespace
 
 std::vector<std::shared_ptr<Folder>> Browser::shown_results() {
@@ -3119,6 +3135,7 @@ void Browser::record(FileOperation operation, Purpose purpose, bool failed) {
         recheck_results(changed, renames ? operation.items : std::vector<fs::PlacedItem>{});
     }
     const std::size_t replaced = purpose == Purpose::user ? 0 : std::exchange(undo_replaced_, 0);
+    const std::size_t left = purpose == Purpose::user ? 0 : std::exchange(undo_names_left_, 0);
     if (purpose != Purpose::user) {
         undoing_ = false;
     }
@@ -3149,7 +3166,12 @@ void Browser::record(FileOperation operation, Purpose purpose, bool failed) {
         if (purpose == Purpose::undo && replaced > 0) {
             message = core::trf("{}; {}", message, cannot_undo(replaced));
         }
+        if (left > 0) {
+            message = core::trf("{}; {}", message, names_left(left));
+        }
         show_message(message, false);
+    } else if (left > 0) {
+        show_message(core::trf("{}; {}", status_bar_.message(), names_left(left)), true);
     }
 }
 
@@ -3171,6 +3193,7 @@ void Browser::undo() {
             return;
         }
         undo_replaced_ = undo_->replaced;
+        undo_names_left_ = undo_->changed_names_lost;
         start_inverse(*undo_, Purpose::undo);
     }
 }
@@ -3181,6 +3204,7 @@ void Browser::redo() {
     } else if (!redo_) {
         show_message(core::tr("Nothing to redo"), false);
     } else {
+        undo_names_left_ = redo_->changed_names_lost;
         start_inverse(*redo_, Purpose::redo);
     }
 }
@@ -3388,30 +3412,9 @@ void Browser::start_inverse(const FileOperation& operation, Purpose purpose) {
             return;
         }
         case FileOperation::Kind::move: {
-            // Back where each came from, one transfer per pair of folders.
             const std::uint64_t batch = open_batch(purpose, FileOperation::Kind::move);
-            std::map<std::pair<std::filesystem::path, std::filesystem::path>, fs::TransferRequest>
-                moves;
-            for (const fs::PlacedItem& item : operation.items) {
-                const std::pair folders{item.to.parent_path(), item.from.parent_path()};
-                const auto [it, added] = moves.try_emplace(folders);
-                if (added) {
-                    it->second = {.kind = fs::TransferKind::move,
-                                  .source = folders.first,
-                                  .names = {},
-                                  .destination = folders.second,
-                                  .force_copy = false,
-                                  .make_destination = true};
-                }
-                std::string name = item.to.filename().string();
-                std::string before = item.from.filename().string();
-                if (name != before) {
-                    it->second.new_names.emplace(name, std::move(before));
-                }
-                it->second.names.push_back(std::move(name));
-            }
             undoing_ = true;
-            for (auto& [folders, request] : moves) {
+            for (fs::TransferRequest& request : move_back(operation)) {
                 submit(std::move(request), batch);
             }
             return;

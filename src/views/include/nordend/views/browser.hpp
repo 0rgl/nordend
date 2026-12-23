@@ -1579,6 +1579,8 @@ private:
         std::size_t pending{0};
         std::vector<fs::PlacedItem> items;
         std::size_t replaced{0};
+        std::vector<fs::ChangedName> changed_names{};
+        std::size_t changed_names_lost{0};
         bool failed{false};   // something could not be done, or it was stopped
         bool no_undo{false};  // copied onto an rclone mount (TransferResult::no_undo)
     };
@@ -1590,6 +1592,7 @@ private:
     bool undoing_{false};                // an undo or redo on its way
     bool superseded_{false};             // an operation done meanwhile is what Ctrl+Z undoes
     std::size_t undo_replaced_{0};       // the undo on its way left these replaced files
+    std::size_t undo_names_left_{0};     // and these names it could not give back
     std::filesystem::path home_trash_;
     std::vector<fs::Place> places_;
     core::CancelToken sidebar_space_job_;
