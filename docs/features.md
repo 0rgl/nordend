@@ -1015,7 +1015,9 @@ FileChooser and portals.conf; org.freedesktop.FileManager1; org.freedesktop.Appl
 
 ## Next
 
-0.18.0 is out (a settings panel over a `settings.toml` overlay; Set Default Application; recovery
+0.19.0 is out (a cancelled move between disks keeps its files; Find Files results as a folder; LUKS
+disks; names FAT, exFAT and NTFS refuse; a tab bar that scrolls; alternating rows),
+after 0.18.0 (a settings panel over a `settings.toml` overlay; Set Default Application; recovery
 from GPU resets and a software rendering mode; texture sizes checked before upload; less memory
 in Quick Look; archives on NFS, NTFS-3G and FUSE),
 after 0.17.1 (globs in Find Files; video thumbnails from the shared cache; disks and systemd

@@ -4,6 +4,25 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-23 — Nordend 0.19.0
+
+**Done**
+- 0.19.0 released: names that FAT, exFAT and NTFS refuse (#285, #287), the scrolling tab bar (#286),
+  LUKS disks (#288), Find Files results as a folder and operations on them (#289, #290, #291),
+  alternating rows (#282, by didntchooseaname), the translations (#292), moves that keep their
+  files when stopped (#293), swapped folders and names given back by an undo (#294). Version, spec,
+  Debian changelog, nordend-setup, README, CHANGELOG and features.md updated.
+- The review of the whole series before the release found the two problems fixed in #294. The lost
+  files (#293) turned up while they were being fixed.
+- LUKS was tried in a virtual machine only, not on a real disk. The polkit password window was not
+  tried either.
+
+**Next**
+- A check of every place where Nordend removes, replaces or renames files: what is left after a
+  cancel, an error, a full disk or a crash.
+
+---
+
 ## 2026-12-23 — Undo gives back the names inside moved folders
 
 **Done**

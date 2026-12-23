@@ -19,7 +19,7 @@
 %endif
 
 Name:           nordend
-Version:        0.18.0
+Version:        0.19.0
 Release:        1%{?dist}
 Summary:        Native Wayland file manager
 
@@ -155,6 +155,12 @@ test -x %{_vpath_builddir}/tests/nordend-tests
 %{_datadir}/zsh/site-functions/_nordend
 
 %changelog
+* Wed Dec 23 2026 0rgl <30941756+0rgl@users.noreply.github.com> - 0.19.0-1
+- A cancelled move of a folder to another disk no longer loses files;
+  Find Files results as a folder; LUKS disks in the sidebar; names that
+  FAT, exFAT and NTFS refuse are changed; swapped folders not followed;
+  a tab bar that scrolls; alternating row colours
+
 * Tue Dec 22 2026 0rgl <30941756+0rgl@users.noreply.github.com> - 0.18.0-1
 - A settings panel over a settings.toml overlay; Set Default Application
   from Open With; recovery from GPU resets and a software rendering mode;
