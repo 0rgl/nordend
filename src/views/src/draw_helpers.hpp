@@ -13,6 +13,7 @@
 #include "nordend/theme/syntax.hpp"
 #include "nordend/ui/geometry.hpp"
 #include "nordend/ui/renderer.hpp"
+#include "nordend/views/folder.hpp"
 
 namespace nordend::views {
 
@@ -44,6 +45,9 @@ void draw_right_aligned(ui::Renderer& renderer, std::string_view text, float rig
 // stands apart from the icon on any theme. Its size follows the icon's, 6 to 12 px.
 void draw_run_mark(ui::Renderer& renderer, float x, float y, float size, ui::Color dot,
                    ui::Color behind);
+
+// What an empty folder says in the views.
+std::string_view empty_text(const Folder& folder);
 
 // A line's syntax colours as runs for Renderer::draw_text_runs, at opacity alpha.
 std::vector<ui::ColorRun> colour_runs(std::span<const text::Span> spans,

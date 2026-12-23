@@ -43,13 +43,17 @@ ColumnView::~ColumnView() {
     }
 }
 
-std::unique_ptr<Column> ColumnView::make_column(const std::filesystem::path& directory) {
+std::shared_ptr<Folder> ColumnView::make_folder(const std::filesystem::path& directory) {
     auto folder = std::make_shared<Folder>(loop_, pool_, watcher_, mime_, directory, redraw_,
                                            show_hidden_, only_);
     if (folder_release_) {
         folder->set_destroy_handler(folder_release_);
     }
-    return make_column(std::move(folder));
+    return folder;
+}
+
+std::unique_ptr<Column> ColumnView::make_column(const std::filesystem::path& directory) {
+    return make_column(make_folder(directory));
 }
 
 void ColumnView::set_only(fs::Listing::Only only) {
@@ -106,7 +110,9 @@ std::unique_ptr<Column> ColumnView::make_column(std::shared_ptr<Folder> folder) 
     return column;
 }
 
-void ColumnView::open(const std::filesystem::path& directory) {
+void ColumnView::open(const std::filesystem::path& directory) { open(make_folder(directory)); }
+
+void ColumnView::open(std::shared_ptr<Folder> folder) {
     reveal_.clear();
     adopt_.reset();
     suspended_ = false;
@@ -116,7 +122,7 @@ void ColumnView::open(const std::filesystem::path& directory) {
     hovered_column_.reset();
     gesture_axis_ = Axis::none;
     scroller_.jump_to(0.0F);
-    columns_.push_back({.column = make_column(directory)});
+    columns_.push_back({.column = make_column(std::move(folder))});
     redraw_();
 }
 
@@ -176,9 +182,8 @@ void ColumnView::show(std::shared_ptr<Folder> folder) {
     }
     if (!base) {
         const std::filesystem::path parent = target.parent_path();
-        if (parent == target || target.filename().empty()) {
-            open(target);  // the root: nothing leads to it
-            columns_.front() = Slot{.column = make_column(std::move(folder))};
+        if (parent == target || target.filename().empty() || folder->is_search()) {
+            open(std::move(folder));  // no column leads to it
             return;
         }
         open(parent);
@@ -311,6 +316,10 @@ void ColumnView::go_left() {
         return;
     }
     // From the first column: its parent becomes the new first column.
+    if (columns_.front().column->folder().is_search()) {
+        open(std::filesystem::path{columns_.front().column->folder().base()});
+        return;
+    }
     const std::filesystem::path current = columns_.front().column->path();
     const std::filesystem::path parent = current.parent_path();
     if (parent == current || current.filename().empty()) {

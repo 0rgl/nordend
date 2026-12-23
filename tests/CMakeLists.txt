@@ -77,6 +77,7 @@ add_executable(nordend-tests
     renderer_runs_test.cpp
     save_test.cpp
     scroll_bar_test.cpp
+    search_folder_test.cpp
     settings_panel_test.cpp
     scroller_test.cpp
     shortcuts_test.cpp

@@ -74,6 +74,15 @@ public:
     // result wait and run on the first new result once set_results(..., false) arrives.
     void set_results_pending(bool pending) noexcept;
 
+    // A button beside the status line, also Ctrl+Enter ("Show All Results"); no action: none.
+    // Only while open with results from elsewhere.
+    void set_more(PaletteItem more);
+
+    [[nodiscard]] const PaletteItem& more() const noexcept { return more_; }
+
+    // Where it was last drawn; empty when it was not.
+    [[nodiscard]] const ui::Rect& more_bounds() const noexcept { return more_rect_; }
+
     void close();
 
     [[nodiscard]] bool is_open() const noexcept { return open_; }
@@ -144,6 +153,7 @@ private:
     void scroll_to_highlight();
     // how: 0 the action, 1 quick_look, 2 open.
     void choose(std::size_t row, int how = 0);
+    void choose_more();
     [[nodiscard]] std::optional<std::size_t> row_at(float x, float y) const;
     void draw_label(ui::Renderer& renderer, std::string_view label, bool path, float x, float y,
                     float room, ui::Color text, ui::Color matched) const;
@@ -153,6 +163,8 @@ private:
     std::function<void()> closed_;
     std::function<void(const std::string&)> query_changed_;
     std::string status_;
+    PaletteItem more_;
+    bool more_hovered_{false};
     bool moved_{false};    // the highlight was moved by hand
     bool in_list_{false};  // the keyboard is in the list: Space is Quick Look (a file found)
     bool open_{false};
@@ -172,6 +184,7 @@ private:
     ui::Rect panel_{};
     ui::Rect field_rect_{};
     ui::Rect list_{};
+    ui::Rect more_rect_{};
 };
 
 // A piece of a label as drawn: matched characters lit.

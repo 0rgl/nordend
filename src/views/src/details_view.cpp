@@ -32,10 +32,14 @@ constexpr float kSortIcon = 12.0F;
 constexpr float kDividerGrab = 4.0F;  // either side of a divider, for the pointer
 constexpr float kItemSlack = 8.0F;    // past the end of a name, still the entry (a press drags it)
 // The least a column can be made: the name keeps room for a short file name.
-constexpr std::array<float, 4> kMinWidths{160.0F, 64.0F, 96.0F, 80.0F};
-constexpr std::array<const char*, 4> kTitles{core::translatable("Name"), core::translatable("Size"),
-                                             core::translatable("Modified"),
-                                             core::translatable("Type")};
+constexpr std::array<float, 5> kMinWidths{160.0F, 64.0F, 96.0F, 80.0F, 96.0F};
+constexpr std::array<const char*, 5> kTitles{
+    core::translatable("Name"), core::translatable("Size"), core::translatable("Modified"),
+    core::translatable("Type"), core::translatable("Folder")};
+// The columns beside the name, from the right; a narrow table leaves them out in this order.
+constexpr std::array kFixed{Field::type, Field::modified, Field::size, Field::folder};
+constexpr std::array kAllFields{Field::name, Field::folder, Field::size, Field::modified,
+                                Field::type};
 
 constexpr std::size_t index(Field field) { return static_cast<std::size_t>(field); }
 
@@ -47,6 +51,7 @@ fs::SortKey sort_key(Field field) {
             return fs::SortKey::modified;
         case Field::type:
             return fs::SortKey::type;
+        case Field::folder:
         case Field::name:
             break;
     }
@@ -239,21 +244,25 @@ void DetailsView::lay_out() {
     // What fits: the fixed columns are left out, last first, while the name would be narrower
     // than its minimum.
     float fixed = 0.0F;
-    for (const Field field : {Field::size, Field::modified, Field::type}) {
-        layout_.shown.at(index(field)) = true;
-        fixed += shown_width(index(field));
+    for (const Field field : kFixed) {
+        const bool shown = field != Field::folder || folder_->is_search();
+        layout_.shown.at(index(field)) = shown;
+        fixed += shown ? shown_width(index(field)) : 0.0F;
     }
     const float table = rows_.width - (2.0F * kPadding);
-    for (const Field field : {Field::type, Field::modified, Field::size}) {
+    for (const Field field : kFixed) {
         if (table - fixed >= kMinWidths.at(index(Field::name))) {
             break;
+        }
+        if (!layout_.shown.at(index(field))) {
+            continue;
         }
         layout_.shown.at(index(field)) = false;
         fixed -= shown_width(index(field));
     }
     // The fixed columns from the right edge; the name takes what is left.
     float right = rows_.right() - kPadding;
-    for (const Field field : {Field::type, Field::modified, Field::size}) {
+    for (const Field field : kFixed) {
         const std::size_t i = index(field);
         if (!layout_.shown.at(i)) {
             layout_.width.at(i) = 0.0F;
@@ -277,13 +286,14 @@ void DetailsView::enter() {
 }
 
 void DetailsView::go_up() {
-    const std::filesystem::path current = folder_->path();
-    const std::filesystem::path parent = current.parent_path();
-    if (parent == current || current.filename().empty()) {
+    Above up = above(folder_->path());
+    if (up.folder.empty()) {
         return;  // at the root
     }
-    open(parent);
-    folder_->select_name(current.filename().string());
+    open(up.folder);
+    if (!up.child.empty()) {
+        folder_->select_name(std::move(up.child));
+    }
 }
 
 void DetailsView::reveal_cursor(Folder::Reveal reveal, Clock::time_point now) {
@@ -331,14 +341,14 @@ void DetailsView::draw(ui::Renderer& renderer, const ui::Rect& bounds,
     renderer.fill_rect({header_.x, header_.bottom() - 1.0F, header_.width, 1.0F},
                        palette.outline_variant);
     const fs::SortOrder& order = folder_->order();
-    for (const Field field : {Field::name, Field::size, Field::modified, Field::type}) {
+    for (const Field field : kAllFields) {
         const std::size_t i = index(field);
         if (!layout_.shown.at(i)) {
             continue;
         }
         const float left = layout_.left.at(i);
         const float width = layout_.width.at(i);
-        const bool sorted = sort_key(field) == order.key;
+        const bool sorted = field != Field::folder && sort_key(field) == order.key;
         const ui::Color color = sorted ? palette.on_surface : palette.on_surface_variant;
         const std::string_view title = core::tr(kTitles.at(i));
         const float title_width = text_width(renderer, title, kTitleSize);
@@ -426,13 +436,14 @@ void DetailsView::draw(ui::Renderer& renderer, const ui::Rect& bounds,
             item_right_.push_back(name_x + name_room);
         } else {
             const float drawn = renderer.draw_text(
-                entry.name, name_x, y + ((size_.row - size_.text) / 2.0F) - 2.0F, size_.text,
+                entry.file_name(), name_x, y + ((size_.row - size_.text) / 2.0F) - 2.0F, size_.text,
                 style.text, std::max(1.0F, name_room), ui::Ellipsis::middle);
             item_right_.push_back(name_x + drawn + kItemSlack);
         }
 
         const float detail_y = y + ((size_.row - size_.detail) / 2.0F) - 2.0F;
-        const auto cell = [&](Field field, const std::string& text, bool right) {
+        const auto cell = [&](Field field, const std::string& text, bool right,
+                              ui::Ellipsis cut = ui::Ellipsis::end) {
             if (!layout_.shown.at(index(field))) {
                 return;
             }
@@ -443,9 +454,12 @@ void DetailsView::draw(ui::Renderer& renderer, const ui::Rect& bounds,
                 const float width = std::min(text_width(renderer, text, size_.detail), room);
                 renderer.draw_text(text, left + room - width, detail_y, size_.detail, detail, room);
             } else {
-                renderer.draw_text(text, left, detail_y, size_.detail, detail, room);
+                renderer.draw_text(text, left, detail_y, size_.detail, detail, room, cut);
             }
         };
+        if (folder_->is_search()) {
+            cell(Field::folder, folder_->place_of(entry), false, ui::Ellipsis::middle);
+        }
         cell(Field::size, entry.is_directory() ? std::string{"—"} : format_size(entry.size), true);
         cell(Field::modified, format_time(entry.modified_ns), false);
         cell(Field::type,
@@ -459,7 +473,7 @@ void DetailsView::draw(ui::Renderer& renderer, const ui::Rect& bounds,
         draw_centered(renderer, model.error().message(), rows_, rows_.y + 24.0F, size_.text,
                       palette.error);
     } else if (entries.empty() && !model.loading()) {
-        draw_centered(renderer, core::tr("Empty folder"), rows_, rows_.y + 24.0F, size_.text,
+        draw_centered(renderer, empty_text(*folder_), rows_, rows_.y + 24.0F, size_.text,
                       palette.on_surface_variant);
     }
 
@@ -503,7 +517,7 @@ std::optional<Field> DetailsView::divider_at(float x, float y) const {
     if (y < header_.y || y >= header_.bottom()) {
         return std::nullopt;
     }
-    for (const Field field : {Field::size, Field::modified, Field::type}) {
+    for (const Field field : kFixed) {
         if (layout_.shown.at(index(field)) &&
             std::abs(x - layout_.left.at(index(field))) <= kDividerGrab) {
             return field;
@@ -516,7 +530,7 @@ std::optional<Field> DetailsView::title_at(float x, float y) const {
     if (y < header_.y || y >= header_.bottom()) {
         return std::nullopt;
     }
-    for (const Field field : {Field::name, Field::size, Field::modified, Field::type}) {
+    for (const Field field : kAllFields) {
         const float left = layout_.left.at(index(field));
         if (layout_.shown.at(index(field)) && x >= left &&
             x < left + layout_.width.at(index(field))) {
@@ -574,8 +588,9 @@ void DetailsView::pointer(const ui::PointerEvent& event, Clock::time_point now) 
                 // The divider follows the pointer: the column on its right grows to the left.
                 const std::size_t i = index(drag_->field);
                 float others = 0.0F;
-                for (const Field field : {Field::size, Field::modified, Field::type}) {
-                    others += field == drag_->field ? 0.0F : shown_width(index(field));
+                for (const Field field : kFixed) {
+                    const bool counts = field != drag_->field && layout_.shown.at(index(field));
+                    others += counts ? shown_width(index(field)) : 0.0F;
                 }
                 // Dragged in pixels as shown; kept as at the usual size, so a zoom scales it.
                 const float most = rows_.width - (2.0F * kPadding) - others - kMinWidths.at(0);
@@ -657,7 +672,9 @@ void DetailsView::pointer(const ui::PointerEvent& event, Clock::time_point now) 
                 break;
             }
             if (const std::optional<Field> title = title_at(event.x, event.y)) {
-                sort_by(*title);
+                if (*title != Field::folder) {
+                    sort_by(*title);
+                }
                 break;
             }
             if (event.y < rows_.y || event.y >= rows_.bottom()) {

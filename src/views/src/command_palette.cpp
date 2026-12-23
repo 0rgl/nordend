@@ -25,6 +25,8 @@ constexpr float kKeysGap = 32.0F;
 constexpr float kRadius = 12.0F;
 constexpr float kStatusHeight = 24.0F;  // the dim line under the list (finding files)
 constexpr float kStatusText = 12.0F;
+constexpr float kMoreGap = 10.0F;     // between "Show All Results" and its key
+constexpr float kMorePadding = 6.0F;  // either side of them, inside the hover box
 
 bool contains(const ui::Rect& rect, float x, float y) {
     return x >= rect.x && x < rect.right() && y >= rect.y && y < rect.bottom();
@@ -199,6 +201,7 @@ void CommandPalette::open(std::vector<PaletteItem> items, const std::vector<std:
     field_.set_text({});
     query_changed_ = nullptr;
     status_.clear();
+    more_ = {};
     moved_ = false;
     in_list_ = false;
     results_pending_ = false;
@@ -220,6 +223,7 @@ void CommandPalette::open_external(std::string placeholder,
     field_.set_text({});
     query_changed_ = std::move(query_changed);
     status_.clear();
+    more_ = {};
     moved_ = false;
     in_list_ = false;
     results_pending_ = false;
@@ -234,6 +238,21 @@ void CommandPalette::set_results_pending(bool pending) noexcept {
     if (!pending) {
         pending_choose_.reset();
     }
+}
+
+void CommandPalette::set_more(PaletteItem more) {
+    more_ = std::move(more);
+    if (!more_.action) {
+        more_rect_ = {};
+        more_hovered_ = false;
+    }
+    redraw_();
+}
+
+void CommandPalette::choose_more() {
+    const std::function<void()> run = more_.action;
+    close();
+    run();
 }
 
 void CommandPalette::set_results(std::vector<PaletteItem> items, std::string status, bool pending) {
@@ -286,6 +305,9 @@ void CommandPalette::close() {
     highlighted_.reset();
     query_changed_ = nullptr;
     status_.clear();
+    more_ = {};
+    more_rect_ = {};
+    more_hovered_ = false;
     panel_ = {};
     redraw_();
     if (closed_) {
@@ -435,6 +457,10 @@ bool CommandPalette::key(const ui::KeyEvent& event) {
             return true;
         case XKB_KEY_Return:
         case XKB_KEY_KP_Enter: {
+            if (event.modifiers == ui::Modifiers{.ctrl = true} && more_.action) {
+                choose_more();
+                return true;
+            }
             const int how = event.modifiers == ui::Modifiers{.shift = true} ? 2 : 0;
             if (results_pending_) {
                 pending_choose_ = how;
@@ -516,6 +542,10 @@ bool CommandPalette::pointer(const ui::PointerEvent& event) {
     using Kind = ui::PointerEvent::Kind;
     switch (event.kind) {
         case Kind::motion:
+            if (const bool over = contains(more_rect_, event.x, event.y); over != more_hovered_) {
+                more_hovered_ = over;
+                redraw_();
+            }
             if (const std::optional<std::size_t> row = row_at(event.x, event.y);
                 row && row != highlighted_) {
                 highlighted_ = row;
@@ -529,6 +559,8 @@ bool CommandPalette::pointer(const ui::PointerEvent& event) {
                 } else {
                     choose(*row);
                 }
+            } else if (contains(more_rect_, event.x, event.y) && more_.action) {
+                choose_more();
             } else if (contains(field_rect_, event.x, event.y)) {
                 pending_choose_.reset();
                 in_list_ = false;
@@ -623,10 +655,28 @@ void CommandPalette::draw(ui::Renderer& renderer, const ui::Rect& bounds,
     list_ = {panel_.x + 4.0F, field_rect_.bottom() + kGap, panel_.width - 8.0F,
              static_cast<float>(rows) * kRowHeight};
     if (!status_.empty()) {
-        renderer.draw_text(status_, list_.x + kTextInset,
-                           list_.bottom() + ((kStatusHeight - kStatusText) / 2.0F) - 2.0F,
-                           kStatusText, palette.on_surface_variant,
-                           list_.width - (2.0F * kTextInset));
+        const float text_y = list_.bottom() + ((kStatusHeight - kStatusText) / 2.0F) - 2.0F;
+        float right = list_.right() - kTextInset;
+        more_rect_ = {};
+        if (more_.action) {
+            const float keys = text_width(renderer, more_.keys, kStatusText);
+            const float label = text_width(renderer, more_.label, kStatusText);
+            const float left = right - keys - kMoreGap - label;
+            more_rect_ = {left - kMorePadding, list_.bottom() + 1.0F,
+                          right - left + (2.0F * kMorePadding), kStatusHeight - 2.0F};
+            if (more_hovered_) {
+                renderer.draw_box(more_rect_,
+                                  {.fill = palette.hover, .radius = ui::Corners::all(6.0F)});
+            }
+            renderer.draw_text(more_.label, left, text_y, kStatusText,
+                               more_hovered_ ? palette.on_hover : palette.primary);
+            renderer.draw_text(more_.keys, right - keys, text_y, kStatusText,
+                               more_hovered_ ? palette.on_hover : palette.on_surface_variant);
+            right = more_rect_.x - kTextInset;
+        }
+        renderer.draw_text(status_, list_.x + kTextInset, text_y, kStatusText,
+                           palette.on_surface_variant,
+                           std::max(right - list_.x - kTextInset, 1.0F));
     }
     if (shown_.empty()) {
         // Finding files: nothing yet while the folder is being listed.

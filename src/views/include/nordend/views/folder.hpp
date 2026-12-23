@@ -86,11 +86,28 @@ public:
 
     [[nodiscard]] const fs::DirectoryModel& model() const noexcept { return model_; }
 
-    // Where entry really is: path() / name, or in the trash folder its place in a trash.
+    // What the entries' names are below: path(), or the folder searched.
+    [[nodiscard]] const std::filesystem::path& base() const noexcept {
+        return is_search() ? model_.search().root : path();
+    }
+
+    // Where entry really is: base() / name, or in the trash folder its place in a trash.
     [[nodiscard]] std::filesystem::path path_of(const fs::Entry& entry) const;
 
     // The trash folder (fs::trash_path()): nothing is made, pasted or renamed in it.
     [[nodiscard]] bool is_trash() const noexcept { return model_.is_trash(); }
+
+    // Find Files results (fs::search_path()): files of many folders, so nothing is made, pasted
+    // or dropped here.
+    [[nodiscard]] bool is_search() const noexcept { return model_.is_search(); }
+
+    // In search results, the folder a result is in, from the searched one: "Photos/Trip".
+    [[nodiscard]] std::string place_of(const fs::Entry& entry) const;
+
+    // Search results only (DirectoryModel).
+    void reload() { model_.reload(); }
+
+    void recheck(const std::vector<std::filesystem::path>& changed) { model_.recheck(changed); }
 
     // A folder inside an archive (0.9.0): read-only.
     [[nodiscard]] bool is_archive() const noexcept { return model_.is_archive(); }
@@ -271,6 +288,15 @@ private:
     // False once destroyed: sniff results still on their way find out here.
     std::shared_ptr<bool> alive_{std::make_shared<bool>(true)};
 };
+
+// The folder above path and the entry in it to put the cursor on; no folder at the top. Above
+// search results is the folder searched.
+struct Above {
+    std::filesystem::path folder;
+    std::string child;
+};
+
+[[nodiscard]] Above above(const std::filesystem::path& path);
 
 // The glob for what is typed to select by name (Ctrl+S): as typed when it has a wildcard (*, ? or
 // [), else the text anywhere in a name ("ORF" is "*ORF*"). Empty when nothing is typed.

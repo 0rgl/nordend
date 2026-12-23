@@ -23,6 +23,10 @@ void draw_right_aligned(ui::Renderer& renderer, std::string_view text, float rig
                        color);
 }
 
+std::string_view empty_text(const Folder& folder) {
+    return folder.is_search() ? core::tr("No matches") : core::tr("Empty folder");
+}
+
 std::vector<ui::ColorRun> colour_runs(std::span<const text::Span> spans,
                                       const theme::SyntaxColors& colours, float alpha) {
     std::vector<ui::ColorRun> runs;

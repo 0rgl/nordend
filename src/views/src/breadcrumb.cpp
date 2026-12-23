@@ -5,6 +5,7 @@
 
 #include "draw_helpers.hpp"
 #include "nordend/core/i18n.hpp"
+#include "nordend/fs/search.hpp"
 #include "nordend/fs/trash.hpp"
 
 namespace nordend::views {
@@ -28,11 +29,19 @@ constexpr float kMarkGap = 8.0F;  // between the last step and the pill
 
 }  // namespace
 
+std::string results_title(std::string_view query) { return core::trf("Results for “{}”", query); }
+
 std::vector<Crumb> crumbs_of(const std::filesystem::path& folder,
                              const std::filesystem::path& home) {
     if (fs::is_trash(folder)) {
         return {{.path = folder, .label = {}, .icon = "trash"},
                 {.path = folder, .label = core::tr("Trash"), .icon = {}}};
+    }
+    if (fs::is_search(folder)) {
+        const fs::SearchPlace place = fs::search_place(folder);
+        std::vector<Crumb> crumbs = crumbs_of(place.root, home);
+        crumbs.push_back({.path = folder, .label = results_title(place.query), .icon = {}});
+        return crumbs;
     }
     const std::filesystem::path normal = folder.lexically_normal();
     std::filesystem::path base{"/"};
@@ -188,8 +197,8 @@ void Breadcrumb::draw(ui::Renderer& renderer, const ui::Rect& bounds, const them
 
 std::optional<std::filesystem::path> Breadcrumb::path_at(float x, float y) const {
     const std::optional<std::size_t> crumb = crumb_at(x, y);
-    if (!crumb || in_archive(crumbs_[*crumb])) {
-        return std::nullopt;  // nothing goes into an archive
+    if (!crumb || in_archive(crumbs_[*crumb]) || fs::is_search(crumbs_[*crumb].path)) {
+        return std::nullopt;  // nothing goes into an archive or search results
     }
     return crumbs_[*crumb].path;
 }
@@ -254,7 +263,8 @@ void Breadcrumb::pointer(const ui::PointerEvent& event) {
         return;
     }
     const std::filesystem::path path = crumbs_[*over].path;
-    const std::string child = crumbs_[*over + 1].path.filename().string();
+    const std::filesystem::path& next = crumbs_[*over + 1].path;
+    const std::string child = fs::is_search(next) ? std::string{} : next.filename().string();
     if (go_) {
         go_(path, child);
     }

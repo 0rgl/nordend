@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 
 #include "nordend/fs/mime.hpp"
 
@@ -34,6 +35,11 @@ struct Entry {
 
     [[nodiscard]] bool hidden() const noexcept {
         return is_hidden || (!name.empty() && name.front() == '.');
+    }
+
+    // The name to show: in search results (search.hpp) name is a path below the searched folder.
+    [[nodiscard]] std::string_view file_name() const noexcept {
+        return std::string_view{name}.substr(name.rfind('/') + 1);
     }
 
     [[nodiscard]] bool is_directory() const noexcept { return kind == EntryKind::directory; }

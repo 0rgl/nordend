@@ -134,7 +134,7 @@ void Column::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme::P
             continue;
         }
         const float drawn = renderer.draw_text(
-            entry.name, name_x, y + ((size_.row - size_.text) / 2.0F) - 2.0F, size_.text,
+            entry.file_name(), name_x, y + ((size_.row - size_.text) / 2.0F) - 2.0F, size_.text,
             style.text, std::max(1.0F, name_right - name_x), ui::Ellipsis::middle);
         item_right_.push_back(name_x + drawn + kItemSlack);
     }
@@ -144,7 +144,7 @@ void Column::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme::P
         draw_centered(renderer, model.problem(), bounds, bounds.y + 24.0F, size_.text,
                       palette.error);
     } else if (entries.empty() && !model.loading()) {
-        draw_centered(renderer, core::tr("Empty folder"), bounds, bounds.y + 24.0F, size_.text,
+        draw_centered(renderer, empty_text(*folder_), bounds, bounds.y + 24.0F, size_.text,
                       palette.on_surface_variant);
     }
 

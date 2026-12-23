@@ -201,8 +201,9 @@ void Opener::open(const std::filesystem::path& directory, std::vector<fs::Entry>
                     const ProgramCheck check = check_program(path);
                     if (check.program) {
                         if (check.noexec) {
-                            problems.push_back(core::trf(
-                                "“{}” is on a disk that does not let programs run", entry.name));
+                            problems.push_back(
+                                core::trf("“{}” is on a disk that does not let programs run",
+                                          entry.file_name()));
                         } else if (check.executable && !check.asks) {
                             started.push_back(program_launch(path));
                         } else {
@@ -211,7 +212,7 @@ void Opener::open(const std::filesystem::path& directory, std::vector<fs::Entry>
                         continue;
                     }
                 }
-                const fs::MimeId mime = database->to_open(found, entry.name);
+                const fs::MimeId mime = database->to_open(found, entry.file_name());
                 files.push_back({.path = path, .mime = std::string{database->name(mime)}});
             }
             OpenPlan plan;

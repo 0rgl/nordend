@@ -116,7 +116,7 @@ std::optional<std::size_t> first_starting(std::span<const fs::Entry> entries,
         wanted += lower(next_code(typed, at));
     }
     const auto starts = [&wanted](const fs::Entry& entry) {
-        const std::string_view name = entry.name;
+        const std::string_view name = entry.file_name();
         std::size_t at = 0;
         for (const char32_t code : wanted) {
             if (at == name.size() || lower(next_code(name, at)) != code) {

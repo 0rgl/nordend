@@ -462,8 +462,10 @@ TEST_CASE("palette in the browser: every command is offered where it can be used
     // Every command of the shortcuts but those the palette has no use for (or offers only
     // while there is something to undo, redo or stop).
     const std::set<Command> not_in_palette{
-        Command::none, Command::context_menu, Command::select_tab,   Command::command_palette,
-        Command::undo, Command::redo,         Command::stop_transfer};
+        Command::none,          Command::context_menu,
+        Command::select_tab,    Command::command_palette,
+        Command::undo,          Command::redo,
+        Command::stop_transfer, Command::refresh};  // in search results only
     const std::vector<std::pair<Command, const char*>> commands{
         {Command::columns_view, "columns_view"},
         {Command::grid_view, "grid_view"},
@@ -967,4 +969,46 @@ TEST_CASE("palette in the browser: Set Default Application picks an app or stays
     f.browser.columns().focused_folder()->select_name("one.txt");
     f.browser.set_pick(Browser::Pick{}, [](const Browser::Picked&) {}, [] {});
     CHECK_FALSE(f.ids().contains("command:set_default"));
+}
+
+TEST_CASE("find files: a click on Show All Results opens them") {
+    constexpr std::int32_t width = 1000;
+    constexpr std::int32_t height = 700;
+    std::unique_ptr<nordend::ui::Offscreen> gl;
+    try {
+        gl = std::make_unique<nordend::ui::Offscreen>(width, height);
+    } catch (const std::runtime_error& error) {
+        MESSAGE("no offscreen OpenGL: " << error.what());
+        return;
+    }
+    nordend::ui::FontSystem fonts;
+    nordend::ui::Renderer renderer{fonts};
+    nordend::ui::IconSet icons{fonts};
+    Fixture f;
+    const auto draw = [&] {
+        renderer.begin_frame(width, height, 1.0F, {});
+        f.browser.draw(renderer, {0.0F, 0.0F, width, height}, nordend::theme::Palette{}, icons,
+                       Browser::Clock::now());
+        renderer.end_frame();
+    };
+    CommandPalette& palette = f.browser.command_palette();
+    CHECK(f.press(key(XKB_KEY_f, kCtrl)));
+    draw();
+    CHECK(palette.more_bounds().empty());  // nothing typed
+    palette.set_query("a");
+    draw();
+    const nordend::ui::Rect button = palette.more_bounds();
+    REQUIRE_FALSE(button.empty());
+    using Kind = nordend::ui::PointerEvent::Kind;
+    for (const Kind kind : {Kind::motion, Kind::press, Kind::release}) {
+        f.browser.pointer({.kind = kind,
+                           .x = button.x + (button.width / 2.0F),
+                           .y = button.y + (button.height / 2.0F),
+                           .button = nordend::ui::PointerButton::left,
+                           .click_count = 1,
+                           .modifiers = {}},
+                          Browser::Clock::now());
+    }
+    CHECK_FALSE(palette.is_open());
+    CHECK(f.browser.tab_titles().front() == "Results for “a”");
 }

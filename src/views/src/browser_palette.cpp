@@ -75,7 +75,8 @@ std::vector<PaletteItem> Browser::palette_items() {
     const bool in_trash = folder && folder->is_trash();
     const std::vector<std::string> names = folder ? targets(*folder) : std::vector<std::string>{};
     const fs::Entry* const cursor = folder ? folder->cursor_entry() : nullptr;
-    const bool editable = folder && !in_trash && !folder->is_archive();
+    const bool results = folder && folder->is_search();
+    const bool editable = folder && !in_trash && !results && !folder->is_archive();
 
     // Opening and moving.
     if (cursor != nullptr) {
@@ -96,7 +97,7 @@ std::vector<PaletteItem> Browser::palette_items() {
         std::vector<std::filesystem::path> folders;
         for (const fs::Entry& entry : folder->entries()) {
             if (entry.is_directory() && std::ranges::find(names, entry.name) != names.end()) {
-                folders.push_back(folder->path() / entry.name);
+                folders.push_back(folder->path_of(entry));
             }
         }
         if (!folders.empty() && folders.size() == names.size()) {
@@ -105,7 +106,7 @@ std::vector<PaletteItem> Browser::palette_items() {
                 [this, folders] { open_tabs(folders); });
         }
     }
-    if (editable && terminal_) {
+    if ((editable || results) && terminal_) {
         command(Command::open_terminal, "open_terminal", core::tr("Open in Terminal"));
     }
     if (folder) {
@@ -114,8 +115,7 @@ std::vector<PaletteItem> Browser::palette_items() {
     if (folder) {
         command(Command::path_entry, "path_entry", core::tr("Go to Path…"));
     }
-    if (folder && folder->path().has_parent_path() &&
-        folder->path() != folder->path().root_path()) {
+    if (folder && !above(folder->path()).folder.empty()) {
         view_command("parent", core::tr("Go to Parent Folder"), "Alt+↑", XKB_KEY_Up, {.alt = true});
     }
     if (pane().here > 0) {
@@ -131,7 +131,14 @@ std::vector<PaletteItem> Browser::palette_items() {
         command(Command::new_folder, "new_folder", core::tr("New Folder"));
         command(Command::new_file, "new_file", core::tr("New Empty File"));
     }
-    if (!names.empty() && !in_trash) {
+    if (results && cursor != nullptr) {
+        add("command:show_in_folder", core::tr("Show in Folder"), "",
+            [this, path = folder->path_of(*cursor)] { show_items({path}, false); });
+    }
+    if (results) {
+        command(Command::refresh, "refresh", core::tr("Search Again"));
+    }
+    if (!names.empty() && !in_trash && !results) {
         command(Command::copy, "copy", core::tr("Copy"));
         command(Command::cut, "cut", core::tr("Cut"));
     }
@@ -157,10 +164,10 @@ std::vector<PaletteItem> Browser::palette_items() {
                 "", [this, stop] { set_running(!stop); });
         }
     }
-    if (!names.empty() && !in_trash) {
+    if (!names.empty() && !in_trash && !results) {
         command(Command::trash, "trash", core::tr("Move to Trash"));
     }
-    if (!names.empty()) {
+    if (!names.empty() && !results) {
         command(Command::erase, "erase", core::tr("Delete Permanently…"));
     }
     if (!names.empty() && in_trash) {
@@ -193,7 +200,7 @@ std::vector<PaletteItem> Browser::palette_items() {
     if (editable) {
         command(Command::add_bookmark, "add_bookmark", core::tr("Add to Sidebar"));
     }
-    if (folder && !in_trash && !folder->is_archive() && !pick_) {
+    if (editable && !pick_) {
         add("command:disk_usage", core::tr("Disk Usage…"), "",
             [this, path = folder->path()] { open_disk_usage(path); });
     }
@@ -375,8 +382,8 @@ void Browser::open_with_palette() {
     fs::Entry typed = *cursor;
     typed.mime = folder->mime_of(*cursor);
     ++menu_loads_;
-    choices_(folder->path(), std::move(typed),
-             [this, alive = alive_, directory = folder->path(),
+    choices_(folder->base(), std::move(typed),
+             [this, alive = alive_, directory = folder->base(),
               files = std::move(files)](const AppChoices& found) {
                  if (!*alive) {
                      return;
@@ -452,7 +459,7 @@ void Browser::set_default_palette() {
     fs::Entry typed = *cursor;
     typed.mime = folder->mime_of(*cursor);
     ++menu_loads_;
-    choices_(folder->path(), std::move(typed), [this, alive = alive_](const AppChoices& found) {
+    choices_(folder->base(), std::move(typed), [this, alive = alive_](const AppChoices& found) {
         if (!*alive) {
             return;
         }
@@ -520,7 +527,7 @@ void Browser::open_finder() {
     palette_.close();
     palette_use_ = PaletteUse::files;
     finder_ = std::make_unique<FileFinder>(pool_, [this] { refresh_found(); });
-    const std::filesystem::path root = folder->path();
+    const std::filesystem::path root = folder->base();
     std::string name = root.filename().string();
     if (name.empty()) {
         name = root.string();  // "/"
@@ -529,10 +536,27 @@ void Browser::open_finder() {
         if (finder_) {
             finder_->set_query(query);
             palette_.set_results_pending(finder_->replacing());
+            if (!pick_) {
+                offer_results(query);
+            }
         }
     });
     finder_->start(root, show_hidden_);
     refresh_found();
+}
+
+void Browser::offer_results(const std::string& query) {
+    PaletteItem all;
+    if (!fs::NameQuery{query}.empty()) {
+        all.id = "find:all";
+        all.label = core::tr("Show All Results");
+        all.keys = "Ctrl+Enter";
+        all.action = [this, path = fs::search_path(finder_->root(), query)] {
+            quick_look_.close();
+            open(path);
+        };
+    }
+    palette_.set_more(std::move(all));
 }
 
 void Browser::open_pattern() {

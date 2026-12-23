@@ -191,8 +191,10 @@ private:
 
     enum class Axis : std::uint8_t { none, vertical, horizontal };
 
+    std::shared_ptr<Folder> make_folder(const std::filesystem::path& directory);
     std::unique_ptr<Column> make_column(const std::filesystem::path& directory);
     std::unique_ptr<Column> make_column(std::shared_ptr<Folder> folder);
+    void open(std::shared_ptr<Folder> folder);
     void on_cursor_changed(const Folder* folder);
     void sync_after(std::size_t index);
     void truncate(std::size_t count);

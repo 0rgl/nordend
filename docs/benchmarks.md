@@ -17,6 +17,26 @@ again. Newest results first in each section; the [devlog](devlog.md) tells the s
 
 ## DESIGN targets (ROADMAP 7.6)
 
+### 2026-12-23: Find Files results as a folder
+
+Measured in the rootless podman `fedora:45` container (`/dev/dri`, RX 9070 XT, radeonsi) on a tree
+of 101 020 entries with 10 000 `.orf` files in 1000 folders, warm cache, ext4.
+`nordend-bench-find --results --runs 11 TREE '*.orf'`: the first files are listed after 1.5 ms
+(1.3-1.9 ms) and all 10 000 after 22.1 ms (21.7-25.2 ms), sorted and with their sizes and dates.
+
+`nordend-snapshot --memory --bench 600` in the details view at 2560×1440, 3 runs, against a plain
+folder of 10 000 files:
+
+| | Plain folder | Results |
+|---|---:|---:|
+| Frame, median | 0.26-0.28 ms | 0.30-0.32 ms |
+| Frame, p95 | 0.30-0.36 ms | 0.38-0.40 ms |
+| RSS | 110.2-112.0 MB | 111.0-112.0 MB |
+| Anonymous memory | 41.6-44.0 MB | 43.2-43.6 MB |
+
+The extra 0.04 ms a frame is the Folder column. After Back, anonymous memory is 36.7 MB, against
+35.7 MB in the same folder when nothing was searched.
+
 ### 2026-12-22: settings panel, closed
 
 Measured in the rootless podman `fedora:45` container (headless Weston, `/dev/dri`, RX 9070 XT,

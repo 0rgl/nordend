@@ -60,8 +60,8 @@ struct WalkResult {
 // Walks root breadth first (the nearest entries come first), handing batches to emit as they
 // fill. Symbolic links are listed but never followed; folders on another file system (a disk
 // mounted inside, /proc under /) are listed but not entered. Polls token between folders and
-// stops when it is cancelled. Blocking: call it from a worker.
+// stops when it is cancelled or emit returns false. Blocking: call it from a worker.
 WalkResult walk(const std::filesystem::path& root, const WalkOptions& options,
-                const core::CancelToken& token, const std::function<void(PathBatch)>& emit);
+                const core::CancelToken& token, const std::function<bool(PathBatch)>& emit);
 
 }  // namespace nordend::fs

@@ -25,6 +25,7 @@
 #include "nordend/fs/directory_watcher.hpp"
 #include "nordend/fs/mime.hpp"
 #include "nordend/fs/places.hpp"
+#include "nordend/fs/search.hpp"
 #include "nordend/fs/trash.hpp"
 #include "nordend/theme/palette.hpp"
 #include "nordend/ui/clipboard.hpp"
@@ -570,6 +571,43 @@ TEST_CASE("drop: not into itself, nor where they already are") {
     CHECK(f.browser.drop_mark().directory.empty());
     f.drop_at(sub);  // dropped there all the same: nothing happens
     CHECK(listing(f.root / "sub") == Names{"inner"});
+}
+
+TEST_CASE("drag and drop: neither from search results nor onto them") {
+    for (const Browser::Mode mode :
+         {Browser::Mode::details, Browser::Mode::grid, Browser::Mode::columns}) {
+        CAPTURE(static_cast<int>(mode));
+        Fixture f;
+        if (!f.gl) {
+            return;
+        }
+        // Found below root: photos/P1.ORF, photos/P1.ORF.xmp and photos/P2.ORF.
+        const fs::path results = nordend::fs::search_path(f.root, "p");
+        f.show(results, mode);
+        const auto at = f.point_of(results, "photos/P1.ORF");
+        f.pointer(PointerEvent::Kind::motion, at);
+        f.pointer(PointerEvent::Kind::press, at);
+        f.pointer(PointerEvent::Kind::motion, {at.first + 12.0F, at.second + 4.0F});
+        CHECK_FALSE(f.browser.dragging());
+        f.pointer(PointerEvent::Kind::release, at);
+        CHECK(f.dnd.started.empty());
+
+        // Another program's file, over a folder found and over the empty part.
+        const fs::path outside = f.dir.path / "outside.txt";
+        std::ofstream{outside} << "x";
+        f.dnd.types = {"text/uri-list"};
+        f.dnd.source_actions = 3;
+        f.dnd.data = "file://" + outside.string() + "\r\n";
+        for (const char* name : {"photos", ""}) {
+            CAPTURE(name);
+            f.drop_at(f.point_of(results, name));
+            CHECK_FALSE(f.dnd.accepted);
+            CHECK(f.browser.drop_mark().directory.empty());
+        }
+        CHECK(fs::exists(outside));
+        CHECK(listing(f.root) == Names{"album", "photos", "sub"});
+        CHECK(listing(f.photos) == Names{"P1.ORF", "P1.ORF.xmp", "P2.ORF"});
+    }
 }
 
 TEST_CASE("drop: Alt asks to move, copy or link here; a link is relative, Ctrl+Z trashes it") {

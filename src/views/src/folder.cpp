@@ -381,7 +381,7 @@ std::vector<std::size_t> Folder::matching(const std::string& glob) const {
     }
     const std::vector<fs::Entry>& list = entries();
     for (std::size_t i = 0; i < list.size(); ++i) {
-        if (fnmatch(glob.c_str(), list[i].name.c_str(), FNM_CASEFOLD) == 0) {
+        if (fnmatch(glob.c_str(), std::string{list[i].file_name()}.c_str(), FNM_CASEFOLD) == 0) {
             rows.push_back(i);
         }
     }
@@ -535,7 +535,15 @@ std::filesystem::path Folder::path_of(const fs::Entry& entry) const {
     if (const fs::TrashedItem* const item = model_.trashed(entry.name)) {
         return item->path;
     }
-    return path() / entry.name;
+    return base() / entry.name;
+}
+
+std::string Folder::place_of(const fs::Entry& entry) const {
+    std::string place = base().filename().string();
+    if (const std::size_t slash = entry.name.rfind('/'); slash != std::string::npos) {
+        place += '/' + entry.name.substr(0, slash);
+    }
+    return place.empty() ? base().string() : place;
 }
 
 void Folder::sniff(std::size_t first, std::size_t last) {
@@ -579,6 +587,17 @@ void Folder::sniff(std::size_t first, std::size_t last) {
             }
             redraw_();
         });
+}
+
+Above above(const std::filesystem::path& path) {
+    if (fs::is_search(path)) {
+        return {.folder = fs::search_place(path).root, .child = {}};
+    }
+    std::filesystem::path parent = path.parent_path();
+    if (parent == path || path.filename().empty()) {
+        return {};
+    }
+    return {.folder = std::move(parent), .child = path.filename().string()};
 }
 
 std::string name_glob(std::string_view typed) {

@@ -18,6 +18,7 @@
 #include "nordend/fs/directory.hpp"
 #include "nordend/fs/directory_watcher.hpp"
 #include "nordend/fs/mime.hpp"
+#include "nordend/fs/search.hpp"
 #include "nordend/fs/sort.hpp"
 #include "nordend/fs/trash.hpp"
 
@@ -48,6 +49,8 @@ struct ModelChange {
 // The trash folder (trash_path()) is listed the same way from every trash (list_trash): entries
 // by original name, each one's real place and .trashinfo in trashed(); the trashes' info/
 // folders are watched and the whole listing is read again when they change.
+//
+// Search results (search_path()) are not watched: recheck() and reload() bring them up to date.
 //
 // Everything runs on the loop thread. Must not outlive the loop, pool or watcher.
 class DirectoryModel {
@@ -99,6 +102,20 @@ public:
 
     [[nodiscard]] bool is_trash() const noexcept { return trash_; }
 
+    [[nodiscard]] bool is_search() const noexcept { return !search_.root.empty(); }
+
+    [[nodiscard]] const SearchPlace& search() const noexcept { return search_; }
+
+    // A search is running, the first one or a reload().
+    [[nodiscard]] bool searching() const noexcept {
+        return is_search() && (loading_ || refresh_running_);
+    }
+
+    // Search results only: searches again, what is listed staying until it is done.
+    void reload();
+    // Search results only: looks again at these paths and at what is inside them.
+    void recheck(const std::vector<std::filesystem::path>& changed);
+
     // Why the directory cannot be shown (cannot be read, was deleted or moved); empty when fine.
     [[nodiscard]] const std::error_code& error() const noexcept { return error_; }
 
@@ -128,7 +145,21 @@ private:
     void moved(Listing::Moved moved);     // tells the change handler what a filter moved
     void watched(std::error_code error);  // the directory's watch is in place, or failed
     void start_load();
+    void add_chunk(std::vector<Entry> chunk);
+    void loaded();
     void stop();
+    [[nodiscard]] SearchOptions search_options() const;
+    // Off the pool: a dead network share must not hold its workers.
+    void when_root_answers(std::function<void()> then);
+    void load_search();
+    void start_search();
+    void search_whole();
+    void search_changed();
+    void refresh_search();
+    void set_truncated(bool truncated);
+    // Makes the listing these entries; changed(name) tells what the entry itself does not.
+    ModelChange replace_all(std::vector<Entry> entries,
+                            const std::function<bool(const std::string& name)>& changed);
     // The trash folder: read every trash on a worker, then apply the differences.
     struct TrashListing;
     void load_trash();
@@ -175,6 +206,8 @@ private:
     // in the listing, as where case does not count (FAT, exFAT, casefold) "A.JPG" finds the file
     // renamed "a.jpg".
     std::unordered_set<std::string> moved_away_;
+
+    SearchPlace search_;
 
     bool trash_{false};
     std::unordered_map<std::string, TrashedItem> trashed_;  // by name, as listed
