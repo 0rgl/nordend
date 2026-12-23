@@ -93,7 +93,7 @@ struct Config {
         // fade out a second after. Followed live.
         bool scrollbar_always_visible =
             config_key(ConfigKeyId::view_scrollbar_always_visible).default_bool;
-        bool alternate_rows{config_key(ConfigKeyId::view_alternate_rows).default_bool};
+        bool alternate_rows = config_key(ConfigKeyId::view_alternate_rows).default_bool;
     };
 
     struct Syntax {
