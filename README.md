@@ -9,10 +9,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/0rgl/nordend/releases/tag/v0.18.0"><img src="https://img.shields.io/badge/release-v0.18.0-2a6a9e" alt="release v0.18.0"></a>
+  <a href="https://github.com/0rgl/nordend/releases/tag/v0.19.0"><img src="https://img.shields.io/badge/release-v0.19.0-2a6a9e" alt="release v0.19.0"></a>
   <img src="https://img.shields.io/badge/C%2B%2B-23-00599C?logo=cplusplus&logoColor=white" alt="C++23">
   <img src="https://img.shields.io/badge/Wayland-native-FFBC00?logo=wayland&logoColor=black" alt="Wayland native">
-  <img src="https://img.shields.io/badge/tests-1143%20%C2%B7%20ASan%20%C2%B7%20TSan-4B32C3" alt="1143 tests, ASan, TSan">
+  <img src="https://img.shields.io/badge/tests-1271%20%C2%B7%20ASan%20%C2%B7%20TSan-4B32C3" alt="1271 tests, ASan, TSan">
   <img src="https://img.shields.io/badge/fuzzed-14%20parsers-c0392b" alt="14 parsers fuzzed">
   <a href="https://github.com/0rgl/nordend/actions/workflows/ci.yml"><img src="https://github.com/0rgl/nordend/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <img src="https://img.shields.io/badge/license-MIT-3DA639" alt="MIT license">
@@ -25,12 +25,13 @@
 </p>
 
 > [!NOTE]
-> **Latest update · Nordend 0.18.0**
+> **Latest update · Nordend 0.19.0**
 >
-> **A settings panel, and a window that survives a GPU reset.** The gear in the status bar (or
-> Ctrl+,) changes settings on a searchable card and keeps them in `settings.toml`, so
-> `config.toml` stays as you wrote it. Open With can set the default application, Nordend
-> recovers from a GPU reset and can draw on the CPU, and Quick Look uses less memory.
+> **A cancelled move keeps your files, and search results open as a folder.** Cancelling the move
+> of a folder to another disk could delete the files moved so far; now the old folder stays whole
+> until the new one is complete. Ctrl+Enter in Find Files lists the matches in the tab, ready to
+> copy, move, trash or rename. LUKS disks unlock from the sidebar, and names that FAT, exFAT and
+> NTFS refuse are changed instead of failing.
 > [Install it](#install).
 
 ## Install
@@ -53,7 +54,7 @@ Nordend needs 14): the script says so.
 Download it, read it, run it:
 
 ```sh
-curl -fLO https://raw.githubusercontent.com/0rgl/nordend/v0.18.0/scripts/nordend-setup
+curl -fLO https://raw.githubusercontent.com/0rgl/nordend/v0.19.0/scripts/nordend-setup
 less nordend-setup
 sh nordend-setup           # asks what to do; or: sh nordend-setup install
 ```
@@ -137,7 +138,7 @@ cp -r /tmp/nordend/packaging/void/nordend srcpkgs/
 sudo xbps-install -R hostdir/binpkgs nordend
 ```
 
-The package is the latest release, **0.18.0**. What `main` gains after it comes with the next
+The package is the latest release, **0.19.0**. What `main` gains after it comes with the next
 release; to have it at once, build from source.
 
 </details>
@@ -229,7 +230,7 @@ command and it shows where things stand and asks what to do, or name the command
 A new release, for example:
 
 ```sh
-nordend-setup check     # ✓ Nordend 0.18.0 is out: nordend-setup update
+nordend-setup check     # ✓ Nordend 0.19.0 is out: nordend-setup update
 nordend-setup update    # builds and installs it; your settings stay
 ```
 
@@ -536,9 +537,9 @@ The latest three; every release is in [CHANGELOG.md](CHANGELOG.md):
 
 | Version | What it brought |
 |---|---|
+| [0.19.0](https://github.com/0rgl/nordend/releases/tag/v0.19.0), 2026-12-23 | A cancelled move of a folder to another disk no longer loses files (#293); Find Files results as a folder, with file operations, from kobzar's #217 (#289, #290, #291); LUKS disks in Drives (#288); names that FAT, exFAT and NTFS refuse are changed, and given back by Ctrl+Z (#285, #287, #294); swapped folders are not followed (#294); a tab bar that scrolls (#286); alternating row colours, by didntchooseaname (#282) |
 | [0.18.0](https://github.com/0rgl/nordend/releases/tag/v0.18.0), 2026-12-22 | A settings panel (the gear, Ctrl+, or Ctrl+K) that writes a `settings.toml` overlay and never `config.toml`, from kobzar's #217 (#273, #274, #275, #277, #278); Set Default Application in Open With, from silovaa's #241 (#267); recovery from a GPU reset and a software rendering mode (#270, #271); texture sizes checked before upload (#268); less memory in Quick Look and after idle (#272); one UTF-8 check (#269); archives made and extracted on NFS, NTFS-3G and FUSE (#276); the new texts in all eight languages (#279) |
 | [0.17.1](https://github.com/0rgl/nordend/releases/tag/v0.17.1), 2026-12-18 | Globs in Find Files (`*.pdf`, `IMG_????.jpg`), from kobzar's #217 (#258); video thumbnails from the shared cache, sized to the tile, from winteriscariot's #246 (#259, #263); Udisks and systemd mounts reconnect after the system bus comes back (#262, #263); a FileManager1 call too large to start Nordend is refused (#260); preview helpers are non-dumpable (#261). |
-| [0.17.0](https://github.com/0rgl/nordend/releases/tag/v0.17.0), 2026-12-17 | Nordend's own D-Bus client instead of sdbus-c++ (#247, #248, #249, #250, #253); `--activate` and `[window] activate_existing` focus the running window, from kobzar's #217 (#251); systemd `.mount` network shares guarded like fstab ones (#252); copies onto rclone, NFS and NTFS-3G never replace a file (#242); "Slide" and "Sheet" headings translated (#240); C++23 with GCC 14 (#243); the repository is now `0rgl/nordend` (#255) |
 
 ## What's next
 
