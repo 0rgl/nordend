@@ -15,6 +15,7 @@
 #include <functional>
 #include <linux/magic.h>
 #include <linux/mman.h>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <ranges>
@@ -906,6 +907,20 @@ private:
         ++result_.renamed;
     }
 
+    // Inside a folder being built: name became target's.
+    void add_renamed(const std::filesystem::path& target, const std::string& name) {
+        const std::scoped_lock lock{state_};
+        ++result_.renamed;
+        if (!moving_) {
+            return;
+        }
+        if (result_.changed_names.size() < request_.most_changed_names) {
+            result_.changed_names.push_back({.path = target.string(), .name = name});
+        } else {
+            ++result_.changed_names_lost;
+        }
+    }
+
     void error(const std::string& where, const std::error_code& code) {
         const std::scoped_lock lock{state_};
         result_.errors.push_back(std::format("{}: {}", where, code.message()));
@@ -983,6 +998,13 @@ private:
     // made gets what the merge put there that was not there before (what an undo takes away).
     bool merge(const std::filesystem::path& source, const std::filesystem::path& target,
                const std::string& where, std::vector<PlacedItem>& made);
+    // TransferRequest::give_back, in the items as they were placed.
+    void give_names_back();
+    using Arrivals = std::unordered_map<std::string_view, PlacedItem*>;  // by where they were
+    // Those of the entries that were in the folder source. A photo and its sidecars get their
+    // names together or not at all.
+    void give_names_in(std::string_view source, const std::vector<const ChangedName*>& changed,
+                       const Arrivals& placed);
     bool copy_data(int from, int to, std::uint64_t size, const std::string& where);
     // A free hidden name next to target for a temporary.
     std::filesystem::path temporary(const std::filesystem::path& target);
@@ -1016,6 +1038,7 @@ private:
     const TransferCallbacks& callbacks_;
     std::mutex state_;  // result_, progress_, Building::failed
     TransferResult result_;
+    std::vector<PlacedItem> also_placed_;  // for give_back: sidecars, and folders not complete
     TransferProgress progress_;
     std::atomic<bool> cancelled_{false};
     bool copying_{false};  // data is copied (a copy, or a move between file systems)
@@ -1399,12 +1422,19 @@ bool Engine::copy_folder(const std::filesystem::path& source, const struct stat&
         error(where, last_error());
         return false;
     }
+    const std::size_t names_before = result_.changed_names.size();
+    const std::size_t lost_before = result_.changed_names_lost;
     std::deque<Building> folders;  // references stay valid as it grows: the copiers hold some
     Building& top = folders.emplace_back(
         Building{.source = source, .made = part, .info = info, .where = where, .parent = nullptr});
     fill(top, folders);
     wait_for_copiers();
+    const auto forget_names = [&] {
+        result_.changed_names.resize(names_before);
+        result_.changed_names_lost = lost_before;
+    };
     const auto give_up = [&] {
+        forget_names();
         if (rclone_) {
             incomplete(where, target);
             return;
@@ -1429,6 +1459,15 @@ bool Engine::copy_folder(const std::filesystem::path& source, const struct stat&
         error(where, placed);
         give_up();
         return false;
+    }
+    if (!complete) {
+        forget_names();  // not among the items, so no undo reaches it
+        if (!request_.give_back.empty()) {
+            also_placed_.push_back({.from = source, .to = target});
+        }
+    }
+    for (ChangedName& changed : result_.changed_names | std::views::drop(names_before)) {
+        changed.path.replace(0, part.native().size(), target.native());
     }
     if (moving_) {
         // Only now: until the rename a cancel or an error drops the copy.
@@ -1472,7 +1511,7 @@ void Engine::fill(Building& folder, std::deque<Building>& folders) {
                                }
                                arrived(folder, source.filename().string(), info);
                                if (changes) {
-                                   add_renamed();
+                                   add_renamed(target, source.filename().string());
                                }
                                return true;
                            },
@@ -1490,7 +1529,7 @@ void Engine::fill(Building& folder, std::deque<Building>& folders) {
                 continue;
             }
             if (changes) {
-                add_renamed();
+                add_renamed(target, name);
             }
             Building& inner = folders.emplace_back(Building{.source = entry.path(),
                                                             .made = target,
@@ -1505,7 +1544,7 @@ void Engine::fill(Building& folder, std::deque<Building>& folders) {
             }
             arrived(folder, name, *info);
             if (changes) {
-                add_renamed();
+                add_renamed(target, name);
             }
         } else {
             error(where, core::tr("a special file (device, socket, pipe): not copied"));
@@ -1873,6 +1912,11 @@ std::vector<Outcome> Engine::place_all(const std::filesystem::path& source,
             for (const std::string& sidecar : group.sidecars) {
                 if (place(from / sidecar, target / sidecar_target(sidecar, name),
                           group.label(sidecar, where), replace)) {
+                    if (!there && !request_.give_back.empty()) {
+                        const std::scoped_lock lock{state_};
+                        also_placed_.push_back(
+                            {.from = from / sidecar, .to = target / sidecar_target(sidecar, name)});
+                    }
                     if (changes) {
                         add_renamed();
                     }
@@ -2174,12 +2218,197 @@ TransferResult Engine::run() {
                                      .to = r.destination / *outcome.name});
         }
     }
+    give_names_back();
     {
         const std::scoped_lock lock{state_};
         progress_.current.clear();
         report_locked();
     }
     return finished();
+}
+
+void Engine::give_names_back() {
+    if (request_.give_back.empty()) {
+        return;
+    }
+    Arrivals placed;
+    for (std::vector<PlacedItem>* const list : {&result_.items, &also_placed_}) {
+        for (PlacedItem& item : *list) {
+            placed.emplace(item.from.native(), &item);
+        }
+    }
+    // The deepest folders first: a folder's own name may change too.
+    std::map<std::string_view, std::vector<const ChangedName*>, std::greater<>> folders;
+    for (const ChangedName& name : request_.give_back) {
+        folders[std::string_view{name.path}.substr(0, name.path.rfind('/'))].push_back(&name);
+    }
+    for (const auto& [folder, names] : folders) {
+        give_names_in(folder, names, placed);
+    }
+}
+
+void Engine::give_names_in(std::string_view source, const std::vector<const ChangedName*>& changed,
+                           const Arrivals& placed) {
+    // One entry: the name it has here (empty: it is not here), the one to give, and its item when
+    // it was placed by itself, in a merged folder.
+    struct Name {
+        std::string now;
+        std::string old;
+        std::string source;  // empty: it follows its photo, unrecorded
+        PlacedItem* item{nullptr};
+    };
+
+    std::filesystem::path folder;
+    std::string_view above = source;
+    auto within = placed.find(above);
+    for (std::size_t slash = above.rfind('/');
+         within == placed.end() && slash != std::string_view::npos; slash = above.rfind('/')) {
+        above = above.substr(0, slash);
+        within = placed.find(above);
+    }
+    const bool whole = within != placed.end();
+    if (whole) {
+        folder = within->second->to.string() + std::string{source.substr(above.size())};
+    }
+    std::vector<Name> names;
+    std::vector<std::string> olds;
+    for (const ChangedName* const each : changed) {
+        Name name{.now = {}, .old = each->name, .source = each->path};
+        if (whole) {
+            name.now = each->path.substr(source.size() + 1);
+        } else if (const auto it = placed.find(each->path); it != placed.end()) {
+            name.now = it->second->to.filename().string();
+            name.item = it->second;
+            folder = it->second->to.parent_path();
+        }
+        olds.push_back(each->name);
+        names.push_back(std::move(name));
+    }
+    std::error_code unread;
+    const Fd at{folder.empty() ? -1 : open_below(request_.destination, folder, unread)};
+    struct stat before{};
+    std::vector<std::string> listing;
+    if (at.get() >= 0 && fstat(at.get(), &before) == 0) {
+        listing = names_at(at.get(), unread);
+    }
+    if (listing.empty() || unread) {
+        result_.not_given_back += static_cast<std::size_t>(std::ranges::count_if(
+            names, [&unread](const Name& name) { return unread || taken(name.source); }));
+        return;
+    }
+    // What did not come along.
+    std::vector<std::string> left;
+    if (const Fd from{open(std::string{source}.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC)};
+        from.get() >= 0) {
+        std::error_code ignored;
+        left = names_at(from.get(), ignored);
+    }
+
+    const SidecarIndex by_old{olds};
+    const SidecarIndex by_now{listing};
+    const SidecarIndex by_left{left};
+    const std::unordered_set<std::string_view> here{listing.begin(), listing.end()};
+    std::unordered_set<std::string> attached;  // to a photo that is here
+    for (const std::string& name : listing) {
+        for (std::string& sidecar : by_now.of(name)) {
+            attached.insert(std::move(sidecar));
+        }
+    }
+    std::unordered_map<std::string, std::size_t> of_old;
+    std::unordered_map<std::string, std::size_t> of_now;
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        of_old.emplace(names[i].old, i);
+        if (!here.contains(names[i].now)) {
+            names[i].now.clear();
+        } else {
+            of_now.emplace(names[i].now, i);
+        }
+    }
+    // A sidecar that was in a merged folder before stays as it is.
+    std::unordered_set<std::string> came_along;
+    if (!whole) {
+        for (const PlacedItem& item : also_placed_) {
+            if (item.to.parent_path() == folder) {
+                came_along.insert(item.to.filename().string());
+            }
+        }
+    }
+
+    // Still under the changed name: here, at the source, or here since an earlier undo.
+    const auto changed_still = [&](const Name& name) {
+        return !name.now.empty() || taken(name.source) ||
+               here.contains(std::string_view{name.source}.substr(source.size() + 1));
+    };
+    // All of unit, its photo first, or none.
+    const auto give = [&](std::vector<Name>& unit) {
+        if (unit.front().now.empty()) {
+            return false;
+        }
+        // A sidecar that stays as it is belongs to the name its photo has now.
+        if (!by_left.of(unit.front().source.substr(source.size() + 1)).empty()) {
+            return false;
+        }
+        for (const Name& name : unit) {
+            if (name.now.empty() && changed_still(name)) {
+                return false;
+            }
+        }
+        std::erase_if(unit, [](const Name& name) { return name.now.empty(); });
+        for (std::size_t i = 0; i < unit.size(); ++i) {
+            if (place_new_at(at.get(), unit[i].now.c_str(), at.get(), unit[i].old.c_str())) {
+                while (i-- > 0) {
+                    static_cast<void>(
+                        place_new_at(at.get(), unit[i].old.c_str(), at.get(), unit[i].now.c_str()));
+                }
+                return false;
+            }
+        }
+        for (const Name& name : unit) {
+            if (name.item != nullptr) {
+                name.item->to = folder / name.old;
+            }
+        }
+        return true;
+    };
+    std::vector<bool> handled(names.size());
+    for (const bool sidecars : {false, true}) {  // photos first
+        for (std::size_t i = 0; i < names.size(); ++i) {
+            if (handled[i] || names[i].old.ends_with(".xmp") != sidecars) {
+                continue;
+            }
+            std::vector<Name> unit;
+            const auto add = [&](std::size_t index) {
+                if (!handled[index]) {
+                    handled[index] = true;
+                    unit.push_back(names[index]);
+                }
+            };
+            add(i);
+            for (const std::string& sidecar : by_old.of(names[i].old)) {
+                add(of_old.at(sidecar));
+            }
+            const std::vector<std::string> following =
+                names[i].now.empty() ? std::vector<std::string>{} : by_now.of(names[i].now);
+            for (const std::string& sidecar : following) {
+                if (const auto it = of_now.find(sidecar); it != of_now.end()) {
+                    add(it->second);
+                } else if (whole || came_along.contains(sidecar)) {
+                    unit.push_back({.now = sidecar,
+                                    .old = sidecar_name(sidecar, names[i].now, names[i].old),
+                                    .source = {}});
+                }
+            }
+            const auto wanted = static_cast<std::size_t>(
+                std::ranges::count_if(unit, [&changed_still](const Name& name) {
+                    return !name.source.empty() && changed_still(name);
+                }));
+            // A sidecar left over belongs to a photo that keeps its name.
+            const bool given = !(sidecars && attached.contains(names[i].now)) && give(unit);
+            result_.not_given_back += given ? 0 : wanted;
+        }
+    }
+    const std::array<timespec, 2> times{before.st_atim, before.st_mtim};
+    futimens(at.get(), times.data());  // the folder keeps its date
 }
 
 }  // namespace

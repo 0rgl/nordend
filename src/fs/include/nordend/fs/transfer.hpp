@@ -25,6 +25,14 @@ enum class TransferKind : std::uint8_t {
     link,         // run_link (links.hpp): a symbolic link to each name, in destination
 };
 
+// A name inside a moved folder that the disk refused.
+struct ChangedName {
+    std::string path;  // where the entry is now
+    std::string name;  // the one it had
+
+    bool operator==(const ChangedName&) const = default;
+};
+
 struct TransferRequest {
     TransferKind kind{TransferKind::copy};
     std::filesystem::path source;  // the folder the items are in
@@ -50,6 +58,10 @@ struct TransferRequest {
     // Names some of the items take in the destination instead of their own (an undo of a move that
     // changed them). Their sidecars follow.
     std::map<std::string, std::string> new_names{};  // NOLINT(readability-redundant-member-init)
+    // An undo of a move: names to give back inside the items, by their paths in source.
+    std::vector<ChangedName> give_back{};  // NOLINT(readability-redundant-member-init)
+    // How many of TransferResult::changed_names to keep. Tests lower it.
+    std::size_t most_changed_names{10'000};
     // A copy out of an archive (source inside one): the items go into a new folder of this name
     // in the destination ("x 2" when taken) instead of straight into it.
     std::string extract_into{};  // NOLINT(readability-redundant-member-init): as trash_top
@@ -116,6 +128,11 @@ struct TransferResult {
     // made there, not the folder.
     std::size_t replaced{0};
     std::size_t renamed{0};  // written under another name, as the disk refuses theirs
+    // A move's, inside the folders among items: what an undo gives back, and how many more there
+    // were than most_changed_names.
+    std::vector<ChangedName> changed_names;
+    std::size_t changed_names_lost{0};
+    std::size_t not_given_back{0};  // of TransferRequest::give_back: these names stay changed
     std::size_t files_done{0};
     std::uint64_t bytes_done{0};
     std::vector<std::string> errors;  // "Trip/P1.ORF: Permission denied"
@@ -177,6 +194,8 @@ struct TransferCallbacks {
 // - Copied onto FAT, exFAT or NTFS, at any depth, a name gets "_" for each \ : * ? " < > | and
 //   control character and for a dot or space at its end ("02:11" becomes "02_11"), numbered when
 //   another item of its folder has that name. renamed counts them.
+// - give_back is done last, by renames that never replace: a name that cannot be given leaves the
+//   file under the one it has.
 [[nodiscard]] TransferResult run_transfer(const TransferRequest& request,
                                           const core::CancelToken& token,
                                           const TransferCallbacks& callbacks);

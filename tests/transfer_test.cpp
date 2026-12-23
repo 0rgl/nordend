@@ -34,6 +34,7 @@
 #include "nordend/core/worker_pool.hpp"
 #include "nordend/fs/origin.hpp"
 #include "nordend/fs/transfer_queue.hpp"
+#include "nordend/views/undo.hpp"
 #include "temp_dir.hpp"
 
 using nordend::core::CancelToken;
@@ -1898,6 +1899,318 @@ TEST_CASE("transfer: an undo gives items the names they had, sidecars too") {
     CHECK(result.placed == Names{"02:11.jpg", "notes.txt"});
     CHECK(result.renamed == 0);
     CHECK(read_file(t.to / "02:11.jpg.xmp") == "02_11.jpg.xmp");
+}
+
+TEST_CASE("transfer: a move onto FAT is undone with the names inside folders, and redone") {
+    Tree t;
+    const TempDir elsewhere;
+    const fs::path table = table_of(elsewhere.path, t.to, "vfat");
+    fs::create_directories(t.from / "Day:" / "1?" / "2.");
+    for (const char* const name : {"a:b", "a_b", "1?/c.", "1?/2./A", "1?/2./a", "1?/2./x"}) {
+        std::ofstream{t.from / "Day:" / name} << name;
+    }
+    fs::create_symlink("x", t.from / "Day:" / "l|k");
+    const auto tree = [](const fs::path& top) {
+        std::map<std::string, std::string> found;
+        for (const fs::directory_entry& entry : fs::recursive_directory_iterator{top}) {
+            found.emplace(entry.path().lexically_relative(top).string(),
+                          entry.is_regular_file() ? read_file(entry.path()) : "");
+        }
+        return found;
+    };
+    const auto before = tree(t.from);
+    const timespec date = stat_of(t.from / "Day:" / "1?").st_mtim;
+
+    for (const bool copies : {true, false}) {  // the way back
+        CAPTURE(copies);
+        const TransferResult moved = nordend::fs::run_transfer({.kind = TransferKind::move,
+                                                                .source = t.from,
+                                                                .names = {"Day:"},
+                                                                .destination = t.to,
+                                                                .force_copy = true,
+                                                                .mount_table = table},
+                                                               {}, {});
+        REQUIRE(moved.errors.empty());
+        CHECK(moved.renamed == 7);
+        CHECK(moved.changed_names.size() == 6);  // "Day:" itself is an item
+        CHECK(fs::exists(t.to / "Day_" / "1_" / "2_" / "a 2"));
+        CHECK(fs::exists(t.to / "Day_" / "a_b 2"));
+        std::vector<TransferRequest> back =
+            nordend::views::move_back({.kind = nordend::views::FileOperation::Kind::move,
+                                       .items = moved.items,
+                                       .modes = {},
+                                       .changed_names = moved.changed_names});
+        REQUIRE(back.size() == 1);
+        back.front().force_copy = copies;
+        const TransferResult undone = nordend::fs::run_transfer(back.front(), {}, {});
+        CHECK(undone.errors.empty());
+        CHECK(undone.not_given_back == 0);
+        CHECK(undone.changed_names.empty());
+        CHECK(tree(t.from) == before);
+        CHECK(stat_of(t.from / "Day:" / "1?").st_mtim.tv_nsec == date.tv_nsec);
+        CHECK(listing(t.to).empty());
+    }
+}
+
+TEST_CASE("transfer: a name that cannot be given back leaves the file as it is") {
+    Tree t;
+    fs::create_directories(t.from / "Day" / "in_");
+    for (const char* const name : {"Day/a_b", "Day/a:b", "Day/c_", "Day/in_/d_"}) {
+        std::ofstream{t.from / name} << name;
+    }
+    const TransferResult result = t.run(TransferKind::move, {"Day"}, {}, false);
+    REQUIRE(result.errors.empty());
+    const TransferRequest back{
+        .kind = TransferKind::move,
+        .source = t.to,
+        .names = {"Day"},
+        .destination = t.from,
+        .give_back = {{.path = (t.to / "Day/a_b").string(), .name = "a:b"},
+                      {.path = (t.to / "Day/gone_").string(), .name = "gone:"},
+                      {.path = (t.to / "Day/c_").string(), .name = "c:"},
+                      {.path = (t.to / "Day/in_").string(), .name = "in:"},
+                      {.path = (t.to / "Day/in_/d_").string(), .name = "d:"},
+                      {.path = (t.to / "other/e_").string(), .name = "e:"}}};
+    const TransferResult undone = nordend::fs::run_transfer(back, {}, {});
+    CHECK(undone.errors.empty());
+    CHECK(undone.not_given_back == 1);  // files that are gone do not count
+    CHECK(listing(t.from / "Day") == Names{"a:b", "a_b", "c:", "in:"});
+    CHECK(read_file(t.from / "Day" / "a:b") == "Day/a:b");
+    CHECK(read_file(t.from / "Day" / "a_b") == "Day/a_b");
+    CHECK(listing(t.from / "Day" / "in:") == Names{"d:"});
+}
+
+TEST_CASE("transfer: names given back into a merged folder are those of the moved files") {
+    Tree t;
+    fs::create_directories(t.to / "Day");
+    fs::create_directories(t.from / "Day");
+    for (const char* const name : {"a_", "b_"}) {
+        std::ofstream{t.to / "Day" / name} << "moved";
+    }
+    std::ofstream{t.from / "Day" / "a_"} << "mine";
+    const TransferCallbacks callbacks{.progress = {}, .resolve = [](const Conflict& conflict) {
+                                          return conflict.directory ? Resolution::replace
+                                                                    : Resolution::skip;
+                                      }};
+    const TransferResult undone = nordend::fs::run_transfer(
+        {.kind = TransferKind::move,
+         .source = t.to,
+         .names = {"Day"},
+         .destination = t.from,
+         .give_back = {{.path = (t.to / "Day/a_").string(), .name = "a:"},
+                       {.path = (t.to / "Day/b_").string(), .name = "b:"}}},
+        {}, callbacks);
+    CHECK(undone.not_given_back == 1);
+    CHECK(read_file(t.from / "Day" / "a_") == "mine");
+    CHECK(read_file(t.from / "Day" / "b:") == "moved");
+    CHECK(undone.items ==
+          std::vector{PlacedItem{.from = t.to / "Day" / "b_", .to = t.from / "Day" / "b:"}});
+}
+
+namespace {
+
+// Day/ with a photo and two sidecars moved from FAT, and the names they had.
+TransferRequest photo_back(Tree& t, const Names& recorded) {
+    fs::create_directories(t.to / "Day");
+    for (const char* const name : {"1_2.jpg", "1_2.jpg.xmp", "1_2_01.jpg.xmp"}) {
+        std::ofstream{t.to / "Day" / name} << name;
+    }
+    TransferRequest back{
+        .kind = TransferKind::move, .source = t.to, .names = {"Day"}, .destination = t.from};
+    for (const std::string& name : recorded) {
+        std::string old = name;
+        old.at(1) = ':';
+        back.give_back.push_back({.path = (t.to / "Day" / name).string(), .name = old});
+    }
+    return back;
+}
+
+const Names kPhoto{"1_2.jpg", "1_2.jpg.xmp", "1_2_01.jpg.xmp"};
+const Names kPhotoBefore{"1:2.jpg", "1:2.jpg.xmp", "1:2_01.jpg.xmp"};
+
+}  // namespace
+
+TEST_CASE("transfer: a photo and its sidecars get their names back together") {
+    for (const bool merged : {false, true}) {
+        for (const bool copies : {false, true}) {
+            CAPTURE(merged);
+            CAPTURE(copies);
+            Answer merge{.resolution = Resolution::replace};
+            const auto run = [&](Tree& t, const Names& recorded) {
+                TransferRequest back = photo_back(t, recorded);
+                back.force_copy = copies;
+                if (merged) {
+                    fs::create_directories(t.from / "Day");
+                }
+                return nordend::fs::run_transfer(back, {}, merge.callbacks());
+            };
+            {
+                Tree t;
+                const TransferResult result = run(t, kPhoto);
+                CHECK(result.not_given_back == 0);
+                CHECK(listing(t.from / "Day") == kPhotoBefore);
+            }
+            {
+                // A sidecar with no record, made on the disk since.
+                Tree t;
+                const TransferResult result = run(t, {"1_2.jpg", "1_2.jpg.xmp"});
+                CHECK(result.not_given_back == 0);
+                CHECK(listing(t.from / "Day") == kPhotoBefore);
+            }
+            {
+                // The photo's record is missing: its sidecars stay with it.
+                Tree t;
+                const TransferResult result = run(t, {"1_2.jpg.xmp"});
+                CHECK(result.not_given_back == 1);
+                CHECK(listing(t.from / "Day") == kPhoto);
+            }
+            for (const std::string& taken : kPhotoBefore) {
+                CAPTURE(taken);
+                Tree t;
+                fs::create_directories((merged ? t.from : t.to) / "Day");
+                std::ofstream{(merged ? t.from : t.to) / "Day" / taken} << "mine";
+                const TransferResult result = run(t, kPhoto);
+                CHECK(result.not_given_back == 3);
+                Names expected = kPhoto;
+                expected.push_back(taken);
+                std::ranges::sort(expected);
+                CHECK(listing(t.from / "Day") == expected);
+                CHECK(read_file(t.from / "Day" / taken) == "mine");
+            }
+        }
+    }
+}
+
+TEST_CASE("transfer: a sidecar that was in a merged folder before keeps its name") {
+    Tree t;
+    fs::create_directories(t.from / "Day");
+    TransferRequest back = photo_back(t, {"1_2.jpg", "1_2.jpg.xmp"});
+    fs::rename(t.to / "Day" / "1_2_01.jpg.xmp", t.from / "Day" / "1_2_01.jpg.xmp");
+    Answer merge{.resolution = Resolution::replace};
+    const TransferResult result = nordend::fs::run_transfer(back, {}, merge.callbacks());
+    CHECK(result.not_given_back == 0);
+    CHECK(listing(t.from / "Day") == Names{"1:2.jpg", "1:2.jpg.xmp", "1_2_01.jpg.xmp"});
+}
+
+TEST_CASE("transfer: names come back in a folder that arrived in part") {
+    if (geteuid() == 0) {
+        return;  // root ignores permissions
+    }
+    for (const bool merged : {false, true}) {
+        CAPTURE(merged);
+        // The one that cannot be read: another file, the photo, a sidecar.
+        for (const std::string locked : {"x_y", "1_2.jpg", "1_2.jpg.xmp"}) {
+            CAPTURE(locked);
+            Tree t;
+            TransferRequest back = photo_back(t, {"1_2.jpg", "1_2.jpg.xmp", "1_2_01.jpg.xmp"});
+            std::ofstream{t.to / "Day" / "x_y"} << "x";
+            back.give_back.push_back({.path = (t.to / "Day" / "x_y").string(), .name = "x:y"});
+            back.force_copy = true;
+            fs::path from = t.from / "Day";
+            if (merged) {
+                // Day/ in In/, which is merged.
+                fs::create_directories(t.to / "In");
+                fs::rename(t.to / "Day", t.to / "In" / "Day");
+                fs::create_directories(t.from / "In");
+                for (nordend::fs::ChangedName& name : back.give_back) {
+                    name.path = (t.to / "In" / "Day" / fs::path{name.path}.filename()).string();
+                }
+                back.names = {"In"};
+                from = t.from / "In" / "Day";
+            }
+            const fs::path stays = (merged ? t.to / "In" : t.to) / "Day" / locked;
+            fs::permissions(stays, fs::perms::none);
+            Answer merge{.resolution = Resolution::replace};
+            const TransferResult result = nordend::fs::run_transfer(back, {}, merge.callbacks());
+            CHECK(result.errors.size() == 1);
+            CHECK(result.items.empty());  // nothing for a redo
+            CHECK(fs::exists(stays));
+            if (locked == "x_y") {
+                CHECK(result.not_given_back == 1);
+                CHECK(listing(from) == kPhotoBefore);
+            } else {
+                CHECK(result.not_given_back == 3);
+                Names expected = kPhoto;
+                std::erase(expected, locked);
+                expected.emplace_back("x:y");
+                CHECK(listing(from) == expected);
+            }
+        }
+    }
+}
+
+TEST_CASE("transfer: an undo repeated for a file that did not come back") {
+    if (geteuid() == 0) {
+        return;  // root ignores permissions
+    }
+    Answer merge{.resolution = Resolution::replace};
+    const auto twice = [&](Tree& t, TransferRequest& back, const std::string& locked) {
+        std::ofstream{t.to / "Day" / "x_y"} << "x";
+        fs::create_directories(t.to / "Day" / "in");
+        std::ofstream{t.to / "Day" / "in" / "d_"} << "d";
+        back.give_back.push_back({.path = (t.to / "Day" / "x_y").string(), .name = "x:y"});
+        back.give_back.push_back({.path = (t.to / "Day" / "in" / "d_").string(), .name = "d:"});
+        back.force_copy = true;
+        const fs::path stays = t.to / "Day" / locked;
+        fs::permissions(stays, fs::perms::none);
+        const TransferResult first = nordend::fs::run_transfer(back, {}, merge.callbacks());
+        CHECK(first.errors.size() == 1);
+        CHECK(listing(t.from / "Day" / "in") == Names{"d:"});
+        fs::permissions(stays, fs::perms::owner_read | fs::perms::owner_write);
+        return nordend::fs::run_transfer(back, {}, merge.callbacks());
+    };
+    SUBCASE("the names given back the first time do not count as changed") {
+        Tree t;
+        TransferRequest back = photo_back(t, kPhoto);
+        const TransferResult second = twice(t, back, "x_y");
+        CHECK(second.errors.empty());
+        CHECK(second.not_given_back == 0);
+        Names expected = kPhotoBefore;
+        expected.insert(expected.end(), {"in", "x:y"});
+        CHECK(listing(t.from / "Day") == expected);
+    }
+    // A sidecar with no record too: made on the other disk since.
+    for (const Names& recorded : {kPhoto, Names{"1_2.jpg"}}) {
+        for (const std::string& locked : kPhoto) {
+            if (recorded.size() == 1 && locked == "1_2.jpg") {
+                continue;  // its sidecars, there first, look like someone else's
+            }
+            CAPTURE(recorded.size());
+            CAPTURE(locked);
+            Tree t;
+            TransferRequest back = photo_back(t, recorded);
+            const TransferResult second = twice(t, back, locked);
+            CHECK(second.errors.empty());
+            Names expected = kPhoto;
+            expected.insert(expected.end(), {"in", "x:y"});
+            CHECK(listing(t.from / "Day") == expected);
+        }
+    }
+}
+
+TEST_CASE("transfer: onto FAT, a copy records no names, and a move only so many") {
+    Tree t;
+    const TempDir elsewhere;
+    fs::create_directories(t.from / "Day");
+    for (const char* const name : {"a:", "b:", "c:"}) {
+        std::ofstream{t.from / "Day" / name} << name;
+    }
+    TransferRequest request{.kind = TransferKind::copy,
+                            .source = t.from,
+                            .names = {"Day"},
+                            .destination = t.to,
+                            .force_copy = true,
+                            .mount_table = table_of(elsewhere.path, t.to, "vfat"),
+                            .most_changed_names = 2};
+    const TransferResult copied = nordend::fs::run_transfer(request, {}, {});
+    CHECK(copied.renamed == 3);
+    CHECK(copied.changed_names.empty());
+    CHECK(copied.changed_names_lost == 0);
+    fs::remove_all(t.to / "Day");
+    request.kind = TransferKind::move;
+    const TransferResult moved = nordend::fs::run_transfer(request, {}, {});
+    CHECK(moved.changed_names.size() == 2);
+    CHECK(moved.changed_names_lost == 1);
 }
 
 TEST_CASE("transfer: onto FAT, a changed name that is there is asked about, folders merge") {
