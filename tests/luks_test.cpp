@@ -972,10 +972,15 @@ public:
                 const ssize_t got =
                     ::pread(memory, chunk.data(), std::min<std::uint64_t>(chunk.size(), to - at),
                             static_cast<off_t>(at));
-                for (std::size_t i = 0;
-                     got > 0 && i + kSize <= static_cast<std::size_t>(got) && i < chunk_size; ++i) {
+                if (got < static_cast<ssize_t>(kSize)) {
+                    continue;
+                }
+                const std::string_view text{chunk.data(), static_cast<std::size_t>(got)};
+                for (std::size_t i = text.find(this->at(0));
+                     i < chunk_size && i + kSize <= text.size();
+                     i = text.find(this->at(0), i + 1)) {
                     const std::uint64_t address = at + i;
-                    if (chunk[i] == this->at(0) && matches(&chunk[i]) &&
+                    if (matches(&chunk[i]) &&
                         (address < own_from || address >= own_from + chunk.size())) {
                         ++found;
                     }
