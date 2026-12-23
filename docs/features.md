@@ -1028,7 +1028,10 @@ FileChooser and portals.conf; org.freedesktop.FileManager1; org.freedesktop.Appl
 
 ## Next
 
-0.19.0 is out (a cancelled move between disks keeps its files; Find Files results as a folder; LUKS
+0.19.1 is out (files no longer lost through a second path to the same folder, a change during a
+move, Empty Trash, or edits to files opened from an archive; only copies to and from phones and
+gvfs or kio-fuse folders; an option to open every tab in split view),
+after 0.19.0 (a cancelled move between disks keeps its files; Find Files results as a folder; LUKS
 disks; names FAT, exFAT and NTFS refuse; a tab bar that scrolls; alternating rows),
 after 0.18.0 (a settings panel over a `settings.toml` overlay; Set Default Application; recovery
 from GPU resets and a software rendering mode; texture sizes checked before upload; less memory

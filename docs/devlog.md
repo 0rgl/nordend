@@ -4,6 +4,20 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-23 — Nordend 0.19.1
+
+**Done**
+- 0.19.1 released: the fixes from the check of every place that removes or replaces files (#299),
+  only copies on gvfs, kio-fuse and MTP mounts (#300) and the split view option (#297). Version,
+  spec, Debian changelog, nordend-setup, README, CHANGELOG and features.md updated.
+- The review of the whole series before the release found that a short copy from a phone could
+  replace a whole file. That is fixed in #300.
+
+**Next**
+- Network shares and phones (MTP) for 0.20.0.
+
+---
+
 ## 2026-12-23 — Only copies on gvfs and MTP
 
 **Done**
