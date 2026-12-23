@@ -228,8 +228,22 @@ TEST_CASE("extract: a file opened from an archive is read-only, and goes after a
         fs::last_write_time(folder, fs::file_time_type::clock::now() - 25h);
     }
 
+    const fs::path base = nordend::fs::opened_files_folder();
+    const fs::path killed = base / "killed";  // while it was extracting
+    const fs::path other = base / "other";
+    for (const fs::path& folder : {killed, other}) {
+        fs::create_directories(folder / ".nordend-extract-1234abcd" / "docs");
+        std::ofstream{folder / ".nordend-extract-1234abcd" / "docs" / "a.txt"} << "a";
+    }
+    std::ofstream{other / "mine.txt"} << "mine";
+    for (const fs::path& folder : {killed, other}) {
+        fs::last_write_time(folder, fs::file_time_type::clock::now() - 25h);
+    }
+
     const nordend::fs::ExtractedToOpen next = open();
     CHECK_FALSE(fs::exists(untouched.folder));
+    CHECK_FALSE(fs::exists(killed));
+    CHECK(read_file(other / "mine.txt") == "mine");
     CHECK(read_file(saved_beside.folder / "mine.txt") == "mine");
     CHECK(read_file(file) == "edited");
     CHECK(fs::exists(next.folder));
