@@ -408,7 +408,9 @@ README's [What's next](../README.md#whats-next).
     in case, the first stays and the others get a number ("a 2.txt" next to "A.txt"). darktable
     sidecars are renamed with their photo. The status bar says how many names changed;
   - moving off another disk (an SD card, a USB drive) deletes the original only after its copy is
-    flushed to disk;
+    flushed to disk, and only if the file has not changed in the meantime;
+  - a file is never moved onto itself, even if its folder is reached by two paths (a share mounted
+    twice);
   - a copy is done when its disk has it: files are written out as the copy goes, at most 128 MiB
     behind, so the progress on a USB stick follows the stick, a cancel stops within seconds,
     and the stick can be pulled out when the bar ends (a USB or SD disk, and FAT, exFAT or NTFS,
@@ -500,7 +502,8 @@ README's [What's next](../README.md#whats-next).
   - Delete (or "Delete Permanently…" in the menu) deletes the selection for good, a photo with
     its trashed darktable sidecars; "Empty Trash…" (on the trash's empty space, or a right click
     on Trash in the sidebar) empties every trash at once, orphaned `.trashinfo` files and
-    `directorysizes` included; both after the confirmation card;
+    `directorysizes` included; both after the confirmation card. What is trashed while the card is
+    open stays;
   - nothing is made, renamed or pasted there, and files are not opened from the trash.
 - **Context menu**: a right click (or a two-finger tap on the touchpad) in any of the three views
   or on the info pane, the Menu key or Shift+F10:
@@ -696,7 +699,8 @@ README's [What's next](../README.md#whats-next).
   folders first; the info pane shows the same counts, short.
   Extracting: Ctrl+C inside an archive and Ctrl+V anywhere (or a drag into Nordend) extracts,
   "Extract Here" in an archive's menu puts it next to it (in a folder named after it when it holds
-  more than one item), and Enter on a file inside opens it from a private copy. Nordend makes
+  more than one item), and Enter on a file inside opens it from a private, read-only copy, deleted
+  after a day unless something in its folder has changed. Nordend makes
   every file itself in a hidden folder where nothing can lead out (no `..`, no link followed), and
   moves the items in only when all is written, never over anything ("x 2"); setuid bits are
   dropped, a program keeps its execute bits for a terminal but carries `user.xdg.origin.url`
