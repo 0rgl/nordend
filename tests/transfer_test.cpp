@@ -16,6 +16,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <sys/xattr.h>
@@ -1127,14 +1128,17 @@ TEST_CASE("transfer: pausing in PacedWriter::reserve does not hold the mutex for
 
 namespace {
 
-// A mount table (/proc/self/mountinfo's format) in which folder's disk is an rclone mount.
-fs::path rclone_table(const fs::path& in, const fs::path& folder) {
+// A mount table (/proc/self/mountinfo's format) in which folder's disk is of that type.
+fs::path table_of(const fs::path& in, const fs::path& folder, std::string_view type) {
     const struct stat info = stat_of(folder);
     const fs::path table = in / "mountinfo";
-    std::ofstream{table} << std::format("1 0 {}:{} / {} rw - fuse.rclone remote: rw\n",
-                                        major(info.st_dev), minor(info.st_dev),
-                                        fs::canonical(folder).string());
+    std::ofstream{table} << std::format("1 0 {}:{} / {} rw - {} source rw\n", major(info.st_dev),
+                                        minor(info.st_dev), fs::canonical(folder).string(), type);
     return table;
+}
+
+fs::path rclone_table(const fs::path& in, const fs::path& folder) {
+    return table_of(in, folder, "fuse.rclone");
 }
 
 TransferRequest rclone_request(Tree& t, const fs::path& table, TransferKind kind, Names names) {
@@ -1252,4 +1256,193 @@ TEST_CASE("transfer: a move off rclone onto another disk cannot be undone") {
     CHECK(read_file(t.to / "a.txt") == "a");
     CHECK_FALSE(fs::exists(remote.path / "a.txt"));
     CHECK(result.no_undo);
+}
+
+TEST_CASE("transfer: onto FAT, exFAT and NTFS, names they refuse get underscores at any depth") {
+    for (const std::string_view type : {"vfat", "msdos", "exfat", "ntfs", "ntfs3", "fuseblk"}) {
+        CAPTURE(type);
+        Tree t;
+        const TempDir elsewhere;
+        fs::create_directories(t.from / "02:11" / "sub?");
+        std::ofstream{t.from / "02:11" / "sub?" / "a<b>."} << "deep";
+        std::ofstream{t.from / "x\t|\"*\\"} << "loose";
+        std::ofstream{t.from / "end "} << "space";
+        const TransferResult result =
+            nordend::fs::run_transfer({.kind = TransferKind::copy,
+                                       .source = t.from,
+                                       .names = {"02:11", "x\t|\"*\\", "end ", "notes.txt"},
+                                       .destination = t.to,
+                                       .mount_table = table_of(elsewhere.path, t.to, type)},
+                                      {}, {});
+        CHECK(result.errors.empty());
+        CHECK(result.renamed == 5);
+        CHECK(result.placed == Names{"02_11", "x_____", "end_", "notes.txt"});
+        CHECK(result.items.front() ==
+              nordend::fs::PlacedItem{.from = t.from / "02:11", .to = t.to / "02_11"});
+        CHECK(read_file(t.to / "02_11" / "sub_" / "a_b__") == "deep");
+        CHECK(read_file(t.to / "x_____") == "loose");
+    }
+
+    Tree t;  // any other disk takes them as they are
+    std::ofstream{t.from / "a:b"} << "same";
+    const TransferResult result = t.run(TransferKind::copy, {"a:b"});
+    CHECK(result.renamed == 0);
+    CHECK(read_file(t.to / "a:b") == "same");
+}
+
+TEST_CASE("transfer: onto FAT, a changed name never takes another item's") {
+    Tree t;
+    const TempDir elsewhere;
+    const fs::path table = table_of(elsewhere.path, t.to, "vfat");
+    const Names names{"A_b.jpg", "a:b.jpg", "a?b.jpg", "a?b.jpg.xmp", "a?b_01.jpg.xmp"};
+    fs::create_directories(t.from / "In");
+    for (const std::string& name : names) {
+        std::ofstream{t.from / name} << name;
+        std::ofstream{t.from / "In" / name} << name;
+    }
+    Names all = names;
+    all.emplace_back("In");
+    TransferRequest request{.kind = TransferKind::move,
+                            .source = t.from,
+                            .names = all,
+                            .destination = t.to,
+                            .force_copy = true,
+                            .mount_table = table};
+    const TransferResult result = nordend::fs::run_transfer(request, {}, {});
+    CHECK(result.errors.empty());
+    CHECK(result.renamed == 8);
+    CHECK_FALSE(fs::exists(t.from / "In"));
+    for (const fs::path& folder : {t.to, t.to / "In"}) {
+        CAPTURE(folder);
+        CHECK(read_file(folder / "A_b.jpg") == "A_b.jpg");
+        CHECK(read_file(folder / "a_b 2.jpg") == "a:b.jpg");
+        CHECK(read_file(folder / "a_b 3.jpg") == "a?b.jpg");
+        CHECK(read_file(folder / "a_b 3.jpg.xmp") == "a?b.jpg.xmp");
+        CHECK(read_file(folder / "a_b 3_01.jpg.xmp") == "a?b_01.jpg.xmp");
+    }
+}
+
+TEST_CASE("transfer: onto FAT, letters beyond ASCII are one name in either case") {
+    Tree t;
+    const TempDir elsewhere;
+    std::ofstream{t.from / "Ä:1"} << "changed";
+    std::ofstream{t.from / "ä_1"} << "kept";
+    const TransferResult result =
+        nordend::fs::run_transfer({.kind = TransferKind::copy,
+                                   .source = t.from,
+                                   .names = {"Ä:1", "ä_1"},
+                                   .destination = t.to,
+                                   .mount_table = table_of(elsewhere.path, t.to, "exfat")},
+                                  {}, {});
+    CHECK(result.placed == Names{"Ä_1 2", "ä_1"});
+}
+
+TEST_CASE("transfer: onto FAT, a changed name gives no photo another's sidecar") {
+    Tree t;
+    const TempDir elsewhere;
+    const Names names{"a_b.jpg", "a:b.jpg.xmp", "c:d.jpg", "c_d.jpg.xmp"};
+    for (const std::string& name : names) {
+        std::ofstream{t.from / name} << name;
+    }
+    const TransferResult result =
+        nordend::fs::run_transfer({.kind = TransferKind::copy,
+                                   .source = t.from,
+                                   .names = names,
+                                   .destination = t.to,
+                                   .mount_table = table_of(elsewhere.path, t.to, "vfat")},
+                                  {}, {});
+    CHECK(result.placed == Names{"a_b.jpg", "a_b.jpg 2.xmp", "c_d 2.jpg", "c_d.jpg.xmp"});
+}
+
+TEST_CASE("transfer: onto FAT, a name does not depend on what is copied along with it") {
+    Tree t;
+    const TempDir elsewhere;
+    for (const char* name : {"a:b.jpg", "a_b.jpg"}) {
+        std::ofstream{t.from / name} << name;
+    }
+    fs::create_directories(t.from / "Day 1.5:");
+    fs::create_directories(t.from / "Day 1.5_");
+    TransferRequest request{.kind = TransferKind::copy,
+                            .source = t.from,
+                            .names = {"a:b.jpg", "a_b.jpg", "Day 1.5:"},
+                            .destination = t.to,
+                            .mount_table = table_of(elsewhere.path, t.to, "vfat")};
+    TransferResult result = nordend::fs::run_transfer(request, {}, {});
+    CHECK(result.placed == Names{"a_b 2.jpg", "a_b.jpg", "Day 1.5_ 2"});
+
+    std::ofstream{t.from / "a:b.jpg"} << "newer";
+    request.names = {"a:b.jpg"};
+    Answer replace{.resolution = Resolution::replace};
+    result = nordend::fs::run_transfer(request, {}, replace.callbacks());
+    CHECK(result.placed == Names{"a_b 2.jpg"});
+    CHECK(read_file(t.to / "a_b 2.jpg") == "newer");
+    CHECK(read_file(t.to / "a_b.jpg") == "a_b.jpg");
+}
+
+TEST_CASE("transfer: onto FAT, Keep both leaves the names of later items alone") {
+    Tree t;
+    const TempDir elsewhere;
+    for (const char* name : {"a:b", "a?b"}) {
+        std::ofstream{t.from / name} << name;
+    }
+    std::ofstream{t.to / "a_b"} << "old";
+    Answer both{.resolution = Resolution::keep_both};
+    const TransferResult result =
+        nordend::fs::run_transfer({.kind = TransferKind::move,
+                                   .source = t.from,
+                                   .names = {"a:b", "a?b"},
+                                   .destination = t.to,
+                                   .force_copy = true,
+                                   .mount_table = table_of(elsewhere.path, t.to, "vfat")},
+                                  {}, both.callbacks());
+    CHECK(both.asked == 1);
+    CHECK(result.placed == Names{"a_b 3", "a_b 2"});
+    CHECK(read_file(t.to / "a_b") == "old");
+    CHECK(read_file(t.to / "a_b 3") == "a:b");
+    CHECK(read_file(t.to / "a_b 2") == "a?b");
+}
+
+TEST_CASE("transfer: an undo gives items the names they had, sidecars too") {
+    Tree t;
+    for (const char* name : {"02_11.jpg", "02_11.jpg.xmp"}) {
+        std::ofstream{t.from / name} << name;
+    }
+    const TransferResult result =
+        nordend::fs::run_transfer({.kind = TransferKind::move,
+                                   .source = t.from,
+                                   .names = {"02_11.jpg", "notes.txt"},
+                                   .destination = t.to,
+                                   .new_names = {{"02_11.jpg", "02:11.jpg"}}},
+                                  {}, {});
+    CHECK(result.placed == Names{"02:11.jpg", "notes.txt"});
+    CHECK(result.renamed == 0);
+    CHECK(read_file(t.to / "02:11.jpg.xmp") == "02_11.jpg.xmp");
+}
+
+TEST_CASE("transfer: onto FAT, a changed name that is there is asked about, folders merge") {
+    Tree t;
+    const TempDir elsewhere;
+    fs::create_directories(t.from / "02:11");
+    std::ofstream{t.from / "02:11" / "a:b"} << "new";
+    std::ofstream{t.from / "02:11" / "c"} << "c";
+    fs::create_directories(t.to / "02_11");
+    std::ofstream{t.to / "02_11" / "a_b"} << "old";
+    Names asked;
+    const TransferCallbacks callbacks{
+        .progress = {}, .resolve = [&asked](const Conflict& conflict) {
+            asked.push_back(conflict.name);
+            return conflict.directory ? Resolution::replace : Resolution::skip;
+        }};
+    const TransferResult result =
+        nordend::fs::run_transfer({.kind = TransferKind::copy,
+                                   .source = t.from,
+                                   .names = {"02:11"},
+                                   .destination = t.to,
+                                   .mount_table = table_of(elsewhere.path, t.to, "ntfs3")},
+                                  {}, callbacks);
+    CHECK(result.errors.empty());
+    CHECK(result.renamed == 0);
+    CHECK(asked == Names{"02_11", "a_b"});
+    CHECK(read_file(t.to / "02_11" / "a_b") == "old");
+    CHECK(read_file(t.to / "02_11" / "c") == "c");
 }

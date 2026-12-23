@@ -394,6 +394,11 @@ README's [What's next](../README.md#whats-next).
     rclone mount at …"). Moving into it and Replace are refused (copy, Skip, Keep both and Merge
     work), and Ctrl+Z does not undo such a copy. With rclone's VFS cache, rclone may still be
     uploading after the bar ends;
+  - copying to FAT, exFAT or NTFS, or moving there from another disk, replaces each
+    `\ : * ? " < > |` and control character in a name with `_`, and does the same with a dot or
+    space at the end ("02:11" becomes "02_11"), for files inside folders too. If another file in
+    the source folder has the new name, a number is added ("02_11 2"). darktable sidecars are
+    renamed with their photo. The status bar says how many names changed;
   - moving off another disk (an SD card, a USB drive) deletes the original only after its copy is
     flushed to disk;
   - a copy is done when its disk has it: files are written out as the copy goes, at most 128 MiB

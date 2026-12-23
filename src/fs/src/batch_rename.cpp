@@ -227,6 +227,8 @@ const pcre2_code* unicode_fold_pattern() {
     return kCompiled.get();
 }
 
+}  // namespace
+
 // Unicode simple case folding (CaseFolding.txt through PCRE2), with a fast path for pure ASCII.
 // Invalid UTF-8 bytes stay untouched while valid UTF-8 runs around them are folded.
 std::string folded(std::string_view text) {
@@ -255,8 +257,6 @@ std::string folded(std::string_view text) {
     }
     return std::string(out.begin(), out.begin() + static_cast<std::ptrdiff_t>(length));
 }
-
-}  // namespace
 
 bool only_case_differs(std::string_view a, std::string_view b) {
     if (a == b) {
