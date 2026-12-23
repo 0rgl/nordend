@@ -931,6 +931,7 @@ int main(int argc, char** argv) {
                     columns->set_per_folder(fresh.view.per_folder);
                 }
                 columns->set_alternate_rows(fresh.view.alternate_rows);
+                columns->set_split_new_tabs(fresh.view.split_view);
                 columns->set_sidebar_tree(fresh.sidebar.tree);
                 columns->set_sidebar_rules(sidebar_rules(fresh.sidebar));
             }
@@ -983,6 +984,7 @@ int main(int argc, char** argv) {
                 columns->set_per_folder(config.view.per_folder);
             }
             columns->set_alternate_rows(config.view.alternate_rows);
+            columns->set_split_new_tabs(config.view.split_view);
             columns->set_sidebar_tree(config.sidebar.tree);
             columns->set_sidebar_rules(sidebar_rules(config.sidebar));
             // A program without its execute bit: Nordend's card asks before it runs.
@@ -1199,13 +1201,14 @@ int main(int argc, char** argv) {
             // issue #16) a tab for each folder of the items, them selected.
             if (reveal) {
                 columns->open(start_folder({}));  // where it starts, if no item's folder is there
-                columns->show_items(reveal_items, reveal_details);
+                columns->show_items(reveal_items, reveal_details, true);
             } else if (!start_dir.empty() ||
                        !columns->restore_tabs(remembered.state.tabs, remembered.state.shown_tab,
                                               {.folder = start_folder({}), .opened = [&keeper] {
                                                    keeper.opened_without_tabs();
                                                }})) {
                 columns->open(start_folder(start_dir));
+                columns->split_first_tab();
                 keeper.opened_without_tabs();
             }
             memory_lines = [&columns] { return columns->memory_lines(); };

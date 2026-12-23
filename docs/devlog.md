@@ -4,6 +4,19 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-23 — Split view in every new tab
+
+**Done**
+- `[view] split_view`, off by default and in the settings panel as "Always use split view", opens
+  new tabs and windows with two panes on the same folder. The left pane is active.
+- It covers tabs opened behind the one shown, Show in Folder and `--activate`. Tabs from the last
+  session and those reopened with Ctrl+Shift+T come back as they were left.
+- A single tab split by the option is not saved as a session, like a single tab with one pane.
+  Otherwise a folder opened from another program would replace the saved tabs.
+- A change applies to the tabs opened after it. The file chooser has no split view, as before.
+
+---
+
 ## 2026-12-23 — Nordend 0.19.0
 
 **Done**

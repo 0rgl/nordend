@@ -485,6 +485,7 @@ void Browser::toggle_split() {
     Tab& tab = tabs_.at(active_);
     tab.secondary = make_pane(tab.primary.get());
     tab.secondary_active = true;
+    tab.split_by_option = false;
     tab.split_fraction = kDefaultSplitFraction;
     sync_pane_info(tab);
     pane().mode = mode;
@@ -544,6 +545,35 @@ void Browser::open_same_in_other_pane() {
     open_in_other_pane(shown->path());
 }
 
+void Browser::add_second_pane(const std::filesystem::path& directory) {
+    Tab& tab = tabs_.at(active_);
+    const Mode mode = tab.primary->mode;
+    const Mode chosen = tab.primary->chosen;
+    tab.secondary = make_pane(tab.primary.get());
+    tab.split_by_option = false;
+    tab.split_fraction = kDefaultSplitFraction;
+    sync_pane_info(tab);
+    tab.secondary_active = true;
+    pane().mode = mode;
+    pane().chosen = chosen;
+    pane().mode = mode_for(pane(), directory);
+    open(directory);
+    tab.secondary_active = false;
+}
+
+void Browser::split_new_tab(const std::filesystem::path& directory) {
+    if (split_new_tabs_ && !pick_ && !is_split()) {
+        add_second_pane(directory);
+        tabs_.at(active_).split_by_option = true;
+    }
+}
+
+void Browser::split_first_tab() {
+    if (const std::shared_ptr<Folder> shown = current_folder()) {
+        split_new_tab(shown->path());
+    }
+}
+
 void Browser::open_in_other_pane(const std::filesystem::path& directory) {
     if (pick_ || directory.empty()) {
         return;
@@ -552,17 +582,7 @@ void Browser::open_in_other_pane(const std::filesystem::path& directory) {
     note_location();
     const bool was_secondary = tab.secondary_active;
     if (!tab.secondary) {
-        const Mode mode = tab.primary->mode;
-        const Mode chosen = tab.primary->chosen;
-        tab.secondary = make_pane(tab.primary.get());
-        tab.split_fraction = kDefaultSplitFraction;
-        sync_pane_info(tab);
-        tab.secondary_active = true;
-        pane().mode = mode;
-        pane().chosen = chosen;
-        pane().mode = mode_for(pane(), directory);
-        open(directory);
-        tab.secondary_active = was_secondary;
+        add_second_pane(directory);
     } else {
         tab.secondary_active = !was_secondary;
         open(directory);
@@ -645,6 +665,7 @@ void Browser::open_tab(const std::filesystem::path& directory, bool show) {
     pane().chosen = chosen;
     pane().mode = mode_for(pane(), directory);  // a pane with nothing shown takes it at once
     open(directory);                            // into the new pane: its first step
+    split_new_tab(directory);
     enter_pane();
 }
 
@@ -662,6 +683,7 @@ void Browser::open_tab_behind(const std::filesystem::path& directory) {
     pane().chosen = chosen;
     pane().mode = mode_for(pane(), directory);  // set_mode() would replay the pointer here
     open(directory);
+    split_new_tab(directory);
     active_ = from;
     show_message(core::trf("Opened “{}” in a new tab", directory.filename().string()), false);
     redraw_();
@@ -4397,7 +4419,8 @@ void Browser::reveal(const std::filesystem::path& root, const std::filesystem::p
     note_location();
 }
 
-void Browser::show_items(const std::vector<std::filesystem::path>& items, bool details) {
+void Browser::show_items(const std::vector<std::filesystem::path>& items, bool details,
+                         bool first_tab) {
     using Groups = std::vector<std::pair<std::filesystem::path, std::vector<std::string>>>;
 
     struct Looks {
@@ -4435,7 +4458,7 @@ void Browser::show_items(const std::vector<std::filesystem::path>& items, bool d
                 std::error_code error;
                 return std::filesystem::is_directory(folder, error);
             },
-            [this, alive = alive_, details, looks, i](bool there) {
+            [this, alive = alive_, details, first_tab, looks, i](bool there) {
                 if (!*alive) {
                     return;
                 }
@@ -4451,6 +4474,9 @@ void Browser::show_items(const std::vector<std::filesystem::path>& items, bool d
                     }
                 }
                 show_groups(shown, details);
+                if (first_tab) {
+                    split_first_tab();
+                }
             });
     }
 }
@@ -4850,7 +4876,8 @@ State Browser::state() const {
     state.folder_views = folder_views_;
     state.sidebar_menu = sidebar_menu_;
     const bool save_tabs =
-        tabs_.size() > 1 || (tabs_.size() == 1 && tabs_.at(0).secondary != nullptr);
+        tabs_.size() > 1 ||
+        (tabs_.size() == 1 && tabs_.at(0).secondary != nullptr && !tabs_.at(0).split_by_option);
     if (save_tabs) {
         for (std::size_t i = 0; i < tabs_.size() && i < State::kMaxTabs; ++i) {
             const Tab& each = tabs_.at(i);
@@ -5093,6 +5120,7 @@ void Browser::drop_if_gone(std::uint64_t serial, const std::filesystem::path& fo
             remove_tab(where->first, false);
         } else {
             open(start.folder);
+            split_first_tab();
             if (start.opened) {
                 start.opened();
             }

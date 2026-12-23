@@ -81,6 +81,9 @@ per_folder = false
 scrollbar_always_visible = false
 # Every other row of the details view tinted. Read live.
 alternate_rows = false
+# New tabs and windows open with two panes on the same folder (F3 closes one). Tabs of the last
+# session come back as they were left. Read live, for the tabs opened after that.
+split_view = false
 
 [syntax]
 # The colours of source code in Quick Look and the info pane, as "#rrggbb", and the page it is

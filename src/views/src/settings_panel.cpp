@@ -83,6 +83,8 @@ const char* label_of(ConfigKeyId id) {
             return core::translatable("Always show scrollbars");
         case ConfigKeyId::view_alternate_rows:
             return core::translatable("Alternating row colours");
+        case ConfigKeyId::view_split_view:
+            return core::translatable("Always use split view");
         case ConfigKeyId::syntax_keyword:
             return core::translatable("Keywords");
         case ConfigKeyId::syntax_type:
