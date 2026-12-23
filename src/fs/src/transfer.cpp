@@ -953,6 +953,22 @@ private:
         }
     }
 
+    // A copier may ask too.
+    bool copies_only(dev_t device) {
+        const std::scoped_lock lock{devices_};
+        const auto [it, added] = copies_only_.try_emplace(device, false);
+        if (added) {
+            it->second =
+                takes_copies_only(mount_type_of(read_proc_file(request_.mount_table), device));
+        }
+        return it->second;
+    }
+
+    static std::string copy_instead(const std::filesystem::path& folder) {
+        return core::trf("Cannot move to or from {}, a phone or network folder: copy instead",
+                         folder.string());
+    }
+
     void add_renamed() {
         const std::scoped_lock lock{state_};
         ++result_.renamed;
@@ -1052,7 +1068,7 @@ private:
     // names together or not at all.
     void give_names_in(std::string_view source, const std::vector<const ChangedName*>& changed,
                        const Arrivals& placed);
-    bool copy_data(int from, int to, std::uint64_t size, const std::string& where);
+    bool copy_data(int from, int to, std::uint64_t size, const std::string& where, bool replace);
     // A free hidden name next to target for a temporary.
     std::filesystem::path temporary(const std::filesystem::path& target);
 
@@ -1093,8 +1109,10 @@ private:
     // The destination is an rclone mount, where a rename is a move on the server: items are
     // written under their own names at once, never renamed, replaced or removed.
     bool rclone_{false};
-    bool windows_names_{false};         // data is copied to FAT, exFAT or NTFS (windows_names)
-    std::filesystem::path source_dir_;  // the request's folder, links resolved
+    std::mutex devices_;
+    std::map<dev_t, bool> copies_only_;  // devices_: takes_copies_only() of each disk met
+    bool windows_names_{false};          // data is copied to FAT, exFAT or NTFS (windows_names)
+    std::filesystem::path source_dir_;   // the request's folder, links resolved
     std::vector<std::filesystem::path> item_folders_;  // the items', in it or below
     std::optional<OpenFolders> folders_;               // the same, opened when needed
     std::vector<std::filesystem::path> mount_points_;  // under it, once a move copies
@@ -1205,7 +1223,8 @@ std::filesystem::path Engine::temporary(const std::filesystem::path& target) {
     }
 }
 
-bool Engine::copy_data(int from, int to, std::uint64_t size, const std::string& where) {
+bool Engine::copy_data(int from, int to, std::uint64_t size, const std::string& where,
+                       bool replace) {
     if (size > kBuffer) {
         posix_fadvise(from, 0, 0, POSIX_FADV_SEQUENTIAL);
     }
@@ -1256,9 +1275,19 @@ bool Engine::copy_data(int from, int to, std::uint64_t size, const std::string& 
             return false;
         }
         if (copied == 0) {
+            struct stat source{};
             if (moving_ && std::cmp_less(done, size)) {
                 error(where, core::tr("changed while being copied"));
                 return false;
+            }
+            if (std::cmp_less(done, size) && fstat(from, &source) == 0 &&
+                copies_only(source.st_dev)) {
+                if (replace) {
+                    error(where, core::tr("shorter than the device said: not replaced"));
+                    return false;
+                }
+                error(where, core::tr("shorter than the device said: check the copy before "
+                                      "deleting the original"));  // or the size was wrong
             }
             if (drop && !drop->finish(done)) {
                 error(where, last_error());
@@ -1314,7 +1343,8 @@ bool Engine::copy_file(const std::filesystem::path& source, const struct stat& i
     if (!moving_ && size < kDropCacheFrom) {
         room.emplace(paced_, size);
     }
-    if (!copy_data(from.get(), to.get(), static_cast<std::uint64_t>(opened.st_size), where)) {
+    if (!copy_data(from.get(), to.get(), static_cast<std::uint64_t>(opened.st_size), where,
+                   replace)) {
         give_up();
         return false;
     }
@@ -1739,6 +1769,8 @@ std::vector<Outcome> Engine::place_all(const std::filesystem::path& source,
     // Loose files are copied by the copiers, each with its sidecars, while the next ones are
     // looked at: the names they will take are claimed here, before they exist on the disk.
     std::set<std::string> claimed;
+    const std::optional<struct stat> into = folder_status_of(target);
+    const bool onto_device = into && copies_only(into->st_dev);
     const auto taken_here = [&](const std::string& name) {
         return claimed.contains(name) || taken(target / name);
     };
@@ -1918,6 +1950,10 @@ std::vector<Outcome> Engine::place_all(const std::filesystem::path& source,
             } else if (rclone_ && !(folder && there_folder)) {
                 error(label, core::tr("an rclone mount does not replace files: not copied"));
                 continue;
+            } else if (onto_device && !(folder && there_folder)) {
+                error(label, core::tr("files on a phone or network folder are not replaced: "
+                                      "not copied"));
+                continue;
             } else {
                 replace = true;
                 merging = folder && there_folder;
@@ -2012,6 +2048,15 @@ bool Engine::merge(const std::filesystem::path& source, const std::filesystem::p
         const std::optional<struct stat> to = status_of(target);
         return from && to && same(*from, *to);
     };
+    // The disk of the folders merged may be another one than the request's.
+    for (const std::filesystem::path& folder : {source, target}) {
+        const std::optional<struct stat> info = status_of(folder);
+        if (moving_ && info && copies_only(info->st_dev)) {
+            const std::scoped_lock lock{state_};
+            result_.errors.push_back(copy_instead(folder));
+            return false;
+        }
+    }
     if (moving_ && one_folder(same_inode)) {
         error(where, std::make_error_code(std::errc::file_exists));
         return false;
@@ -2170,9 +2215,14 @@ TransferResult Engine::run() {
             core::trf("Cannot move into {}, an rclone mount: copy instead", r.destination.string());
         return finished();
     }
+    const bool onto_device = copies_only(to->st_dev);
+    if (moving_ && (onto_device || (from && copies_only(from->st_dev)))) {
+        result_.refused = copy_instead(onto_device ? r.destination : r.source);
+        return finished();
+    }
     // Moved off rclone, the items could only go back as a move into it.
     const bool off_rclone = from && mount_type_of(mounts, from->st_dev) == "fuse.rclone";
-    result_.no_undo = copying_ && (rclone_ || (moving_ && off_rclone));
+    result_.no_undo = copying_ && (rclone_ || onto_device || (moving_ && off_rclone));
 
     std::vector<Group> groups;
     for (const ItemsIn& items : picked.folders) {

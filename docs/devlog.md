@@ -4,6 +4,31 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-23 — Only copies on gvfs and MTP
+
+**Done**
+- For #298: phones and network folders that gvfs has mounted can already be opened by their path. A
+  move from there could delete the original after an incomplete copy, because a phone may report a
+  wrong file size. A move to there could do the same, because gvfs does not pass on an error when a
+  file is closed. Replace on a phone deletes the old file before the new one gets its name.
+- Moving to or from such a mount and replacing files there are now refused, as on an rclone mount.
+  Copying, merging folders and renaming in place still work.
+- Every disk a transfer meets is checked, so a phone mounted inside a folder that is being merged is
+  covered too.
+- Files dragged between two folders of such a mount are copied, because a move would be refused.
+- The mount types are `fuse.gvfsd-fuse`, `fuse.mtpfs`, `fuse.jmtpfs`, `fuse.simple-mtpfs`,
+  `fuse.aft-mtp-mount` and `fuse.gphotofs` (`takes_copies_only()`).
+- A copy from there that ends before the reported size is kept, with a warning to check it before
+  deleting the original. The size may have been wrong, or the file may be incomplete. It never
+  replaces a file.
+- A copy made there cannot be undone, because there is no trash.
+
+**Open**
+- A size that is wrong but matches what was read cannot be noticed.
+- Not tried with a phone. The list of mount types comes from the programs' sources.
+
+---
+
 ## 2026-12-23 — Every place that removes or replaces files
 
 **Done**

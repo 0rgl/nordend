@@ -87,6 +87,11 @@ private:
 // empty when it is not there.
 [[nodiscard]] std::string mount_type_of(std::string_view mountinfo, dev_t device);
 
+// Phones and cameras (MTP, PTP) and everything opened through gvfs: a write that failed may be
+// told as done and a size may be wrong, so no original is removed or replaced on their word.
+[[nodiscard]] bool takes_copies_only(std::string_view mount_type);
+[[nodiscard]] bool takes_copies_only(dev_t device);
+
 // For tests: the decision is_remote makes from statfs's f_type and the mount's type in mountinfo.
 [[nodiscard]] bool is_remote_type(std::int64_t magic, std::string_view mount_type);
 

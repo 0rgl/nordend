@@ -6921,7 +6921,7 @@ void Browser::drop_paths(const std::filesystem::path& folder,
                        base);
         return;
     }
-    // On the same disk it moves, onto another it copies: which disk is a stat, on a worker.
+    // On the same disk it moves, onto another (or a phone) it copies: a stat, on a worker.
     ++operations_;
     std::filesystem::path from = paths.front().parent_path();  // before paths moves away
     pool_.submit(
@@ -6930,7 +6930,7 @@ void Browser::drop_paths(const std::filesystem::path& folder,
             struct stat to_stat{};
             struct stat from_stat{};
             return ::stat(folder.c_str(), &to_stat) == 0 && ::stat(from.c_str(), &from_stat) == 0 &&
-                   to_stat.st_dev == from_stat.st_dev;
+                   to_stat.st_dev == from_stat.st_dev && !fs::takes_copies_only(to_stat.st_dev);
         },
         [this, alive = alive_, folder, base, paths = std::move(paths)](bool same_disk) {
             if (!*alive) {
