@@ -27,7 +27,10 @@ TIFF, DNG, the raw camera containers, lossless JPEG, archives, text, documents, 
 - Renames use `RENAME_NOREPLACE`, so an existing file is never replaced, not even one that appeared a moment ago.
 - Copies are written under a hidden name and appear only when complete. A cancelled copy leaves nothing behind.
 - Moving between disks deletes the original only after the copy is safely on the disk.
+- With Replace, a copy is written to the disk before the old file goes.
 - A file that changes while it is being moved to another disk stays where it was.
+- While Quick Look is open, file commands act only on the file it shows.
+- A disk that a file operation uses cannot be unmounted, locked or ejected from Nordend.
 - Files are only copied to and from phones and gvfs or kio-fuse folders, never moved, because a failed write there can look like a finished one.
 - Extracting an archive can never write outside the folder you chose, and archive bombs are asked about first.
 
