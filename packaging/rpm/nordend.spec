@@ -19,7 +19,7 @@
 %endif
 
 Name:           nordend
-Version:        0.19.1
+Version:        0.19.2
 Release:        1%{?dist}
 Summary:        Native Wayland file manager
 
@@ -155,6 +155,12 @@ test -x %{_vpath_builddir}/tests/nordend-tests
 %{_datadir}/zsh/site-functions/_nordend
 
 %changelog
+* Thu Dec 24 2026 0rgl <30941756+0rgl@users.noreply.github.com> - 0.19.2-1
+- File commands act only on the file shown in Quick Look; a dropped move
+  no longer lets the other program delete the originals; Replace writes
+  the new file to the disk first; a disk in use cannot be ejected; nine
+  smaller fixes
+
 * Wed Dec 23 2026 0rgl <30941756+0rgl@users.noreply.github.com> - 0.19.1-1
 - Files no longer lost when moved between two paths to the same folder,
   changed during a move, trashed while Empty Trash is asking, or edited
