@@ -1038,7 +1038,9 @@ FileChooser and portals.conf; org.freedesktop.FileManager1; org.freedesktop.Appl
 
 ## Next
 
-0.19.1 is out (files no longer lost through a second path to the same folder, a change during a
+0.19.2 is out (file commands act only on the file Quick Look shows; safer dropped moves, Replace
+and disks in use; nine smaller fixes for copies, renames and archives),
+after 0.19.1 (files no longer lost through a second path to the same folder, a change during a
 move, Empty Trash, or edits to files opened from an archive; only copies to and from phones and
 gvfs or kio-fuse folders; an option to open every tab in split view),
 after 0.19.0 (a cancelled move between disks keeps its files; Find Files results as a folder; LUKS

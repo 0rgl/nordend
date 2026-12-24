@@ -4,6 +4,17 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-24 — Nordend 0.19.2
+
+**Done**
+- 0.19.2 released: the fixes from a second review of the code (#303, #304). Version, spec, Debian
+  changelog, nordend-setup, README, CHANGELOG and features.md updated.
+
+**Next**
+- Network shares and phones (MTP) for 0.20.0.
+
+---
+
 ## 2026-12-24 — More file operation fixes for 0.19.2
 
 **Done**
