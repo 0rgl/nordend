@@ -2473,3 +2473,187 @@ TEST_CASE("by_disk: one request for the folders of a disk, a linked folder its o
           Shown{{root / "a", {"x"}}, {root / "gone", {"x"}}});
     CHECK(by_disk({}).empty());
 }
+
+namespace {
+
+bool process_holds_inode(dev_t device, ino_t inode) {
+    std::error_code ignored;
+    for (const fs::directory_entry& entry : fs::directory_iterator{"/proc/self/fd", ignored}) {
+        int fd = -1;
+        try {
+            fd = std::stoi(entry.path().filename().string());
+        } catch (...) {
+            continue;
+        }
+        struct stat info{};
+        if (fd >= 0 && ::fstat(fd, &info) == 0 && info.st_dev == device && info.st_ino == inode) {
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
+TEST_CASE("transfer: replacing a copy flushes before rename, plain copy still paces") {
+    Tree t;
+    std::ofstream{t.from / "a.txt"} << "new a";
+    std::ofstream{t.from / "b.txt"} << "new b";
+    std::ofstream{t.to / "a.txt"} << "old a";
+    std::ofstream{t.to / "b.txt"} << "old b";
+
+    bool checked_replace = false;
+    bool held_after_replace = true;
+    const TransferResult replaced = nordend::fs::run_transfer(
+        {.kind = TransferKind::copy,
+         .source = t.from,
+         .names = {"a.txt", "b.txt"},
+         .destination = t.to,
+         .threads = 1},
+        {},
+        {.progress =
+             [&](const TransferProgress& progress) {
+                 if (!checked_replace && progress.files_done == 1) {
+                     checked_replace = true;
+                     const struct stat placed = stat_of(t.to / "a.txt");
+                     held_after_replace = process_holds_inode(placed.st_dev, placed.st_ino);
+                 }
+             },
+         .resolve = [](const Conflict& /*conflict*/) { return Resolution::replace; }});
+    CHECK(replaced.errors.empty());
+    CHECK(replaced.replaced == 2);
+    CHECK(checked_replace);
+    CHECK_FALSE(held_after_replace);
+    CHECK(read_file(t.to / "a.txt") == "new a");
+    CHECK(read_file(t.to / "b.txt") == "new b");
+
+    // Merging a folder with Replace also flushes each replaced file before rename.
+    fs::create_directories(t.to / "Trip");
+    std::ofstream{t.to / "Trip" / "a.jpg"} << "old trip a";
+    bool checked_merge = false;
+    bool held_after_merge = true;
+    const TransferResult merged = nordend::fs::run_transfer(
+        {.kind = TransferKind::copy,
+         .source = t.from,
+         .names = {"Trip"},
+         .destination = t.to,
+         .threads = 1},
+        {},
+        {.progress =
+             [&](const TransferProgress& progress) {
+                 if (!checked_merge && progress.files_done == 1 &&
+                     read_file(t.to / "Trip" / "a.jpg") == "Trip/a.jpg") {
+                     checked_merge = true;
+                     const struct stat placed = stat_of(t.to / "Trip" / "a.jpg");
+                     held_after_merge = process_holds_inode(placed.st_dev, placed.st_ino);
+                 }
+             },
+         .resolve = [](const Conflict& /*conflict*/) { return Resolution::replace; }});
+    CHECK(merged.errors.empty());
+    CHECK(checked_merge);
+    CHECK_FALSE(held_after_merge);
+    CHECK(read_file(t.to / "Trip" / "a.jpg") == "Trip/a.jpg");
+
+    // Plain copy without Replace still uses the paced path (keeps fd open until finish()).
+    Tree plain;
+    std::ofstream{plain.from / "p1.txt"} << "p1";
+    std::ofstream{plain.from / "p2.txt"} << "p2";
+    bool checked_plain = false;
+    bool held_after_plain = false;
+    const TransferResult copied = nordend::fs::run_transfer(
+        {.kind = TransferKind::copy,
+         .source = plain.from,
+         .names = {"p1.txt", "p2.txt"},
+         .destination = plain.to,
+         .threads = 1},
+        {},
+        {.progress =
+             [&](const TransferProgress& progress) {
+                 if (!checked_plain && progress.files_done == 1) {
+                     checked_plain = true;
+                     const struct stat placed = stat_of(plain.to / "p1.txt");
+                     held_after_plain = process_holds_inode(placed.st_dev, placed.st_ino);
+                 }
+             },
+         .resolve = nullptr});
+    CHECK(copied.errors.empty());
+    CHECK(checked_plain);
+    CHECK(held_after_plain);
+}
+
+TEST_CASE("transfer: destination folder stays open during transfer and closes after") {
+    const auto open_descriptors = [] {
+        return std::ranges::distance(fs::directory_iterator{"/proc/self/fd"});
+    };
+    Tree t;
+    const struct stat to_info = stat_of(t.to);
+    bool pinned = false;
+    const auto before = open_descriptors();
+    const TransferResult result = nordend::fs::run_transfer(
+        {.kind = TransferKind::move, .source = t.from, .names = {"notes.txt"}, .destination = t.to},
+        {},
+        {.progress =
+             [&](const TransferProgress& /*progress*/) {
+                 if (process_holds_inode(to_info.st_dev, to_info.st_ino)) {
+                     pinned = true;
+                 }
+             },
+         .resolve = nullptr});
+    CHECK(result.errors.empty());
+    CHECK(pinned);
+    CHECK(open_descriptors() == before);
+}
+
+TEST_CASE("transfer: orphan sidecar conflict names it, counts replaced and refuses a folder") {
+    Tree t;
+    std::ofstream{t.to / "P1.ORF.xmp"} << "orphan";
+    std::vector<Conflict> asked;
+    const TransferResult replaced =
+        t.run(TransferKind::copy, {"P1.ORF"},
+              {.progress = nullptr, .resolve = [&](const Conflict& conflict) {
+                   asked.push_back(conflict);
+                   return Resolution::replace;
+               }});
+    CHECK(replaced.errors.empty());
+    REQUIRE(asked.size() == 1);
+    CHECK(asked[0].name == "P1.ORF.xmp");
+    CHECK_FALSE(asked[0].target_directory);
+    CHECK(replaced.replaced == 1);
+    CHECK(replaced.items.empty());
+    CHECK(read_file(t.to / "P1.ORF") == "P1.ORF");
+    CHECK(read_file(t.to / "P1.ORF.xmp") == "P1.ORF.xmp");
+
+    // A folder taking a sidecar's name: reported as a target directory and never replaced.
+    Tree u;
+    fs::create_directories(u.to / "P1.ORF.xmp");
+    std::ofstream{u.to / "P1.ORF.xmp" / "keep.txt"} << "keep";
+    asked.clear();
+    const TransferResult blocked =
+        u.run(TransferKind::copy, {"P1.ORF"},
+              {.progress = nullptr, .resolve = [&](const Conflict& conflict) {
+                   asked.push_back(conflict);
+                   return Resolution::replace;
+               }});
+    REQUIRE(asked.size() == 1);
+    CHECK(asked[0].name == "P1.ORF.xmp");
+    CHECK(asked[0].target_directory);
+    CHECK_FALSE(blocked.errors.empty());
+    CHECK_FALSE(fs::exists(u.to / "P1.ORF"));
+    CHECK(read_file(u.to / "P1.ORF.xmp" / "keep.txt") == "keep");
+
+    // Same when the photo itself also exists as a file alongside the conflicting sidecar folder.
+    std::ofstream{u.to / "P1.ORF"} << "existing photo";
+    asked.clear();
+    const TransferResult blocked_both =
+        u.run(TransferKind::copy, {"P1.ORF"},
+              {.progress = nullptr, .resolve = [&](const Conflict& conflict) {
+                   asked.push_back(conflict);
+                   return Resolution::replace;
+               }});
+    REQUIRE(asked.size() == 1);
+    CHECK(asked[0].name == "P1.ORF.xmp");
+    CHECK(asked[0].target_directory);
+    CHECK_FALSE(blocked_both.errors.empty());
+    CHECK(read_file(u.to / "P1.ORF") == "existing photo");
+    CHECK(read_file(u.to / "P1.ORF.xmp" / "keep.txt") == "keep");
+}

@@ -75,19 +75,25 @@ std::vector<PaletteItem> Browser::palette_items() {
     const bool in_trash = folder && folder->is_trash();
     const std::vector<std::string> names = folder ? targets(*folder) : std::vector<std::string>{};
     const fs::Entry* const cursor = folder ? folder->cursor_entry() : nullptr;
+    const fs::Entry* const target_cursor =
+        quick_look_.is_open() && names.empty() ? nullptr : cursor;
     const bool results = folder && folder->is_search();
     const bool editable = folder && !in_trash && !results && !folder->is_archive();
     const bool changeable = editable || results;
 
     // Opening and moving.
-    if (cursor != nullptr) {
+    if (target_cursor != nullptr) {
         add("command:open", core::tr("Open"), "Enter", [this] {
+            if (quick_look_.is_open()) {
+                open_shown(Clock::now());
+                return;
+            }
             ui::KeyEvent enter;
             enter.keysym = XKB_KEY_Return;
             view_key(enter, Clock::now());
         });
     }
-    if (cursor != nullptr && !in_trash && !folder->is_archive() && choices_ && open_with_) {
+    if (target_cursor != nullptr && !in_trash && !folder->is_archive() && choices_ && open_with_) {
         add("command:open_with", core::tr("Open With…"), "", [this] { open_with_palette(); });
     }
     if (can_set_default_app(folder)) {
@@ -132,9 +138,9 @@ std::vector<PaletteItem> Browser::palette_items() {
         command(Command::new_folder, "new_folder", core::tr("New Folder"));
         command(Command::new_file, "new_file", core::tr("New Empty File"));
     }
-    if (results && cursor != nullptr) {
+    if (results && target_cursor != nullptr) {
         add("command:show_in_folder", core::tr("Show in Folder"), "",
-            [this, path = folder->path_of(*cursor)] { show_items({path}, false); });
+            [this, path = folder->path_of(*target_cursor)] { show_items({path}, false); });
     }
     if (results) {
         command(Command::refresh, "refresh", core::tr("Search Again"));
@@ -375,6 +381,9 @@ void Browser::open_with_palette() {
     // What it would open: the selected entries of the cursor's kind, else the cursor's (as the
     // context menu's "Open With").
     const std::vector<std::string> names = targets(*folder);
+    if (names.empty()) {
+        return;
+    }
     std::vector<fs::Entry> files;
     for (const fs::Entry& entry : folder->entries()) {
         if (entry.is_directory() == cursor->is_directory() &&
@@ -427,6 +436,9 @@ bool Browser::can_set_default_app(const std::shared_ptr<Folder>& folder) const {
     const fs::Entry* const cursor = folder->cursor_entry();
     if (cursor == nullptr || cursor->is_directory()) {
         return false;
+    }
+    if (quick_look_.is_open()) {
+        return cursor->name == quick_look_.shown();
     }
     if (folder->selected_count() == 0 ||
         (folder->selected_count() == 1 && folder->is_selected(cursor->name))) {

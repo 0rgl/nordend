@@ -236,6 +236,8 @@ README's [What's next](../README.md#whats-next).
   application without closing Quick Look, showing a brief confirmation pill at the top (on folders
   and archives they step inside, in `--pick` they accept the shown file, and in the trash they
   explain that the file must be restored first); a click beside the page still closes Quick Look.
+  While Quick Look is open, file commands (keys, context menu, command palette) act only on the
+  shown file; if the cursor has moved away from it, they do nothing.
   Long lines scroll sideways
   (Shift+wheel, or the touchpad), the line numbers staying put; Home and End reach the text's top
   and bottom, Page Up and Page Down a page (the arrows still walk the folder). The caption says
@@ -437,8 +439,10 @@ README's [What's next](../README.md#whats-next).
   - dates (to the nanosecond), permissions and symbolic links are kept, and darktable sidecars
     travel with their photo, even under a new name;
   - cut files fade until pasted (Escape keeps them where they are);
-  - a taken name asks on a card: Replace (the old file goes only once the new one is complete),
-    Skip, Keep both ("P1 2.ORF", sidecars included), for this one or for the rest; for two
+  - a taken name asks on a card: Replace (the new file is written to disk first, so the
+    old one stays if that fails), Skip, Keep both ("P1 2.ORF", sidecars included), for this one or
+    for the rest; a taken darktable sidecar name is asked about by that name and counts as replaced
+    for undo; a folder with that name is never replaced; for two
     folders Merge: their files put together, each file whose name is taken there asked on the
     same card (a photo with its sidecars, folders inside merged without a question; a Merge for
     the rest never answers for the files); pasting into the same folder keeps both by itself;
@@ -473,7 +477,9 @@ README's [What's next](../README.md#whats-next).
   A folder never goes into itself, and dropping where the files already are does nothing. Other
   programs receive the files as file URIs and paths (Firefox, terminals), only to copy: Nordend
   never deletes its files because another program says it took them. Files dragged from another
-  program (Firefox's downloads) are copied. A picture dragged from a browser is saved as
+  program are copied, or moved if you ask for it. Nordend never tells that program the move is
+  finished, so it does not delete its files when a transfer fails. The bookmarks accept a copy
+  only. A picture dragged from a browser is saved as
   "Dropped image" with its format's extension (read from its bytes: PNG, JPEG, GIF, WebP, AVIF,
   JPEG XL, TIFF), a web address or selected text as "Dropped text.txt"; files win when a drag
   offers both, a taken name gets a number, Ctrl+Z trashes the new file, and Nordend never fetches
@@ -501,7 +507,8 @@ README's [What's next](../README.md#whats-next).
     Quick Look work as anywhere else; it follows what other programs trash or restore, live;
   - Restore (right click) puts things back where they were, makes their folder again if it is
     gone, asks on the card when the name is taken (a folder is never merged), and brings a
-    photo's darktable sidecars back with it. Never to another disk, and no folder is made for a
+    photo's darktable sidecars back with it; a file replaced by a restore cannot be brought back by
+    Ctrl+Z, and the status bar says how many. Never to another disk, and no folder is made for a
     restore that cannot happen: an entry whose relative path climbs off its disk with `..`,
     which the Trash Specification does not allow, is listed, marked "off its disk" in the info
     pane, and can be deleted but not restored (issue #66);
@@ -678,7 +685,10 @@ README's [What's next](../README.md#whats-next).
   a worker; bind mounts are skipped (btrfs subvolumes kept) and `/etc/fstab` `x-gvfs-show`,
   `x-gvfs-hide` and `x-gvfs-name` options are honored. The eject icon of
   an external disk unmounts every partition on it and powers it off, taking the view home first if
-  it shows that disk; LUKS volumes on it are locked in between. "In use" says to close what is
+  it shows that disk; LUKS volumes on it are locked in between. Unmount, Lock and Eject are refused,
+  and the tabs stay open, while a running, paused or queued file operation uses the disk (for
+  Eject, any partition of the drive). Operations also keep their folders open, so an external
+  `umount` is refused until they end. "In use" says to close what is
   open there, and when udisks2 still will not power it off (a file system Nordend does not list)
   its reason is said (0rgl's issue #41). The right click mounts, unmounts and ejects. The list follows disks coming and going; nothing waits on udisks2. If the system bus
   or udisks2 restarts, Nordend reconnects automatically and refreshes the list.

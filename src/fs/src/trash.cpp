@@ -23,6 +23,7 @@
 #include <utility>
 #include <vector>
 
+#include "dir_pins.hpp"
 #include "names.hpp"
 #include "nordend/core/file.hpp"
 #include "nordend/core/i18n.hpp"
@@ -385,6 +386,9 @@ TransferResult Trasher::run() {
         result_.refused = std::format("{}: {}", request_.source.string(), canonical.message());
         return result_;
     }
+    DirPins pins;
+    pins.pin(source_);
+    pins.pin_entries(source_, request_.names);
     Picked picked = by_folder(source_, request_.names);
     result_.errors = std::move(picked.errors);
     if (picked.folders.empty()) {
@@ -395,6 +399,7 @@ TransferResult Trasher::run() {
         return result_;
     }
     trash_ = std::move(*trash);
+    pins.pin(trash_.path);
     const std::filesystem::path trash_path =
         std::filesystem::weakly_canonical(trash_.path, canonical);
     const auto within = [](const std::filesystem::path& inner, const std::filesystem::path& outer) {
@@ -819,10 +824,15 @@ TransferResult Restorer::run() {
         std::vector<Found> sidecars;
     };
 
+    DirPins pins;
     std::vector<Group> groups;
     for (const std::string& name : request_.names) {
         const std::filesystem::path item{name};
-        Trashed& trash = trash_of(item.parent_path().parent_path());
+        const std::filesystem::path trash_dir = item.parent_path().parent_path();
+        if (!trashes_.contains(trash_dir)) {
+            pins.pin(trash_dir);
+        }
+        Trashed& trash = trash_of(trash_dir);
         const std::expected<Found, std::string> found = trash.find(item);
         if (!found) {
             result_.errors.push_back(found.error());
@@ -840,6 +850,7 @@ TransferResult Restorer::run() {
     std::erase_if(groups,
                   [&following](const Group& group) { return following.contains(group.item.item); });
     for (const Group& group : groups) {
+        pins.pin(group.item.info.original.parent_path());
         progress_.files_total += 1 + group.sidecars.size();
     }
     report();
@@ -879,17 +890,31 @@ TransferResult Restorer::run() {
             sidecar_names.push_back(sidecar.info.original.filename().string());
         }
         std::string name = original;
-        bool conflict = status_of(directory / name).has_value();
+        const std::optional<struct stat> main_there = status_of(directory / name);
+        bool conflict = main_there.has_value();
+        std::string conflict_name = name;
+        bool sidecar_folder = false;
         for (const std::string& sidecar : sidecar_names) {
-            conflict = conflict ||
-                       status_of(directory / sidecar_name(sidecar, original, name)).has_value();
+            const std::string as = sidecar_name(sidecar, original, name);
+            if (const std::optional<struct stat> side_there = status_of(directory / as)) {
+                conflict = true;
+                if (!main_there && conflict_name == name) {
+                    conflict_name = as;
+                }
+                if (S_ISDIR(side_there->st_mode)) {
+                    sidecar_folder = true;
+                    if (!main_there || !S_ISDIR(main_there->st_mode)) {
+                        conflict_name = as;
+                    }
+                }
+            }
         }
         bool replace = false;
         if (conflict) {
-            const std::optional<struct stat> there = status_of(directory / name);
-            const bool target_directory = there && S_ISDIR(there->st_mode);
+            const bool target_directory =
+                (main_there && S_ISDIR(main_there->st_mode)) || sidecar_folder;
             const Resolution resolution =
-                callbacks_.resolve ? callbacks_.resolve({.name = name,
+                callbacks_.resolve ? callbacks_.resolve({.name = conflict_name,
                                                          .destination = directory,
                                                          .directory = group.item.directory,
                                                          .target_directory = target_directory,
@@ -906,17 +931,40 @@ TransferResult Restorer::run() {
                 name = free_name(directory, original, group.item.directory, sidecar_names);
             } else if (group.item.directory || target_directory) {
                 result_.errors.push_back(
-                    core::trf("{}: a folder is not replaced; keep both or skip", original));
+                    core::trf("{}: a folder is not replaced; keep both or skip", conflict_name));
                 continue;
             } else {
                 replace = true;
+            }
+        }
+        bool replaced = replace && status_of(directory / name).has_value();
+        if (replace) {
+            bool blocked_folder = false;
+            for (const std::string& sidecar : sidecar_names) {
+                const std::string as = sidecar_name(sidecar, original, name);
+                if (const std::optional<struct stat> side_there = status_of(directory / as)) {
+                    if (S_ISDIR(side_there->st_mode)) {
+                        result_.errors.push_back(
+                            core::trf("{}: a folder is not replaced; keep both or skip", as));
+                        blocked_folder = true;
+                        break;
+                    }
+                    replaced = true;
+                }
+            }
+            if (blocked_folder) {
+                continue;
             }
         }
         if (!put_back(group.item, directory, name, replace)) {
             continue;  // the photo stays: its sidecars stay with it
         }
         result_.placed.push_back(name);
-        result_.items.push_back({.from = group.item.item, .to = directory / name});
+        if (replaced) {
+            ++result_.replaced;
+        } else {
+            result_.items.push_back({.from = group.item.item, .to = directory / name});
+        }
         for (const Found& sidecar : group.sidecars) {
             const std::string to =
                 sidecar_name(sidecar.info.original.filename().string(), original, name);

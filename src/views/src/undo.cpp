@@ -51,20 +51,20 @@ std::vector<fs::TransferRequest> move_back(const FileOperation& operation) {
 }
 
 std::string describe(const FileOperation& operation) {
-    const std::size_t count = operation.items.size();
-    std::string what = count == 1
-                           ? std::format("“{}”", operation.items.front().to.filename().string())
-                           : core::trnf("{} item", "{} items", count, count);
+    const std::size_t count = operation.items.size() + operation.replaced;
+    const bool named = count == 1 && operation.items.size() == 1;
+    std::string what = named ? std::format("“{}”", operation.items.front().to.filename().string())
+                             : core::trnf("{} item", "{} items", count, count);
     switch (operation.kind) {
         case FileOperation::Kind::rename:
-            if (count == 1) {
+            if (named) {
                 return core::trf("“{}” is “{}” again",
                                  operation.items.front().from.filename().string(),
                                  operation.items.front().to.filename().string());
             }
             return core::trnf("{} item renamed", "{} items renamed", count, count);
         case FileOperation::Kind::trash:
-            if (count == 1) {
+            if (named) {
                 return core::trf("“{}” moved to the trash",
                                  operation.items.front().from.filename().string());
             }
@@ -73,7 +73,7 @@ std::string describe(const FileOperation& operation) {
             return core::trf("{} restored", what);
         case FileOperation::Kind::copy:
         case FileOperation::Kind::move:
-            if (count > 0) {
+            if (!operation.items.empty()) {
                 return core::trf("{} back in {}", what,
                                  operation.items.front().to.parent_path().filename().string());
             }

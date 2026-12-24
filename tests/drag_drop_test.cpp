@@ -1607,3 +1607,56 @@ TEST_CASE("sidebar tree: the chevron unfolds, a name opens, F6 lands on it; no d
     CHECK(tree.levels() == 0);
     CHECK(f.browser.sidebar().current_folder().empty());
 }
+
+TEST_CASE("drop: a move is never finished as moved, and bookmarks offer copy only") {
+    Fixture f;
+    if (!f.gl) {
+        return;
+    }
+    const fs::path outside = f.dir.path / "outside";
+    fs::create_directories(outside / "folder");
+    std::ofstream{outside / "note.txt"} << "note";
+    f.show(f.root, Browser::Mode::details);
+
+    const std::pair<float, float> below{60.0F, 600.0F};
+    REQUIRE(f.browser.sidebar().in_bookmark_zone(below.first, below.second));
+
+    // Over the bookmarks zone: offer copy only so the source never deletes a bookmarked folder.
+    f.dnd.types = {"text/uri-list"};
+    f.dnd.source_actions = nordend::ui::kDndCopy | nordend::ui::kDndMove;
+    f.dnd.action = nordend::ui::kDndMove;
+    f.dnd.data = nordend::views::uri_list(std::vector<fs::path>{outside / "folder"});
+    f.browser.drop_event({.kind = DropEvent::Kind::enter, .x = below.first, .y = below.second});
+    CHECK(f.dnd.accepted == std::optional<std::string>{"text/uri-list"});
+    CHECK(f.dnd.accepted_actions == nordend::ui::kDndCopy);
+    f.drop_at(below);
+    REQUIRE(run_until(f.loop, [&f] { return !f.dnd.taken.empty() && !f.browser.loading(); }));
+    CHECK_FALSE(f.dnd.taken.back());
+    CHECK(fs::is_directory(outside / "folder"));
+
+    // Into a folder with Move: Nordend moves the file itself, so finish reports false.
+    const auto album = f.point_of(f.root, "album");
+    f.dnd.action = nordend::ui::kDndMove;
+    f.dnd.data = nordend::views::uri_list(std::vector<fs::path>{outside / "note.txt"});
+    f.browser.drop_event({.kind = DropEvent::Kind::enter, .x = album.first, .y = album.second});
+    CHECK(f.dnd.accepted_actions == (nordend::ui::kDndCopy | nordend::ui::kDndMove));
+    f.drop_at(album);
+    REQUIRE(run_until(f.loop, [&f] {
+        return f.dnd.taken.size() == 2 && !f.browser.loading() &&
+               f.browser.transfers_pending() == 0;
+    }));
+    CHECK_FALSE(f.dnd.taken.back());
+    CHECK(listing(f.album) == Names{"note.txt"});
+
+    // A regular copy drop still finishes as taken.
+    std::ofstream{outside / "copy.txt"} << "copy";
+    f.dnd.action = nordend::ui::kDndCopy;
+    f.dnd.data = nordend::views::uri_list(std::vector<fs::path>{outside / "copy.txt"});
+    f.drop_at(album);
+    REQUIRE(run_until(f.loop, [&f] {
+        return f.dnd.taken.size() == 3 && !f.browser.loading() &&
+               f.browser.transfers_pending() == 0;
+    }));
+    CHECK(f.dnd.taken.back());
+    CHECK(listing(f.album) == Names{"copy.txt", "note.txt"});
+}

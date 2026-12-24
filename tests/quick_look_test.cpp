@@ -3457,3 +3457,146 @@ TEST_CASE("quick look: growing back cancels in-flight shrink reload and drops la
     CHECK(look.resize_pending());
     CHECK(glGetError() == GL_NO_ERROR);
 }
+
+TEST_CASE("quick look: file commands act only on the shown entry, and do nothing when it drifted") {
+    nordend::test::TempDir trash_dir;
+    Fixture f;
+    f.browser.set_home_trash(trash_dir.path);
+    REQUIRE(f.settle());
+
+    auto& look = f.browser.quick_look();
+    auto& folder = f.browser.columns().column(0).folder();
+    const auto has_entry = [&folder](std::string_view name) {
+        return std::ranges::any_of(folder.entries(),
+                                   [name](const auto& entry) { return entry.name == name; });
+    };
+
+    // Select a.png, b.jpg and notes.txt; cursor lands on notes.txt.
+    f.press(XKB_KEY_Down);                   // sub
+    f.press(XKB_KEY_Down);                   // a.png
+    f.press(XKB_KEY_Down, {.shift = true});  // a.png, b.jpg
+    f.press(XKB_KEY_Down, {.shift = true});  // a.png, b.jpg, notes.txt
+    REQUIRE(folder.selected_count() == 3);
+
+    f.press(XKB_KEY_space);
+    REQUIRE(look.is_open());
+    REQUIRE(look.shown() == "notes.txt");
+
+    // Ctrl+X cuts only the shown file.
+    f.press(XKB_KEY_x, {.ctrl = true});
+    CHECK(f.browser.cut_marks().names == std::unordered_set<std::string>{"notes.txt"});
+
+    // F2 edits only the shown file, not the multi-selection underneath.
+    f.press(XKB_KEY_F2);
+    REQUIRE(f.browser.name_editor().active());
+    CHECK(f.browser.name_editor().field().text() == "notes.txt");
+    f.press(XKB_KEY_Escape);
+    REQUIRE_FALSE(f.browser.name_editor().active());
+
+    // Shift+Delete asks only about the shown file.
+    f.press(XKB_KEY_space);
+    REQUIRE(look.is_open());
+    REQUIRE(look.shown() == "notes.txt");
+    f.press(XKB_KEY_Delete, {.shift = true});
+    REQUIRE(f.browser.confirm_dialog().is_open());
+    CHECK(f.browser.confirm_dialog().title() == "Delete “notes.txt” permanently?");
+    f.press(XKB_KEY_Escape);
+    REQUIRE_FALSE(f.browser.confirm_dialog().is_open());
+
+    // Context menu and command palette also act only on the shown file.
+    f.press(XKB_KEY_Menu);
+    REQUIRE(f.browser.context_menu().is_open());
+    const auto menu_erase =
+        std::ranges::find(f.browser.context_menu().items(), "erase", &nordend::views::MenuItem::id);
+    REQUIRE(menu_erase != f.browser.context_menu().items().end());
+    const auto erase_action = menu_erase->action;
+    f.press(XKB_KEY_Escape);
+    REQUIRE_FALSE(f.browser.context_menu().is_open());
+    erase_action();
+    REQUIRE(f.browser.confirm_dialog().is_open());
+    CHECK(f.browser.confirm_dialog().title() == "Delete “notes.txt” permanently?");
+    f.press(XKB_KEY_Escape);
+    REQUIRE_FALSE(f.browser.confirm_dialog().is_open());
+
+    const auto palette_open = f.browser.palette_items();
+    const auto has_palette = [](const std::vector<nordend::views::PaletteItem>& items,
+                                std::string_view id) {
+        return std::ranges::any_of(items, [id](const auto& item) { return item.id == id; });
+    };
+    CHECK(has_palette(palette_open, "command:open"));
+    CHECK(has_palette(palette_open, "command:trash"));
+    CHECK(has_palette(palette_open, "command:rename"));
+
+    // Delete trashes only the shown file, leaving the rest of the selection intact.
+    f.press(XKB_KEY_Delete);
+    REQUIRE(run_until(f.loop, [&f] { return f.browser.transfers_pending() == 0; }));
+    CHECK_FALSE(fs::exists(f.dir.path / "notes.txt"));
+    CHECK(fs::exists(f.dir.path / "a.png"));
+    CHECK(fs::exists(f.dir.path / "b.jpg"));
+    f.press(XKB_KEY_Escape);  // close Quick Look
+    REQUIRE(run_until(f.loop, [&] { return !has_entry("notes.txt"); }));
+    CHECK(folder.entries().size() == 3);
+
+    // Cursor outside the selection (a.png selected, cursor on b.jpg): Delete trashes b.jpg, not
+    // a.png.
+    folder.select_name("a.png");
+    f.press(XKB_KEY_Down, {.ctrl = true});
+    REQUIRE(folder.cursor_entry() != nullptr);
+    REQUIRE(folder.cursor_entry()->name == "b.jpg");
+    REQUIRE(folder.selected_names() == std::vector<std::string>{"a.png"});
+
+    f.press(XKB_KEY_space);
+    REQUIRE(look.is_open());
+    REQUIRE(look.shown() == "b.jpg");
+    f.press(XKB_KEY_Delete);
+    REQUIRE(run_until(f.loop, [&f] { return f.browser.transfers_pending() == 0; }));
+    CHECK_FALSE(fs::exists(f.dir.path / "b.jpg"));
+    CHECK(fs::exists(f.dir.path / "a.png"));
+    f.press(XKB_KEY_Escape);
+    REQUIRE(run_until(f.loop, [&] { return !has_entry("b.jpg"); }));
+    CHECK(folder.entries().size() == 2);
+
+    // Shown file renamed behind Quick Look's back before follow(): Delete, Cut, Rename and Menu do
+    // nothing.
+    folder.select_name("a.png");
+    f.press(XKB_KEY_space);
+    REQUIRE(look.is_open());
+    REQUIRE(look.shown() == "a.png");
+    fs::rename(f.dir.path / "a.png", f.dir.path / "moved.png");
+    REQUIRE(run_until(f.loop, [&] {
+        return folder.cursor_entry() != nullptr && folder.cursor_entry()->name == "moved.png";
+    }));
+    REQUIRE(look.shown() == "a.png");
+
+    f.press(XKB_KEY_x, {.ctrl = true});
+    CHECK_FALSE(f.browser.cut_marks().names.contains("moved.png"));
+    f.press(XKB_KEY_Delete);
+    CHECK(f.browser.transfers_pending() == 0);
+    CHECK(fs::exists(f.dir.path / "moved.png"));
+    f.press(XKB_KEY_F2);
+    CHECK_FALSE(f.browser.name_editor().active());
+    f.press(XKB_KEY_Menu);
+    CHECK_FALSE(f.browser.context_menu().is_open());
+
+    const auto palette_drifted = f.browser.palette_items();
+    CHECK_FALSE(has_palette(palette_drifted, "command:open"));
+    CHECK_FALSE(has_palette(palette_drifted, "command:trash"));
+    CHECK_FALSE(has_palette(palette_drifted, "command:erase"));
+    CHECK_FALSE(has_palette(palette_drifted, "command:rename"));
+    CHECK_FALSE(has_palette(palette_drifted, "command:cut"));
+
+    // Split view: switching panes closes Quick Look, so the other pane acts on its own selection.
+    f.press(XKB_KEY_Escape);
+    f.browser.toggle_split();
+    REQUIRE(f.browser.is_split());
+    REQUIRE(run_until(f.loop, [&f] { return !f.browser.loading(); }));
+    f.press(XKB_KEY_Down);  // sub
+    f.press(XKB_KEY_Down);  // moved.png
+    f.press(XKB_KEY_space);
+    REQUIRE(look.is_open());
+    REQUIRE(look.shown() == "moved.png");
+    f.browser.switch_pane();
+    CHECK_FALSE(look.is_open());
+    f.press(XKB_KEY_x, {.ctrl = true});
+    CHECK(f.browser.cut_marks().names == std::unordered_set<std::string>{"moved.png"});
+}

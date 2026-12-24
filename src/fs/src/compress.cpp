@@ -24,6 +24,7 @@
 #include <vector>
 #include <zlib.h>
 
+#include "dir_pins.hpp"
 #include "names.hpp"
 #include "nordend/core/file.hpp"
 #include "nordend/core/i18n.hpp"
@@ -311,6 +312,11 @@ public:
             return std::move(result_);
         }
         folders_.emplace(source, std::nullopt);  // a disk mounted in a folder goes too
+
+        DirPins pins;
+        pins.pin(request_.destination);
+        pins.pin(request_.source);
+        pins.pin_entries(request_.source, request_.names);
         progress_.preparing = true;
         report();
         Picked picked = by_folder(request_.source, request_.names);

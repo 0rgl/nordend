@@ -447,3 +447,220 @@ TEST_CASE("devices: udisks2 on the real system bus lists the disks (reads only)"
         MESSAGE(volume.name << " " << volume.device << external << where);
     }
 }
+
+TEST_CASE("devices: unmount, lock and eject are refused while a transfer uses the disk") {
+    Fixture f;
+    const fs::path src = f.disk / "src";
+    const fs::path dst = f.disk / "dst";
+    const fs::path other = f.dir.path / "other";
+    fs::create_directories(src);
+    fs::create_directories(dst);
+    fs::create_directories(other);
+    std::ofstream{src / "a.txt"} << "from src";
+    std::ofstream{dst / "a.txt"} << "in dst";
+
+    nordend::views::Devices devices{
+        .mount = {},
+        .unmount =
+            [&f](const std::string& volume, nordend::views::Devices::Done done) {
+                f.calls.push_back("unmount " + volume);
+                f.loop.post([done = std::move(done)] { done({}); });
+            },
+        .eject =
+            [&f](const std::string& volume, nordend::views::Devices::Done done) {
+                f.calls.push_back("eject " + volume);
+                f.loop.post([done = std::move(done)] { done({}); });
+            },
+        .mount_image = {},
+        .unlock = {},
+        .lock =
+            [&f](const std::string& volume, nordend::views::Devices::Done done) {
+                f.calls.push_back("lock " + volume);
+                f.loop.post([done = std::move(done)] { done({}); });
+            },
+    };
+    f.browser.set_devices(std::move(devices));
+
+    Place mounted = f.place(true);
+    mounted.disk.encrypted = "/dev/sdc1";
+    Place unrelated{.section = Place::Section::drives,
+                    .label = "other",
+                    .path = other,
+                    .icon = "usb",
+                    .disk = {.volume = "/dev/sdd1", .mounted = true, .ejectable = true}};
+    f.browser.set_places({mounted, unrelated});
+
+    // Start a copy inside the disk that pauses on the conflict card.
+    f.browser.go_to(src, "a.txt");
+    REQUIRE(f.settle());
+    f.browser.take_selection(false);
+    f.browser.open(dst);
+    REQUIRE(f.settle());
+    f.browser.paste();
+    REQUIRE(run_until(f.loop, [&f] { return f.browser.conflict_dialog().is_open(); }));
+    REQUIRE(f.browser.transfers_pending() == 1);
+
+    // Active transfer: unmount, lock and eject all refuse and leave the tab on the disk.
+    f.browser.unmount_place(mounted);
+    CHECK(f.calls.empty());
+    CHECK(f.shown() == dst);
+    CHECK_FALSE(f.message().empty());
+
+    f.browser.lock_place(mounted);
+    CHECK(f.calls.empty());
+    CHECK(f.shown() == dst);
+
+    f.browser.eject_place(mounted);
+    CHECK(f.calls.empty());
+    CHECK(f.shown() == dst);
+
+    // Paused transfer: still refused.
+    f.browser.toggle_pause_transfer();
+    f.browser.unmount_place(mounted);
+    CHECK(f.calls.empty());
+    CHECK(f.shown() == dst);
+    f.browser.toggle_pause_transfer();
+
+    // Another disk not used by the transfer still unmounts normally.
+    f.browser.unmount_place(unrelated);
+    REQUIRE(run_until(f.loop, [&f] { return !f.calls.empty(); }));
+    CHECK(f.calls == std::vector<std::string>{"unmount /dev/sdd1"});
+
+    // Once the transfer stops, the disk can be unmounted again.
+    f.calls.clear();
+    f.browser.cancel_transfer();
+    REQUIRE(run_until(f.loop, [&f] { return f.browser.transfers_pending() == 0; }));
+    f.browser.unmount_place(mounted);
+    REQUIRE(run_until(f.loop, [&f] { return !f.calls.empty(); }));
+    CHECK(f.calls == std::vector<std::string>{"unmount /dev/sdb1"});
+
+    // Multi-partition drive: ejecting partition 1 is refused while a transfer uses partition 2.
+    f.calls.clear();
+    const fs::path part2 = f.dir.path / "media" / "part2";
+    fs::create_directories(part2 / "src");
+    fs::create_directories(part2 / "dst");
+    std::ofstream{part2 / "src" / "a.txt"} << "from part2";
+    std::ofstream{part2 / "dst" / "a.txt"} << "in part2";
+    Place p1 = f.place(true);
+    p1.disk.drive = "/org/freedesktop/UDisks2/drives/stick";
+    Place p2{.section = Place::Section::drives,
+             .label = "part2",
+             .path = part2,
+             .icon = "usb",
+             .disk = {.volume = "/dev/sdb2",
+                      .mounted = true,
+                      .ejectable = true,
+                      .drive = "/org/freedesktop/UDisks2/drives/stick"}};
+    f.browser.set_places({p1, p2});
+    f.browser.go_to(part2 / "src", "a.txt");
+    REQUIRE(f.settle());
+    f.browser.take_selection(false);
+    f.browser.open(part2 / "dst");
+    REQUIRE(f.settle());
+    f.browser.paste();
+    REQUIRE(run_until(f.loop, [&f] { return f.browser.conflict_dialog().is_open(); }));
+    f.browser.eject_place(p1);
+    CHECK(f.calls.empty());
+    CHECK(f.shown() == part2 / "dst");
+    f.browser.cancel_transfer();
+    REQUIRE(run_until(f.loop, [&f] { return f.browser.transfers_pending() == 0; }));
+}
+
+TEST_CASE("devices: unmount and eject are refused when a disk sits under the transfer's names") {
+    Fixture f;
+    const fs::path media = f.dir.path / "parent";
+    const fs::path usb_mount = media / "USB";
+    const fs::path backup = f.dir.path / "backup";
+    const fs::path other_disk = f.dir.path / "other";
+    fs::create_directories(usb_mount);
+    fs::create_directories(backup / "USB");
+    fs::create_directories(other_disk);
+    std::ofstream{usb_mount / "film.mkv"} << "movie";
+    std::ofstream{media / "other.txt"} << "outside usb";
+    std::ofstream{backup / "film.mkv"} << "existing movie";
+    std::ofstream{backup / "other.txt"} << "existing other";
+
+    nordend::views::Devices devices{
+        .mount = {},
+        .unmount =
+            [&f](const std::string& volume, nordend::views::Devices::Done done) {
+                f.calls.push_back("unmount " + volume);
+                f.loop.post([done = std::move(done)] { done({}); });
+            },
+        .eject =
+            [&f](const std::string& volume, nordend::views::Devices::Done done) {
+                f.calls.push_back("eject " + volume);
+                f.loop.post([done = std::move(done)] { done({}); });
+            },
+        .mount_image = {},
+        .unlock = {},
+        .lock = {},
+    };
+    f.browser.set_devices(std::move(devices));
+
+    Place usb{.section = Place::Section::drives,
+              .label = "USB",
+              .path = usb_mount,
+              .icon = "usb",
+              .disk = {.volume = "/dev/sdb1", .mounted = true, .ejectable = true}};
+    Place unrelated{.section = Place::Section::drives,
+                    .label = "other",
+                    .path = other_disk,
+                    .icon = "usb",
+                    .disk = {.volume = "/dev/sdd1", .mounted = true, .ejectable = true}};
+    f.browser.set_places({usb, unrelated});
+
+    // Copying the mount directory itself from its parent blocks unmount and eject.
+    f.browser.go_to(media, "USB");
+    REQUIRE(f.settle());
+    f.browser.take_selection(false);
+    f.browser.open(backup);
+    REQUIRE(f.settle());
+    f.browser.paste();
+    REQUIRE(run_until(f.loop, [&f] { return f.browser.conflict_dialog().is_open(); }));
+
+    f.browser.unmount_place(usb);
+    CHECK(f.calls.empty());
+    f.browser.eject_place(usb);
+    CHECK(f.calls.empty());
+    f.browser.unmount_place(unrelated);
+    REQUIRE(run_until(f.loop, [&f] { return !f.calls.empty(); }));
+    CHECK(f.calls == std::vector<std::string>{"unmount /dev/sdd1"});
+
+    f.calls.clear();
+    f.browser.cancel_transfer();
+    REQUIRE(run_until(f.loop, [&f] { return f.browser.transfers_pending() == 0; }));
+
+    // Copying a nested search result ("USB/film.mkv") from the parent also blocks USB.
+    f.browser.open(nordend::fs::search_path(media, "film.mkv"));
+    REQUIRE(f.settle());
+    f.browser.columns().focused_folder()->select_name("USB/film.mkv");
+    f.browser.take_selection(false);
+    f.browser.open(backup);
+    REQUIRE(f.settle());
+    f.browser.paste();
+    REQUIRE(run_until(f.loop, [&f] { return f.browser.conflict_dialog().is_open(); }));
+
+    f.browser.unmount_place(usb);
+    CHECK(f.calls.empty());
+    f.browser.eject_place(usb);
+    CHECK(f.calls.empty());
+    f.browser.cancel_transfer();
+    REQUIRE(run_until(f.loop, [&f] { return f.browser.transfers_pending() == 0; }));
+
+    // An unrelated entry in the same parent folder does not block USB.
+    f.browser.go_to(media, "other.txt");
+    REQUIRE(f.settle());
+    f.browser.take_selection(false);
+    f.browser.open(backup);
+    REQUIRE(f.settle());
+    f.browser.paste();
+    REQUIRE(run_until(f.loop, [&f] { return f.browser.conflict_dialog().is_open(); }));
+
+    f.browser.unmount_place(usb);
+    REQUIRE(run_until(f.loop, [&f] { return !f.calls.empty(); }));
+    CHECK(f.calls == std::vector<std::string>{"unmount /dev/sdb1"});
+
+    f.browser.cancel_transfer();
+    REQUIRE(run_until(f.loop, [&f] { return f.browser.transfers_pending() == 0; }));
+}

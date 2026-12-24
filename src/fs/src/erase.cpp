@@ -21,6 +21,7 @@
 #include <utility>
 #include <vector>
 
+#include "dir_pins.hpp"
 #include "names.hpp"
 #include "nordend/core/i18n.hpp"
 #include "nordend/fs/measure.hpp"
@@ -347,6 +348,19 @@ void Eraser::forget(const Group& group, const std::filesystem::path& item, bool 
 }
 
 TransferResult Eraser::run() {
+    DirPins pins;
+    if (request_.kind == TransferKind::empty_trash) {
+        for (const std::string& trash : request_.names) {
+            pins.pin(std::filesystem::path{trash});
+        }
+    } else if (is_trash(request_.source)) {
+        for (const std::string& name : request_.names) {
+            pins.pin_entry(std::filesystem::path{name});
+        }
+    } else {
+        pins.pin(request_.source);
+        pins.pin_entries(request_.source, request_.names);
+    }
     Mounted mounted;
     std::optional<OpenFolders> folders;
     std::vector<Group> groups = groups_of(request_, result_.errors, mounted, folders);

@@ -507,4 +507,47 @@ TEST_CASE("undo: what the messages say") {
     CHECK(nordend::views::describe({.kind = Kind::move,
                                     .items = {{.from = "/a/x.txt", .to = "/b/x.txt"}},
                                     .modes = {}}) == "“x.txt” back in b");
+    CHECK(nordend::views::describe(
+              {.kind = Kind::restore, .items = {}, .modes = {}, .replaced = 1}) ==
+          "1 item restored");
+    CHECK(nordend::views::describe(
+              {.kind = Kind::restore, .items = {}, .modes = {}, .replaced = 2}) ==
+          "2 items restored");
+    CHECK(nordend::views::describe({.kind = Kind::move, .items = {}, .modes = {}, .replaced = 1}) ==
+          "1 item");
+    CHECK(nordend::views::describe({.kind = Kind::restore,
+                                    .items = {{.from = "/T/files/x.txt", .to = "/a/x.txt"}},
+                                    .modes = {},
+                                    .replaced = 1}) == "2 items restored");
+}
+
+TEST_CASE("undo: undoing with Replace reports the replaced item instead of 0 items") {
+    Fixture f;
+    nordend::views::ConflictDialog& dialog = f.browser.conflict_dialog();
+
+    // Restore from Trash replacing a newer file with the same name.
+    f.show(f.photos, "P2.ORF");
+    f.run(key(XKB_KEY_Delete));
+    REQUIRE(listing(f.photos) == Names{"P1.ORF", "P1.ORF.xmp"});
+    std::ofstream{f.photos / "P2.ORF"} << "newer";
+
+    CHECK(f.press(key(XKB_KEY_z, kCtrl)));
+    REQUIRE(run_until(f.loop, [&] { return dialog.is_open(); }));
+    CHECK(f.press(key(XKB_KEY_r)));  // Replace
+    REQUIRE(f.settle());
+    CHECK(f.message() == "Undone: 1 item restored");
+
+    // Move back replacing a newer file with the same name.
+    f.show(f.photos, "P2.ORF");
+    CHECK(f.press(key(XKB_KEY_x, kCtrl)));
+    f.show(f.album, "");
+    f.run(key(XKB_KEY_v, kCtrl));
+    REQUIRE(listing(f.album) == Names{"P2.ORF"});
+    std::ofstream{f.photos / "P2.ORF"} << "newer again";
+
+    CHECK(f.press(key(XKB_KEY_z, kCtrl)));
+    REQUIRE(run_until(f.loop, [&] { return dialog.is_open(); }));
+    CHECK(f.press(key(XKB_KEY_r)));  // Replace
+    REQUIRE(f.settle());
+    CHECK(f.message() == "Undone: 1 item");
 }

@@ -521,3 +521,89 @@ TEST_CASE("trash folder: system, unmounted automount and network mounts are not 
     CHECK(points == std::vector<fs::path>{"/", "/dev/shm", "/efi", "/run/media/me/My Disk",
                                           "/var/lib/containers/overlay"});
 }
+
+TEST_CASE("trash folder: restoring with Replace counts replaced and undo refuses") {
+    Trashes t;
+    Trashes::make(t.photos / "P1.ORF", "old");
+    t.trash(t.photos, {"P1.ORF"});
+    Trashes::make(t.photos / "P1.ORF", "current");
+    const fs::path files = t.sources.home / "files";
+
+    const TransferResult result = restore({(files / "P1.ORF").string()}, Resolution::replace);
+    CHECK(result.errors.empty());
+    CHECK(result.placed == Names{"P1.ORF"});
+    CHECK(result.replaced == 1);
+    CHECK(result.items.empty());
+    CHECK(read_file(t.photos / "P1.ORF") == "old");
+
+    // In Browser: Ctrl+Z after Restore + Replace says the replaced file cannot be brought back.
+    Trashes::make(t.photos / "a.txt", "trashed version");
+    t.trash(t.photos, {"a.txt"});
+    Trashes::make(t.photos / "a.txt", "newer version");
+
+    EventLoop loop;
+    nordend::core::WorkerPool pool{loop, 2};
+    nordend::fs::DirectoryWatcher watcher{loop};
+    Browser browser{loop,    pool,
+                    watcher, nordend::fs::MimeDatabase::load(),
+                    [] {},   [](nordend::ui::CursorShape /*shape*/) {}};
+    browser.set_home_trash(t.sources.home);
+    browser.open(nordend::fs::trash_path());
+    browser.set_mode(Browser::Mode::details);
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+    const std::shared_ptr<nordend::views::Folder> folder = browser.details().folder();
+    REQUIRE(run_until(loop, [&] { return !folder->entries().empty(); }));
+    folder->select_name("a.txt");
+    browser.restore();
+    REQUIRE(run_until(loop, [&] { return browser.conflict_dialog().is_open(); }));
+    nordend::ui::KeyEvent r;
+    r.keysym = XKB_KEY_r;
+    CHECK(browser.key(r, Browser::Clock::now()));
+    REQUIRE(
+        run_until(loop, [&] { return !browser.loading() && browser.transfers_pending() == 0; }));
+    CHECK(read_file(t.photos / "a.txt") == "trashed version");
+
+    nordend::ui::KeyEvent undo;
+    undo.keysym = XKB_KEY_z;
+    undo.modifiers = {.ctrl = true};
+    CHECK(browser.key(undo, Browser::Clock::now()));
+    CHECK(browser.status_bar().message() == "1 replaced file cannot be brought back");
+    CHECK(read_file(t.photos / "a.txt") == "trashed version");
+}
+
+TEST_CASE(
+    "trash folder: restoring over an orphan sidecar names it, counts replaced and refuses a "
+    "folder") {
+    Trashes t;
+    Trashes::make(t.photos / "P1.ORF", "raw");
+    Trashes::make(t.photos / "P1.ORF.xmp", "trashed xmp");
+    t.trash(t.photos, {"P1.ORF"});
+    Trashes::make(t.photos / "P1.ORF.xmp", "orphan xmp");
+    const fs::path files = t.sources.home / "files";
+
+    std::vector<Conflict> asked;
+    const TransferResult replaced =
+        restore({(files / "P1.ORF").string()}, Resolution::replace, &asked);
+    CHECK(replaced.errors.empty());
+    REQUIRE(asked.size() == 1);
+    CHECK(asked[0].name == "P1.ORF.xmp");
+    CHECK_FALSE(asked[0].target_directory);
+    CHECK(replaced.replaced == 1);
+    CHECK(replaced.items.empty());
+    CHECK(read_file(t.photos / "P1.ORF") == "raw");
+    CHECK(read_file(t.photos / "P1.ORF.xmp") == "trashed xmp");
+
+    // A folder taking the sidecar's name: marked target_directory and refused on Replace.
+    t.trash(t.photos, {"P1.ORF"});
+    fs::create_directories(t.photos / "P1.ORF.xmp");
+    Trashes::make(t.photos / "P1.ORF.xmp" / "keep.txt", "keep");
+    asked.clear();
+    const TransferResult blocked =
+        restore({(files / "P1.ORF").string()}, Resolution::replace, &asked);
+    REQUIRE(asked.size() == 1);
+    CHECK(asked[0].name == "P1.ORF.xmp");
+    CHECK(asked[0].target_directory);
+    CHECK_FALSE(blocked.errors.empty());
+    CHECK_FALSE(fs::exists(t.photos / "P1.ORF"));
+    CHECK(read_file(t.photos / "P1.ORF.xmp" / "keep.txt") == "keep");
+}
