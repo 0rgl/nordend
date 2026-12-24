@@ -225,6 +225,9 @@ void list_tar(Stream& stream, const Limits& limits, Listing& listing) {
             size = *pending.size;
         }
         if (flag == 'V') {  // a volume's label: not an entry
+            if (size > UINT64_MAX - kBlock) {
+                damaged(core::translatable("a header is broken"));
+            }
             skip(stream, size + padding(size));
             pending = {};
             continue;

@@ -81,7 +81,9 @@ const SelectionSummary& Folder::summary() const {
                 ++summary.folders;
             } else {
                 ++summary.files;
-                summary.bytes += entry.size;
+                summary.bytes = summary.bytes > UINT64_MAX - entry.size
+                                    ? UINT64_MAX
+                                    : summary.bytes + entry.size;
             }
         }
         summary_ = summary;
@@ -113,39 +115,61 @@ void Folder::set_order(const fs::SortOrder& order) {
 }
 
 void Folder::on_change(const fs::ModelChange& change) {
+    const bool selection_was = !selected_.empty();
+    const std::string cursor_was = cursor_name_;
+    const std::string anchor_was = anchor_;
     for (const std::string& name : change.removed) {
         sniffed_.erase(name);
         selected_.erase(name);
+        if (name == anchor_) {
+            anchor_.clear();
+        }
     }
     for (const std::string& name : change.updated) {
         sniffed_.erase(name);  // the content may be different now
     }
-    // All at once: one's new name may be another's old one.
+    const std::vector<fs::Entry>& list = entries();
+    std::optional<std::unordered_set<std::string_view>> shown_names;
+    const auto visible = [&](std::string_view name) {
+        if (!shown_names) {
+            shown_names.emplace();
+            shown_names->reserve(list.size());
+            for (const fs::Entry& entry : list) {
+                shown_names->insert(entry.name);
+            }
+        }
+        return shown_names->contains(name);
+    };
+    // All at once: one's new name may be another's old one; hidden ones drop out.
     std::vector<std::string> selected;
-    const std::string cursor_was = cursor_name_;
-    const std::string anchor_was = anchor_;
     for (const auto& [from, to] : change.renamed) {
         sniffed_.erase(from);
-        if (selected_.erase(from) > 0) {
+        const bool was_selected = selected_.erase(from) > 0;
+        const bool was_cursor = from == cursor_was;
+        const bool was_anchor = from == anchor_was;
+        if (!was_selected && !was_cursor && !was_anchor) {
+            continue;
+        }
+        const bool shown = visible(to);
+        if (was_selected && shown) {
             selected.push_back(to);
         }
-        if (from == cursor_was) {
-            cursor_name_ = to;
+        if (was_cursor) {
+            cursor_name_ = shown ? to : std::string{};
         }
-        if (from == anchor_was) {
-            anchor_ = to;
+        if (was_anchor) {
+            anchor_ = shown ? to : std::string{};
         }
     }
     selected_.insert(selected.begin(), selected.end());
 
-    const bool had_cursor = !cursor_name_.empty();
-    const bool had_selection = !selected_.empty();
+    const bool had_cursor = !cursor_was.empty();
+    const bool had_selection = selection_was || !selected_.empty();
     // A reset (reload after lost events) is followed by a new load: wait for it.
     const bool final_listing = model_.error() || (!change.reset && !model_.loading());
-    const std::vector<fs::Entry>& list = entries();
     const std::optional<std::size_t> before = cursor_index_;
     cursor_index_.reset();
-    if (had_cursor) {
+    if (!cursor_name_.empty()) {
         const auto it = std::ranges::find(list, cursor_name_, &fs::Entry::name);
         if (it != list.end()) {
             cursor_index_ = static_cast<std::size_t>(it - list.begin());
@@ -159,7 +183,7 @@ void Folder::on_change(const fs::ModelChange& change) {
             cursor_expected_ = false;
         }
     }
-    if (had_selection && final_listing && (change.loaded || model_.error())) {
+    if (!selected_.empty() && final_listing && (change.loaded || model_.error())) {
         // After a (re)load, names that did not come back are gone.
         std::unordered_set<std::string> present;
         for (const fs::Entry& entry : list) {

@@ -827,3 +827,47 @@ TEST_CASE("rename_paths: a name that cannot be given back keeps only its own fil
     CHECK(listing(dir.path / "a") == Names{"p", "p new", "q", "q2"});
     CHECK(listing(dir.path / "b").size() == 3'002);
 }
+
+TEST_CASE("rename_batch: case-differing chain and cycle succeed and undo cleanly") {
+    const TempDir dir;
+    make(dir.path, {"B.txt", "a.txt"});
+    const std::vector<NameChange> forward{{.from = "B.txt", .to = "c.txt"},
+                                          {.from = "a.txt", .to = "b.txt"}};
+    const BatchRenamed done = rename_batch(dir.path, forward);
+    CHECK(done.problem.empty());
+    CHECK(listing(dir.path) == Names{"b.txt", "c.txt"});
+    CHECK(contents(dir.path / "b.txt") == "a.txt");
+    CHECK(contents(dir.path / "c.txt") == "B.txt");
+
+    // Reversing the chain returns the exact original names and contents.
+    const std::vector<NameChange> backward{{.from = "c.txt", .to = "B.txt"},
+                                           {.from = "b.txt", .to = "a.txt"}};
+    const BatchRenamed undone = rename_batch(dir.path, backward);
+    CHECK(undone.problem.empty());
+    CHECK(listing(dir.path) == Names{"B.txt", "a.txt"});
+    CHECK(contents(dir.path / "a.txt") == "a.txt");
+    CHECK(contents(dir.path / "B.txt") == "B.txt");
+
+    // Case-differing cycle.
+    const TempDir cycle_dir;
+    make(cycle_dir.path, {"A.txt", "B.txt"});
+    const BatchRenamed cycled =
+        rename_batch(cycle_dir.path, std::vector<NameChange>{{.from = "A.txt", .to = "b.txt"},
+                                                             {.from = "B.txt", .to = "a.txt"}});
+    CHECK(cycled.problem.empty());
+    CHECK(listing(cycle_dir.path) == Names{"a.txt", "b.txt"});
+    CHECK(contents(cycle_dir.path / "a.txt") == "B.txt");
+    CHECK(contents(cycle_dir.path / "b.txt") == "A.txt");
+
+    // On a case-sensitive disk, a real hard link at b.txt (outside changes) is never overwritten.
+    const TempDir link_dir;
+    make(link_dir.path, {"B.txt", "a.txt"});
+    std::error_code linked;
+    stdfs::create_hard_link(link_dir.path / "B.txt", link_dir.path / "b.txt", linked);
+    if (!linked) {
+        const BatchRenamed refused = rename_batch(link_dir.path, forward);
+        CHECK(refused.problem == "b.txt already exists");
+        CHECK(listing(link_dir.path) == Names{"B.txt", "a.txt", "b.txt"});
+        CHECK(contents(link_dir.path / "b.txt") == "B.txt");
+    }
+}

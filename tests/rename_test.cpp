@@ -714,3 +714,66 @@ TEST_CASE(
     CHECK(selected(field) == "notes.txt");
     CHECK(f.press(key(XKB_KEY_Escape)));
 }
+
+TEST_CASE("folder: renaming an entry to a hidden name drops it from selection, cursor and anchor") {
+    BrowserFixture f;
+    f.browser.set_show_hidden(false);
+    f.browser.open(f.root);
+    f.browser.set_mode(Browser::Mode::details);
+    REQUIRE(f.settle());
+
+    std::shared_ptr<Folder> folder = f.folder();
+    REQUIRE(folder != nullptr);
+    const auto has = [&folder](std::string_view name) {
+        return std::ranges::any_of(folder->entries(),
+                                   [name](const auto& entry) { return entry.name == name; });
+    };
+
+    // Select alpha and notes.txt, with cursor and anchor on notes.txt.
+    folder->select_name("alpha");
+    const auto notes_it =
+        std::ranges::find(folder->entries(), "notes.txt", &nordend::fs::Entry::name);
+    REQUIRE(notes_it != folder->entries().end());
+    folder->set_cursor(static_cast<std::size_t>(notes_it - folder->entries().begin()),
+                       nordend::views::SelectMode::toggle);
+    REQUIRE(folder->selected_count() == 2);
+    REQUIRE(folder->is_selected("notes.txt"));
+    REQUIRE(f.cursor() == "notes.txt");
+
+    // Rename notes.txt to a dotfile while hidden files are off: drops out of selection and cursor.
+    fs::rename(f.root / "notes.txt", f.root / ".notes.txt");
+    REQUIRE(run_until(f.loop, [&] { return !has("notes.txt"); }));
+    CHECK_FALSE(folder->is_selected(".notes.txt"));
+    CHECK(folder->selected_names() == std::vector<std::string>{"alpha"});
+    CHECK(folder->cursor_entry() == nullptr);
+
+    // Anchor must also be cleared: extending to another entry after showing hidden files must not
+    // pull .notes.txt back into the selection.
+    f.browser.set_show_hidden(true);
+    REQUIRE(run_until(f.loop, [&] { return has(".notes.txt"); }));
+    CHECK_FALSE(folder->is_selected(".notes.txt"));
+    folder->set_cursor(folder->entries().size() - 1, nordend::views::SelectMode::extend);
+    CHECK_FALSE(folder->is_selected(".notes.txt"));
+
+    // Renaming to a visible name still keeps cursor and selection.
+    f.browser.set_show_hidden(false);
+    REQUIRE(run_until(f.loop, [&] { return !has(".notes.txt"); }));
+    folder->select_name("P1.ORF");
+    fs::rename(f.root / "P1.ORF", f.root / "Lake.ORF");
+    REQUIRE(run_until(f.loop, [&] { return has("Lake.ORF"); }));
+    CHECK(folder->is_selected("Lake.ORF"));
+    CHECK(f.cursor() == "Lake.ORF");
+
+    // With an active filter (only .ORF files), a held name that does not match the filter stays
+    // visible, selected and under the cursor.
+    folder->set_only([](const nordend::fs::Entry& entry) {
+        return entry.is_directory() || entry.name.ends_with(".ORF");
+    });
+    REQUIRE(folder->filtered());
+    folder->select_name("Lake.ORF");
+    folder->hold_name("held.txt");
+    fs::rename(f.root / "Lake.ORF", f.root / "held.txt");
+    REQUIRE(run_until(f.loop, [&] { return has("held.txt"); }));
+    CHECK(folder->is_selected("held.txt"));
+    CHECK(f.cursor() == "held.txt");
+}

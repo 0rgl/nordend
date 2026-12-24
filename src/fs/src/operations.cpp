@@ -39,7 +39,7 @@ std::error_code rename_noreplace(const std::filesystem::path& from,
     if (renameat2(AT_FDCWD, from.c_str(), AT_FDCWD, to.c_str(), RENAME_NOREPLACE) == 0) {
         return {};
     }
-    if (errno != EINVAL && errno != ENOSYS) {
+    if (!no_rename_noreplace(errno)) {
         return last_error();
     }
     // A file system without RENAME_NOREPLACE (some network and FUSE ones): check, then rename.
@@ -942,7 +942,7 @@ std::error_code place_new_at(int from_dir, const char* from, int to_dir, const c
     if (renameat2(from_dir, from, to_dir, to, RENAME_NOREPLACE) == 0) {
         return {};
     }
-    if (errno != EINVAL && errno != ENOSYS && errno != EOPNOTSUPP) {
+    if (!no_rename_noreplace(errno)) {
         return last_error();
     }
     return place_new_at_without_noreplace(from_dir, from, to_dir, to);

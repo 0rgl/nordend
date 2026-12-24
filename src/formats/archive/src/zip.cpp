@@ -276,6 +276,10 @@ std::uint64_t data_start(const File& file, const Central& central) {
     if (name_length != central.raw_name.size()) {
         damaged(core::translatable("an entry's names do not match"));
     }
+    const std::uint64_t header = kLocalSize + name_length + extra_length;
+    if (central.local > UINT64_MAX - header) {
+        damaged(core::translatable("cut short in an entry's header"));
+    }
     std::vector<std::uint8_t> name(name_length);
     file.read_exactly(central.local + kLocalSize, name,
                       core::translatable("cut short in an entry's header"));
@@ -283,7 +287,7 @@ std::uint64_t data_start(const File& file, const Central& central) {
                             [](char c) { return static_cast<std::uint8_t>(c); })) {
         damaged(core::translatable("an entry's names do not match"));
     }
-    return central.local + kLocalSize + name_length + extra_length;
+    return central.local + header;
 }
 
 bool is_encrypted(const Central& central) {

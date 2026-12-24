@@ -223,4 +223,8 @@ struct SourceItems {
 [[nodiscard]] std::string free_name(const std::filesystem::path& directory, const std::string& name,
                                     bool folder, const std::vector<std::string>& sidecars);
 
+// For tests: whether a file system with statfs f_type magic and mountinfo type mount_type is
+// synced whole at the end of a copy (FAT, exFAT, NTFS, and local block FUSE such as ntfs-3g).
+[[nodiscard]] bool synced_whole_type(std::uint64_t magic, std::string_view mount_type) noexcept;
+
 }  // namespace nordend::fs

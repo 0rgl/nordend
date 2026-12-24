@@ -203,7 +203,9 @@ ArchiveTree::ArchiveTree(archive::Listing listing, std::string_view own_name,
                 ++totals_.links;
             } else if (entry.kind == EntryKind::file) {
                 ++totals_.files;
-                totals_.bytes += entry.size;
+                totals_.bytes = totals_.bytes > UINT64_MAX - entry.size
+                                    ? UINT64_MAX
+                                    : totals_.bytes + entry.size;
             } else {
                 ++totals_.others;
             }

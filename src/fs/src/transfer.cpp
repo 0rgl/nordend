@@ -221,8 +221,10 @@ public:
     };
 
     // destination: what a disk's error is said of.
-    PacedWriter(std::string destination, Failed failed, Cancelled cancelled)
+    PacedWriter(std::string destination, std::filesystem::path mount_table, Failed failed,
+                Cancelled cancelled)
         : destination_{std::move(destination)},
+          mount_table_{std::move(mount_table)},
           failed_{std::move(failed)},
           cancelled_{std::move(cancelled)} {}
 
@@ -315,9 +317,7 @@ public:
 private:
     static constexpr std::uint64_t kUnwritten = std::uint64_t{64} << 20U;
     static constexpr std::uint64_t kInFlight = 2 * kUnwritten;
-    static constexpr std::size_t kWaitingFiles = 64;      // descriptors held open, of RLIMIT_NOFILE
-    static constexpr unsigned long kNtfs = 0x5346544eUL;  // NOLINT(google-runtime-int)
-    static constexpr unsigned long kNtfs3 = 0x7366746eUL;  // NOLINT(google-runtime-int)
+    static constexpr std::size_t kWaitingFiles = 64;  // descriptors held open, of RLIMIT_NOFILE
     static constexpr int kDeepest = 4;
 
     struct Waiting {
@@ -427,22 +427,17 @@ private:
         }
     }
 
-    // A disk whose files are not safe once written: FAT, exFAT and NTFS write their tables apart
-    // from the files, and a USB or SD disk (by sysfs) can be pulled out before the journal's
-    // next commit (fuseblk, ntfs-3g or exfat-fuse on a stick, too). An internal disk with a
-    // journal is not synced whole: syncfs would wait for every other program's writes on it too
-    // (1 GiB at 100 MB/s held a copy of one file 10 s), and a share has no disk here.
-    static bool synced_whole(int fd, dev_t device) {
+    // FAT, exFAT, NTFS (fuseblk too) and removable disks can be unplugged early, so they are synced
+    // whole. Other disks are not: syncfs would wait for every program's writes.
+    [[nodiscard]] bool synced_whole(int fd, dev_t device) const {
         struct statfs disk{};
         if (fstatfs(fd, &disk) == 0) {
-            switch (static_cast<unsigned long>(disk.f_type)) {  // NOLINT(google-runtime-int)
-                case MSDOS_SUPER_MAGIC:
-                case EXFAT_SUPER_MAGIC:
-                case kNtfs:
-                case kNtfs3:
-                    return true;
-                default:
-                    break;
+            const auto magic = static_cast<std::uint64_t>(disk.f_type);
+            const std::string mount_type = magic == FUSE_SUPER_MAGIC
+                                               ? mount_type_of(read_proc_file(mount_table_), device)
+                                               : std::string{};
+            if (synced_whole_type(magic, mount_type)) {
+                return true;
             }
         }
         return removable(device, 0);
@@ -524,6 +519,7 @@ private:
     }
 
     std::string destination_;
+    std::filesystem::path mount_table_;
     Failed failed_;
     Cancelled cancelled_;
     std::mutex mutex_;
@@ -586,7 +582,7 @@ std::error_code rename_new(const std::filesystem::path& from, const std::filesys
     if (renameat2(AT_FDCWD, from.c_str(), AT_FDCWD, to.c_str(), RENAME_NOREPLACE) == 0) {
         return {};
     }
-    if (errno != EINVAL && errno != ENOSYS && errno != EOPNOTSUPP) {
+    if (!no_rename_noreplace(errno)) {
         return last_error();
     }
     if (taken(to)) {
@@ -605,7 +601,7 @@ std::error_code publish(const std::filesystem::path& part, const std::filesystem
     if (renameat2(AT_FDCWD, part.c_str(), AT_FDCWD, target.c_str(), RENAME_NOREPLACE) == 0) {
         return {};
     }
-    if (errno != EINVAL && errno != ENOSYS && errno != EOPNOTSUPP) {
+    if (!no_rename_noreplace(errno)) {
         return last_error();
     }
     if (open != nullptr) {
@@ -1029,7 +1025,34 @@ private:
     // Removes what arrived from the folders moved.
     void remove_moved(std::deque<Building>& folders);
 
+    struct AroundGuard {
+        std::vector<struct stat>& list;
+        std::size_t size;
+
+        AroundGuard(std::vector<struct stat>& target, const struct stat* extra)
+            : list{target}, size{target.size()} {
+            if (extra != nullptr) {
+                list.push_back(*extra);
+            }
+        }
+
+        ~AroundGuard() { list.resize(size); }
+
+        AroundGuard(const AroundGuard&) = delete;
+        AroundGuard& operator=(const AroundGuard&) = delete;
+        AroundGuard(AroundGuard&&) = delete;
+        AroundGuard& operator=(AroundGuard&&) = delete;
+    };
+
     void count(const std::filesystem::path& path);
+    void count_in(const std::filesystem::path& path, std::vector<struct stat>& active);
+
+    [[nodiscard]] bool is_around(const struct stat& info) const {
+        return std::ranges::any_of(around_, [&](const struct stat& other) {
+            return moving_ ? maybe_same(info, other) : same_inode(info, other);
+        });
+    }
+
     // Moves or copies one item to target; where names it in messages. false when it failed or
     // was cancelled (the source then stays). fresh: target's folder is one this transfer is
     // building under a hidden name, so nobody sees target before that folder is renamed, and a
@@ -1114,12 +1137,13 @@ private:
     std::map<dev_t, bool> copies_only_;  // devices_: takes_copies_only() of each disk met
     bool windows_names_{false};          // data is copied to FAT, exFAT or NTFS (windows_names)
     std::filesystem::path source_dir_;   // the request's folder, links resolved
+    std::vector<struct stat> around_;  // destination, its ancestors, and active part/merge targets
     std::vector<std::filesystem::path> item_folders_;  // the items', in it or below
     std::optional<OpenFolders> folders_;               // the same, opened when needed
     std::vector<std::filesystem::path> mount_points_;  // under it, once a move copies
     std::atomic<unsigned> temporaries_{0};             // copiers ask for temporaries too
     PacedWriter paced_{
-        request_.destination.string(),
+        request_.destination.string(), request_.mount_table,
         [this](const std::string& where, const std::error_code& code) { error(where, code); },
         [this] { return cancelled(); }};
 
@@ -1189,22 +1213,34 @@ void Engine::stop_copiers() {
     copiers_.clear();
 }
 
-// NOLINTNEXTLINE(misc-no-recursion): a folder's depth; a link is copied, never followed
 void Engine::count(const std::filesystem::path& path) {
+    std::vector<struct stat> active;
+    count_in(path, active);
+}
+
+// NOLINTNEXTLINE(misc-no-recursion): a folder's depth; a link is copied, never followed
+void Engine::count_in(const std::filesystem::path& path, std::vector<struct stat>& active) {
     const std::optional<struct stat> info = status_of(path);
     if (!info) {
         return;
     }
     if (S_ISDIR(info->st_mode)) {
+        if (is_around(*info) || std::ranges::any_of(active, [&](const struct stat& ancestor) {
+                return same_inode(*info, ancestor);
+            })) {
+            return;
+        }
+        active.push_back(*info);
         std::error_code ignored;
         for (std::filesystem::directory_iterator it{path, ignored}, end; !ignored && it != end;
              it.increment(ignored)) {
             const std::filesystem::directory_entry& entry = *it;
             if (cancelled()) {
-                return;
+                break;
             }
-            count(entry.path());
+            count_in(entry.path(), active);
         }
+        active.pop_back();
         return;
     }
     ++progress_.files_total;
@@ -1512,6 +1548,8 @@ bool Engine::copy_folder(const std::filesystem::path& source, const struct stat&
         error(where, last_error());
         return false;
     }
+    struct stat part_info{};
+    const AroundGuard guard{around_, lstat(part.c_str(), &part_info) == 0 ? &part_info : nullptr};
     const std::size_t names_before = result_.changed_names.size();
     const std::size_t lost_before = result_.changed_names_lost;
     std::deque<Building> folders;  // references stay valid as it grows: the copiers hold some
@@ -1528,6 +1566,61 @@ bool Engine::copy_folder(const std::filesystem::path& source, const struct stat&
         if (rclone_) {
             incomplete(where, target);
             return;
+        }
+        // finish() may have stripped write permission; restore it only on folders created in part,
+        // stepping through open descriptors with O_NOFOLLOW so no link is ever followed.
+        {
+            struct OpenStack {
+                std::vector<std::pair<const Building*, int>> fds;
+
+                OpenStack() = default;
+
+                ~OpenStack() {
+                    for (const auto& [entry, fd] : fds) {
+                        close(fd);
+                    }
+                }
+
+                OpenStack(const OpenStack&) = delete;
+                OpenStack& operator=(const OpenStack&) = delete;
+                OpenStack(OpenStack&&) = delete;
+                OpenStack& operator=(OpenStack&&) = delete;
+
+                void pop() {
+                    close(fds.back().second);
+                    fds.pop_back();
+                }
+            } stack;
+
+            for (const Building& building : folders) {
+                while (!stack.fds.empty() && stack.fds.back().first != building.parent) {
+                    stack.pop();
+                }
+                int parent_fd = AT_FDCWD;
+                std::string name;
+                if (building.parent == nullptr) {
+                    name = building.made.string();
+                } else {
+                    if (stack.fds.empty()) {
+                        continue;
+                    }
+                    parent_fd = stack.fds.back().second;
+                    name = building.made.filename().string();
+                }
+                if (const int fd = openat(parent_fd, name.c_str(),
+                                          O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+                    fd >= 0) {
+                    fchmod(fd, 0700);
+                    stack.fds.emplace_back(&building, fd);
+                } else if (errno == EACCES) {
+                    if (const int at = openat(parent_fd, name.c_str(),
+                                              O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+                        at >= 0) {
+                        chmod(std::format("/proc/self/fd/{}", at).c_str(), 0700);
+                        stack.fds.emplace_back(&building, at);
+                    }
+                }
+            }
         }
         std::error_code ignored;
         std::filesystem::remove_all(part, ignored);
@@ -1608,6 +1701,24 @@ void Engine::fill(Building& folder, std::deque<Building>& folders) {
                            },
                        .folder = &folder});
         } else if (S_ISDIR(info->st_mode)) {
+            const auto loops = [&] {
+                if (is_around(*info)) {
+                    return true;
+                }
+                for (const Building* ancestor = &folder; ancestor != nullptr;
+                     ancestor = ancestor->parent) {
+                    if (same_inode(*info, ancestor->info)) {
+                        return true;
+                    }
+                }
+                return false;
+            };
+            if (loops()) {
+                error(where, moving_ ? core::trf("Cannot move {} into itself", name)
+                                     : core::trf("Cannot copy {} into itself", name));
+                fail(&folder);
+                continue;
+            }
             if (moving_ && is_mount_point_at(AT_FDCWD, entry.path().string())) {
                 // Mounted since the move was looked at: that disk's files stay where they are.
                 error(where, core::tr("a disk is mounted there: not moved"));
@@ -2083,23 +2194,36 @@ bool Engine::merge(const std::filesystem::path& source, const std::filesystem::p
     }
     // By their dates only at the end: in a snapshot's folder with the same dates files may differ.
     const auto one_folder = [&source, &target](const auto& same) {
-        const std::optional<struct stat> from = status_of(source);
-        const std::optional<struct stat> to = status_of(target);
-        return from && to && same(*from, *to);
+        struct stat from{};
+        struct stat to{};
+        return lstat(source.c_str(), &from) == 0 && lstat(target.c_str(), &to) == 0 &&
+               same(from, to);
     };
     // The disk of the folders merged may be another one than the request's.
-    for (const std::filesystem::path& folder : {source, target}) {
-        const std::optional<struct stat> info = status_of(folder);
-        if (moving_ && info && copies_only(info->st_dev)) {
-            const std::scoped_lock lock{state_};
-            result_.errors.push_back(copy_instead(folder));
-            return false;
-        }
+    struct stat from_info{};
+    const bool has_from = lstat(source.c_str(), &from_info) == 0;
+    struct stat to_info{};
+    const bool has_to = lstat(target.c_str(), &to_info) == 0;
+    if (has_from && is_around(from_info)) {
+        error(where, moving_ ? core::trf("Cannot move {} into itself", source.filename().string())
+                             : core::trf("Cannot copy {} into itself", source.filename().string()));
+        return false;
     }
-    if (moving_ && one_folder(same_inode)) {
+    if (moving_ && has_from && copies_only(from_info.st_dev)) {
+        const std::scoped_lock lock{state_};
+        result_.errors.push_back(copy_instead(source));
+        return false;
+    }
+    if (moving_ && has_to && copies_only(to_info.st_dev)) {
+        const std::scoped_lock lock{state_};
+        result_.errors.push_back(copy_instead(target));
+        return false;
+    }
+    if (moving_ && has_from && has_to && same_inode(from_info, to_info)) {
         error(where, std::make_error_code(std::errc::file_exists));
         return false;
     }
+    const AroundGuard guard{around_, has_to ? &to_info : nullptr};
     std::vector<std::string> names;
     std::error_code listed;
     for (std::filesystem::directory_iterator it{source, listed}, end; !listed && it != end;
@@ -2146,23 +2270,29 @@ bool Engine::place(const std::filesystem::path& source, const std::filesystem::p
     if (cancelled()) {
         return false;
     }
-    const std::optional<struct stat> info = status_of(source);
-    if (!info) {
+    struct stat info{};
+    if (lstat(source.c_str(), &info) != 0) {
         error(where, last_error());
         return false;
     }
-    const std::optional<struct stat> existing = replace ? status_of(target) : std::nullopt;
-    const bool folder = S_ISDIR(info->st_mode);
-    if (existing && folder != S_ISDIR(existing->st_mode)) {
+    struct stat existing{};
+    const bool has_existing = replace && lstat(target.c_str(), &existing) == 0;
+    const bool folder = S_ISDIR(info.st_mode);
+    if (folder && is_around(info)) {
+        error(where, moving_ ? core::trf("Cannot move {} into itself", source.filename().string())
+                             : core::trf("Cannot copy {} into itself", source.filename().string()));
+        return false;
+    }
+    if (has_existing && folder != S_ISDIR(existing.st_mode)) {
         error(where, folder ? core::tr("a file has its name; a folder does not replace a file")
                             : core::tr("a folder has its name; a file does not replace a folder"));
         return false;
     }
-    if (moving_ && existing && maybe_same(*info, *existing)) {
+    if (moving_ && has_existing && maybe_same(info, existing)) {
         error(where, std::make_error_code(std::errc::file_exists));  // it would remove itself
         return false;
     }
-    if (existing && folder) {
+    if (has_existing && folder) {
         std::vector<PlacedItem> made;  // place_all merges itself and keeps these
         return merge(source, target, where, made);
     }
@@ -2189,13 +2319,13 @@ bool Engine::place(const std::filesystem::path& source, const std::filesystem::p
         return false;  // each item a move copies, the merged ones too
     }
     if (folder) {
-        return copy_folder(source, *info, target, where, fresh);
+        return copy_folder(source, info, target, where, fresh);
     }
-    if (S_ISREG(info->st_mode)) {
-        return copy_file(source, *info, target, where, replace, fresh);
+    if (S_ISREG(info.st_mode)) {
+        return copy_file(source, info, target, where, replace, fresh);
     }
-    if (S_ISLNK(info->st_mode)) {
-        return copy_link(source, *info, target, where, replace, fresh);
+    if (S_ISLNK(info.st_mode)) {
+        return copy_link(source, info, target, where, replace, fresh);
     }
     error(where, core::tr("a special file (device, socket, pipe): not copied"));
     return false;
@@ -2294,10 +2424,10 @@ TransferResult Engine::run() {
                std::ranges::mismatch(target_dir, folder).in1 == target_dir.end();
     });
 
-    std::vector<struct stat> around;  // the destination and the folders it is in
+    around_.clear();
     for (std::filesystem::path folder = target_dir;; folder = folder.parent_path()) {
         if (const std::optional<struct stat> info = folder_status_of(folder)) {
-            around.push_back(*info);
+            around_.push_back(*info);
         }
         if (!folder.has_relative_path()) {
             break;
@@ -2309,9 +2439,7 @@ TransferResult Engine::run() {
         }
         const std::filesystem::path folder = group.in(source_dir) / group.name;
         const auto [end, rest] = std::ranges::mismatch(folder, target_dir);
-        if (end == folder.end() || std::ranges::any_of(around, [&](const struct stat& info) {
-                return moving_ ? maybe_same(group.info, info) : same_inode(group.info, info);
-            })) {
+        if (end == folder.end() || is_around(group.info)) {
             result_.refused = moving_ ? core::trf("Cannot move {} into itself", group.name)
                                       : core::trf("Cannot copy {} into itself", group.name);
             return finished();
@@ -2630,6 +2758,22 @@ std::string free_name(const std::filesystem::path& directory, const std::string&
         if (free) {
             return candidate;
         }
+    }
+}
+
+bool synced_whole_type(std::uint64_t magic, std::string_view mount_type) noexcept {
+    constexpr std::uint64_t kNtfs = 0x5346544eULL;
+    constexpr std::uint64_t kNtfs3 = 0x7366746eULL;
+    switch (magic) {
+        case MSDOS_SUPER_MAGIC:
+        case EXFAT_SUPER_MAGIC:
+        case kNtfs:
+        case kNtfs3:
+            return true;
+        case FUSE_SUPER_MAGIC:
+            return mount_type == "fuseblk";
+        default:
+            return false;
     }
 }
 

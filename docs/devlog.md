@@ -4,6 +4,31 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-24 — More file operation fixes for 0.19.2
+
+**Done**
+- Nine smaller problems from the same review of 0.19.1:
+  - An entry renamed to a hidden or filtered-out name leaves the selection, the cursor and the
+    range anchor, unless it is held in view.
+  - Copying, counting and merging compare each folder by inode with the destination, its
+    ancestors, the temporary folder and the folders being walked. A destination mounted inside the
+    source is reported as an error for that folder and is not copied into itself.
+  - Size totals of archives and folders stop at `UINT64_MAX`, and tar and zip offsets are checked
+    before they are added.
+  - Redo after an undo that only replaced files says so and clears itself. An undo or redo with
+    nothing to do no longer blocks the next one.
+  - All `RENAME_NOREPLACE` fallbacks share one check for `EINVAL`, `ENOSYS` and `EOPNOTSUPP`.
+  - `fuseblk` mounts (`ntfs-3g`, `exfat-fuse`) are synced whole at the end of a copy. Network and
+    phone FUSE mounts are not.
+  - Batch rename orders chains and cycles by folded names, so chains that differ in case work and
+    can be undone on case-insensitive file systems.
+  - The save dialog checks for a folder after adding the extension, and again after Replace is
+    confirmed.
+  - A failed folder copy makes the folders it created writable, through open descriptors and
+    without following links, and then removes its temporary folder.
+
+---
+
 ## 2026-12-24 — Data-safety fixes for 0.19.2
 
 **Done**

@@ -687,3 +687,84 @@ TEST_CASE("extract: onto NTFS, links follow the entries whose names changed") {
     CHECK(result.renamed == 5);  // t:p, s:b, f?, hard:, dir:
     CHECK(no_staging(out));
 }
+
+TEST_CASE("extract: overflowing ZIP64 entry sizes saturate and are refused") {
+    const auto put16 = [](std::string& out, std::uint32_t value) {
+        out.push_back(static_cast<char>(value & 0xFFU));
+        out.push_back(static_cast<char>((value >> 8U) & 0xFFU));
+    };
+    const auto put32 = [&put16](std::string& out, std::uint32_t value) {
+        put16(out, value & 0xFFFFU);
+        put16(out, value >> 16U);
+    };
+    const auto put64 = [&put32](std::string& out, std::uint64_t value) {
+        put32(out, static_cast<std::uint32_t>(value & 0xFFFFFFFFU));
+        put32(out, static_cast<std::uint32_t>(value >> 32U));
+    };
+
+    // Two ZIP64 entries each claiming 2^63 bytes: wrapping uint64_t would sum to 0.
+    constexpr std::uint64_t kHalf = std::uint64_t{1} << 63U;
+    std::string zip;
+    std::vector<std::uint32_t> locals;
+    const std::vector<std::string> names{"pad1.bin", "pad2.bin"};
+    std::string extra;
+    put16(extra, 0x0001);
+    put16(extra, 8);
+    put64(extra, kHalf);
+
+    for (const std::string& name : names) {
+        locals.push_back(static_cast<std::uint32_t>(zip.size()));
+        put32(zip, 0x04034B50);
+        put16(zip, 45);
+        put16(zip, 0);
+        put16(zip, 0);  // stored
+        put16(zip, 0);
+        put16(zip, 0x5B6F);
+        put32(zip, 0);
+        put32(zip, 0);
+        put32(zip, 0xFFFFFFFFU);
+        put16(zip, static_cast<std::uint32_t>(name.size()));
+        put16(zip, static_cast<std::uint32_t>(extra.size()));
+        zip += name;
+        zip += extra;
+    }
+    const auto directory = static_cast<std::uint32_t>(zip.size());
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        put32(zip, 0x02014B50);
+        put16(zip, (3U << 8U) | 45U);
+        put16(zip, 45);
+        put16(zip, 0);
+        put16(zip, 0);
+        put16(zip, 0);
+        put16(zip, 0x5B6F);
+        put32(zip, 0);
+        put32(zip, 0);
+        put32(zip, 0xFFFFFFFFU);
+        put16(zip, static_cast<std::uint32_t>(names[i].size()));
+        put16(zip, static_cast<std::uint32_t>(extra.size()));
+        put16(zip, 0);
+        put16(zip, 0);
+        put16(zip, 0);
+        put32(zip, 0100644U << 16U);
+        put32(zip, locals[i]);
+        zip += names[i];
+        zip += extra;
+    }
+    const auto directory_size = static_cast<std::uint32_t>(zip.size()) - directory;
+    put32(zip, 0x06054B50);
+    put16(zip, 0);
+    put16(zip, 0);
+    put16(zip, static_cast<std::uint32_t>(names.size()));
+    put16(zip, static_cast<std::uint32_t>(names.size()));
+    put32(zip, directory_size);
+    put32(zip, directory);
+    put16(zip, 0);
+
+    TempDir dir;
+    dir.write("overflow.zip", zip);
+    const fs::path out = dir.path / "out";
+    fs::create_directories(out);
+    const TransferResult result = extract(dir.path / "overflow.zip", names, out);
+    CHECK_FALSE(result.refused.empty());
+    CHECK(names_in(out).empty());
+}

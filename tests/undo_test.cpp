@@ -551,3 +551,36 @@ TEST_CASE("undo: undoing with Replace reports the replaced item instead of 0 ite
     REQUIRE(f.settle());
     CHECK(f.message() == "Undone: 1 item");
 }
+
+TEST_CASE("undo: redo after an undo that only replaced files refuses cleanly and does not wedge") {
+    Fixture f;
+    f.show(f.photos, "P2.ORF");
+    CHECK(f.press(key(XKB_KEY_x, kCtrl)));
+    f.show(f.album, "");
+    f.run(key(XKB_KEY_v, kCtrl));
+    REQUIRE(listing(f.album) == Names{"P2.ORF"});
+
+    // Put a new file at the original place, then undo with Replace.
+    std::ofstream{f.photos / "P2.ORF"} << "replacement";
+    CHECK(f.press(key(XKB_KEY_z, kCtrl)));
+    REQUIRE(run_until(f.loop, [&f] { return f.browser.conflict_dialog().is_open(); }));
+    CHECK(f.press(key(XKB_KEY_r)));
+    REQUIRE(f.settle());
+    REQUIRE(f.browser.undone_operation().has_value());
+    REQUIRE(f.browser.undone_operation()->items.empty());
+    REQUIRE(f.browser.undone_operation()->replaced == 1);
+
+    // Redo must say it cannot be brought back, clear redo_, and never leave undoing_ stuck.
+    CHECK(f.press(key(XKB_KEY_Z, kCtrlShift)));
+    CHECK(f.message() == "1 replaced file cannot be brought back");
+    CHECK_FALSE(f.browser.undone_operation().has_value());
+
+    // Subsequent undo/redo must still work normally.
+    f.show(f.photos, "P2.ORF");
+    f.browser.rename_entries({{.from = "P2.ORF", .to = "Renamed.ORF"}});
+    REQUIRE(f.settle());
+    REQUIRE(listing(f.photos) == Names{"P1.ORF", "P1.ORF.xmp", "Renamed.ORF"});
+    f.run(key(XKB_KEY_z, kCtrl));
+    CHECK(f.message() != "Still undoing the last one");
+    CHECK(listing(f.photos) == Names{"P1.ORF", "P1.ORF.xmp", "P2.ORF"});
+}

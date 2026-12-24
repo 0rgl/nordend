@@ -91,7 +91,7 @@ std::error_code rename_new(int at, const std::filesystem::path& from,
     if (renameat2(at, from.c_str(), AT_FDCWD, to.c_str(), RENAME_NOREPLACE) == 0) {
         return {};
     }
-    if (errno != EINVAL && errno != ENOSYS) {
+    if (!no_rename_noreplace(errno)) {
         return last_error();
     }
     if (status_of(to)) {

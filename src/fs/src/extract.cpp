@@ -48,6 +48,14 @@ constexpr int kMostLinks = 40;  // followed on the way to one folder, as the ker
 // Parts of link targets walked in one extraction, against an archive made to stall it.
 constexpr std::size_t kMostParts = 4'000'000;
 
+constexpr std::uint64_t saturating_add(std::uint64_t a, std::uint64_t b) noexcept {
+    return a > UINT64_MAX - b ? UINT64_MAX : a + b;
+}
+
+constexpr std::uint64_t saturating_mul(std::uint64_t a, std::uint64_t b) noexcept {
+    return b != 0 && a > UINT64_MAX / b ? UINT64_MAX : a * b;
+}
+
 std::string errno_text(int error) {
     return std::error_code{error, std::generic_category()}.message();
 }
@@ -378,7 +386,7 @@ private:
         for (const Item& item : items_) {
             if (item.entry != nullptr && item.entry->type == archive::Type::file &&
                 item.entry->unreadable == archive::Unreadable::none) {
-                progress_.bytes_total += item.entry->size;
+                progress_.bytes_total = saturating_add(progress_.bytes_total, item.entry->size);
                 ++progress_.files_total;
             }
         }
@@ -508,8 +516,9 @@ private:
     bool check(const std::filesystem::path& archive) {
         struct statvfs space{};
         if (::statvfs(request_.destination.c_str(), &space) == 0) {
-            const std::uint64_t free = static_cast<std::uint64_t>(space.f_bavail) * space.f_frsize;
-            if (progress_.bytes_total > free) {
+            const std::uint64_t free = saturating_mul(static_cast<std::uint64_t>(space.f_bavail),
+                                                      static_cast<std::uint64_t>(space.f_frsize));
+            if (progress_.bytes_total == UINT64_MAX || progress_.bytes_total > free) {
                 result_.refused = core::trf("Not enough space: {} needed, {} free",
                                             human_size(progress_.bytes_total), human_size(free));
                 return false;
@@ -713,9 +722,12 @@ private:
                 ::unlinkat(dir, name.c_str(), 0);
             }
             made.erase(item->inner);
-            result_.bytes_done -= item->entry->size;
+            result_.bytes_done =
+                result_.bytes_done > item->entry->size ? result_.bytes_done - item->entry->size : 0;
             --result_.files_done;
-            progress_.bytes_done -= item->entry->size;
+            progress_.bytes_done = progress_.bytes_done > item->entry->size
+                                       ? progress_.bytes_done - item->entry->size
+                                       : 0;
             --progress_.files_done;
             fail(*item, core::tr("not the size the archive says, left out"));
         }
@@ -775,9 +787,9 @@ private:
             fail(item, errno_text(error));
             return false;
         }
-        progress_.bytes_done += read.bytes;
+        progress_.bytes_done = saturating_add(progress_.bytes_done, read.bytes);
         ++progress_.files_done;
-        result_.bytes_done += read.bytes;
+        result_.bytes_done = saturating_add(result_.bytes_done, read.bytes);
         ++result_.files_done;
         if (callbacks_.progress) {
             callbacks_.progress(progress_);
