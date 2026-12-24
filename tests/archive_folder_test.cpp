@@ -528,3 +528,13 @@ TEST_CASE("archive folders: an archive shown in part says why") {
     CHECK(f.names() == std::vector<std::string>{"first.txt"});
     CHECK(f.model.problem() == "damaged: a header is broken");
 }
+
+TEST_CASE("archive folders: total byte counts saturate instead of wrapping uint64_t") {
+    Listing listing;
+    listing.format = Format::zip;
+    constexpr std::uint64_t kHalfPlus = (UINT64_MAX / 2U) + 100U;
+    listing.entries = {item("a.bin", Type::file, kHalfPlus), item("b.bin", Type::file, kHalfPlus)};
+    const ArchiveTree tree{listing, "", nullptr};
+    CHECK(tree.totals().files == 2);
+    CHECK(tree.totals().bytes == UINT64_MAX);
+}

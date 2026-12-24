@@ -4,7 +4,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Nordend\n"
 "Report-Msgid-Bugs-To: https://github.com/0rgl/nordend/issues\n"
-"POT-Creation-Date: 2026-12-24 13:09+0100\n"
+"POT-Creation-Date: 2026-12-24 15:46+0100\n"
 "PO-Revision-Date: 2026-11-30 12:00+0100\n"
 "Last-Translator: Nordend\n"
 "Language-Team: Nordend\n"
@@ -172,12 +172,12 @@ msgstr "huvudet är trasigt"
 msgid "cut short in its end"
 msgstr "avkortad i slutet"
 
-#: src/formats/archive/src/archive.cpp:98 src/formats/archive/src/zip.cpp:296
+#: src/formats/archive/src/archive.cpp:98 src/formats/archive/src/zip.cpp:300
 #: src/views/src/quick_look.cpp:69
 msgid "it is encrypted"
 msgstr "det är krypterat"
 
-#: src/formats/archive/src/archive.cpp:100 src/formats/archive/src/zip.cpp:317
+#: src/formats/archive/src/archive.cpp:100 src/formats/archive/src/zip.cpp:321
 #: src/views/src/quick_look.cpp:71
 msgid "its compression is not read yet"
 msgstr "dess komprimering stöds inte ännu"
@@ -200,7 +200,7 @@ msgstr "för stort för att listas"
 #: src/formats/archive/src/archive.cpp:188
 #: src/formats/archive/src/archive.cpp:277
 #: src/formats/archive/src/stream.cpp:239 src/formats/archive/src/tar.cpp:165
-#: src/formats/archive/src/zip.cpp:300
+#: src/formats/archive/src/zip.cpp:304
 msgid "an entry is cut short"
 msgstr "en post är avkortad"
 
@@ -252,20 +252,20 @@ msgid "an extended header is cut short"
 msgstr "ett utökat huvud är avkortat"
 
 #: src/formats/archive/src/tar.cpp:201 src/formats/archive/src/tar.cpp:207
-#: src/formats/archive/src/tar.cpp:307
+#: src/formats/archive/src/tar.cpp:229 src/formats/archive/src/tar.cpp:310
 msgid "a header is broken"
 msgstr "ett huvud är trasigt"
 
-#: src/formats/archive/src/tar.cpp:290
+#: src/formats/archive/src/tar.cpp:293
 msgid "an entry has no name"
 msgstr "en post saknar namn"
 
-#: src/formats/archive/src/tar.cpp:294 src/formats/archive/src/zip.cpp:413
+#: src/formats/archive/src/tar.cpp:297 src/formats/archive/src/zip.cpp:417
 msgid "an entry's name is too long"
 msgstr "namnet på en post är för långt"
 
-#: src/formats/archive/src/tar.cpp:298 src/formats/archive/src/zip.cpp:389
-#: src/formats/archive/src/zip.cpp:409
+#: src/formats/archive/src/tar.cpp:301 src/formats/archive/src/zip.cpp:393
+#: src/formats/archive/src/zip.cpp:413
 msgid "it has more entries than Nordend lists"
 msgstr "det har fler poster än Nordend listar"
 
@@ -307,6 +307,7 @@ msgid "its ZIP64 sizes are missing"
 msgstr "dess ZIP64-storlekar saknas"
 
 #: src/formats/archive/src/zip.cpp:270 src/formats/archive/src/zip.cpp:281
+#: src/formats/archive/src/zip.cpp:285
 msgid "cut short in an entry's header"
 msgstr "avkortad i en posts huvud"
 
@@ -314,47 +315,47 @@ msgstr "avkortad i en posts huvud"
 msgid "an entry's header is missing"
 msgstr "en posts huvud saknas"
 
-#: src/formats/archive/src/zip.cpp:277 src/formats/archive/src/zip.cpp:284
+#: src/formats/archive/src/zip.cpp:277 src/formats/archive/src/zip.cpp:288
 msgid "an entry's names do not match"
 msgstr "en posts namn stämmer inte överens"
 
-#: src/formats/archive/src/zip.cpp:305
+#: src/formats/archive/src/zip.cpp:309
 msgid "a stored entry's sizes do not match"
 msgstr "storlekarna för en lagrad post stämmer inte"
 
-#: src/formats/archive/src/zip.cpp:314
+#: src/formats/archive/src/zip.cpp:318
 msgid "an entry is larger than it says"
 msgstr "en post är större än den anger"
 
-#: src/formats/archive/src/zip.cpp:320
+#: src/formats/archive/src/zip.cpp:324
 msgid "an entry's bytes do not match its checksum"
 msgstr "bytena i en post stämmer inte med dess kontrollsumma"
 
-#: src/formats/archive/src/zip.cpp:373
+#: src/formats/archive/src/zip.cpp:377
 msgid "a link's target is too long"
 msgstr "målet för en länk är för långt"
 
-#: src/formats/archive/src/zip.cpp:393
+#: src/formats/archive/src/zip.cpp:397
 msgid "its directory is larger than Nordend reads"
 msgstr "dess katalog är större än Nordend läser"
 
-#: src/formats/archive/src/zip.cpp:396 src/formats/archive/src/zip.cpp:442
+#: src/formats/archive/src/zip.cpp:400 src/formats/archive/src/zip.cpp:446
 msgid "cut short in its directory"
 msgstr "avkortad i katalogen"
 
-#: src/formats/archive/src/zip.cpp:417
+#: src/formats/archive/src/zip.cpp:421
 msgid "an entry reaches into the directory"
 msgstr "en post sträcker sig in i katalogen"
 
-#: src/formats/archive/src/zip.cpp:424
+#: src/formats/archive/src/zip.cpp:428
 msgid "its directory does not hold the entries it says"
 msgstr "dess katalog innehåller inte de poster den anger"
 
-#: src/formats/archive/src/zip.cpp:429
+#: src/formats/archive/src/zip.cpp:433
 msgid "two entries share their bytes"
 msgstr "två poster delar sina bytes"
 
-#: src/formats/archive/src/zip.cpp:437
+#: src/formats/archive/src/zip.cpp:441
 msgid "no such entry"
 msgstr "ingen sådan post"
 
@@ -550,18 +551,18 @@ msgstr "Ignoreringsmönster"
 msgid "Git attributes"
 msgstr "Git-attribut"
 
-#: src/fs/src/archive_folder.cpp:274 src/fs/src/extract.cpp:751
+#: src/fs/src/archive_folder.cpp:276 src/fs/src/extract.cpp:763
 msgid "it could not be read"
 msgstr "det kunde inte läsas"
 
-#: src/fs/src/batch_rename.cpp:130 src/fs/src/batch_rename.cpp:942
+#: src/fs/src/batch_rename.cpp:130 src/fs/src/batch_rename.cpp:1005
 #: src/fs/src/operations.cpp:103
 #, c++-format
 msgid "“{}” could not be named “{}” again"
 msgstr "”{}” kunde inte få namnet ”{}” igen"
 
-#: src/fs/src/batch_rename.cpp:188 src/fs/src/batch_rename.cpp:799
-#: src/fs/src/batch_rename.cpp:840 src/fs/src/operations.cpp:906
+#: src/fs/src/batch_rename.cpp:188 src/fs/src/batch_rename.cpp:802
+#: src/fs/src/batch_rename.cpp:863 src/fs/src/operations.cpp:906
 #: src/fs/src/operations.cpp:916
 #, c++-format
 msgid "{} already exists"
@@ -596,8 +597,8 @@ msgid "A name cannot be empty"
 msgstr "Ett namn får inte vara tomt"
 
 #: src/fs/src/batch_rename.cpp:725 src/fs/src/batch_rename.cpp:730
-#: src/fs/src/batch_rename.cpp:776 src/fs/src/batch_rename.cpp:841
-#: src/fs/src/batch_rename.cpp:956 src/fs/src/operations.cpp:890
+#: src/fs/src/batch_rename.cpp:776 src/fs/src/batch_rename.cpp:864
+#: src/fs/src/batch_rename.cpp:1019 src/fs/src/operations.cpp:890
 #: src/fs/src/operations.cpp:899 src/fs/src/operations.cpp:917
 #, c++-format
 msgid "Cannot rename {}: {}"
@@ -626,7 +627,7 @@ msgstr "{}: ändrades under komprimeringen"
 msgid "No name for the archive"
 msgstr "Inget namn för arkivet"
 
-#: src/fs/src/compress.cpp:310 src/views/src/browser.cpp:3778
+#: src/fs/src/compress.cpp:310 src/views/src/browser.cpp:3809
 #, c++-format
 msgid "Cannot make a file in {}: {}"
 msgstr "Kan inte skapa en fil i {}: {}"
@@ -635,7 +636,7 @@ msgstr "Kan inte skapa en fil i {}: {}"
 msgid "Nothing to put in the archive"
 msgstr "Inget att lägga i arkivet"
 
-#: src/fs/src/compress.cpp:429 src/fs/src/extract.cpp:640
+#: src/fs/src/compress.cpp:429 src/fs/src/extract.cpp:649
 msgid "not a file, left out"
 msgstr "inte en fil, utelämnad"
 
@@ -688,77 +689,77 @@ msgstr "{}: en disk är monterad där"
 msgid "{}: a disk is mounted in it"
 msgstr "{}: en disk är monterad i den"
 
-#: src/fs/src/extract.cpp:261
+#: src/fs/src/extract.cpp:269
 msgid "Not inside an archive"
 msgstr "Inte i ett arkiv"
 
-#: src/fs/src/extract.cpp:268 src/views/src/browser.cpp:7511
+#: src/fs/src/extract.cpp:276 src/views/src/browser.cpp:7542
 #, c++-format
 msgid "The archive cannot be read: {}"
 msgstr "Arkivet kan inte läsas: {}"
 
-#: src/fs/src/extract.cpp:272 src/views/include/nordend/views/browser.hpp:674
+#: src/fs/src/extract.cpp:280 src/views/include/nordend/views/browser.hpp:674
 msgid "Nothing inside an archive can be changed"
 msgstr "Inget i ett arkiv kan ändras"
 
-#: src/fs/src/extract.cpp:277
+#: src/fs/src/extract.cpp:285
 #, c++-format
 msgid "the archive is damaged: {}"
 msgstr "arkivet är skadat: {}"
 
-#: src/fs/src/extract.cpp:329 src/fs/src/extract.cpp:345
+#: src/fs/src/extract.cpp:337 src/fs/src/extract.cpp:353
 #, c++-format
 msgid "{}: not in the archive"
 msgstr "{}: finns inte i arkivet"
 
-#: src/fs/src/extract.cpp:513 src/fs/src/transfer.cpp:2391
+#: src/fs/src/extract.cpp:522 src/fs/src/transfer.cpp:2519
 #, c++-format
 msgid "Not enough space: {} needed, {} free"
 msgstr "Inte tillräckligt med utrymme: {} behövs, {} ledigt"
 
-#: src/fs/src/extract.cpp:526
+#: src/fs/src/extract.cpp:535
 #, c++-format
 msgid "It unpacks to {} from {}: {} times its size."
 msgstr "Det packas upp till {} från {}: {} gånger dess storlek."
 
-#: src/fs/src/extract.cpp:557
+#: src/fs/src/extract.cpp:566
 msgid "No free name for the extraction's folder"
 msgstr "Inget ledigt namn för uppackningsmappen"
 
-#: src/fs/src/extract.cpp:614 src/fs/src/extract.cpp:693
+#: src/fs/src/extract.cpp:623 src/fs/src/extract.cpp:702
 msgid "a link leading outside, left out"
 msgstr "en länk som leder utanför, utelämnad"
 
-#: src/fs/src/extract.cpp:626
+#: src/fs/src/extract.cpp:635
 msgid "a link to a file not extracted, left out"
 msgstr "en länk till en fil som inte packats upp, utelämnad"
 
-#: src/fs/src/extract.cpp:694
+#: src/fs/src/extract.cpp:703
 msgid "a link to nothing extracted, left out"
 msgstr "en länk till inget som packats upp, utelämnad"
 
-#: src/fs/src/extract.cpp:720 src/fs/src/extract.cpp:758
+#: src/fs/src/extract.cpp:732 src/fs/src/extract.cpp:770
 msgid "not the size the archive says, left out"
 msgstr "inte den storlek arkivet anger, utelämnad"
 
-#: src/fs/src/extract.cpp:731
+#: src/fs/src/extract.cpp:743
 msgid "encrypted, left out"
 msgstr "krypterad, utelämnad"
 
-#: src/fs/src/extract.cpp:735
+#: src/fs/src/extract.cpp:747
 msgid "compressed in a way not read yet, left out"
 msgstr "komprimerad på ett sätt som inte stöds ännu, utelämnad"
 
-#: src/fs/src/extract.cpp:958 src/fs/src/extract.cpp:974
+#: src/fs/src/extract.cpp:970 src/fs/src/extract.cpp:986
 #, c++-format
 msgid "No folder to extract into: {}"
 msgstr "Ingen mapp att packa upp i: {}"
 
-#: src/fs/src/extract.cpp:959
+#: src/fs/src/extract.cpp:971
 msgid "HOME is not set"
 msgstr "HOME är inte angiven"
 
-#: src/fs/src/extract.cpp:987
+#: src/fs/src/extract.cpp:999
 msgid "It unpacks to far more than the archive weighs: not opened"
 msgstr "Det packas upp till mycket mer än arkivet väger: öppnades inte"
 
@@ -791,8 +792,8 @@ msgstr "Namnet är för långt (högst {} byte)"
 
 #: src/fs/src/operations.cpp:919 src/fs/src/operations.cpp:932
 #: src/views/src/browser.cpp:3309 src/views/src/browser.cpp:3312
-#: src/views/src/browser.cpp:3316 src/views/src/browser.cpp:4478
-#: src/views/src/browser.cpp:4528
+#: src/views/src/browser.cpp:3316 src/views/src/browser.cpp:4509
+#: src/views/src/browser.cpp:4559
 #, c++-format
 msgid "{}; {}"
 msgstr "{}; {}"
@@ -830,99 +831,101 @@ msgstr "Papperskorg"
 msgid "File system"
 msgstr "Filsystem"
 
-#: src/fs/src/transfer.cpp:944 src/fs/src/transfer.cpp:1281
-#: src/fs/src/transfer.cpp:1315 src/fs/src/transfer.cpp:1324
-#: src/fs/src/transfer.cpp:1708
+#: src/fs/src/transfer.cpp:940 src/fs/src/transfer.cpp:1317
+#: src/fs/src/transfer.cpp:1351 src/fs/src/transfer.cpp:1360
+#: src/fs/src/transfer.cpp:1819
 msgid "changed while being copied"
 msgstr "ändrades under kopieringen"
 
-#: src/fs/src/transfer.cpp:969
+#: src/fs/src/transfer.cpp:965
 #, c++-format
 msgid "Cannot move to or from {}, a phone or network folder: copy instead"
 msgstr ""
 "Kan inte flytta till eller från {} (telefon eller nätverksmapp): kopiera i "
 "stället"
 
-#: src/fs/src/transfer.cpp:1004
+#: src/fs/src/transfer.cpp:1000
 #, c++-format
 msgid "incomplete, left on the rclone mount at {}"
 msgstr "ofullständig, lämnad på rclone-monteringen i {}"
 
-#: src/fs/src/transfer.cpp:1287
+#: src/fs/src/transfer.cpp:1323
 msgid "shorter than the device said: not replaced"
 msgstr "kortare än enheten angav: ersattes inte"
 
-#: src/fs/src/transfer.cpp:1290
+#: src/fs/src/transfer.cpp:1326
 msgid ""
 "shorter than the device said: check the copy before deleting the original"
 msgstr "kortare än enheten angav: kontrollera kopian innan originalet tas bort"
 
-#: src/fs/src/transfer.cpp:1484 src/fs/src/transfer.cpp:1613
-#: src/fs/src/transfer.cpp:2081
+#: src/fs/src/transfer.cpp:1520 src/fs/src/transfer.cpp:1724
+#: src/fs/src/transfer.cpp:2192
 msgid "a disk is mounted there: not moved"
 msgstr "en disk är monterad där: inte flyttad"
 
-#: src/fs/src/transfer.cpp:1491
+#: src/fs/src/transfer.cpp:1527
 #, c++-format
 msgid "it is on a disk mounted at {}: not moved"
 msgstr "ligger på en disk monterad på {}: inte flyttad"
 
-#: src/fs/src/transfer.cpp:1493
+#: src/fs/src/transfer.cpp:1529
 #, c++-format
 msgid "a disk is mounted in {} ({}): not moved"
 msgstr "en disk är monterad i {} ({}): inte flyttad"
 
-#: src/fs/src/transfer.cpp:1503
+#: src/fs/src/transfer.cpp:1539
 msgid "a folder inside a copy: not expected here"
 msgstr "en mapp i en kopia: oväntad här"
 
-#: src/fs/src/transfer.cpp:1641 src/fs/src/transfer.cpp:2200
-msgid "a special file (device, socket, pipe): not copied"
-msgstr "en specialfil (enhet, socket, pipe): inte kopierad"
-
-#: src/fs/src/transfer.cpp:1972
-msgid "an rclone mount does not replace files: not copied"
-msgstr "en rclone-montering ersätter inte filer: inte kopierad"
-
-#: src/fs/src/transfer.cpp:1975
-msgid "files on a phone or network folder are not replaced: not copied"
-msgstr ""
-"filer på en telefon eller i en nätverksmapp ersätts inte: inte kopierad"
-
-#: src/fs/src/transfer.cpp:1980 src/fs/src/transfer.cpp:2028
-#: src/fs/src/transfer.cpp:2158
-msgid "a folder has its name; a file does not replace a folder"
-msgstr "en mapp har det namnet; en fil ersätter inte en mapp"
-
-#: src/fs/src/transfer.cpp:2157
-msgid "a file has its name; a folder does not replace a file"
-msgstr "en fil har det namnet; en mapp ersätter inte en fil"
-
-#: src/fs/src/transfer.cpp:2182
-msgid "an rclone mount takes copies only: not moved"
-msgstr "till en rclone-montering går bara kopior: inte flyttad"
-
-#: src/fs/src/transfer.cpp:2218
-#, c++-format
-msgid "{} is not a folder"
-msgstr "{} är inte en mapp"
-
-#: src/fs/src/transfer.cpp:2258
-#, c++-format
-msgid "Cannot move into {}, an rclone mount: copy instead"
-msgstr "Kan inte flytta till {}, en rclone-montering: kopiera i stället"
-
-#: src/fs/src/transfer.cpp:2315
+#: src/fs/src/transfer.cpp:1717 src/fs/src/transfer.cpp:2208
+#: src/fs/src/transfer.cpp:2282 src/fs/src/transfer.cpp:2443
 #, c++-format
 msgid "Cannot move {} into itself"
 msgstr "Kan inte flytta {} till sig själv"
 
-#: src/fs/src/transfer.cpp:2316
+#: src/fs/src/transfer.cpp:1718 src/fs/src/transfer.cpp:2209
+#: src/fs/src/transfer.cpp:2283 src/fs/src/transfer.cpp:2444
 #, c++-format
 msgid "Cannot copy {} into itself"
 msgstr "Kan inte kopiera {} till sig själv"
 
-#: src/fs/src/transfer.cpp:2347
+#: src/fs/src/transfer.cpp:1752 src/fs/src/transfer.cpp:2330
+msgid "a special file (device, socket, pipe): not copied"
+msgstr "en specialfil (enhet, socket, pipe): inte kopierad"
+
+#: src/fs/src/transfer.cpp:2083
+msgid "an rclone mount does not replace files: not copied"
+msgstr "en rclone-montering ersätter inte filer: inte kopierad"
+
+#: src/fs/src/transfer.cpp:2086
+msgid "files on a phone or network folder are not replaced: not copied"
+msgstr ""
+"filer på en telefon eller i en nätverksmapp ersätts inte: inte kopierad"
+
+#: src/fs/src/transfer.cpp:2091 src/fs/src/transfer.cpp:2139
+#: src/fs/src/transfer.cpp:2288
+msgid "a folder has its name; a file does not replace a folder"
+msgstr "en mapp har det namnet; en fil ersätter inte en mapp"
+
+#: src/fs/src/transfer.cpp:2287
+msgid "a file has its name; a folder does not replace a file"
+msgstr "en fil har det namnet; en mapp ersätter inte en fil"
+
+#: src/fs/src/transfer.cpp:2312
+msgid "an rclone mount takes copies only: not moved"
+msgstr "till en rclone-montering går bara kopior: inte flyttad"
+
+#: src/fs/src/transfer.cpp:2348
+#, c++-format
+msgid "{} is not a folder"
+msgstr "{} är inte en mapp"
+
+#: src/fs/src/transfer.cpp:2388
+#, c++-format
+msgid "Cannot move into {}, an rclone mount: copy instead"
+msgstr "Kan inte flytta till {}, en rclone-montering: kopiera i stället"
+
+#: src/fs/src/transfer.cpp:2475
 #, c++-format
 msgid ""
 "“{}” cannot be moved to another disk: a disk is mounted at its sidecar “{}”. "
@@ -931,7 +934,7 @@ msgstr ""
 "”{}” kan inte flyttas till en annan disk: en disk är monterad på dess "
 "sidofil ”{}”. Avmontera den först."
 
-#: src/fs/src/transfer.cpp:2352
+#: src/fs/src/transfer.cpp:2480
 #, c++-format
 msgid ""
 "“{}” cannot be moved to another disk: a disk is mounted there. Unmount it "
@@ -940,7 +943,7 @@ msgstr ""
 "”{}” kan inte flyttas till en annan disk: en disk är monterad där. Avmontera "
 "den först."
 
-#: src/fs/src/transfer.cpp:2357
+#: src/fs/src/transfer.cpp:2485
 #, c++-format
 msgid ""
 "“{}” cannot be moved to another disk: a disk is mounted in it ({}). Unmount "
@@ -949,7 +952,7 @@ msgstr ""
 "”{}” kan inte flyttas till en annan disk: en disk är monterad i den ({}). "
 "Avmontera den först."
 
-#: src/fs/src/transfer.cpp:2618 src/views/src/format.cpp:16
+#: src/fs/src/transfer.cpp:2746 src/views/src/format.cpp:16
 #, c++-format
 msgid "{} byte"
 msgid_plural "{} bytes"
@@ -1322,8 +1325,8 @@ msgid "Nothing goes to the trash: this cannot be undone."
 msgstr "Inget hamnar i papperskorgen: det går inte att ångra."
 
 #: src/views/include/nordend/views/pick_bar.hpp:111
-#: src/views/src/browser.cpp:3825 src/views/src/browser.cpp:4207
-#: src/views/src/browser.cpp:8439 src/views/src/browser_palette.cpp:86
+#: src/views/src/browser.cpp:3856 src/views/src/browser.cpp:4238
+#: src/views/src/browser.cpp:8470 src/views/src/browser_palette.cpp:86
 #: src/views/src/pick_bar.cpp:50
 msgid "Open"
 msgstr "Öppna"
@@ -1369,7 +1372,7 @@ msgstr "skrivskyddad"
 msgid "Results for “{}”"
 msgstr "Resultat för ”{}”"
 
-#: src/views/src/browser.cpp:102 src/views/src/browser.cpp:7535
+#: src/views/src/browser.cpp:102 src/views/src/browser.cpp:7566
 msgid "Getting ready to extract…"
 msgstr "Förbereder uppackning…"
 
@@ -1472,7 +1475,7 @@ msgstr[1] "Öppnade {} mappar i nya flikar"
 msgid "No closed tab to reopen"
 msgstr "Ingen stängd flik att öppna igen"
 
-#: src/views/src/browser.cpp:901 src/views/src/browser.cpp:4751
+#: src/views/src/browser.cpp:901 src/views/src/browser.cpp:4782
 #, c++-format
 msgid "{} no longer exists"
 msgstr "{} finns inte längre"
@@ -1614,7 +1617,7 @@ msgid "Only files on this computer can be pasted"
 msgstr "Bara filer på den här datorn kan klistras in"
 
 #: src/views/src/browser.cpp:1743 src/views/src/browser.cpp:3086
-#: src/views/src/browser.cpp:6643 src/views/src/file_finder.cpp:255
+#: src/views/src/browser.cpp:6674 src/views/src/file_finder.cpp:255
 #: src/views/src/info_pane.cpp:37 src/views/src/status_bar.cpp:70
 #: src/views/src/undo.cpp:57
 #, c++-format
@@ -1726,12 +1729,12 @@ msgid "Eject"
 msgstr "Mata ut"
 
 #: src/views/src/browser.cpp:1955 src/views/src/browser.cpp:2031
-#: src/views/src/browser.cpp:3940 src/views/src/browser.cpp:4093
+#: src/views/src/browser.cpp:3971 src/views/src/browser.cpp:4124
 #: src/views/src/browser_palette.cpp:211
 msgid "Disk Usage…"
 msgstr "Diskanvändning…"
 
-#: src/views/src/browser.cpp:1979 src/views/src/browser.cpp:3993
+#: src/views/src/browser.cpp:1979 src/views/src/browser.cpp:4024
 #: src/views/src/browser_palette.cpp:163
 msgid "Rename…"
 msgstr "Byt namn…"
@@ -1752,7 +1755,7 @@ msgstr "Flytta ned"
 msgid "Remove from Sidebar"
 msgstr "Ta bort från sidopanelen"
 
-#: src/views/src/browser.cpp:2024 src/views/src/browser.cpp:4236
+#: src/views/src/browser.cpp:2024 src/views/src/browser.cpp:4267
 #: src/views/src/browser_palette.cpp:183
 msgid "Empty Trash…"
 msgstr "Töm papperskorgen…"
@@ -2121,236 +2124,236 @@ msgstr "Inget att ångra"
 msgid "Nothing to redo"
 msgstr "Inget att göra om"
 
-#: src/views/src/browser.cpp:3418
+#: src/views/src/browser.cpp:3424
 #, c++-format
 msgid "{} and {} more"
 msgstr "{} och {} till"
 
-#: src/views/src/browser.cpp:3428
+#: src/views/src/browser.cpp:3434
 #, c++-format
 msgid "Allow “{}” to run?"
 msgstr "Tillåt att ”{}” körs?"
 
-#: src/views/src/browser.cpp:3429
+#: src/views/src/browser.cpp:3435
 msgid "It is a program, and it has not been allowed to run yet."
 msgstr "Det är ett program och det har ännu inte tillåtits att köras."
 
-#: src/views/src/browser.cpp:3430
+#: src/views/src/browser.cpp:3436
 msgid "Allow and Run"
 msgstr "Tillåt och kör"
 
-#: src/views/src/browser.cpp:3436
+#: src/views/src/browser.cpp:3442
 msgid "Run only programs you trust: they run with your permissions."
 msgstr "Kör bara program du litar på: de körs med dina rättigheter."
 
-#: src/views/src/browser.cpp:3467
+#: src/views/src/browser.cpp:3482
 msgid "A permanent delete cannot be undone"
 msgstr "En permanent borttagning kan inte ångras"
 
-#: src/views/src/browser.cpp:3528
+#: src/views/src/browser.cpp:3549
 #, c++-format
 msgid "“{}” has changed since it was made: not undone"
 msgstr "”{}” har ändrats sedan den skapades: inte ångrad"
 
-#: src/views/src/browser.cpp:3604
+#: src/views/src/browser.cpp:3635
 msgid "Not available in search results. Use Show in Folder first."
 msgstr "Inte tillgängligt i sökresultat. Använd ”Visa i mappen” först."
 
-#: src/views/src/browser.cpp:3614 src/views/src/browser.cpp:8081
-#: src/views/src/browser.cpp:8363
+#: src/views/src/browser.cpp:3645 src/views/src/browser.cpp:8112
+#: src/views/src/browser.cpp:8394
 msgid "The trash only gives back: right click, Restore"
 msgstr "Papperskorgen kan bara ge tillbaka: högerklicka, Återställ"
 
 #. TRANSLATORS: the name a new folder gets.
-#: src/views/src/browser.cpp:3716
+#: src/views/src/browser.cpp:3747
 msgctxt "file name"
 msgid "New Folder"
 msgstr "Ny mapp"
 
-#: src/views/src/browser.cpp:3731
+#: src/views/src/browser.cpp:3762
 #, c++-format
 msgid "Cannot make a folder in {}: {}"
 msgstr "Kan inte skapa en mapp i {}: {}"
 
 #. TRANSLATORS: the name a new empty file gets.
-#: src/views/src/browser.cpp:3749
+#: src/views/src/browser.cpp:3780
 msgctxt "file name"
 msgid "New File"
 msgstr "Ny fil"
 
-#: src/views/src/browser.cpp:3801 src/views/src/browser_palette.cpp:181
+#: src/views/src/browser.cpp:3832 src/views/src/browser_palette.cpp:181
 msgid "Restore"
 msgstr "Återställ"
 
-#: src/views/src/browser.cpp:3806 src/views/src/browser.cpp:3997
+#: src/views/src/browser.cpp:3837 src/views/src/browser.cpp:4028
 #: src/views/src/browser_palette.cpp:178
 msgid "Delete Permanently…"
 msgstr "Ta bort permanent…"
 
-#: src/views/src/browser.cpp:3837
+#: src/views/src/browser.cpp:3868
 msgid "Open With"
 msgstr "Öppna med"
 
-#: src/views/src/browser.cpp:3839
+#: src/views/src/browser.cpp:3870
 msgid "Looking for applications…"
 msgstr "Letar efter program…"
 
-#: src/views/src/browser.cpp:3875 src/views/src/browser_palette.cpp:414
+#: src/views/src/browser.cpp:3906 src/views/src/browser_palette.cpp:414
 #: src/views/src/browser_palette.cpp:505
 #, c++-format
 msgid "{} (default)"
 msgstr "{} (standard)"
 
-#: src/views/src/browser.cpp:3883
+#: src/views/src/browser.cpp:3914
 msgid "No applications"
 msgstr "Inga program"
 
-#: src/views/src/browser.cpp:3889 src/views/src/browser_palette.cpp:100
+#: src/views/src/browser.cpp:3920 src/views/src/browser_palette.cpp:100
 msgid "Set Default Application…"
 msgstr "Ange standardprogram…"
 
-#: src/views/src/browser.cpp:3903 src/views/src/browser_palette.cpp:142
+#: src/views/src/browser.cpp:3934 src/views/src/browser_palette.cpp:142
 msgid "Show in Folder"
 msgstr "Visa i mappen"
 
-#: src/views/src/browser.cpp:3910
+#: src/views/src/browser.cpp:3941
 msgid "Extract Here"
 msgstr "Packa upp här"
 
-#: src/views/src/browser.cpp:3922 src/views/src/browser_palette.cpp:112
+#: src/views/src/browser.cpp:3953 src/views/src/browser_palette.cpp:112
 msgid "Open in New Tab"
 msgid_plural "Open in New Tabs"
 msgstr[0] "Öppna i ny flik"
 msgstr[1] "Öppna i nya flikar"
 
-#: src/views/src/browser.cpp:3927
+#: src/views/src/browser.cpp:3958
 msgid "Open in Other Pane"
 msgstr "Öppna i den andra panelen"
 
-#: src/views/src/browser.cpp:3927
+#: src/views/src/browser.cpp:3958
 msgid "Open in Split View"
 msgstr "Öppna i delad vy"
 
-#: src/views/src/browser.cpp:3931 src/views/src/browser.cpp:4079
+#: src/views/src/browser.cpp:3962 src/views/src/browser.cpp:4110
 #: src/views/src/browser_palette.cpp:117
 msgid "Open in Terminal"
 msgstr "Öppna i terminal"
 
-#: src/views/src/browser.cpp:3935 src/views/src/browser.cpp:4071
+#: src/views/src/browser.cpp:3966 src/views/src/browser.cpp:4102
 #: src/views/src/browser_palette.cpp:208
 msgid "Add to Sidebar"
 msgstr "Lägg till i sidopanelen"
 
-#: src/views/src/browser.cpp:3968 src/views/src/browser_palette.cpp:170
+#: src/views/src/browser.cpp:3999 src/views/src/browser_palette.cpp:170
 msgid "Allow Running as Program"
 msgstr "Tillåt körning som program"
 
-#: src/views/src/browser.cpp:3968 src/views/src/browser_palette.cpp:170
+#: src/views/src/browser.cpp:3999 src/views/src/browser_palette.cpp:170
 msgid "Stop Running as Program"
 msgstr "Sluta tillåta körning som program"
 
-#: src/views/src/browser.cpp:3973
+#: src/views/src/browser.cpp:4004
 msgid "Compress to .zip"
 msgstr "Komprimera till .zip"
 
-#: src/views/src/browser.cpp:3974
+#: src/views/src/browser.cpp:4005
 msgid "Compress to .tar.gz"
 msgstr "Komprimera till .tar.gz"
 
-#: src/views/src/browser.cpp:3976 src/views/src/browser.cpp:4221
+#: src/views/src/browser.cpp:4007 src/views/src/browser.cpp:4252
 #: src/views/src/browser_palette.cpp:149 src/views/src/shortcuts.cpp:367
 msgid "Copy"
 msgstr "Kopiera"
 
-#: src/views/src/browser.cpp:3977 src/views/src/browser_palette.cpp:150
+#: src/views/src/browser.cpp:4008 src/views/src/browser_palette.cpp:150
 msgid "Cut"
 msgstr "Klipp ut"
 
-#: src/views/src/browser.cpp:3979 src/views/src/browser.cpp:4086
-#: src/views/src/browser.cpp:4121 src/views/src/browser_palette.cpp:120
+#: src/views/src/browser.cpp:4010 src/views/src/browser.cpp:4117
+#: src/views/src/browser.cpp:4152 src/views/src/browser_palette.cpp:120
 msgid "Copy Path"
 msgstr "Kopiera sökväg"
 
-#: src/views/src/browser.cpp:3983 src/views/src/browser.cpp:4061
+#: src/views/src/browser.cpp:4014 src/views/src/browser.cpp:4092
 #: src/views/src/browser_palette.cpp:160
 msgid "Paste"
 msgstr "Klistra in"
 
-#: src/views/src/browser.cpp:3987 src/views/src/browser_palette.cpp:153
+#: src/views/src/browser.cpp:4018 src/views/src/browser_palette.cpp:153
 msgid "Create Link"
 msgstr "Skapa länk"
 
-#: src/views/src/browser.cpp:3990 src/views/src/browser_palette.cpp:156
+#: src/views/src/browser.cpp:4021 src/views/src/browser_palette.cpp:156
 msgid "Go to Link Target"
 msgstr "Gå till länkens mål"
 
-#: src/views/src/browser.cpp:3994 src/views/src/browser_palette.cpp:164
+#: src/views/src/browser.cpp:4025 src/views/src/browser_palette.cpp:164
 msgid "Batch Rename…"
 msgstr "Massnamnbyte…"
 
-#: src/views/src/browser.cpp:3996 src/views/src/browser_palette.cpp:175
+#: src/views/src/browser.cpp:4027 src/views/src/browser_palette.cpp:175
 #: src/views/src/disk_usage_panel.cpp:1001
 msgid "Move to Trash"
 msgstr "Flytta till papperskorgen"
 
-#: src/views/src/browser.cpp:4006 src/views/src/browser_palette.cpp:138
+#: src/views/src/browser.cpp:4037 src/views/src/browser_palette.cpp:138
 #: src/views/src/pick_bar.cpp:137 src/views/src/pick_bar.cpp:218
 msgid "New Folder"
 msgstr "Ny mapp"
 
-#: src/views/src/browser.cpp:4015
+#: src/views/src/browser.cpp:4046
 msgid "Empty File"
 msgstr "Tom fil"
 
-#: src/views/src/browser.cpp:4022
+#: src/views/src/browser.cpp:4053
 msgid "New File"
 msgstr "Ny fil"
 
-#: src/views/src/browser.cpp:4115 src/views/src/browser_palette.cpp:146
+#: src/views/src/browser.cpp:4146 src/views/src/browser_palette.cpp:146
 msgid "Search Again"
 msgstr "Sök igen"
 
-#: src/views/src/browser.cpp:4170
+#: src/views/src/browser.cpp:4201
 msgid "Scripts"
 msgstr "Skript"
 
-#: src/views/src/browser.cpp:4328 src/views/src/browser.cpp:4520
+#: src/views/src/browser.cpp:4359 src/views/src/browser.cpp:4551
 #, c++-format
 msgid "Renamed {} with {} darktable sidecar"
 msgid_plural "Renamed {} with {} darktable sidecars"
 msgstr[0] "Bytte namn på {} med {} darktable-sidecar-fil"
 msgstr[1] "Bytte namn på {} med {} darktable-sidecar-filer"
 
-#: src/views/src/browser.cpp:4526
+#: src/views/src/browser.cpp:4557
 #, c++-format
 msgid "Renamed {} item"
 msgid_plural "Renamed {} items"
 msgstr[0] "Bytte namn på {} objekt"
 msgstr[1] "Bytte namn på {} objekt"
 
-#: src/views/src/browser.cpp:4529
+#: src/views/src/browser.cpp:4560
 #, c++-format
 msgid "{} darktable sidecar followed"
 msgid_plural "{} darktable sidecars followed"
 msgstr[0] "{} darktable-sidecar-fil följde med"
 msgstr[1] "{} darktable-sidecar-filer följde med"
 
-#: src/views/src/browser.cpp:4752
+#: src/views/src/browser.cpp:4783
 #, c++-format
 msgid "{} folders no longer exist"
 msgid_plural "{} folders no longer exist"
 msgstr[0] "{} mapp finns inte längre"
 msgstr[1] "{} mappar finns inte längre"
 
-#: src/views/src/browser.cpp:4896
+#: src/views/src/browser.cpp:4927
 msgid "Sort By"
 msgstr "Sortera efter"
 
-#: src/views/src/browser.cpp:4918 src/views/src/details_view.cpp:37
+#: src/views/src/browser.cpp:4949 src/views/src/details_view.cpp:37
 msgid "Name"
 msgstr "Namn"
 
-#: src/views/src/browser.cpp:4919 src/views/src/details_view.cpp:37
+#: src/views/src/browser.cpp:4950 src/views/src/details_view.cpp:37
 #: src/views/src/info_pane.cpp:363 src/views/src/info_pane.cpp:366
 #: src/views/src/info_pane.cpp:506 src/views/src/info_pane.cpp:513
 #: src/views/src/quick_look.cpp:2013 src/views/src/quick_look.cpp:2072
@@ -2358,179 +2361,179 @@ msgstr "Namn"
 msgid "Size"
 msgstr "Storlek"
 
-#: src/views/src/browser.cpp:4922 src/views/src/details_view.cpp:37
+#: src/views/src/browser.cpp:4953 src/views/src/details_view.cpp:37
 #: src/views/src/info_pane.cpp:539 src/views/src/quick_look.cpp:2017
 #: src/views/src/quick_look.cpp:2077 src/views/src/quick_look.cpp:2173
 msgid "Modified"
 msgstr "Ändrad"
 
-#: src/views/src/browser.cpp:4923 src/views/src/details_view.cpp:38
+#: src/views/src/browser.cpp:4954 src/views/src/details_view.cpp:38
 msgid "Type"
 msgstr "Typ"
 
-#: src/views/src/browser.cpp:4924 src/views/src/browser_palette.cpp:661
+#: src/views/src/browser.cpp:4955 src/views/src/browser_palette.cpp:661
 #: src/views/src/details_view.cpp:38 src/views/src/info_pane.cpp:486
 msgid "Folder"
 msgstr "Mapp"
 
-#: src/views/src/browser.cpp:4937
+#: src/views/src/browser.cpp:4968
 msgid "Ascending"
 msgstr "Stigande"
 
-#: src/views/src/browser.cpp:4939
+#: src/views/src/browser.cpp:4970
 msgid "Descending"
 msgstr "Fallande"
 
-#: src/views/src/browser.cpp:4944 src/views/src/browser_palette.cpp:285
+#: src/views/src/browser.cpp:4975 src/views/src/browser_palette.cpp:285
 msgid "Forget This Folder's View"
 msgstr "Glöm den här mappens vy"
 
-#: src/views/src/browser.cpp:4960
+#: src/views/src/browser.cpp:4991
 msgid "Hidden files hidden"
 msgstr "Dolda filer dolda"
 
-#: src/views/src/browser.cpp:4960
+#: src/views/src/browser.cpp:4991
 msgid "Hidden files shown"
 msgstr "Dolda filer visas"
 
-#: src/views/src/browser.cpp:5351
+#: src/views/src/browser.cpp:5382
 msgid "Reset all settings?"
 msgstr "Återställa alla inställningar?"
 
-#: src/views/src/browser.cpp:5352
+#: src/views/src/browser.cpp:5383
 msgid "Every key set here goes back to config.toml or its default."
 msgstr ""
 "Varje nyckel som anges här återgår till config.toml eller sitt standardvärde."
 
-#: src/views/src/browser.cpp:5353
+#: src/views/src/browser.cpp:5384
 msgid "Reset"
 msgstr "Återställ"
 
-#: src/views/src/browser.cpp:5360
+#: src/views/src/browser.cpp:5391
 msgid "settings.toml is deleted; config.toml stays as it is."
 msgstr "settings.toml tas bort; config.toml förblir som den är."
 
-#: src/views/src/browser.cpp:5372
+#: src/views/src/browser.cpp:5403
 #, c++-format
 msgid "{} does not exist"
 msgstr "{} finns inte"
 
-#: src/views/src/browser.cpp:6698
+#: src/views/src/browser.cpp:6729
 #, c++-format
 msgid "“{}” cannot go into itself"
 msgstr "”{}” kan inte läggas i sig själv"
 
-#: src/views/src/browser.cpp:6704
+#: src/views/src/browser.cpp:6735
 msgid "Already here"
 msgstr "Redan här"
 
-#: src/views/src/browser.cpp:6789 src/views/src/browser.cpp:6879
-#: src/views/src/browser.cpp:6913 src/views/src/browser.cpp:6973
+#: src/views/src/browser.cpp:6820 src/views/src/browser.cpp:6910
+#: src/views/src/browser.cpp:6944 src/views/src/browser.cpp:7004
 msgid "Nothing could be read from the drop"
 msgstr "Inget kunde läsas från det som släpptes"
 
-#: src/views/src/browser.cpp:6878
+#: src/views/src/browser.cpp:6909
 msgid "Only files can be dropped"
 msgstr "Bara filer kan släppas"
 
 #. TRANSLATORS: the name of a file made from text dropped from another program.
-#: src/views/src/browser.cpp:6899 src/views/src/browser.cpp:6924
+#: src/views/src/browser.cpp:6930 src/views/src/browser.cpp:6955
 msgctxt "file name"
 msgid "Dropped text"
 msgstr "Släppt text"
 
 #. TRANSLATORS: the name of a file made from a picture dropped from another program.
-#: src/views/src/browser.cpp:6921
+#: src/views/src/browser.cpp:6952
 msgctxt "file name"
 msgid "Dropped image"
 msgstr "Släppt bild"
 
-#: src/views/src/browser.cpp:6977
+#: src/views/src/browser.cpp:7008
 #, c++-format
 msgid "The drop is larger than {} MiB"
 msgstr "Det som släpptes är större än {} MiB"
 
-#: src/views/src/browser.cpp:6981
+#: src/views/src/browser.cpp:7012
 msgid "The program dropping it did not send it in time"
 msgstr "Programmet skickade inte datan i tid"
 
-#: src/views/src/browser.cpp:6984
+#: src/views/src/browser.cpp:7015
 msgid "The dropped image is in a format Nordend does not know"
 msgstr "Den släppta bilden har ett format som Nordend inte känner till"
 
-#: src/views/src/browser.cpp:6991
+#: src/views/src/browser.cpp:7022
 #, c++-format
 msgid "Cannot save the drop in {}: {}"
 msgstr "Kan inte spara det som släpptes i {}: {}"
 
-#: src/views/src/browser.cpp:7085
+#: src/views/src/browser.cpp:7116
 msgid "Move Here"
 msgstr "Flytta hit"
 
-#: src/views/src/browser.cpp:7091
+#: src/views/src/browser.cpp:7122
 msgid "Copy Here"
 msgstr "Kopiera hit"
 
-#: src/views/src/browser.cpp:7097
+#: src/views/src/browser.cpp:7128
 msgid "Link Here"
 msgstr "Länka hit"
 
-#: src/views/src/browser.cpp:7111 src/views/src/browser.cpp:7272
+#: src/views/src/browser.cpp:7142 src/views/src/browser.cpp:7303
 msgid "Already in the sidebar"
 msgstr "Redan i sidopanelen"
 
-#: src/views/src/browser.cpp:7211
+#: src/views/src/browser.cpp:7242
 #, c++-format
 msgid "Renamed “{}” in the sidebar"
 msgstr "Bytte namn på ”{}” i sidopanelen"
 
-#: src/views/src/browser.cpp:7229
+#: src/views/src/browser.cpp:7260
 #, c++-format
 msgid "The bookmark now opens “{}”"
 msgstr "Bokmärket öppnar nu ”{}”"
 
-#: src/views/src/browser.cpp:7258
+#: src/views/src/browser.cpp:7289
 #, c++-format
 msgid "The sidebar could not be changed: {}"
 msgstr "Sidopanelen kunde inte ändras: {}"
 
-#: src/views/src/browser.cpp:7261
+#: src/views/src/browser.cpp:7292
 #, c++-format
 msgid "“{}” added to the sidebar"
 msgstr "”{}” lades till i sidopanelen"
 
-#: src/views/src/browser.cpp:7264
+#: src/views/src/browser.cpp:7295
 #, c++-format
 msgid "{} folders added to the sidebar"
 msgid_plural "{} folders added to the sidebar"
 msgstr[0] "{} mapp lades till i sidopanelen"
 msgstr[1] "{} mappar lades till i sidopanelen"
 
-#: src/views/src/browser.cpp:7268
+#: src/views/src/browser.cpp:7299
 #, c++-format
 msgid "“{}” removed from the sidebar"
 msgstr "”{}” togs bort från sidopanelen"
 
-#: src/views/src/browser.cpp:7274
+#: src/views/src/browser.cpp:7305
 msgid "Only folders go in the sidebar"
 msgstr "Bara mappar kan läggas i sidopanelen"
 
-#: src/views/src/browser.cpp:7303
+#: src/views/src/browser.cpp:7334
 #, c++-format
 msgid "“{}” is unlocked, but has no file system to open"
 msgstr "”{}” är upplåst men har inget filsystem att öppna"
 
-#: src/views/src/browser.cpp:7312 src/views/src/browser.cpp:7619
+#: src/views/src/browser.cpp:7343 src/views/src/browser.cpp:7650
 #, c++-format
 msgid "Mounting “{}”…"
 msgstr "Monterar ”{}”…"
 
-#: src/views/src/browser.cpp:7321 src/views/src/browser.cpp:7628
+#: src/views/src/browser.cpp:7352 src/views/src/browser.cpp:7659
 #, c++-format
 msgid "“{}” could not be mounted: {}"
 msgstr "”{}” kunde inte monteras: {}"
 
-#: src/views/src/browser.cpp:7363
+#: src/views/src/browser.cpp:7394
 #, c++-format
 msgid ""
 "“{}” is read-only: it was not closed properly (Windows' chkdsk or ntfsfix -d "
@@ -2539,237 +2542,242 @@ msgstr ""
 "”{}” är skrivskyddad: den avslutades inte korrekt (Windows chkdsk eller "
 "ntfsfix -d åtgärdar det)"
 
-#: src/views/src/browser.cpp:7366
+#: src/views/src/browser.cpp:7397
 #, c++-format
 msgid "“{}” mounted"
 msgstr "”{}” monterad"
 
-#: src/views/src/browser.cpp:7382
+#: src/views/src/browser.cpp:7413
 msgid "This disk is already unlocked"
 msgstr "Den här disken är redan upplåst"
 
-#: src/views/src/browser.cpp:7383
+#: src/views/src/browser.cpp:7414
 msgid "This disk is no longer connected"
 msgstr "Den här disken är inte längre ansluten"
 
-#: src/views/src/browser.cpp:7403
+#: src/views/src/browser.cpp:7434
 #, c++-format
 msgid "“{}” is still being unlocked or locked"
 msgstr "”{}” håller fortfarande på att låsas upp eller låsas"
 
-#: src/views/src/browser.cpp:7445
+#: src/views/src/browser.cpp:7476
 #, c++-format
 msgid "“{}” may be unlocked: udisks2 did not answer"
 msgstr "”{}” kan vara upplåst: udisks2 svarade inte"
 
-#: src/views/src/browser.cpp:7453
+#: src/views/src/browser.cpp:7484
 msgid "Wrong passphrase"
 msgstr "Fel lösenfras"
 
-#: src/views/src/browser.cpp:7458
+#: src/views/src/browser.cpp:7489
 #, c++-format
 msgid "Could not be unlocked: {}"
 msgstr "Kunde inte låsas upp: {}"
 
-#: src/views/src/browser.cpp:7478
+#: src/views/src/browser.cpp:7509
 #, c++-format
 msgid "“{}” is still unlocked: {}"
 msgstr "”{}” är fortfarande upplåst: {}"
 
-#: src/views/src/browser.cpp:7510
+#: src/views/src/browser.cpp:7541
 msgid "The archive is empty"
 msgstr "Arkivet är tomt"
 
-#: src/views/src/browser.cpp:7545
+#: src/views/src/browser.cpp:7576
 msgid "Nothing here opens files"
 msgstr "Inget här öppnar filer"
 
-#: src/views/src/browser.cpp:7554
+#: src/views/src/browser.cpp:7585
 #, c++-format
 msgid "Extracting “{}” to open it…"
 msgstr "Packar upp ”{}” för att öppna den…"
 
-#: src/views/src/browser.cpp:7555
+#: src/views/src/browser.cpp:7586
 #, c++-format
 msgid "Extracting {} files to open them…"
 msgid_plural "Extracting {} files to open them…"
 msgstr[0] "Packar upp {} fil för att öppna den…"
 msgstr[1] "Packar upp {} filer för att öppna dem…"
 
-#: src/views/src/browser.cpp:7587
+#: src/views/src/browser.cpp:7618
 msgid "Nothing could be extracted"
 msgstr "Inget kunde packas upp"
 
-#: src/views/src/browser.cpp:7594
+#: src/views/src/browser.cpp:7625
 #, c++-format
 msgid "{} could not be opened: {}"
 msgid_plural "{} could not be opened: {}"
 msgstr[0] "{} fil kunde inte öppnas: {}"
 msgstr[1] "{} filer kunde inte öppnas: {}"
 
-#: src/views/src/browser.cpp:7633
+#: src/views/src/browser.cpp:7664
 #, c++-format
 msgid "“{}” mounted, read-only"
 msgstr "”{}” monterad, skrivskyddad"
 
-#: src/views/src/browser.cpp:7715
+#: src/views/src/browser.cpp:7746
 #, c++-format
 msgid "“{}” cannot be unmounted while a file operation is using it"
 msgstr "”{}” kan inte avmonteras medan en filåtgärd använder den"
 
-#: src/views/src/browser.cpp:7728 src/views/src/browser.cpp:7762
-#: src/views/src/browser.cpp:7804
+#: src/views/src/browser.cpp:7759 src/views/src/browser.cpp:7793
+#: src/views/src/browser.cpp:7835
 #, c++-format
 msgid "“{}” is in use: close the files open from it"
 msgstr "”{}” används: stäng filerna som är öppna från den"
 
-#: src/views/src/browser.cpp:7731
+#: src/views/src/browser.cpp:7762
 #, c++-format
 msgid "“{}” could not be unmounted: {}"
 msgstr "”{}” kunde inte avmonteras: {}"
 
-#: src/views/src/browser.cpp:7733 src/views/src/browser.cpp:7809
+#: src/views/src/browser.cpp:7764 src/views/src/browser.cpp:7840
 #, c++-format
 msgid "“{}” unmounted"
 msgstr "”{}” avmonterad"
 
-#: src/views/src/browser.cpp:7744
+#: src/views/src/browser.cpp:7775
 #, c++-format
 msgid "“{}” cannot be locked while a file operation is using it"
 msgstr "”{}” kan inte låsas medan en filåtgärd använder den"
 
-#: src/views/src/browser.cpp:7765
+#: src/views/src/browser.cpp:7796
 #, c++-format
 msgid "“{}” could not be locked: {}"
 msgstr "”{}” kunde inte låsas: {}"
 
-#: src/views/src/browser.cpp:7767
+#: src/views/src/browser.cpp:7798
 #, c++-format
 msgid "“{}” locked"
 msgstr "”{}” låst"
 
-#: src/views/src/browser.cpp:7779
+#: src/views/src/browser.cpp:7810
 #, c++-format
 msgid "“{}” cannot be ejected while a file operation is using it"
 msgstr "”{}” kan inte matas ut medan en filåtgärd använder den"
 
-#: src/views/src/browser.cpp:7784
+#: src/views/src/browser.cpp:7815
 #, c++-format
 msgid "Ejecting “{}”…"
 msgstr "Matar ut ”{}”…"
 
-#: src/views/src/browser.cpp:7806
+#: src/views/src/browser.cpp:7837
 #, c++-format
 msgid "“{}” could not be ejected: {}"
 msgstr "”{}” kunde inte matas ut: {}"
 
-#: src/views/src/browser.cpp:7811
+#: src/views/src/browser.cpp:7842
 #, c++-format
 msgid "“{}” can be unplugged now"
 msgstr "”{}” kan kopplas ur nu"
 
-#: src/views/src/browser.cpp:8103 src/views/src/browser.cpp:8865
+#: src/views/src/browser.cpp:8134 src/views/src/browser.cpp:8909
 msgid "A terminal cannot open inside an archive"
 msgstr "En terminal kan inte öppnas i ett arkiv"
 
-#: src/views/src/browser.cpp:8195
+#: src/views/src/browser.cpp:8226
 msgid "Nothing is being copied, moved or deleted"
 msgstr "Inget kopieras, flyttas eller tas bort"
 
-#: src/views/src/browser.cpp:8282 src/views/src/browser.cpp:8384
-#: src/views/src/browser.cpp:8861
+#: src/views/src/browser.cpp:8313 src/views/src/browser.cpp:8415
+#: src/views/src/browser.cpp:8905
 msgid "Restore it first to open it"
 msgstr "Återställ den först för att öppna den"
 
-#: src/views/src/browser.cpp:8437
+#: src/views/src/browser.cpp:8468
 msgid "Save"
 msgstr "Spara"
 
-#: src/views/src/browser.cpp:8439
+#: src/views/src/browser.cpp:8470
 msgid "Select"
 msgstr "Välj"
 
-#: src/views/src/browser.cpp:8676
+#: src/views/src/browser.cpp:8707
 msgid "Choose a file"
 msgstr "Välj en fil"
 
-#: src/views/src/browser.cpp:8676
+#: src/views/src/browser.cpp:8707
 msgid "Choose files"
 msgstr "Välj filer"
 
-#: src/views/src/browser.cpp:8678
+#: src/views/src/browser.cpp:8709
 msgid "Folders cannot be chosen here, only files"
 msgstr "Mappar kan inte väljas här, bara filer"
 
-#: src/views/src/browser.cpp:8701
+#: src/views/src/browser.cpp:8732
 msgid "Type a name for the file"
 msgstr "Skriv ett namn för filen"
 
-#: src/views/src/browser.cpp:8706
+#: src/views/src/browser.cpp:8737
 msgid "A name cannot hold “/”"
 msgstr "Ett namn får inte innehålla ”/”"
 
-#: src/views/src/browser.cpp:8711
+#: src/views/src/browser.cpp:8742
 msgid "Nothing can be saved in the trash"
 msgstr "Inget kan sparas i papperskorgen"
 
-#: src/views/src/browser.cpp:8715
+#: src/views/src/browser.cpp:8746
 msgid "Nothing can be saved inside an archive"
 msgstr "Inget kan sparas i ett arkiv"
 
-#: src/views/src/browser.cpp:8749
+#: src/views/src/browser.cpp:8779
+#, c++-format
+msgid "A folder named “{}” already exists"
+msgstr "En mapp med namnet ”{}” finns redan"
+
+#: src/views/src/browser.cpp:8792
 #, c++-format
 msgid "Replace “{}”?"
 msgstr "Ersätta ”{}”?"
 
-#: src/views/src/browser.cpp:8750
+#: src/views/src/browser.cpp:8793
 #, c++-format
 msgid "A file with this name is already in {}."
 msgstr "En fil med det här namnet finns redan i {}."
 
-#: src/views/src/browser.cpp:8752 src/views/src/browser.cpp:8820
+#: src/views/src/browser.cpp:8795 src/views/src/browser.cpp:8864
 msgid "Replace"
 msgstr "Ersätt"
 
-#: src/views/src/browser.cpp:8758
+#: src/views/src/browser.cpp:8802
 msgid "The application writes its file over it."
 msgstr "Programmet skriver sin fil över den."
 
-#: src/views/src/browser.cpp:8765
+#: src/views/src/browser.cpp:8809
 #, c++-format
 msgid "Still waiting for {} to answer"
 msgstr "Väntar fortfarande på svar från {}"
 
-#: src/views/src/browser.cpp:8815
+#: src/views/src/browser.cpp:8859
 #, c++-format
 msgid "“{}” already in {}."
 msgstr "”{}” finns redan i {}."
 
-#: src/views/src/browser.cpp:8816
+#: src/views/src/browser.cpp:8860
 #, c++-format
 msgid "“{}” and {} more already in {}."
 msgstr "”{}” och {} till finns redan i {}."
 
-#: src/views/src/browser.cpp:8819
+#: src/views/src/browser.cpp:8863
 #, c++-format
 msgid "Replace a file?"
 msgid_plural "Replace {} files?"
 msgstr[0] "Ersätta en fil?"
 msgstr[1] "Ersätta {} filer?"
 
-#: src/views/src/browser.cpp:8826
+#: src/views/src/browser.cpp:8870
 msgid "The application writes its files over them."
 msgstr "Programmet skriver sina filer över dem."
 
-#: src/views/src/browser.cpp:8834
+#: src/views/src/browser.cpp:8878
 msgid "Choose one file"
 msgstr "Välj en fil"
 
-#: src/views/src/browser.cpp:8834
+#: src/views/src/browser.cpp:8878
 msgid "Choose one folder"
 msgstr "Välj en mapp"
 
-#: src/views/src/browser.cpp:8839
+#: src/views/src/browser.cpp:8883
 msgid "What is inside an archive cannot be chosen"
 msgstr "Det som finns i ett arkiv kan inte väljas"
 

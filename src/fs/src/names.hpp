@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <fcntl.h>
@@ -137,6 +138,11 @@ inline bool same_file(int dir, const char* from, const char* to) {
     return fstatat(dir, from, &a, AT_SYMLINK_NOFOLLOW) == 0 &&
            fstatat(dir, to, &b, AT_SYMLINK_NOFOLLOW) == 0 && a.st_dev == b.st_dev &&
            a.st_ino == b.st_ino;
+}
+
+// True when renameat2(..., RENAME_NOREPLACE) failed because the file system does not support it.
+[[nodiscard]] inline bool no_rename_noreplace(int code) noexcept {
+    return code == EINVAL || code == ENOSYS || code == EOPNOTSUPP;
 }
 
 }  // namespace nordend::fs

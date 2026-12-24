@@ -87,12 +87,20 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
             }
         }
     }
+    const auto folder_of = [](std::string_view path) {
+        const std::size_t slash = path.rfind('/');
+        return slash == std::string_view::npos ? std::string_view{} : path.substr(0, slash + 1);
+    };
     for (const nordend::fs::RenamePlan& plan :
          {nordend::fs::plan_renames(items, rules, entries), one, kept}) {
         for (const nordend::fs::PlannedRename& item : plan.items) {
-            if (item.problem.empty() && item.to != item.from &&
-                nordend::fs::name_problem(item.to)) {
-                __builtin_trap();
+            if (item.problem.empty() && item.to != item.from) {
+                const std::string_view from_folder = folder_of(item.from);
+                const std::string_view to_folder = folder_of(item.to);
+                const std::string_view to_name = std::string_view{item.to}.substr(to_folder.size());
+                if (to_folder != from_folder || nordend::fs::name_problem(to_name)) {
+                    __builtin_trap();
+                }
             }
         }
     }

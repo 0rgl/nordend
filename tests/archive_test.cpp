@@ -488,3 +488,26 @@ TEST_CASE("archive: more entries or longer names than the limits are too large")
     CHECK(list_bytes(zip, {.max_entries = 1, .max_path_bytes = 4096}).failure ==
           Failure::too_large);
 }
+
+TEST_CASE("archive: a tar volume label with an overflowing base-256 size is damaged") {
+    std::string block(512, '\0');
+    std::ranges::copy(std::string_view{"label"}, block.begin());
+    // GNU base-256 encoding of UINT64_MAX - 10: size + padding(size) would wrap to 0.
+    constexpr std::uint64_t kHuge = UINT64_MAX - 10U;
+    block[124] = static_cast<char>(0x80U);
+    for (std::size_t i = 0; i < 8; ++i) {
+        block[128 + i] = static_cast<char>((kHuge >> (56U - (8U * i))) & 0xFFU);
+    }
+    block[156] = 'V';
+    std::ranges::fill(block.begin() + 148, block.begin() + 156, ' ');
+    unsigned sum = 0;
+    for (const char c : block) {
+        sum += static_cast<unsigned char>(c);
+    }
+    std::string octal(6, '0');
+    for (std::size_t i = 6; i-- > 0 && sum > 0; sum >>= 3U) {
+        octal[i] = static_cast<char>('0' + (sum & 7U));
+    }
+    std::ranges::copy(octal, block.begin() + 148);
+    CHECK(list_bytes(block + tar_end()).failure == Failure::damaged);
+}

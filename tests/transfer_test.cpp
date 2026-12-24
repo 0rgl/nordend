@@ -11,6 +11,7 @@
 #include <fstream>
 #include <functional>
 #include <future>
+#include <linux/magic.h>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -2656,4 +2657,64 @@ TEST_CASE("transfer: orphan sidecar conflict names it, counts replaced and refus
     CHECK_FALSE(blocked_both.errors.empty());
     CHECK(read_file(u.to / "P1.ORF") == "existing photo");
     CHECK(read_file(u.to / "P1.ORF.xmp" / "keep.txt") == "keep");
+}
+
+TEST_CASE("transfer: failed copy of read-only folders cleans up its temporary directory") {
+    if (geteuid() == 0) {
+        return;  // root ignores 0555 on remove_all
+    }
+    Tree t;
+    const fs::path ro = t.from / "ro";
+    const fs::path inner = ro / "inner";
+    fs::create_directories(inner);
+    std::ofstream{inner / "a.txt"} << "secret";
+    fs::permissions(inner, fs::perms::owner_read | fs::perms::owner_exec);
+    fs::permissions(ro, fs::perms::owner_read | fs::perms::owner_exec);
+
+    struct Restore {
+        fs::path a;
+        fs::path b;
+
+        ~Restore() {
+            std::error_code ignored;
+            fs::permissions(a, fs::perms::owner_all, ignored);
+            fs::permissions(b, fs::perms::owner_all, ignored);
+        }
+    } const restore{ro, inner};
+
+    // Race target into place after the file is copied so finish() applies 0555 and rename_new()
+    // fails with EEXIST, invoking give_up().
+    bool raced = false;
+    const TransferResult result =
+        nordend::fs::run_transfer({.kind = TransferKind::copy,
+                                   .source = t.from,
+                                   .names = {"ro"},
+                                   .destination = t.to,
+                                   .threads = 1},
+                                  {},
+                                  {.progress =
+                                       [&](const TransferProgress& progress) {
+                                           if (!raced && progress.files_done == 1) {
+                                               raced = true;
+                                               fs::create_directory(t.to / "ro");
+                                           }
+                                       },
+                                   .resolve = nullptr});
+    CHECK(raced);
+    CHECK_FALSE(result.errors.empty());
+    CHECK(listing(t.to) == Names{"ro"});
+}
+
+TEST_CASE("transfer: fuseblk is synced whole, non-block FUSE mounts are not") {
+    CHECK(nordend::fs::synced_whole_type(FUSE_SUPER_MAGIC, "fuseblk"));
+    CHECK_FALSE(nordend::fs::synced_whole_type(FUSE_SUPER_MAGIC, "fuse"));
+    CHECK_FALSE(nordend::fs::synced_whole_type(FUSE_SUPER_MAGIC, "fuse.sshfs"));
+    CHECK_FALSE(nordend::fs::synced_whole_type(FUSE_SUPER_MAGIC, "fuse.gvfsd-fuse"));
+    CHECK_FALSE(nordend::fs::synced_whole_type(FUSE_SUPER_MAGIC, "fuse.rclone"));
+    CHECK_FALSE(nordend::fs::synced_whole_type(FUSE_SUPER_MAGIC, "fuse.mtpfs"));
+    CHECK(nordend::fs::synced_whole_type(MSDOS_SUPER_MAGIC, "vfat"));
+    CHECK(nordend::fs::synced_whole_type(EXFAT_SUPER_MAGIC, "exfat"));
+    CHECK(nordend::fs::synced_whole_type(0x5346544eULL, "ntfs"));
+    CHECK(nordend::fs::synced_whole_type(0x7366746eULL, "ntfs3"));
+    CHECK_FALSE(nordend::fs::synced_whole_type(EXT4_SUPER_MAGIC, "ext4"));
 }

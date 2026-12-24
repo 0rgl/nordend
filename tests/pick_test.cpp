@@ -785,3 +785,34 @@ TEST_CASE("pick: saving updates extension with filter, switches filter on type a
     CHECK(f.chosen[0] == std::vector<stdfs::path>{f.root / "untitled.png"});
     CHECK(f.filters[0] == 0);
 }
+
+TEST_CASE("pick: saving refuses a folder after appending an extension or before confirmation") {
+    Fixture f;
+    stdfs::create_directory(f.root / "eksport.png");
+    const FileFilter png{.label = "PNG", .globs = {"*.png"}, .types = {}};
+    Browser::Pick options;
+    options.save = true;
+    options.name = "eksport";
+    options.filters = {png};
+    options.filter = 0;
+    f.pick(options);
+
+    // Appending .png lands on the existing folder "eksport.png": refuse, never ask to replace.
+    f.press(XKB_KEY_Return);
+    REQUIRE(run_until(f.loop, [&f] { return !f.browser.status_bar().message().empty(); }));
+    CHECK_FALSE(f.browser.confirm_dialog().is_open());
+    CHECK(f.chosen.empty());
+
+    // Target starts as a file, opens the Replace card, then turns into a folder before confirm.
+    std::ofstream{f.root / "race.png"} << "old";
+    f.press(XKB_KEY_a, {.ctrl = true});
+    f.type("race");
+    f.press(XKB_KEY_Return);
+    REQUIRE(run_until(f.loop, [&f] { return f.browser.confirm_dialog().is_open(); }));
+    stdfs::remove(f.root / "race.png");
+    stdfs::create_directory(f.root / "race.png");
+    f.press(XKB_KEY_Return);
+    CHECK_FALSE(f.browser.confirm_dialog().is_open());
+    CHECK(f.chosen.empty());
+    CHECK(f.browser.status_bar().message().find("race.png") != std::string::npos);
+}

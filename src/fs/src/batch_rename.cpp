@@ -72,7 +72,7 @@ std::error_code rename_within(int dir, const std::string& from, const std::strin
     if (renameat2(dir, from.c_str(), dir, to.c_str(), RENAME_NOREPLACE) == 0) {
         return {};
     }
-    if (errno != EINVAL && errno != ENOSYS) {
+    if (!no_rename_noreplace(errno)) {
         return last_error();
     }
     // A file system without RENAME_NOREPLACE (some network and FUSE ones): check, then rename.
@@ -789,26 +789,42 @@ BatchRenamed rename_in(const std::filesystem::path& root, const std::filesystem:
         }
     }
 
-    // A move goes once nothing stands on its new name: a chain from its end, each move freeing
-    // the name the next one waits for. Only a cycle (a swap) takes a hidden name first.
-    std::map<std::string_view, std::size_t> standing;  // a name, the move still on it
-    std::map<std::string_view, std::size_t> waiting;   // a new name, the move that wants it
+    // A move runs once nothing stands on its folded target name; cycles step aside via a hidden
+    // name.
+    std::unordered_set<std::string_view> exact_targets;
+    std::vector<std::string> from_folded;
+    std::vector<std::string> to_folded;
+    from_folded.reserve(moves.size());
+    to_folded.reserve(moves.size());
+    std::unordered_map<std::string, std::size_t> standing;  // folded name -> moves still on it
     for (std::size_t i = 0; i < moves.size(); ++i) {
-        standing.emplace(moves[i].from, i);
-        if (!waiting.emplace(moves[i].to, i).second) {  // two want it, a sidecar's perhaps
+        if (!exact_targets.insert(moves[i].to).second) {  // two want it, a sidecar's perhaps
             result.problem = core::trf("{} already exists", moves[i].to);
             result.sidecars = 0;
             return result;
         }
+        from_folded.push_back(folded(moves[i].from));
+        to_folded.push_back(folded(moves[i].to));
+        ++standing[from_folded.back()];
     }
+    std::unordered_map<std::string, std::vector<std::size_t>> waiting;
+    std::vector<std::size_t> blocked(moves.size(), 0);
     std::vector<Step> steps;
     std::vector<std::size_t> ready;
     for (std::size_t i = 0; i < moves.size(); ++i) {
-        if (!standing.contains(moves[i].to)) {
+        const auto it = standing.find(to_folded[i]);
+        std::size_t blockers = it == standing.end() ? 0 : it->second;
+        if (blockers > 0 && from_folded[i] == to_folded[i]) {
+            --blockers;  // a move never waits for itself
+        }
+        blocked[i] = blockers;
+        if (blockers == 0) {
             ready.push_back(i);
+        } else {
+            waiting[to_folded[i]].push_back(i);
         }
     }
-    // The move leaves its name for the hidden or the new one; the one waiting for it may go.
+    // The move leaves its name for the hidden or the new one; any move waiting for it may go.
     const auto step = [&](std::size_t i, Move::At after) -> std::error_code {
         Move& move = moves[i];
         if (const std::error_code error =
@@ -817,9 +833,16 @@ BatchRenamed rename_in(const std::filesystem::path& root, const std::filesystem:
         }
         steps.push_back({.move = i, .before = move.at, .after = after});
         if (move.at == Move::At::from) {
-            standing.erase(move.from);
-            if (const auto next = waiting.find(move.from); next != waiting.end()) {
-                ready.push_back(next->second);
+            --standing[from_folded[i]];
+            if (const auto next = waiting.find(from_folded[i]); next != waiting.end()) {
+                for (const std::size_t w : next->second) {
+                    if (w != i && blocked[w] > 0) {
+                        --blocked[w];
+                        if (blocked[w] == 0) {
+                            ready.push_back(w);
+                        }
+                    }
+                }
             }
         }
         move.at = after;
@@ -851,6 +874,23 @@ BatchRenamed rename_in(const std::filesystem::path& root, const std::filesystem:
         }
         return *listed;
     };
+    using FileId = std::pair<dev_t, ino_t>;
+    std::optional<std::map<FileId, std::vector<std::size_t>>> by_inode;
+    const auto inode_table = [&] -> const std::map<FileId, std::vector<std::size_t>>& {
+        if (!by_inode) {
+            by_inode.emplace();
+            for (std::size_t j = 0; j < moves.size(); ++j) {
+                if (moves[j].at != Move::At::from) {
+                    continue;
+                }
+                struct stat info{};
+                if (fstatat(dir, moves[j].from.c_str(), &info, AT_SYMLINK_NOFOLLOW) == 0) {
+                    (*by_inode)[{info.st_dev, info.st_ino}].push_back(j);
+                }
+            }
+        }
+        return *by_inode;
+    };
     std::size_t done = 0;
     std::size_t cycle = 0;  // where to look for a cycle to break
     while (done < moves.size()) {
@@ -859,12 +899,35 @@ BatchRenamed rename_in(const std::filesystem::path& root, const std::filesystem:
             ready.pop_back();
             std::error_code error = step(i, Move::At::to);
             // "a.JPG" to "a.jpg" where case does not count: the new name is the entry itself.
-            if (error == std::errc::file_exists && moves[i].at == Move::At::from &&
-                only_case_differs(moves[i].from, moves[i].to) && !spelled().contains(moves[i].to) &&
-                same_file(dir, moves[i].from.c_str(), moves[i].to.c_str())) {
-                error = hide(i);
-                if (!error) {
-                    error = step(i, Move::At::to);
+            if (error == std::errc::file_exists && !spelled().contains(moves[i].to)) {
+                if (moves[i].at == Move::At::from &&
+                    only_case_differs(moves[i].from, moves[i].to) &&
+                    same_file(dir, moves[i].from.c_str(), moves[i].to.c_str())) {
+                    error = hide(i);
+                    if (!error) {
+                        error = step(i, Move::At::to);
+                    }
+                } else {
+                    // Fallback when disk-specific case folding collides with another waiting move.
+                    struct stat target_info{};
+                    if (fstatat(dir, moves[i].to.c_str(), &target_info, AT_SYMLINK_NOFOLLOW) == 0) {
+                        const auto& table = inode_table();
+                        if (const auto it = table.find({target_info.st_dev, target_info.st_ino});
+                            it != table.end()) {
+                            for (const std::size_t j : it->second) {
+                                if (j != i && moves[j].at == Move::At::from) {
+                                    error = hide(j);
+                                    if (error) {
+                                        break;
+                                    }
+                                    error = step(i, Move::At::to);
+                                    if (error != std::errc::file_exists) {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
             if (error) {

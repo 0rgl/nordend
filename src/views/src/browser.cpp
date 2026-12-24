@@ -3305,7 +3305,7 @@ void Browser::record(FileOperation operation, Purpose purpose, bool failed) {
     if (!failed) {  // otherwise the transfer's own message says what went wrong
         std::string message = purpose == Purpose::undo ? core::trf("Undone: {}", what)
                                                        : core::trf("Redone: {}", what);
-        if (purpose == Purpose::undo && replaced > 0) {
+        if (replaced > 0) {
             message = core::trf("{}; {}", message, cannot_undo(replaced));
         }
         if (left > 0) {
@@ -3346,6 +3346,12 @@ void Browser::redo() {
     } else if (!redo_) {
         show_message(core::tr("Nothing to redo"), false);
     } else {
+        if (redo_->items.empty() && redo_->replaced > 0) {  // only files replaced: none back
+            show_message(cannot_undo(redo_->replaced), false);
+            redo_.reset();
+            return;
+        }
+        undo_replaced_ = redo_->replaced;
         undo_names_left_ = redo_->changed_names_lost;
         start_inverse(*redo_, Purpose::redo);
     }
@@ -3439,10 +3445,19 @@ void Browser::ask_to_run(const std::filesystem::path& program,
 
 void Browser::trash_paths(const std::vector<std::filesystem::path>& paths, Purpose purpose,
                           const std::filesystem::path& base) {
+    if (paths.empty()) {
+        return;
+    }
     if (purpose != Purpose::user) {
         undoing_ = true;
     }
     with_sources(paths, base, [this, purpose](std::vector<fs::SourceItems> sources) {
+        if (sources.empty()) {
+            if (purpose != Purpose::user) {
+                undoing_ = false;
+            }
+            return;
+        }
         const std::uint64_t batch = open_batch(purpose, FileOperation::Kind::trash);
         for (auto& [source, names] : sources) {
             submit({.kind = fs::TransferKind::trash,
@@ -3467,6 +3482,9 @@ void Browser::start_inverse(const FileOperation& operation, Purpose purpose) {
             show_message(core::tr("A permanent delete cannot be undone"), false);
             return;
         case FileOperation::Kind::permissions:
+            if (operation.modes.empty()) {
+                return;
+            }
             undoing_ = true;
             ++operations_;
             pool_.submit(
@@ -3512,6 +3530,9 @@ void Browser::start_inverse(const FileOperation& operation, Purpose purpose) {
             return;
         }
         case FileOperation::Kind::create: {
+            if (operation.items.empty()) {
+                return;
+            }
             const fs::PlacedItem item = operation.items.front();
             undoing_ = true;
             ++operations_;
@@ -3536,9 +3557,15 @@ void Browser::start_inverse(const FileOperation& operation, Purpose purpose) {
         }
         case FileOperation::Kind::copy:
         case FileOperation::Kind::restore:
+            if (placed.empty()) {
+                return;
+            }
             trash_paths(placed, purpose);  // copies go to the trash: an undo can be undone
             return;
         case FileOperation::Kind::trash: {
+            if (placed.empty()) {
+                return;
+            }
             std::vector<std::string> paths;
             paths.reserve(placed.size());
             for (const std::filesystem::path& path : placed) {
@@ -3554,9 +3581,13 @@ void Browser::start_inverse(const FileOperation& operation, Purpose purpose) {
             return;
         }
         case FileOperation::Kind::move: {
+            std::vector<fs::TransferRequest> requests = move_back(operation);
+            if (requests.empty()) {
+                return;
+            }
             const std::uint64_t batch = open_batch(purpose, FileOperation::Kind::move);
             undoing_ = true;
-            for (fs::TransferRequest& request : move_back(operation)) {
+            for (fs::TransferRequest& request : requests) {
                 submit(std::move(request), batch);
             }
             return;
@@ -8740,6 +8771,18 @@ void Browser::save_pick() {
         }
     }
     when_mounted(folder->path(), [this, folder, target, name] {
+        const auto folder_there = [this, target, name] {
+            std::error_code ignored;
+            if (!std::filesystem::is_directory(std::filesystem::status(target, ignored))) {
+                return false;
+            }
+            show_message(core::trf("A folder named “{}” already exists", name), true);
+            pick_bar_.set_name_focused(true);
+            return true;
+        };
+        if (folder_there()) {
+            return;
+        }
         std::error_code ignored;
         if (!std::filesystem::exists(std::filesystem::symlink_status(target, ignored))) {
             choose({target});
@@ -8750,10 +8793,11 @@ void Browser::save_pick() {
             core::trf("A file with this name is already in {}.",
                       folder->path().filename().string()),
             core::tr("Replace"),
-            [this, target](bool confirmed) {
-                if (confirmed) {
-                    choose({target});
+            [this, target, folder_there](bool confirmed) {
+                if (!confirmed || folder_there()) {
+                    return;
                 }
+                choose({target});
             },
             core::tr("The application writes its file over it."));
     });
