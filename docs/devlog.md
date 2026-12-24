@@ -4,6 +4,26 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-24 — Data-safety fixes for 0.19.2
+
+**Done**
+- Six problems found in a review of 0.19.1, each with a regression test:
+  - A move dropped from another program is never confirmed to it, so that program does not delete
+    its files if the transfer fails or is cancelled. The bookmarks accept a copy only.
+  - Replace during a copy flushes the new file with `fsync` before it takes the old one's name; if
+    that fails, the old file stays. Copies without Replace are as fast as before.
+  - Unmount, Lock and Eject are refused while a running, paused or queued operation uses the disk,
+    or another partition of the drive being ejected. Operations also hold their folders open
+    (`O_PATH`), so an external `umount` fails until they end.
+  - A restore with Replace counts the replaced files and leaves them out of the undo list, so
+    Ctrl+Z says how many cannot be brought back.
+  - A taken darktable sidecar name is asked about by that name, counts as replaced for undo, and
+    never replaces a folder.
+  - While Quick Look is open, file commands act only on the shown file, and do nothing if the cursor
+    has moved away from it.
+
+---
+
 ## 2026-12-23 — Nordend 0.19.1
 
 **Done**

@@ -34,6 +34,7 @@
 #include <unordered_set>
 #include <utility>
 
+#include "dir_pins.hpp"
 #include "names.hpp"
 #include "nordend/core/i18n.hpp"
 #include "nordend/fs/measure.hpp"
@@ -1331,6 +1332,7 @@ bool Engine::copy_file(const std::filesystem::path& source, const struct stat& i
         return false;
     }
     const auto give_up = [&] {
+        [[maybe_unused]] const std::error_code closed = to.close_now();
         if (rclone_) {
             incomplete(where, target);
         } else {
@@ -1340,7 +1342,7 @@ bool Engine::copy_file(const std::filesystem::path& source, const struct stat& i
     // A copy's file waits for its disk (PacedWriter); its room is taken before it is written.
     const auto size = static_cast<std::uint64_t>(opened.st_size);
     std::optional<PacedWriter::Room> room;
-    if (!moving_ && size < kDropCacheFrom) {
+    if (!moving_ && !replace && size < kDropCacheFrom) {
         room.emplace(paced_, size);
     }
     if (!copy_data(from.get(), to.get(), static_cast<std::uint64_t>(opened.st_size), where,
@@ -1361,8 +1363,9 @@ bool Engine::copy_file(const std::filesystem::path& source, const struct stat& i
     }
     fchmod(to.get(), mode);
     futimens(to.get(), times.data());
-    // Between file systems the original is deleted next: the copy must be on the disk first.
-    if (moving_ && fsync(to.get()) != 0) {
+    // Moving deletes the original next and Replace drops the old target: the new copy must be on
+    // disk first.
+    if ((moving_ || replace) && fsync(to.get()) != 0) {
         error(where, last_error());
         give_up();
         return false;
@@ -1912,15 +1915,33 @@ std::vector<Outcome> Engine::place_all(const std::filesystem::path& source,
         bool merging = false;
         if (conflict) {
             const std::optional<struct stat> there = status_of(target / name);
-            const bool there_folder = there && S_ISDIR(there->st_mode);
+            const bool main_exists = there.has_value();
+            const bool main_folder = there && S_ISDIR(there->st_mode);
+            std::string conflict_name = name;
+            bool sidecar_folder = false;
+            for (const std::string& sidecar : group.sidecars) {
+                const std::string as = sidecar_target(sidecar, name);
+                if (const std::optional<struct stat> side_there = status_of(target / as)) {
+                    if (!main_exists && conflict_name == name) {
+                        conflict_name = as;
+                    }
+                    if (S_ISDIR(side_there->st_mode)) {
+                        sidecar_folder = true;
+                        if (!main_folder) {
+                            conflict_name = as;
+                        }
+                    }
+                }
+            }
+            const bool there_folder = main_folder || sidecar_folder;
             Resolution resolution = Resolution::keep_both;
             if (with_own) {
                 // Another item of this request has the name.
-            } else if (inside && folder && there_folder) {
+            } else if (inside && folder && main_folder) {
                 resolution = Resolution::replace;  // the merge asked for goes on inside
             } else if (!group.here) {
                 resolution = callbacks_.resolve
-                                 ? callbacks_.resolve({.name = name,
+                                 ? callbacks_.resolve({.name = conflict_name,
                                                        .destination = target,
                                                        .directory = folder,
                                                        .target_directory = there_folder})
@@ -1947,16 +1968,20 @@ std::vector<Outcome> Engine::place_all(const std::filesystem::path& source,
                         break;
                     }
                 }
-            } else if (rclone_ && !(folder && there_folder)) {
+            } else if (rclone_ && !(folder && main_folder)) {
                 error(label, core::tr("an rclone mount does not replace files: not copied"));
                 continue;
-            } else if (onto_device && !(folder && there_folder)) {
+            } else if (onto_device && !(folder && main_folder)) {
                 error(label, core::tr("files on a phone or network folder are not replaced: "
                                       "not copied"));
                 continue;
+            } else if (sidecar_folder) {
+                error(group.label(conflict_name, where),
+                      core::tr("a folder has its name; a file does not replace a folder"));
+                continue;
             } else {
                 replace = true;
-                merging = folder && there_folder;
+                merging = folder && main_folder;
             }
         }
         claim(name, group);
@@ -1992,7 +2017,21 @@ std::vector<Outcome> Engine::place_all(const std::filesystem::path& source,
         // NOLINTNEXTLINE(misc-no-recursion): place merges, a merge places: a folder's depth
         auto item = [this, &source, &target, &group, &outcomes, sidecar_target, index, name, label,
                      where, replace, changes] {
-            const bool there = replace && taken(target / name);
+            bool there = replace && taken(target / name);
+            if (replace) {
+                for (const std::string& sidecar : group.sidecars) {
+                    if (const std::optional<struct stat> side_info =
+                            status_of(target / sidecar_target(sidecar, name))) {
+                        if (S_ISDIR(side_info->st_mode)) {
+                            error(group.label(sidecar, where),
+                                  core::tr(
+                                      "a folder has its name; a file does not replace a folder"));
+                            return false;
+                        }
+                        there = true;
+                    }
+                }
+            }
             std::optional<Fd> opened;
             const std::filesystem::path from = open_folder(group, source, label, opened);
             if (from.empty() || !place(from / group.name, target / name, label, replace)) {
@@ -2179,6 +2218,10 @@ TransferResult Engine::run() {
         result_.refused = core::trf("{} is not a folder", r.destination.string());
         return finished();
     }
+    DirPins pins;
+    pins.pin(r.destination);
+    pins.pin(r.source);
+    pins.pin_entries(r.source, r.names);
     std::error_code ignored;
     const std::filesystem::path source_dir = std::filesystem::weakly_canonical(r.source, ignored);
     const std::filesystem::path target_dir =

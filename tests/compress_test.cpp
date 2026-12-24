@@ -337,3 +337,55 @@ TEST_CASE("compress: from the Browser, renamed at once") {
     CHECK(browser.status_bar().message() == "Compressed 5 files into “tree.tar.gz”");
     CHECK(browser.name_editor().active());
 }
+
+TEST_CASE("compress: destination folder stays open during compress and closes after") {
+    const auto open_descriptors = [] {
+        return std::ranges::distance(fs::directory_iterator{"/proc/self/fd"});
+    };
+    const auto holds_inode = [](dev_t device, ino_t inode) {
+        std::error_code ignored;
+        for (const fs::directory_entry& entry : fs::directory_iterator{"/proc/self/fd", ignored}) {
+            int fd = -1;
+            try {
+                fd = std::stoi(entry.path().filename().string());
+            } catch (...) {
+                continue;
+            }
+            struct stat info{};
+            if (fd >= 0 && ::fstat(fd, &info) == 0 && info.st_dev == device &&
+                info.st_ino == inode) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    TempDir dir;
+    make_tree(dir.path);
+    const fs::path out = dir.path / "out";
+    fs::create_directories(out);
+    struct stat out_info{};
+    REQUIRE(::stat(out.c_str(), &out_info) == 0);
+
+    bool pinned_while_preparing = false;
+    const auto before = open_descriptors();
+    const TransferResult made = nordend::fs::run_compress(
+        {.kind = nordend::fs::TransferKind::compress,
+         .source = dir.path,
+         .names = {"tree"},
+         .destination = out,
+         .archive_name = "tree.zip",
+         .tar_gz = false},
+        {},
+        {.progress =
+             [&](const nordend::fs::TransferProgress& progress) {
+                 if (progress.preparing && holds_inode(out_info.st_dev, out_info.st_ino)) {
+                     pinned_while_preparing = true;
+                 }
+             },
+         .resolve = nullptr});
+    CHECK(made.refused.empty());
+    CHECK(made.errors.empty());
+    CHECK(pinned_while_preparing);
+    CHECK(open_descriptors() == before);
+}

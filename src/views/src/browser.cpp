@@ -1067,7 +1067,14 @@ void Browser::on_context_lost() {
     quick_look_.on_context_lost();
 }
 
-std::vector<std::string> Browser::targets(const Folder& folder) {
+std::vector<std::string> Browser::targets(const Folder& folder) const {
+    if (quick_look_.is_open()) {
+        const fs::Entry* const cursor = folder.cursor_entry();
+        if (cursor == nullptr || cursor->name != quick_look_.shown()) {
+            return {};
+        }
+        return {cursor->name};
+    }
     std::vector<std::string> names = folder.selected_names();
     if (names.empty()) {
         if (const fs::Entry* const cursor = folder.cursor_entry()) {
@@ -1165,19 +1172,24 @@ void Browser::copy_path() {
     if (!folder) {
         return;
     }
-    if (const std::vector<std::string> names =
-            folder->is_search() ? targets(*folder) : std::vector<std::string>{};
-        !names.empty()) {
-        // The searched folder is not where they are.
-        std::vector<std::filesystem::path> paths;
-        for (const std::string& name : names) {
-            paths.push_back(folder->base() / name);
+    if (folder->is_search()) {
+        const std::vector<std::string> names = targets(*folder);
+        if (!names.empty()) {
+            // The searched folder is not where they are.
+            std::vector<std::filesystem::path> paths;
+            paths.reserve(names.size());
+            for (const std::string& name : names) {
+                paths.push_back(folder->base() / name);
+            }
+            const std::size_t count = paths.size();
+            copy_text(path_lines(paths),
+                      count == 1 ? core::trf("Copied {}", paths.front().string())
+                                 : core::trnf("Copied {} path", "Copied {} paths", count, count));
+            return;
         }
-        const std::size_t count = paths.size();
-        copy_text(path_lines(paths),
-                  count == 1 ? core::trf("Copied {}", paths.front().string())
-                             : core::trnf("Copied {} path", "Copied {} paths", count, count));
-        return;
+        if (quick_look_.is_open()) {
+            return;
+        }
     }
     // The entries' paths are Ctrl+C's: as text, other programs paste them too.
     std::string path = folder->base().string();
@@ -1312,6 +1324,95 @@ std::string transfer_title(const fs::TransferRequest& request) {
     return {};
 }
 
+std::filesystem::path normalize_dir(const std::filesystem::path& path) {
+    std::filesystem::path normal = path.lexically_normal();
+    if (normal.has_relative_path() && normal.filename().empty()) {
+        normal = normal.parent_path();
+    }
+    return normal;
+}
+
+std::filesystem::path source_dir_of(const std::filesystem::path& path) {
+    if (path.empty() || fs::is_trash(path)) {
+        return {};
+    }
+    if (fs::is_search(path)) {
+        const std::filesystem::path root = fs::search_place(path).root;
+        return root.empty() ? std::filesystem::path{} : normalize_dir(root);
+    }
+    return normalize_dir(path);
+}
+
+std::vector<std::filesystem::path> transfer_paths_of(const fs::TransferRequest& request) {
+    std::vector<std::filesystem::path> paths;
+    std::unordered_set<std::string> seen;
+    const auto add = [&paths, &seen](const std::filesystem::path& path) {
+        const std::filesystem::path dir = source_dir_of(path);
+        if (!dir.empty() && seen.insert(dir.native()).second) {
+            paths.push_back(dir);
+        }
+    };
+    add(request.source);
+    add(request.destination);
+    add(request.trash_top);
+    add(request.root);
+    if (request.kind == fs::TransferKind::restore ||
+        (request.kind == fs::TransferKind::erase && fs::is_trash(request.source))) {
+        for (const std::string& name : request.names) {
+            const std::filesystem::path path{name};
+            if (path.is_absolute()) {
+                add(path.parent_path());
+            }
+        }
+    } else if (request.kind == fs::TransferKind::empty_trash) {
+        if (!request.only.empty()) {
+            for (const std::filesystem::path& item : request.only) {
+                add(item.parent_path());
+            }
+        } else {
+            for (const std::string& trash : request.names) {
+                add(std::filesystem::path{trash});
+            }
+        }
+    }
+    return paths;
+}
+
+bool path_inside_mount(const std::filesystem::path& path, const std::filesystem::path& mount) {
+    const std::filesystem::path normal_mount = normalize_dir(mount);
+    if (normal_mount.empty()) {
+        return false;
+    }
+    const std::filesystem::path normal_path = normalize_dir(path);
+    return std::ranges::mismatch(normal_mount, normal_path).in1 == normal_mount.end();
+}
+
+bool item_inside_mount(const std::filesystem::path& source, const std::vector<std::string>& names,
+                       const std::filesystem::path& mount) {
+    if (source.empty() || names.empty() || !path_inside_mount(mount, source)) {
+        return false;
+    }
+    const std::string rel = mount.lexically_relative(source).generic_string();
+    if (rel.empty() || rel == ".") {
+        return true;
+    }
+    for (const std::string& name : names) {
+        if (name.empty()) {
+            continue;
+        }
+        if (name == rel ||
+            (name.size() > rel.size() && name.starts_with(rel) && name[rel.size()] == '/')) {
+            return true;
+        }
+        if ((name.front() == '/' || name.starts_with("./") ||
+             name.find("..") != std::string::npos) &&
+            path_inside_mount(source / name, mount)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 }  // namespace
 
 void Browser::submit(fs::TransferRequest request, std::uint64_t batch,
@@ -1320,9 +1421,25 @@ void Browser::submit(fs::TransferRequest request, std::uint64_t batch,
         ++it->second.pending;
     }
     std::string title = transfer_title(request);
+    std::vector<std::filesystem::path> paths = transfer_paths_of(request);
+    std::filesystem::path item_source;
+    std::vector<std::string> item_names;
+    if (request.kind != fs::TransferKind::restore &&
+        request.kind != fs::TransferKind::empty_trash &&
+        !(request.kind == fs::TransferKind::erase && fs::is_trash(request.source))) {
+        item_source = source_dir_of(request.source);
+        if (!item_source.empty()) {
+            item_names = request.names;
+        }
+    }
     const fs::TransferId id = transfers_.submit(std::move(request));
-    submitted_.push_back(
-        {.id = id, .batch = batch, .empty_clipboard = empty_clipboard, .title = std::move(title)});
+    submitted_.push_back({.id = id,
+                          .batch = batch,
+                          .empty_clipboard = empty_clipboard,
+                          .title = std::move(title),
+                          .paths = std::move(paths),
+                          .item_source = std::move(item_source),
+                          .item_names = std::move(item_names)});
     if (!active_transfer_) {
         active_transfer_ = id;
     } else {
@@ -3473,6 +3590,7 @@ void Browser::start_rename() {
     }
     const auto index = static_cast<std::size_t>(entry - list.begin());
     const bool directory = entry->is_directory();
+    quick_look_.close();
     if (folder->cursor() != index) {
         folder->set_cursor(index, SelectMode::keep);
     }
@@ -3535,6 +3653,7 @@ void Browser::start_batch_rename() {
     if (names.empty()) {
         return;
     }
+    quick_look_.close();
     RenameTargets batch = rename_targets(*folder, names);
     const auto open = [this, folder](std::vector<fs::RenameItem> items,
                                      std::vector<std::string> entries) {
@@ -3704,6 +3823,10 @@ std::vector<MenuItem> Browser::entry_menu(const std::shared_ptr<Folder>& folder)
         items.push_back(std::move(item));
     };
     add("open", core::tr("Open"), "Enter", [this] {
+        if (quick_look_.is_open()) {
+            open_shown(Clock::now());
+            return;
+        }
         ui::KeyEvent enter;
         enter.keysym = XKB_KEY_Return;
         view_key(enter, Clock::now());
@@ -4064,6 +4187,9 @@ void Browser::open_menu(float x, float y, bool keyboard) {
     if (!folder) {
         return;
     }
+    if (quick_look_.is_open() && targets(*folder).empty()) {
+        return;
+    }
     if (sidebar_.focused()) {
         sidebar_.set_focused(false);
     }
@@ -4081,6 +4207,10 @@ void Browser::open_menu(float x, float y, bool keyboard) {
         open_item.label = core::tr("Open");
         open_item.keys = "Enter";
         open_item.action = [this] {
+            if (quick_look_.is_open()) {
+                open_shown(Clock::now());
+                return;
+            }
             ui::KeyEvent enter;
             enter.keysym = XKB_KEY_Return;
             view_key(enter, Clock::now());
@@ -6620,7 +6750,8 @@ void Browser::drop_event(const ui::DropEvent& event) {
         stop_auto_scroll();
         if (drag_) {
             if (dnd_.finish) {
-                dnd_.finish(event.drop, true);
+                const bool move = dnd_.action && dnd_.action() == ui::kDndMove;
+                dnd_.finish(event.drop, !move);
             }
             if (target && target->bookmark) {
                 add_to_sidebar(std::move(own));
@@ -6665,7 +6796,7 @@ void Browser::drop_event(const ui::DropEvent& event) {
                                              dropped.refused);
                           return;
                       }
-                      dnd_.finish(drop.number, true);
+                      end_drop(drop, true);
                       if (bookmark) {
                           add_to_sidebar(std::move(dropped.paths));
                       } else {
@@ -6683,6 +6814,8 @@ void Browser::drop_event(const ui::DropEvent& event) {
         } else if (!files && content) {
             // Copied only: a program that saw it moved could take its text back.
             dnd_.accept(content->type, ui::kDndCopy, ui::kDndCopy);
+        } else if (target->bookmark) {
+            dnd_.accept(std::string{kUriList}, ui::kDndCopy, ui::kDndCopy);
         } else {
             const std::uint32_t allowed = dnd_.source_actions ? dnd_.source_actions() : 0;
             dnd_.accept(std::string{kUriList}, ui::kDndCopy | (allowed & ui::kDndMove),
@@ -7534,8 +7667,53 @@ void Browser::leave_disk(const std::filesystem::path& mount_point) {
     active_ = saved_tab;
 }
 
+bool Browser::disk_busy(const fs::Place& place, bool whole_drive) const {
+    if (submitted_.empty()) {
+        return false;
+    }
+    std::vector<std::filesystem::path> mounts;
+    const auto add_mount = [&mounts](const std::filesystem::path& path) {
+        const std::filesystem::path normal = normalize_dir(path);
+        if (!normal.empty() && std::ranges::find(mounts, normal) == mounts.end()) {
+            mounts.push_back(normal);
+        }
+    };
+    add_mount(place.path);
+    const bool shared_drive = whole_drive && !place.disk.drive.empty() && place.disk.drive != "/";
+    for (const fs::Place& other : places_) {
+        if (other.path.empty()) {
+            continue;
+        }
+        if ((shared_drive && other.disk.drive == place.disk.drive) ||
+            (!place.disk.encrypted.empty() && other.disk.encrypted == place.disk.encrypted)) {
+            add_mount(other.path);
+        }
+    }
+    for (const Submitted& entry : submitted_) {
+        for (const std::filesystem::path& path : entry.paths) {
+            if (std::ranges::any_of(mounts, [&](const std::filesystem::path& mount) {
+                    return path_inside_mount(path, mount);
+                })) {
+                return true;
+            }
+        }
+        if (std::ranges::any_of(mounts, [&](const std::filesystem::path& mount) {
+                return item_inside_mount(entry.item_source, entry.item_names, mount);
+            })) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void Browser::unmount_place(const fs::Place& place) {
     if (!devices_.unmount || place.disk.volume.empty()) {
+        return;
+    }
+    if (disk_busy(place, false)) {
+        show_message(
+            core::trf("“{}” cannot be unmounted while a file operation is using it", place.label),
+            true);
         return;
     }
     leave_disk(place.path);
@@ -7559,6 +7737,12 @@ void Browser::unmount_place(const fs::Place& place) {
 
 void Browser::lock_place(const fs::Place& place) {
     if (!devices_.lock || place.disk.encrypted.empty()) {
+        return;
+    }
+    if (disk_busy(place, false)) {
+        show_message(
+            core::trf("“{}” cannot be locked while a file operation is using it", place.label),
+            true);
         return;
     }
     leave_disk(place.path);
@@ -7588,6 +7772,12 @@ void Browser::lock_place(const fs::Place& place) {
 
 void Browser::eject_place(const fs::Place& place) {
     if (!devices_.eject || place.disk.volume.empty()) {
+        return;
+    }
+    if (disk_busy(place, true)) {
+        show_message(
+            core::trf("“{}” cannot be ejected while a file operation is using it", place.label),
+            true);
         return;
     }
     leave_disk(place.path);
@@ -7960,11 +8150,9 @@ void Browser::run(Command command, Clock::time_point now) {
             open_settings();
             break;
         case Command::rename:
-            quick_look_.close();
             start_rename();
             break;
         case Command::batch_rename:
-            quick_look_.close();
             start_batch_rename();
             break;
         case Command::new_folder:
@@ -8069,6 +8257,9 @@ void Browser::run(Command command, Clock::time_point now) {
 bool Browser::open_selection() {
     const std::shared_ptr<Folder> folder = current_folder();
     const fs::Entry* const cursor = folder ? folder->cursor_entry() : nullptr;
+    if (quick_look_.is_open() && (cursor == nullptr || cursor->name != quick_look_.shown())) {
+        return false;
+    }
     if (cursor == nullptr && folder && pick_ && !pick_->save && !pick_->folders) {
         // The cursor lost its file (gone from the folder meanwhile) but the selection is still
         // there: the chooser takes what is selected.
@@ -8095,8 +8286,9 @@ bool Browser::open_selection() {
         std::vector<fs::Entry> files;
         for (const fs::Entry& entry : folder->entries()) {
             if (!entry.is_directory() &&
-                (folder->is_selected(cursor->name) ? folder->is_selected(entry.name)
-                                                   : entry.name == cursor->name)) {
+                (!quick_look_.is_open() && folder->is_selected(cursor->name)
+                     ? folder->is_selected(entry.name)
+                     : entry.name == cursor->name)) {
                 fs::Entry typed = entry;
                 typed.mime = folder->mime_of(entry);
                 files.push_back(std::move(typed));
@@ -8106,7 +8298,8 @@ bool Browser::open_selection() {
         return true;
     }
     // An archive the base engine reads opens as a folder (0.9.0); chosen as a file when picking.
-    if (!pick_ && (!folder->is_selected(cursor->name) || folder->selected_count() == 1)) {
+    if (!pick_ && (quick_look_.is_open() || !folder->is_selected(cursor->name) ||
+                   folder->selected_count() == 1)) {
         fs::Entry typed = *cursor;
         typed.mime = folder->mime_of(*cursor);
         if (opens_as_folder(typed)) {
@@ -8122,7 +8315,7 @@ bool Browser::open_selection() {
         return entry;
     };
     std::vector<fs::Entry> files;
-    if (!folder->is_selected(cursor->name)) {
+    if (quick_look_.is_open() || !folder->is_selected(cursor->name)) {
         files.push_back(with_type(*cursor));
     } else {
         for (const fs::Entry& entry : folder->entries()) {
@@ -8670,6 +8863,9 @@ void Browser::open_terminal() {
     }
     if (folder->is_archive()) {
         show_message(core::tr("A terminal cannot open inside an archive"), false);
+        return;
+    }
+    if (quick_look_.is_open() && targets(*folder).empty()) {
         return;
     }
     const fs::Entry* const cursor = folder->cursor_entry();

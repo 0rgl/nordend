@@ -36,6 +36,8 @@ struct Place {
         bool locked{false};  // an encrypted volume: it needs its passphrase before mounting
         // Unlocked: the encrypted volume it comes from; the same as volume with no file system.
         std::string encrypted{};  // NOLINT(readability-redundant-member-init): as Place::key
+        // Its drive object in udisks2 (empty or "/" when none); partitions on one drive share it.
+        std::string drive{};  // NOLINT(readability-redundant-member-init): as Place::key
 
         bool operator==(const Disk&) const = default;
     };

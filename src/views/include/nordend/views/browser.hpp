@@ -978,8 +978,8 @@ private:
                             const std::vector<std::string>& web, std::size_t refused);
     // Saves the drop's content as a new file, on a worker; then the drop is done.
     void save_drop(const ForeignDrop& drop, const DropContent& content);
-    // Done with a drop that moved no files: what was saved from it was a copy, so a move is let
-    // go and its source keeps what it gave.
+    // Done with a drop: a move is never finished as taken, so the source keeps its files until
+    // Nordend moves them itself.
     void end_drop(const ForeignDrop& drop, bool saved) const;
     // A file saved from a drop: selected when its folder is shown, trashed by Ctrl+Z; or why not.
     void drop_saved(const std::filesystem::path& folder, const fs::Saved& saved);
@@ -1318,8 +1318,9 @@ private:
     [[nodiscard]] static std::string pane_title(const Pane& pane,
                                                 const std::filesystem::path& home);
 
-    // The names a command acts on: the selection, else the cursor's entry.
-    [[nodiscard]] static std::vector<std::string> targets(const Folder& folder);
+    // The names a command acts on: while Quick Look is open, only the file it shows (nothing if
+    // the cursor has moved away); otherwise the selection, else the cursor's entry.
+    [[nodiscard]] std::vector<std::string> targets(const Folder& folder) const;
     [[nodiscard]] std::vector<MenuItem> entry_menu(const std::shared_ptr<Folder>& folder);
     [[nodiscard]] std::vector<MenuItem> folder_menu();
     // The actions that fit targets, in the file's order, those of one submenu together where
@@ -1504,6 +1505,9 @@ private:
     void keep_open();
     // May run the exit that waited for it.
     void lock_settled(const std::string& encrypted);
+    // True when an active, paused or queued transfer uses this disk (or any partition on its
+    // drive).
+    [[nodiscard]] bool disk_busy(const fs::Place& place, bool whole_drive) const;
     void leave_disk(const std::filesystem::path& mount_point);
     std::optional<std::filesystem::path> bookmarks_file_;
     std::function<void()> places_reload_;
@@ -1575,6 +1579,9 @@ private:
         std::uint64_t batch{0};
         std::optional<std::uint64_t> empty_clipboard;
         std::string title;
+        std::vector<std::filesystem::path> paths;
+        std::filesystem::path item_source;
+        std::vector<std::string> item_names;
     };
 
     std::deque<Submitted> submitted_;

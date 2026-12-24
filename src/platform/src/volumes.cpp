@@ -127,7 +127,8 @@ std::vector<fs::Place> with_volumes(std::vector<fs::Place> places,
                           .ejectable = volume->external,
                           .image = image,
                           .uuid = volume->uuid,
-                          .encrypted = volume->encrypted};
+                          .encrypted = volume->encrypted,
+                          .drive = volume->drive};
             if (image) {
                 place.icon = "disc";
             } else if (volume->external) {
@@ -156,7 +157,8 @@ std::vector<fs::Place> with_volumes(std::vector<fs::Place> places,
                                    .image = !volume.image.empty(),
                                    .uuid = volume.uuid,
                                    .locked = volume.locked,
-                                   .encrypted = volume.encrypted}});
+                                   .encrypted = volume.encrypted,
+                                   .drive = volume.drive}});
     }
     return places;
 }

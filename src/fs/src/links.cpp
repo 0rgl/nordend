@@ -10,6 +10,7 @@
 #include <unistd.h>
 #include <utility>
 
+#include "dir_pins.hpp"
 #include "nordend/core/i18n.hpp"
 #include "nordend/fs/operations.hpp"
 #include "nordend/fs/places.hpp"
@@ -197,6 +198,11 @@ TransferResult run_link(const TransferRequest& request, const core::CancelToken&
         relative = !real_source.empty() && !real_destination.empty() &&
                    same_tree(real_destination, real_source, from.st_dev == to.st_dev);
     }
+
+    DirPins pins;
+    pins.pin(request.destination);
+    pins.pin(request.source);
+    pins.pin_entries(request.source, request.names);
 
     TransferProgress progress;
     progress.files_total = request.names.size();
