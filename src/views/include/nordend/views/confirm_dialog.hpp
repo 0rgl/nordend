@@ -19,8 +19,9 @@ namespace nordend::views {
 
 // The question before something that cannot be undone (deleting for good, replacing a file
 // when saving, stopping transfers to quit), on a card over the window. By default Enter confirms
-// and Escape cancels; with Default::cancel both Enter and Escape cancel so only clicking the
-// action button confirms. While it is open it takes every key and click.
+// and Escape cancels; with Default::cancel (also applied to any question promoted from the queue
+// after a previous one closes) both Enter and Escape cancel so only clicking the action button
+// confirms. While it is open it takes every key and click.
 //
 // Loop thread only.
 class ConfirmDialog {
@@ -65,6 +66,13 @@ public:
     [[nodiscard]] const std::string& detail() const noexcept;
 
     [[nodiscard]] const std::string& action() const noexcept;
+
+    [[nodiscard]] Default default_button() const noexcept {
+        return queue_.empty() ? Default::action : queue_.front().default_button;
+    }
+
+    // The action button's drawn label, with the Enter hint only when Enter confirms.
+    [[nodiscard]] std::string action_label() const;
 
     [[nodiscard]] const std::string& note() const noexcept;
 

@@ -920,6 +920,80 @@ TEST_CASE("confirm dialog: queues questions, closes only its own and answers fal
           std::vector<std::pair<int, bool>>{{3, false}, {1, false}, {2, false}, {4, false}});
 }
 
+TEST_CASE("confirm dialog: Enter repeat is ignored and queued questions default to cancel") {
+    ConfirmDialog dialog{[] {}};
+    std::vector<std::pair<int, bool>> answers;
+
+    // A question opened on an empty queue keeps Default::action and the Enter hint.
+    dialog.open("Delete keep.txt?", "1 item", "Delete",
+                [&](bool ok) { answers.emplace_back(1, ok); });
+    dialog.open("Extract bomb.tar.gz?", "2.0 GB", "Extract",
+                [&](bool ok) { answers.emplace_back(2, ok); });
+    dialog.open("Replace a.txt?", "Already there", "Replace",
+                [&](bool ok) { answers.emplace_back(3, ok); });
+
+    CHECK(dialog.default_button() == ConfirmDialog::Default::action);
+    CHECK(dialog.action_label() == "Delete   ↵");
+
+    // Held Enter (repeat = true) is swallowed without confirming either question.
+    constexpr std::array<xkb_keysym_t, 2> enter_keys{XKB_KEY_Return, XKB_KEY_KP_Enter};
+    for (const xkb_keysym_t sym : enter_keys) {
+        KeyEvent held = key(sym);
+        held.repeat = true;
+        CHECK(dialog.key(held));
+        CHECK(dialog.is_open());
+        CHECK(dialog.title() == "Delete keep.txt?");
+        CHECK(answers.empty());
+    }
+
+    // Pressing Enter confirms the first question and promotes the second with Default::cancel.
+    CHECK(dialog.key(key(XKB_KEY_Return)));
+    CHECK(answers == std::vector<std::pair<int, bool>>{{1, true}});
+    REQUIRE(dialog.is_open());
+    CHECK(dialog.title() == "Extract bomb.tar.gz?");
+    CHECK(dialog.default_button() == ConfirmDialog::Default::cancel);
+    CHECK(dialog.action_label() == "Extract");
+    CHECK(dialog.action_label().find("↵") == std::string::npos);
+
+    // A second Enter now cancels the promoted question instead of confirming it, and promotes the
+    // third with Default::cancel too.
+    CHECK(dialog.key(key(XKB_KEY_Return)));
+    CHECK(answers == std::vector<std::pair<int, bool>>{{1, true}, {2, false}});
+    REQUIRE(dialog.is_open());
+    CHECK(dialog.title() == "Replace a.txt?");
+    CHECK(dialog.default_button() == ConfirmDialog::Default::cancel);
+    CHECK(dialog.action_label() == "Replace");
+
+    // Clicking the action button still confirms a promoted question.
+    if (auto gl = offscreen(900, 640)) {
+        nordend::ui::FontSystem fonts;
+        nordend::ui::Renderer renderer{fonts};
+        const nordend::theme::Palette palette{};
+        const Rect bounds{0.0F, 0.0F, 900.0F, 640.0F};
+        renderer.begin_frame(900, 640, 1.0F, {});
+        dialog.draw(renderer, bounds, palette);
+        renderer.end_frame();
+        const Rect action_rect = dialog.action_button();
+        REQUIRE_FALSE(action_rect.empty());
+        dialog.pointer(
+            press_left(action_rect.x + (action_rect.width / 2.0F), action_rect.y + 10.0F));
+    } else {
+        dialog.confirm();
+    }
+    CHECK_FALSE(dialog.is_open());
+    CHECK(answers == std::vector<std::pair<int, bool>>{{1, true}, {2, false}, {3, true}});
+
+    // Once the queue is empty again, a freshly opened question keeps Default::action.
+    dialog.open("Delete lone.txt?", "1 item", "Delete",
+                [&](bool ok) { answers.emplace_back(4, ok); });
+    CHECK(dialog.default_button() == ConfirmDialog::Default::action);
+    CHECK(dialog.action_label() == "Delete   ↵");
+    CHECK(dialog.key(key(XKB_KEY_KP_Enter)));
+    CHECK_FALSE(dialog.is_open());
+    CHECK(answers ==
+          std::vector<std::pair<int, bool>>{{1, true}, {2, false}, {3, true}, {4, true}});
+}
+
 TEST_CASE("browser: archive extraction question queues behind delete confirmation") {
     const TempDir dir;
     if (fs::space(dir.path).available <= nordend::fs::kAskAbove + (64ULL << 20U)) {
