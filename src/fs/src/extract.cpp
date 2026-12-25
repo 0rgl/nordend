@@ -162,7 +162,7 @@ public:
             const std::size_t slash = std::min(path.find('/', start), path.size());
             const std::string part = path.substr(start, slash - start);
             start = slash + 1;
-            if (::mkdirat(at, part.c_str(), 0700) != 0 && errno != EEXIST) {
+            if (::mkdirat(at, part.c_str(), 0777) != 0 && errno != EEXIST) {
                 return -1;
             }
             Fd next{open_beneath(at, part.c_str(), O_RDONLY | O_DIRECTORY)};
