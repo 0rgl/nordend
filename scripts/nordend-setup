@@ -482,8 +482,8 @@ EOF
 
     # xdg-desktop-portal reads the .portal files in /usr/share only.
     portal_file=''
-    [ -r /usr/share/xdg-desktop-portal/portals/nordend.portal ] &&
-        portal_file=/usr/share/xdg-desktop-portal/portals/nordend.portal
+    [ -r "$portal_dir/nordend.portal" ] &&
+        portal_file=$portal_dir/nordend.portal
     conf_dir=${XDG_CONFIG_HOME:-$HOME/.config}/xdg-desktop-portal
     named_in=''
     for conf in "$conf_dir"/*portals.conf; do
@@ -586,7 +586,8 @@ install_packages() {
 # ---------------------------------------------------------------------------------------------
 
 oldest_release=0.7.2 # the first release nordend-setup can install
-portal_dir=/usr/share/xdg-desktop-portal/portals
+# NORDEND_SETUP_PORTAL_DIR overrides the portal folder for testing.
+portal_dir=${NORDEND_SETUP_PORTAL_DIR:-/usr/share/xdg-desktop-portal/portals}
 
 cache_dir() { printf '%s/nordend-setup' "${XDG_CACHE_HOME:-$HOME/.cache}"; }
 
@@ -752,6 +753,78 @@ command_check() {
     fi
 }
 
+# Takes the portal file just copied out again: uninstall would not know of it.
+undo_portal() {
+    as_needed "$portal_dir" rm -f "$fsv_target"
+    failed "$1"
+}
+
+# Same version already installed in $prefix: skip building, still run the portal step if needed.
+finish_same_version_portal() {
+    fsv_mode=$1
+    fsv_record=$prefix/share/nordend/install-record
+    fsv_files=$prefix/share/nordend/installed-files
+    fsv_old_portal=$(record_field "$fsv_record" portal)
+    fsv_source=$prefix/share/xdg-desktop-portal/portals/nordend.portal
+    fsv_target=$portal_dir/nordend.portal
+
+    if [ ! -d "$portal_dir" ]; then
+        ok "Nordend $latest is already installed in $(pretty_path "$prefix"): nothing to do."
+        note "No $portal_dir (xdg-desktop-portal is not installed): Nordend cannot be the file chooser of other applications for now."
+        return 0
+    fi
+    if [ -r "$fsv_target" ]; then
+        ok "Nordend $latest is already installed in $(pretty_path "$prefix"): nothing to do."
+        return 0
+    fi
+    if [ ! -r "$fsv_source" ]; then
+        warn "Nordend $latest is already installed in $(pretty_path "$prefix"), but $(pretty_path "$fsv_source") is missing."
+        return 0
+    fi
+
+    ok "Nordend $latest is already installed in $(pretty_path "$prefix"): skipping the build."
+    fsv_portal='' fsv_failed=0
+    if [ "$fsv_mode" = update ] && [ -n "$fsv_old_portal" ]; then
+        if as_needed "$portal_dir" install -m 644 "$fsv_source" "$fsv_target"; then
+            fsv_portal=$fsv_target
+        else
+            fsv_failed=1
+        fi
+    elif [ "$fsv_mode" = update ] || { [ ! -t 0 ] && [ "$assume_yes" = 0 ] && [ "$dry_run" = 0 ]; }; then
+        note "nordend.portal is not in $portal_dir: other applications do not find Nordend as their file chooser. nordend-setup install copies it there."
+        return 0
+    else
+        say "Other applications find Nordend as their file chooser by $fsv_target: xdg-desktop-portal reads that folder only."
+        if ask "Copy nordend.portal there?"; then
+            if as_needed "$portal_dir" install -m 644 "$fsv_source" "$fsv_target"; then
+                fsv_portal=$fsv_target
+            else
+                fsv_failed=1
+            fi
+        fi
+    fi
+
+    if [ -n "$fsv_portal" ] && [ "$dry_run" = 0 ]; then
+        fsv_cache=$(cache_dir)
+        run mkdir -p "$fsv_cache" || undo_portal "Making the cache folder"
+        # Without its list, uninstall refuses: a new one would hold this file alone.
+        if [ -r "$fsv_files" ] && ! grep -qxF "$fsv_portal" "$fsv_files"; then
+            { cat "$fsv_files" && say "$fsv_portal"; } >"$fsv_cache/installed-files" ||
+                undo_portal "Writing the install list"
+            as_needed "$prefix" install -m 644 "$fsv_cache/installed-files" \
+                "$prefix/share/nordend/" || undo_portal "Writing the install list"
+        fi
+        { grep -v '^portal=' "$fsv_record" && say "portal=$fsv_portal"; } >"$fsv_cache/install-record" ||
+            undo_portal "Writing the install record"
+        as_needed "$prefix" install -m 644 "$fsv_cache/install-record" "$prefix/share/nordend/" ||
+            undo_portal "Writing the install record"
+        run rm -f "$fsv_cache/install-record" "$fsv_cache/installed-files"
+        ok "Copied nordend.portal to $portal_dir."
+    elif [ "$fsv_failed" = 1 ]; then
+        warn "nordend.portal was not copied to $portal_dir (above): other applications do not find Nordend as their file chooser. Run nordend-setup $fsv_mode again to copy it."
+    fi
+}
+
 # install and update: mode is "install" or "update".
 command_install() {
     mode=${1:-install}
@@ -813,7 +886,7 @@ EOF
     fi
     if [ "$mode" = update ] && [ -n "$latest" ]; then
         if [ "$installed" = "$latest" ]; then
-            ok "Nordend $latest is installed already: nothing to do."
+            finish_same_version_portal update
             return 0
         elif version_at_least "$installed" "$latest"; then
             ok "The installed $installed is newer than the newest release: nothing to do."
@@ -825,7 +898,7 @@ EOF
     validate_prefix "$prefix"
     record=$prefix/share/nordend/install-record
     if [ -z "$opt_ref" ] && [ -r "$record" ] && [ "$(record_field "$record" version)" = "$latest" ]; then
-        ok "Nordend $latest is already installed in $(pretty_path "$prefix"): nothing to do."
+        finish_same_version_portal "$mode"
         return 0
     fi
     # What an earlier install left here, to take out what the new one no longer has.
