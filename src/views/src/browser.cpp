@@ -1353,7 +1353,9 @@ std::vector<std::filesystem::path> transfer_paths_of(const fs::TransferRequest& 
         }
     };
     add(request.source);
-    add(request.destination);
+    if (request.kind != fs::TransferKind::trash) {
+        add(request.destination);
+    }
     add(request.trash_top);
     add(request.root);
     if (request.kind == fs::TransferKind::restore ||
