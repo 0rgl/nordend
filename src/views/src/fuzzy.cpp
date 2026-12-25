@@ -1,10 +1,8 @@
 #include "nordend/views/fuzzy.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <cstddef>
-#include <fnmatch.h>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -12,6 +10,7 @@
 #include <vector>
 
 #include "fzy/src/match.h"  // NOLINT(misc-include-cleaner): has_match, match, match_positions
+#include "nordend/core/utf8.hpp"
 
 namespace nordend::views {
 namespace {
@@ -24,8 +23,6 @@ double finite(double score) {
     }
     return score;
 }
-
-char lower(char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); }
 
 // The last part of a relative path, and where it starts.
 std::size_t name_start(std::string_view path) {
@@ -46,41 +43,48 @@ bool better_rank(const PathRank& a, const PathRank& b) noexcept {
 }
 
 FuzzyQuery::FuzzyQuery(std::string_view query) {
-    // fzy widens only lowercase query characters to either case: an uppercase one would miss a
-    // lowercase letter. The text it lowercases itself.
-    const auto add = [this](std::string raw, std::string text) {
+    // fzy widens only lowercase ASCII query characters: fold both query and non-ASCII text through
+    // the shared UTF-8 case folder so accented letters match regardless of case.
+    const auto add = [this](const std::string& raw) {
         if (raw.empty()) {
             return;
         }
         std::string pattern;
-        // Any term with '*' or '?' becomes a glob (fnmatch handles brackets); "[2024]" alone
+        // Any term with '*' or '?' becomes a glob (brackets handled too); "[2024]" alone
         // stays fuzzy so literal bracketed names still match as typed.
         if (raw.find_first_of("*?") != std::string::npos) {
-            pattern = std::move(raw);
+            pattern = raw;
             has_globs_ = true;
         }
-        terms_.push_back({.text = std::move(text), .pattern = std::move(pattern)});
+        terms_.push_back({.text = core::fold_utf8(raw), .pattern = std::move(pattern)});
     };
     std::string raw;
-    std::string text;
     for (const char c : query) {
         if (c == ' ' || c == '\0') {
-            add(std::move(raw), std::move(text));
+            add(raw);
             raw.clear();
-            text.clear();
         } else {
             raw += c;
-            text += lower(c);
         }
     }
-    add(std::move(raw), std::move(text));
+    add(raw);
 }
 
 bool FuzzyQuery::prepare(const std::string& term, std::string_view text) {
-    if (term.size() > text.size() || text.size() > kFuzzyMaxLength || text.contains('\0')) {
+    if (text.size() > kFuzzyMaxLength || text.contains('\0')) {
         return false;
     }
-    haystack_.assign(text);
+    if (core::is_ascii(text)) {
+        if (term.size() > text.size()) {
+            return false;
+        }
+        haystack_.assign(text);
+    } else {
+        core::fold_utf8_into(text, haystack_);
+        if (term.size() > haystack_.size() || haystack_.size() > kFuzzyMaxLength) {
+            return false;
+        }
+    }
     return has_match(term.c_str(), haystack_.c_str()) != 0;
 }
 
@@ -91,10 +95,8 @@ bool FuzzyQuery::match_globs(std::string_view name) {
     if (name.contains('\0')) {
         return false;
     }
-    haystack_.assign(name);
-    return std::ranges::all_of(terms_, [this](const Term& term) {
-        return term.pattern.empty() ||
-               fnmatch(term.pattern.c_str(), haystack_.c_str(), FNM_CASEFOLD) == 0;
+    return std::ranges::all_of(terms_, [name](const Term& term) {
+        return term.pattern.empty() || core::glob_match_utf8(term.pattern, name);
     });
 }
 
@@ -107,11 +109,59 @@ std::optional<double> FuzzyQuery::term_score(const std::string& term, std::strin
 
 std::vector<std::size_t> FuzzyQuery::term_positions(const std::string& term,
                                                     std::string_view text) {
-    if (!prepare(term, text)) {
+    if (text.size() > kFuzzyMaxLength || text.contains('\0')) {
         return {};
     }
-    std::vector<std::size_t> out(term.size());
-    match_positions(term.c_str(), haystack_.c_str(), out.data());
+    if (core::is_ascii(text)) {
+        if (term.size() > text.size()) {
+            return {};
+        }
+        haystack_.assign(text);
+        if (has_match(term.c_str(), haystack_.c_str()) == 0) {
+            return {};
+        }
+        std::vector<std::size_t> out(term.size());
+        match_positions(term.c_str(), haystack_.c_str(), out.data());
+        return out;
+    }
+    // Fold text while recording each folded byte's source character span in original text.
+    std::vector<std::pair<std::size_t, std::size_t>> spans;
+    haystack_.clear();
+    haystack_.reserve(text.size());
+    spans.reserve(text.size());
+    for (std::size_t at = 0; at < text.size();) {
+        const std::size_t start = at;
+        const std::size_t before = haystack_.size();
+        const char32_t code = core::next_utf8_codepoint(text, at);
+        if (code < 0x80U) {
+            const auto c = static_cast<char>(code);
+            haystack_.push_back(c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c);
+        } else if (code > 0x10FFFFU) {
+            haystack_.push_back(text[start]);
+        } else {
+            core::append_utf8_codepoint(haystack_, core::fold_codepoint(code));
+        }
+        for (std::size_t i = before; i < haystack_.size(); ++i) {
+            spans.emplace_back(start, at);
+        }
+    }
+    if (term.size() > haystack_.size() || haystack_.size() > kFuzzyMaxLength ||
+        has_match(term.c_str(), haystack_.c_str()) == 0) {
+        return {};
+    }
+    std::vector<std::size_t> folded_pos(term.size());
+    match_positions(term.c_str(), haystack_.c_str(), folded_pos.data());
+    std::vector<std::size_t> out;
+    out.reserve(folded_pos.size());
+    for (const std::size_t pos : folded_pos) {
+        const auto [start, end] = spans[pos];
+        for (std::size_t b = start; b < end; ++b) {
+            out.push_back(b);
+        }
+    }
+    std::ranges::sort(out);
+    const auto [first, last] = std::ranges::unique(out);
+    out.erase(first, last);
     return out;
 }
 
@@ -157,8 +207,7 @@ std::optional<PathRank> FuzzyQuery::path_rank(std::string_view path) {
         std::optional<double> found = term_score(term.text, name);
         if (found) {
             if (!lowered) {
-                lower_.assign(name);
-                std::ranges::transform(lower_, lower_.begin(), lower);
+                core::fold_utf8_into(name, lower_);
                 lowered = true;
             }
             if (lower_ == term.text) {

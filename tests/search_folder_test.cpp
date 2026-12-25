@@ -183,6 +183,13 @@ TEST_CASE("search query: words anywhere in the name, globs for the whole name") 
     CHECK(matches("p?.orf", "P1.orf"));
     CHECK(matches("p1 *.xmp", "P1.ORF.xmp"));
     CHECK(matches("[x]", "a[x].txt"));  // brackets alone are text
+    // UTF-8 case folding and '?' over whole UTF-8 characters.
+    CHECK(matches("łódź", "ŁÓDŹ.jpg"));
+    CHECK(matches("ŁÓDŹ", "łódź.jpg"));
+    CHECK(matches("k?t.jpg", "kąt.jpg"));
+    CHECK(matches("*łódź*.jpg", "ŁÓDŹ.JPG"));
+    CHECK(matches("caf", std::string{"CAF\xFF"} + "e.txt"));
+    CHECK(matches("caf?e.txt", std::string{"caf\xFF"} + "E.txt"));
     CHECK(NameQuery{""}.empty());
     CHECK(NameQuery{"  "}.empty());
     CHECK_FALSE(matches("", "a"));

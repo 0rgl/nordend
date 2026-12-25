@@ -204,3 +204,46 @@ TEST_CASE("utf8: exhaustive 1-byte and 2-byte inputs match reference") {
         }
     }
 }
+
+TEST_CASE("utf8: case folding and glob matching work over whole UTF-8 chars and invalid bytes") {
+    using nordend::core::fold_utf8;
+    using nordend::core::glob_match_utf8;
+    using nordend::core::is_ascii;
+
+    CHECK(is_ascii("P1000123.ORF"));
+    CHECK_FALSE(is_ascii("ŁÓDŹ.jpg"));
+
+    CHECK(fold_utf8("P1.ORF") == "p1.orf");
+    CHECK(fold_utf8("ŁÓDŹ.jpg") == "łódź.jpg");
+    CHECK(fold_utf8("ÄÖÜ") == "äöü");
+    // Invalid UTF-8 bytes are preserved verbatim while surrounding valid characters fold.
+    const std::string bad_upper = std::string{"CAF\xFF"} + "Ł";
+    const std::string bad_lower = std::string{"caf\xFF"} + "ł";
+    CHECK(fold_utf8(bad_upper) == bad_lower);
+
+    // '?' matches a whole UTF-8 character, not a single byte.
+    CHECK(glob_match_utf8("k?t.jpg", "kąt.jpg"));
+    CHECK(glob_match_utf8("k?t.jpg", "kot.jpg"));
+    CHECK_FALSE(glob_match_utf8("k?t.jpg", "kt.jpg"));
+    CHECK_FALSE(glob_match_utf8("k?t.jpg", "kaat.jpg"));
+    CHECK(glob_match_utf8("?a", "😀a"));
+
+    // Case-insensitive globs across non-ASCII letters, brackets and POSIX classes.
+    CHECK(glob_match_utf8("*łódź*.jpg", "ŁÓDŹ.JPG"));
+    CHECK(glob_match_utf8("*ŁÓDŹ*", "w_łódź_1.txt"));
+    CHECK(glob_match_utf8("[ąć]*", "Ćma.txt"));
+    CHECK(glob_match_utf8("[!a]*", "beta.txt"));
+    CHECK_FALSE(glob_match_utf8("[!a]*", "Alpha.txt"));
+    CHECK(glob_match_utf8("[[:digit:]]*.txt", "123.txt"));
+    CHECK_FALSE(glob_match_utf8("[[:digit:]]*.txt", "abc.txt"));
+    CHECK(glob_match_utf8("foto[*", "foto[1.jpg"));
+    CHECK_FALSE(glob_match_utf8("foto[*", "foto1.jpg"));
+    CHECK(glob_match_utf8("[]a]*", "]x"));
+
+    // Invalid UTF-8 bytes still match wildcards and identical raw bytes.
+    const std::string bad_name = std::string{"caf\xFF"} + "E.txt";
+    CHECK(glob_match_utf8("caf?e.txt", bad_name));
+    CHECK(glob_match_utf8("*.txt", bad_name));
+    CHECK(glob_match_utf8(std::string{"caf\xFF"} + "e.txt", bad_name));
+    CHECK_FALSE(glob_match_utf8(std::string{"caf\xFE"} + "e.txt", bad_name));
+}
