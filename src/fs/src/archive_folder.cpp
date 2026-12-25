@@ -1,6 +1,7 @@
 #include "nordend/fs/archive_folder.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <limits>
@@ -17,8 +18,14 @@ namespace {
 constexpr std::size_t kMaxName = 255;
 constexpr std::size_t kKeptTrees = 4;
 constexpr std::size_t kMaxDepth = 256;
-constexpr std::size_t kMaxImplicitFolders = 65'536;
+constexpr std::size_t kDefaultMaxTreeBytes = std::size_t{256} << 20U;  // 256 MiB
+constexpr std::size_t kFolderOverhead = 128;  // folders_ node + vector header
+constexpr std::size_t kPathOverhead = 96;     // by_path_ node + Entry overhead
 constexpr std::size_t kIndexThreshold = 16;
+
+std::atomic<std::size_t> tree_byte_limit{kDefaultMaxTreeBytes};
+
+std::size_t max_tree_bytes() noexcept { return tree_byte_limit.load(std::memory_order_relaxed); }
 
 // The folder holding path ("" for the top), and its last part.
 std::pair<std::string_view, std::string_view> split_last(std::string_view path) {
@@ -92,16 +99,38 @@ ArchiveTree::ArchiveTree(archive::Listing listing, std::string_view own_name,
       detail_{std::move(listing.detail)},
       entries_{std::move(listing.entries)} {
     folders_[""];  // the top, even when empty
+    const std::size_t max_bytes = max_tree_bytes();
+    memory_bytes_ = kFolderOverhead;
     // Name lookup table per folder, created lazily only once a folder grows past kIndexThreshold.
     using ChildIndex = std::unordered_map<std::string, std::size_t, StringHash, std::equal_to<>>;
     std::unordered_map<const std::vector<Entry>*, ChildIndex> child_indices;
 
-    const auto folder_entries = [&](std::string_view path) -> std::vector<Entry>& {
-        auto it = folders_.find(path);
-        if (it == folders_.end()) {
-            it = folders_.try_emplace(std::string{path}).first;
+    const auto charge = [&](std::size_t bytes) {
+        if (memory_bytes_ > max_bytes || bytes > max_bytes - memory_bytes_) {
+            return false;
         }
-        return it->second;
+        memory_bytes_ += bytes;
+        return true;
+    };
+    const auto ensure_folder = [&](std::string_view path) -> std::vector<Entry>* {
+        if (const auto it = folders_.find(path); it != folders_.end()) {
+            return &it->second;
+        }
+        if (!charge(path.size() + kFolderOverhead)) {
+            return nullptr;
+        }
+        return &folders_.try_emplace(std::string{path}).first->second;
+    };
+    const auto put_path = [&](const std::string& path, std::size_t index) {
+        if (const auto it = by_path_.find(path); it != by_path_.end()) {
+            it->second = index;
+            return true;
+        }
+        if (!charge(path.size() + kPathOverhead)) {
+            return false;
+        }
+        by_path_.emplace(path, index);
+        return true;
     };
     const auto find_child = [&](std::vector<Entry>& list, std::string_view name) -> Entry* {
         if (list.size() > kIndexThreshold) {
@@ -135,6 +164,7 @@ ArchiveTree::ArchiveTree(archive::Listing listing, std::string_view own_name,
         failure_ = archive::Failure::too_large;
         detail_ = why;
         left_out_ = 0;
+        memory_bytes_ = 0;
         totals_ = {};
         std::vector<archive::Entry>{}.swap(entries_);
         by_path_ = {};
@@ -156,7 +186,6 @@ ArchiveTree::ArchiveTree(archive::Listing listing, std::string_view own_name,
         return entry;
     };
     // A folder and every folder above it, made up when the archive has no entry for them.
-    std::size_t implicit_folders = 0;
     const auto make_folders = [&](std::string_view path) {
         if (path.empty() || folders_.contains(path)) {
             return true;
@@ -164,8 +193,11 @@ ArchiveTree::ArchiveTree(archive::Listing listing, std::string_view own_name,
         std::string_view folder = path;
         while (!folder.empty()) {
             const auto [parent, name] = split_last(folder);
-            std::vector<Entry>& siblings = folder_entries(parent);
-            if (Entry* const existing = find_child(siblings, name)) {
+            std::vector<Entry>* const siblings = ensure_folder(parent);
+            if (siblings == nullptr) {
+                return false;
+            }
+            if (Entry* const existing = find_child(*siblings, name)) {
                 if (existing->is_directory()) {
                     break;
                 }
@@ -176,6 +208,8 @@ ArchiveTree::ArchiveTree(archive::Listing listing, std::string_view own_name,
                 made.mode = 0755;
                 *existing = typed(std::move(made));
                 if (const auto old = by_path_.find(folder); old != by_path_.end()) {
+                    const std::size_t freed = old->first.size() + kPathOverhead;
+                    memory_bytes_ = memory_bytes_ > freed ? memory_bytes_ - freed : 0;
                     by_path_.erase(old);
                 }
             } else {
@@ -183,13 +217,10 @@ ArchiveTree::ArchiveTree(archive::Listing listing, std::string_view own_name,
                 made.name = std::string{name};
                 made.kind = EntryKind::directory;
                 made.mode = 0755;
-                add_child(siblings, typed(std::move(made)));
+                add_child(*siblings, typed(std::move(made)));
             }
-            if (++implicit_folders > kMaxImplicitFolders) {
+            if (ensure_folder(folder) == nullptr) {
                 return false;
-            }
-            if (!folders_.contains(folder)) {
-                folders_.try_emplace(std::string{folder});
             }
             folder = parent;
         }
@@ -214,7 +245,7 @@ ArchiveTree::ArchiveTree(archive::Listing listing, std::string_view own_name,
         }
         const auto [parent, name] = split_last(*path);
         if (!make_folders(parent)) {
-            too_large(core::translatable("it has more folders than Nordend lists"));
+            too_large(core::translatable("its list is too large"));
             return;
         }
         Entry entry;
@@ -238,8 +269,12 @@ ArchiveTree::ArchiveTree(archive::Listing listing, std::string_view own_name,
                 entry.kind = EntryKind::other;
                 break;
         }
-        std::vector<Entry>& siblings = folder_entries(parent);
-        if (Entry* const existing = find_child(siblings, name)) {
+        std::vector<Entry>* const siblings = ensure_folder(parent);
+        if (siblings == nullptr) {
+            too_large(core::translatable("its list is too large"));
+            return;
+        }
+        if (Entry* const existing = find_child(*siblings, name)) {
             if (existing->is_directory() && !entry.is_directory()) {
                 ++left_out_;  // a file where a folder is: the folder wins
                 continue;
@@ -247,17 +282,24 @@ ArchiveTree::ArchiveTree(archive::Listing listing, std::string_view own_name,
             if (existing->is_directory() && entry.is_directory()) {
                 existing->mode = entry.mode;  // the archive's own entry for a folder made up before
                 existing->modified_ns = entry.modified_ns;
-                by_path_[*path] = i;
+                if (!put_path(*path, i)) {
+                    too_large(core::translatable("its list is too large"));
+                    return;
+                }
                 continue;
             }
             *existing = typed(std::move(entry));  // a later one wins, as in tar
         } else {
-            add_child(siblings, typed(std::move(entry)));
+            add_child(*siblings, typed(std::move(entry)));
         }
-        if (item.type == archive::Type::directory && !folders_.contains(*path)) {
-            folders_.try_emplace(*path);
+        if (item.type == archive::Type::directory && ensure_folder(*path) == nullptr) {
+            too_large(core::translatable("its list is too large"));
+            return;
         }
-        by_path_[*path] = i;
+        if (!put_path(*path, i)) {
+            too_large(core::translatable("its list is too large"));
+            return;
+        }
     }
     // What it holds, as shown.
     std::string full_path;
@@ -384,7 +426,13 @@ std::shared_ptr<const ArchiveTree> archive_tree(const std::filesystem::path& arc
                         .mtime_ns = mtime_ns,
                         .mime = mime,
                         .tree = tree});
-        if (kept.size() > kKeptTrees) {
+        const std::size_t limit = max_tree_bytes();
+        std::size_t total_bytes = 0;
+        for (const Kept& each : kept) {
+            total_bytes += each.tree->memory_bytes();
+        }
+        while (kept.size() > 1 && (kept.size() > kKeptTrees || total_bytes > limit)) {
+            total_bytes -= kept.front().tree->memory_bytes();
             kept.erase(kept.begin());
         }
     }
@@ -394,6 +442,10 @@ std::shared_ptr<const ArchiveTree> archive_tree(const std::filesystem::path& arc
 void forget_archive_trees() {
     const std::scoped_lock lock{kept_mutex};
     kept.clear();
+}
+
+void set_archive_tree_byte_limit(std::size_t bytes) {
+    tree_byte_limit.store(bytes == 0 ? kDefaultMaxTreeBytes : bytes, std::memory_order_relaxed);
 }
 
 }  // namespace nordend::fs

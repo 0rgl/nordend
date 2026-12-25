@@ -69,6 +69,9 @@ public:
 
     [[nodiscard]] const ArchiveTotals& totals() const noexcept { return totals_; }
 
+    // Estimated bytes held in folders_ and by_path_ (paths plus fixed per-entry overhead).
+    [[nodiscard]] std::size_t memory_bytes() const noexcept { return memory_bytes_; }
+
     // The entries of the folder at inner ("" for the top); nullptr when there is no such folder.
     [[nodiscard]] const std::vector<Entry>* folder(std::string_view inner) const;
 
@@ -95,6 +98,7 @@ private:
     archive::Failure failure_;
     std::string detail_;
     std::size_t left_out_{0};
+    std::size_t memory_bytes_{0};
     ArchiveTotals totals_;
     std::vector<archive::Entry> entries_;
     std::unordered_map<std::string, std::size_t, StringHash, std::equal_to<>>
@@ -111,5 +115,8 @@ private:
 
 // Forgets the kept trees (tests).
 void forget_archive_trees();
+
+// For tests: overrides the byte budget for one tree and the kept-trees cache (0 restores default).
+void set_archive_tree_byte_limit(std::size_t bytes);
 
 }  // namespace nordend::fs
