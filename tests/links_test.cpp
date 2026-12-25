@@ -536,4 +536,75 @@ TEST_CASE("links: Replace refuses a link that leads to the entry it would replac
         CHECK(made.placed == Names{"notes.txt"});
         CHECK(made.replaced == 1);
     }
+
+    // Link to another hard link of the replaced file (another folder, same name in another folder,
+    // or another name in the same folder): content stays, so Replace is allowed.
+    for (const int variant : {0, 1, 2}) {
+        CAPTURE(variant);
+        const TempDir dir;
+        const fs::path a = dir.path / "a";
+        const fs::path b = dir.path / "b";
+        const fs::path c = dir.path / "c";
+        for (const fs::path& folder : {a, b, c}) {
+            fs::create_directories(folder);
+        }
+        const fs::path kept =
+            variant == 0 ? c / "real.txt" : (variant == 1 ? c / "notes.txt" : b / "other.txt");
+        std::ofstream{kept} << "shared";
+        fs::create_hard_link(kept, b / "notes.txt");
+        fs::create_symlink(kept, a / "notes.txt");
+
+        Answer answer{.resolution = Resolution::replace, .asked = {}};
+        const TransferResult made = make_links(a, {"notes.txt"}, b, answer.callbacks());
+        CHECK(made.errors.empty());
+        CHECK(made.placed == Names{"notes.txt"});
+        CHECK(made.replaced == 1);
+        CHECK(fs::is_symlink(b / "notes.txt"));
+        CHECK(read_file(b / "notes.txt") == "shared");
+        CHECK(read_file(kept) == "shared");
+    }
+
+    // Folder reached through a symlinked path: still recognized as the exact replaced entry.
+    for (const bool dest_is_alias : {false, true}) {
+        CAPTURE(dest_is_alias);
+        const TempDir dir;
+        const fs::path a = dir.path / "a";
+        const fs::path b = dir.path / "b";
+        const fs::path b_alias = dir.path / "b_alias";
+        fs::create_directories(a);
+        fs::create_directories(b);
+        fs::create_directory_symlink(b, b_alias);
+        std::ofstream{b / "notes.txt"} << "the only copy";
+        fs::create_symlink("../b_alias/notes.txt", a / "notes.txt");
+
+        Answer answer{.resolution = Resolution::replace, .asked = {}};
+        const TransferResult made =
+            make_links(a, {"notes.txt"}, dest_is_alias ? b_alias : b, answer.callbacks());
+        CHECK(made.placed.empty());
+        CHECK(made.replaced == 0);
+        CHECK(made.errors == Names{"notes.txt: the link leads to what it would replace"});
+        CHECK_FALSE(fs::is_symlink(b / "notes.txt"));
+        CHECK(read_file(b / "notes.txt") == "the only copy");
+    }
+
+    // Link to a case-variant hard link in the same folder (simulates a case-insensitive disk):
+    // Replace refuses so the replaced entry is not lost.
+    {
+        const TempDir dir;
+        const fs::path a = dir.path / "a";
+        const fs::path b = dir.path / "b";
+        fs::create_directories(a);
+        fs::create_directories(b);
+        std::ofstream{b / "notes.txt"} << "the only copy";
+        fs::create_hard_link(b / "notes.txt", b / "NOTES.txt");
+        fs::create_symlink(b / "NOTES.txt", a / "notes.txt");
+
+        Answer answer{.resolution = Resolution::replace, .asked = {}};
+        const TransferResult made = make_links(a, {"notes.txt"}, b, answer.callbacks());
+        CHECK(made.placed.empty());
+        CHECK(made.replaced == 0);
+        CHECK(made.errors == Names{"notes.txt: the link leads to what it would replace"});
+        CHECK_FALSE(fs::is_symlink(b / "notes.txt"));
+        CHECK(read_file(b / "notes.txt") == "the only copy");
+    }
 }

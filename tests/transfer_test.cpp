@@ -3046,4 +3046,77 @@ TEST_CASE("transfer: Replace refuses copying or moving a link onto its own targe
         CHECK(fs::is_symlink(b / "notes.txt"));
         CHECK(read_file(b / "notes.txt") == "other");
     }
+
+    // Link to another hard link of the replaced file: Replace is allowed (the other link stays).
+    for (const TransferKind kind : {TransferKind::copy, TransferKind::move}) {
+        CAPTURE(kind);
+        const TempDir dir;
+        const fs::path a = dir.path / "a";
+        const fs::path b = dir.path / "b";
+        const fs::path c = dir.path / "c";
+        fs::create_directories(a);
+        fs::create_directories(b);
+        fs::create_directories(c);
+        std::ofstream{c / "real.txt"} << "shared";
+        fs::create_hard_link(c / "real.txt", b / "notes.txt");
+        fs::create_symlink(c / "real.txt", a / "notes.txt");
+
+        const TransferResult r = nordend::fs::run_transfer(
+            {.kind = kind, .source = a, .names = {"notes.txt"}, .destination = b}, {},
+            replace.callbacks());
+        CHECK(r.errors.empty());
+        CHECK(r.placed == Names{"notes.txt"});
+        CHECK(r.replaced == 1);
+        CHECK(fs::is_symlink(b / "notes.txt"));
+        CHECK(read_file(b / "notes.txt") == "shared");
+        CHECK(read_file(c / "real.txt") == "shared");
+    }
+
+    // Folder reached via a symlinked directory: Replace still refuses the exact replaced entry.
+    for (const TransferKind kind : {TransferKind::copy, TransferKind::move}) {
+        CAPTURE(kind);
+        const TempDir dir;
+        const fs::path a = dir.path / "a";
+        const fs::path b = dir.path / "b";
+        const fs::path b_alias = dir.path / "b_alias";
+        fs::create_directories(a);
+        fs::create_directories(b);
+        fs::create_directory_symlink(b, b_alias);
+        std::ofstream{b / "notes.txt"} << "the only copy";
+        fs::create_symlink("../b_alias/notes.txt", a / "notes.txt");
+
+        const TransferResult r = nordend::fs::run_transfer(
+            {.kind = kind, .source = a, .names = {"notes.txt"}, .destination = b}, {},
+            replace.callbacks());
+        CHECK(r.placed.empty());
+        CHECK(r.replaced == 0);
+        CHECK(r.errors == Names{"notes.txt: the link leads to what it would replace"});
+        CHECK_FALSE(fs::is_symlink(b / "notes.txt"));
+        CHECK(read_file(b / "notes.txt") == "the only copy");
+    }
+
+    // Link to a case-variant hard link in the same folder (simulates a case-insensitive disk):
+    // Replace refuses for both copy and move.
+    for (const TransferKind kind : {TransferKind::copy, TransferKind::move}) {
+        CAPTURE(kind);
+        const TempDir dir;
+        const fs::path a = dir.path / "a";
+        const fs::path b = dir.path / "b";
+        fs::create_directories(a);
+        fs::create_directories(b);
+        std::ofstream{b / "notes.txt"} << "the only copy";
+        fs::create_hard_link(b / "notes.txt", b / "NOTES.txt");
+        fs::create_symlink(b / "NOTES.txt", a / "notes.txt");
+
+        const TransferResult r = nordend::fs::run_transfer(
+            {.kind = kind, .source = a, .names = {"notes.txt"}, .destination = b}, {},
+            replace.callbacks());
+        CHECK(r.placed.empty());
+        CHECK(r.replaced == 0);
+        CHECK(r.files_done == 0);
+        CHECK(r.errors == Names{"notes.txt: the link leads to what it would replace"});
+        CHECK_FALSE(fs::is_symlink(b / "notes.txt"));
+        CHECK(read_file(b / "notes.txt") == "the only copy");
+        CHECK(fs::is_symlink(a / "notes.txt"));
+    }
 }
