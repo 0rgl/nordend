@@ -445,13 +445,22 @@ void Seat::on_keymap(void* data, wl_keyboard* /*keyboard*/, std::uint32_t format
         return;
     }
     self.state_.reset(xkb_state_new(keymap.get()));
+    self.modifiers_stale_ = true;
     self.latin_layouts_ = latin_layouts(keymap.get());
     self.keymap_ = std::move(keymap);
     log::debug("keymap: layout '{}'", xkb_keymap_layout_get_name(self.keymap_.get(), 0));
 }
 
-void Seat::on_keyboard_enter(void* /*data*/, wl_keyboard* /*keyboard*/, std::uint32_t /*serial*/,
-                             wl_surface* /*surface*/, wl_array* /*keys*/) {}
+void Seat::on_keyboard_enter(void* data, wl_keyboard* /*keyboard*/, std::uint32_t /*serial*/,
+                             wl_surface* /*surface*/, wl_array* keys) {
+    auto& self = *static_cast<Seat*>(data);
+    if (self.state_ && self.modifiers_stale_ && keys != nullptr) {
+        const std::span<const std::uint32_t> held{static_cast<const std::uint32_t*>(keys->data),
+                                                  keys->size / sizeof(std::uint32_t)};
+        apply_entered_keys(self.state_.get(), held);
+    }
+    self.modifiers_stale_ = false;
+}
 
 void Seat::on_keyboard_leave(void* data, wl_keyboard* /*keyboard*/, std::uint32_t /*serial*/,
                              wl_surface* /*surface*/) {
@@ -459,6 +468,19 @@ void Seat::on_keyboard_leave(void* data, wl_keyboard* /*keyboard*/, std::uint32_
     self.disarm_repeat();
     if (self.compose_state_) {
         xkb_compose_state_reset(self.compose_state_.get());
+    }
+    if (self.state_) {
+        if (!self.dragging_) {
+            clear_depressed_modifiers(self.state_.get());
+        }
+        self.modifiers_stale_ = true;
+    }
+}
+
+void Seat::set_dragging(bool dragging) noexcept {
+    dragging_ = dragging;
+    if (!dragging && modifiers_stale_) {
+        clear_depressed_modifiers(state_.get());
     }
 }
 
@@ -491,6 +513,7 @@ void Seat::on_modifiers(void* data, wl_keyboard* /*keyboard*/, std::uint32_t /*s
     if (self.state_) {
         xkb_state_update_mask(self.state_.get(), depressed, latched, locked, 0, 0, group);
     }
+    self.modifiers_stale_ = false;
 }
 
 void Seat::on_repeat_info(void* data, wl_keyboard* /*keyboard*/, std::int32_t rate,
@@ -571,14 +594,48 @@ void Seat::dispatch_repeat() {
     }
 }
 
-Modifiers Seat::current_modifiers() const {
+Modifiers modifiers_of(xkb_state* state) noexcept {
+    if (state == nullptr) {
+        return {};
+    }
     const auto active = [&](const char* name) {
-        return xkb_state_mod_name_is_active(state_.get(), name, XKB_STATE_MODS_EFFECTIVE) > 0;
+        return xkb_state_mod_name_is_active(state, name, XKB_STATE_MODS_EFFECTIVE) > 0;
     };
     return {.ctrl = active(XKB_MOD_NAME_CTRL),
             .shift = active(XKB_MOD_NAME_SHIFT),
             .alt = active(XKB_MOD_NAME_ALT),
             .super = active(XKB_MOD_NAME_LOGO)};
 }
+
+void clear_depressed_modifiers(xkb_state* state) noexcept {
+    if (state == nullptr) {
+        return;
+    }
+    const xkb_mod_mask_t locked = xkb_state_serialize_mods(state, XKB_STATE_MODS_LOCKED);
+    const xkb_layout_index_t group = xkb_state_serialize_layout(state, XKB_STATE_LAYOUT_EFFECTIVE);
+    xkb_state_update_mask(state, 0, 0, locked, 0, 0, group);
+}
+
+void apply_entered_keys(xkb_state* state, std::span<const std::uint32_t> evdev_keys) noexcept {
+    if (state == nullptr) {
+        return;
+    }
+    // A state of its own: xkb counts presses per key, and no release would follow in state.
+    const XkbPtr<xkb_state, xkb_state_unref> held{xkb_state_new(xkb_state_get_keymap(state))};
+    if (!held) {
+        return;
+    }
+    const xkb_mod_mask_t locked = xkb_state_serialize_mods(state, XKB_STATE_MODS_LOCKED);
+    const xkb_layout_index_t group = xkb_state_serialize_layout(state, XKB_STATE_LAYOUT_EFFECTIVE);
+    xkb_state_update_mask(held.get(), 0, 0, locked, 0, 0, group);
+    for (const std::uint32_t key : evdev_keys) {
+        xkb_state_update_key(held.get(), key + kEvdevOffset, XKB_KEY_DOWN);
+    }
+    const xkb_mod_mask_t depressed = xkb_state_serialize_mods(held.get(), XKB_STATE_MODS_DEPRESSED);
+    const xkb_mod_mask_t latched = xkb_state_serialize_mods(held.get(), XKB_STATE_MODS_LATCHED);
+    xkb_state_update_mask(state, depressed, latched, locked, 0, 0, group);
+}
+
+Modifiers Seat::current_modifiers() const { return modifiers_of(state_.get()); }
 
 }  // namespace nordend::ui

@@ -189,3 +189,36 @@ TEST_CASE("keyboard layouts: digits the active layout gives stay, whatever the L
     CHECK(keyboard.press(kKey1) == XKB_KEY_1);
     CHECK(keyboard.press(kKeyC) == XKB_KEY_c);
 }
+
+TEST_CASE("keyboard focus: leave clears held modifiers and enter restores keys held on return") {
+    using nordend::ui::apply_entered_keys;
+    using nordend::ui::clear_depressed_modifiers;
+    using nordend::ui::Modifiers;
+    using nordend::ui::modifiers_of;
+
+    const Keyboard keyboard{{kUs, kRu}};
+    // Ctrl held on layout 1 (Russian) when focus leaves.
+    keyboard.hold(1, true, false);
+    REQUIRE(modifiers_of(keyboard.state.get()) == Modifiers{.ctrl = true});
+
+    clear_depressed_modifiers(keyboard.state.get());
+    CHECK(modifiers_of(keyboard.state.get()) == Modifiers{});
+    CHECK(xkb_state_serialize_layout(keyboard.state.get(), XKB_STATE_LAYOUT_EFFECTIVE) == 1);
+
+    // Focus returns with no modifier keys held: modifiers stay clear.
+    const std::vector<std::uint32_t> none;
+    apply_entered_keys(keyboard.state.get(), none);
+    CHECK(modifiers_of(keyboard.state.get()) == Modifiers{});
+    CHECK(xkb_state_serialize_layout(keyboard.state.get(), XKB_STATE_LAYOUT_EFFECTIVE) == 1);
+
+    // Focus returns while Ctrl (evdev 29 = keycode 37 - 8) and Shift (evdev 42 = 50 - 8) are held.
+    const std::vector<std::uint32_t> held{29, 42};
+    apply_entered_keys(keyboard.state.get(), held);
+    CHECK(modifiers_of(keyboard.state.get()) == Modifiers{.ctrl = true, .shift = true});
+    CHECK(xkb_state_serialize_layout(keyboard.state.get(), XKB_STATE_LAYOUT_EFFECTIVE) == 1);
+
+    // The same keys held through another leave and return.
+    clear_depressed_modifiers(keyboard.state.get());
+    apply_entered_keys(keyboard.state.get(), held);
+    CHECK(modifiers_of(keyboard.state.get()) == Modifiers{.ctrl = true, .shift = true});
+}
