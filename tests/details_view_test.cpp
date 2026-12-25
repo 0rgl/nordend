@@ -469,3 +469,80 @@ TEST_CASE("details view: shows model.problem() instead of raw errno message") {
     renderer.end_frame();
     CHECK(f.details.shown_error() == "no such folder in the archive");
 }
+
+TEST_CASE("info pane: multi-selection measures real paths in trash and skips disk in archives") {
+    constexpr std::int32_t width = 1000;
+    constexpr std::int32_t height = 600;
+    std::unique_ptr<nordend::ui::Offscreen> gl;
+    try {
+        gl = std::make_unique<nordend::ui::Offscreen>(width, height);
+    } catch (const std::runtime_error& error) {
+        MESSAGE("no offscreen OpenGL: " << error.what());
+        return;
+    }
+
+    struct RestoreTrash {
+        nordend::fs::TrashSources saved;
+
+        ~RestoreTrash() { nordend::fs::set_trash_sources(saved); }
+    };
+
+    const RestoreTrash restore{nordend::fs::trash_sources()};
+    const TempDir trash_root;
+    const fs::path trash_dir = trash_root.path / "Trash";
+    fs::create_directories(trash_dir / "files" / "box");
+    fs::create_directories(trash_dir / "info");
+    std::ofstream{trash_dir / "files" / "box" / "inside.txt"} << std::string(100, 'a');
+    std::ofstream{trash_dir / "files" / "lone.txt"} << std::string(25, 'b');
+    std::ofstream{trash_dir / "info" / "box.trashinfo"}
+        << "[Trash Info]\nPath=/tmp/box\nDeletionDate=2026-12-20T10:00:00\n";
+    std::ofstream{trash_dir / "info" / "lone.txt.trashinfo"}
+        << "[Trash Info]\nPath=/tmp/lone.txt\nDeletionDate=2026-12-20T10:00:00\n";
+    nordend::fs::set_trash_sources(
+        {.home = trash_dir, .tops = std::vector<fs::path>{}, .uid = ::geteuid()});
+
+    nordend::ui::FontSystem fonts;
+    nordend::ui::Renderer renderer{fonts};
+    nordend::ui::IconSet icons{fonts};
+    Fixture f;
+    REQUIRE(f.settle());
+    f.browser.set_home_trash(trash_dir);
+    f.press(XKB_KEY_3, {.ctrl = true});
+    if (!f.browser.info_visible()) {
+        f.press(XKB_KEY_I, {.ctrl = true});
+    }
+
+    const nordend::views::InfoPane& pane = f.browser.info_pane();
+    const auto draw = [&] {
+        renderer.begin_frame(width, height, 1.0F, {});
+        f.browser.draw(renderer, {0.0F, 0.0F, width, height}, nordend::theme::Palette{}, icons,
+                       Browser::Clock::now());
+        renderer.end_frame();
+    };
+
+    // Trash: selecting folder + file measures their real paths on disk.
+    f.browser.open(nordend::fs::trash_path());
+    REQUIRE(f.settle());
+    REQUIRE(f.details.folder()->entries().size() == 2);
+    f.press(XKB_KEY_Down);
+    f.press(XKB_KEY_Down, {.shift = true});
+    draw();
+    REQUIRE(run_until(f.loop, [&] { return pane.folder_size_done(); }));
+    REQUIRE(pane.folder_size().has_value());
+    CHECK(pane.folder_size()->complete());
+    CHECK(pane.folder_size()->folders == 1);
+    CHECK(pane.folder_size()->files == 2);
+    CHECK(pane.folder_size()->bytes == 125);
+
+    // Archive: selecting a folder and a file must not start a disk measurement.
+    const fs::path archive = fs::path{NORDEND_TEST_DATA} / "archive" / "basic.zip";
+    f.browser.open(archive);
+    REQUIRE(f.settle());
+    REQUIRE(f.details.folder()->entries().size() >= 2);
+    f.press(XKB_KEY_Down);
+    f.press(XKB_KEY_Down, {.shift = true});
+    REQUIRE(f.details.folder()->summary().folders >= 1);
+    draw();
+    CHECK_FALSE(pane.folder_size().has_value());
+    CHECK_FALSE(pane.folder_size_done());
+}

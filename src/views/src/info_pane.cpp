@@ -322,9 +322,10 @@ void InfoPane::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme:
     const fs::Entry* const single = folder.single_selection();
     if (single == nullptr && folder.selected_count() > 1) {
         // Several entries: how many, of which kind, and how big (with folders, added up on a
-        // worker as for one).
+        // worker as for one; inside an archive nothing is measured on disk).
         const SelectionSummary& selection = folder.summary();
-        if (selection.folders > 0) {
+        const bool in_archive = folder.is_archive();
+        if (selection.folders > 0 && !in_archive) {
             std::vector<std::filesystem::path> roots;
             std::string key = folder.path().string();
             const std::vector<std::string> names = folder.selected_names();
@@ -340,11 +341,16 @@ void InfoPane::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme:
                 }
                 return false;
             };
-            for (const std::string& name : names) {
-                if (!counted(name)) {
-                    roots.push_back(folder.base() / name);
+            for (const fs::Entry& entry : folder.entries()) {
+                if (!selected.contains(entry.name)) {
+                    continue;
                 }
-                key += '\0' + name;
+                const std::filesystem::path entry_path = folder.path_of(entry);
+                if (!counted(entry.name)) {
+                    roots.push_back(entry_path);
+                }
+                key += '\0';
+                key += entry_path.string();
             }
             measure(std::move(roots), std::move(key));
         } else {
@@ -361,10 +367,10 @@ void InfoPane::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme:
             kinds += (kinds.empty() ? "" : ", ") + files_of(selection.files);
         }
         out.centered(kinds, kSmallSize, palette.on_surface_variant, 20.0F);
-        if (selection.folders > 0) {
+        if (selection.folders > 0 && !in_archive) {
             out.section(core::tr("INFORMATION"));
             out.row(core::tr("Size"), size_text());
-        } else if (selection.files > 0) {
+        } else if (selection.folders == 0 && selection.files > 0) {
             out.section(core::tr("INFORMATION"));
             out.row(core::tr("Size"), format_size(selection.bytes));
         }
