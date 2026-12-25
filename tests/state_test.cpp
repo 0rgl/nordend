@@ -692,3 +692,21 @@ TEST_CASE("state: merge_extra_trashes combines state and picker lists with dedup
         CHECK(capped[i] == std::filesystem::path{std::format("/mnt/second/{}", i - 40)});
     }
 }
+
+TEST_CASE("state: details column widths outside range clamp instead of reverting to defaults") {
+    State s;
+    s.details_widths = {110.0F, 150.0F, 1200.0F};
+    const StateResult wide = parse(format_state(s));
+    CHECK(wide.problems.empty());
+    CHECK(wide.state.details_widths[0] == 110.0F);
+    CHECK(wide.state.details_widths[1] == 150.0F);
+    CHECK(wide.state.details_widths[2] == 800.0F);
+
+    const StateResult narrow = parse("[details]\nsize_width = 10\n");
+    CHECK(narrow.problems.empty());
+    CHECK(narrow.state.details_widths[0] == 48.0F);
+
+    const StateResult invalid = parse("[details]\ntype_width = -5\n");
+    CHECK(invalid.state.details_widths[2] == State{}.details_widths[2]);
+    CHECK(invalid.problems.size() == 1);
+}

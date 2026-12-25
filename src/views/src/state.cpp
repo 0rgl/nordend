@@ -89,6 +89,17 @@ public:
         }
     }
 
+    void clamped_number(std::string_view key, float min, float max, float& out) {
+        if (const toml::node* node = find(key)) {
+            const auto value = node->value<double>();
+            if (value && std::isfinite(*value) && *value > 0.0) {
+                out = std::clamp(static_cast<float>(*value), min, max);
+            } else {
+                bad(*node, key, std::format("a number from {} to {}", min, max));
+            }
+        }
+    }
+
     void size(std::string_view key, std::int32_t& out) {
         if (const toml::node* node = find(key)) {
             const auto value = node->value<std::int64_t>();
@@ -205,9 +216,9 @@ StateResult parse_state(std::string_view text, std::string_view source) {
     read.flag("info.expanded", s.info_expanded);
     read.word("details.sort", kSortKeys, s.sort_key);
     read.flag("details.descending", s.sort_descending);
-    read.number("details.size_width", kColumnMin, kColumnMax, s.details_widths[0]);
-    read.number("details.modified_width", kColumnMin, kColumnMax, s.details_widths[1]);
-    read.number("details.type_width", kColumnMin, kColumnMax, s.details_widths[2]);
+    read.clamped_number("details.size_width", kColumnMin, kColumnMax, s.details_widths[0]);
+    read.clamped_number("details.modified_width", kColumnMin, kColumnMax, s.details_widths[1]);
+    read.clamped_number("details.type_width", kColumnMin, kColumnMax, s.details_widths[2]);
     read.size("window.width", s.window_width);
     read.size("window.height", s.window_height);
     read.flag("window.maximized", s.maximized);
