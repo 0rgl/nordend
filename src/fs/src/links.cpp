@@ -9,6 +9,7 @@
 #include <system_error>
 #include <unistd.h>
 #include <utility>
+#include <vector>
 
 #include "dir_pins.hpp"
 #include "nordend/core/i18n.hpp"
@@ -20,6 +21,7 @@ namespace {
 
 constexpr std::string_view kTemporary = ".nordend-part-";  // as a copy's
 constexpr int kTries = 10'000;                             // numbers tried, as make_folder()
+constexpr int kMaxLinkSteps = 40;                          // as the kernel's SYMLOOP_MAX
 
 std::error_code last_error() { return {errno, std::generic_category()}; }
 
@@ -73,6 +75,79 @@ std::string make_free(int folder, const std::filesystem::path& contents, std::st
     }
     error = std::make_error_code(std::errc::file_exists);
     return {};
+}
+
+// Follows the symlink chain from link step by step (including intermediate symlinked folders);
+// true if any step is target (by device and inode from lstat).
+bool leads_to(const std::filesystem::path& link, const struct stat& target) {
+    constexpr std::size_t kMaxPending = 4096;
+    const auto push_parts = [](std::vector<std::string>& pending, const std::filesystem::path& p) {
+        std::vector<std::string> parts;
+        for (const std::filesystem::path& part : p) {
+            const std::string text = part.string();
+            if (!text.empty() && text != "/") {
+                parts.push_back(text);
+            }
+        }
+        if (pending.size() + parts.size() > kMaxPending) {
+            return false;
+        }
+        for (auto it = parts.rbegin(); it != parts.rend(); ++it) {
+            pending.push_back(std::move(*it));
+        }
+        return true;
+    };
+
+    std::error_code error;
+    const std::filesystem::path first = std::filesystem::read_symlink(link, error);
+    if (error || first.empty()) {
+        return false;
+    }
+    std::filesystem::path cur;
+    if (first.is_absolute()) {
+        cur = "/";
+    } else {
+        const std::filesystem::path dir = std::filesystem::canonical(link.parent_path(), error);
+        cur = error ? link.parent_path() : dir;
+    }
+    std::vector<std::string> pending;
+    if (!push_parts(pending, first)) {
+        return false;
+    }
+    int steps = 1;
+    while (!pending.empty()) {
+        const std::string part = std::move(pending.back());
+        pending.pop_back();
+        if (part.empty() || part == ".") {
+            continue;
+        }
+        if (part == "..") {
+            cur = cur.parent_path();
+            continue;
+        }
+        cur /= part;
+        struct stat info{};
+        if (lstat(cur.c_str(), &info) != 0) {
+            return false;
+        }
+        if (info.st_dev == target.st_dev && info.st_ino == target.st_ino) {
+            return true;
+        }
+        if (S_ISLNK(info.st_mode)) {
+            if (++steps > kMaxLinkSteps) {
+                return false;
+            }
+            const std::filesystem::path raw = std::filesystem::read_symlink(cur, error);
+            if (error || raw.empty()) {
+                return false;
+            }
+            cur = raw.is_absolute() ? std::filesystem::path{"/"} : cur.parent_path();
+            if (!push_parts(pending, raw)) {
+                return false;
+            }
+        }
+    }
+    return false;
 }
 
 // A link holding contents put in place of name in folder: made under a hidden name first, then
@@ -261,9 +336,21 @@ TransferResult run_link(const TransferRequest& request, const core::CancelToken&
 
         std::string made;
         if (resolution == Resolution::replace) {
-            if (S_ISDIR(there.st_mode)) {
+            struct stat current_there = there;
+            const bool still_there =
+                fstatat(folder.get(), base.c_str(), &current_there, AT_SYMLINK_NOFOLLOW) == 0;
+            if (S_ISDIR(there.st_mode) || (still_there && S_ISDIR(current_there.st_mode))) {
                 result.errors.push_back(
                     core::trf("{}: a folder has its name; a link does not replace a folder", base));
+                continue;
+            }
+            struct stat current_info = info;
+            const bool item_is_link = lstat(item.c_str(), &current_info) == 0
+                                          ? S_ISLNK(current_info.st_mode)
+                                          : S_ISLNK(info.st_mode);
+            if (item_is_link && leads_to(item, still_there ? current_there : there)) {
+                result.errors.push_back(
+                    core::trf("{}: the link leads to what it would replace", base));
                 continue;
             }
             if (const std::error_code error = replace_with_link(folder.get(), contents, base)) {
