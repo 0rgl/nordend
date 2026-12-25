@@ -145,9 +145,9 @@ inline bool same_file(int dir, const char* from, const char* to) {
     return code == EINVAL || code == ENOSYS || code == EOPNOTSUPP;
 }
 
-// Follows the symlink chain starting at the target of link, resolving a relative first step from
-// base_dir; true if any step is the entry target_name inside target_folder (or another spelling of
-// the same entry given by target_entry on a case-insensitive disk).
+// Follows link's target chain, a relative first step from base_dir; true if any step is the entry
+// target_name inside target_folder, or target_entry under another spelling (a case-insensitive
+// disk). False when link is not a symlink.
 [[nodiscard]] bool link_leads_to(const std::filesystem::path& link,
                                  const std::filesystem::path& base_dir,
                                  const struct stat& target_folder, std::string_view target_name,
