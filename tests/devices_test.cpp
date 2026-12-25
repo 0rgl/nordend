@@ -183,6 +183,37 @@ TEST_CASE("volumes: the sidebar's drives learn their disks; a disk not mounted i
     CHECK(places[2].disk.uuid == "0F1E-2D3C");
 }
 
+TEST_CASE("volumes: a volume mounted at multiple mount points matches every place") {
+    const std::string usb = "/org/freedesktop/UDisks2/drives/Stick";
+    UdisksObject part = partition("/org/freedesktop/UDisks2/block_devices/sdb1", usb, "BACKUP",
+                                  {"/run/media/me/BACKUP", "/mnt/backup"});
+    part.id_uuid = "AAAA-BBBB";
+    const std::vector<Volume> volumes = nordend::platform::volumes_from({drive(usb, "usb"), part});
+    REQUIRE(volumes.size() == 1);
+    CHECK(volumes[0].mount_point == fs::path{"/run/media/me/BACKUP"});
+    CHECK(volumes[0].mount_points == std::vector<fs::path>{"/run/media/me/BACKUP", "/mnt/backup"});
+
+    std::vector<Place> places{
+        {.section = Place::Section::drives,
+         .label = "BACKUP",
+         .path = "/run/media/me/BACKUP",
+         .icon = "database"},
+        {.section = Place::Section::drives,
+         .label = "backup",
+         .path = "/mnt/backup",
+         .icon = "database"},
+    };
+    places = nordend::platform::with_volumes(std::move(places), volumes);
+    REQUIRE(places.size() == 2);
+    for (const Place& place : places) {
+        CHECK(place.disk.volume == "/org/freedesktop/UDisks2/block_devices/sdb1");
+        CHECK(place.disk.mounted);
+        CHECK(place.disk.ejectable);
+        CHECK(place.disk.uuid == "AAAA-BBBB");
+        CHECK(place.icon == "usb");
+    }
+}
+
 TEST_CASE("volumes: ejecting a drive unmounts every mounted file system on it") {
     std::vector<UdisksObject> objects = machine();
     objects.push_back(partition("/org/freedesktop/UDisks2/block_devices/sdb3",
@@ -521,6 +552,15 @@ TEST_CASE("devices: unmount, lock and eject are refused while a transfer uses th
     CHECK(f.shown() == dst);
     f.browser.toggle_pause_transfer();
 
+    // The same disk mounted at a second folder: unmounting takes the whole volume.
+    Place second = mounted;
+    second.path = f.dir.path / "second";
+    second.disk.encrypted.clear();
+    f.browser.set_places({mounted, second, unrelated});
+    f.browser.unmount_place(second);
+    CHECK(f.calls.empty());
+    CHECK(f.shown() == dst);
+
     // Another disk not used by the transfer still unmounts normally.
     f.browser.unmount_place(unrelated);
     REQUIRE(run_until(f.loop, [&f] { return !f.calls.empty(); }));
@@ -531,6 +571,16 @@ TEST_CASE("devices: unmount, lock and eject are refused while a transfer uses th
     f.browser.cancel_transfer();
     REQUIRE(run_until(f.loop, [&f] { return f.browser.transfers_pending() == 0; }));
     f.browser.unmount_place(mounted);
+    REQUIRE(run_until(f.loop, [&f] { return !f.calls.empty(); }));
+    CHECK(f.calls == std::vector<std::string>{"unmount /dev/sdb1"});
+
+    // A tab under either folder leaves the disk.
+    f.calls.clear();
+    f.browser.open(dst);
+    REQUIRE(f.settle());
+    REQUIRE(f.shown() == dst);
+    f.browser.unmount_place(second);
+    CHECK(f.shown() != dst);
     REQUIRE(run_until(f.loop, [&f] { return !f.calls.empty(); }));
     CHECK(f.calls == std::vector<std::string>{"unmount /dev/sdb1"});
 
@@ -716,8 +766,12 @@ TEST_CASE("devices: trashing on another disk does not block unmounting the home 
     f.browser.paste();
     REQUIRE(run_until(f.loop, [&f] { return f.browser.conflict_dialog().is_open(); }));
 
+    // Not settle(): the held transfer counts as loading.
     f.browser.go_to(usb, "clip.txt");
-    REQUIRE(f.settle());
+    REQUIRE(run_until(f.loop, [&] {
+        const auto folder = f.browser.columns().focused_folder();
+        return folder->path() == usb && folder->cursor().has_value();
+    }));
     f.browser.trash();
     REQUIRE(f.browser.transfers_pending() == 2);
 

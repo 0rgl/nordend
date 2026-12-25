@@ -1219,7 +1219,7 @@ void Udisks::unlock(const std::string& volume, std::string_view passphrase, Unlo
 void Udisks::lock(const std::string& encrypted, Done done) {
     Impl::Release steps{.mounted = {}, .unlocked = {encrypted}};
     for (const Volume& volume : impl_->volumes) {
-        if (volume.encrypted == encrypted && volume.mount_point) {
+        if (volume.encrypted == encrypted && volume.is_mounted()) {
             steps.mounted.push_back(volume.object);
         }
     }
