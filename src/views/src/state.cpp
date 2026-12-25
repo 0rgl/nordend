@@ -820,6 +820,25 @@ private:
 
 }  // namespace
 
+std::vector<std::filesystem::path> merge_extra_trashes(
+    std::span<const std::filesystem::path> first, std::span<const std::filesystem::path> second) {
+    std::vector<std::filesystem::path> merged;
+    merged.reserve(std::min(first.size() + second.size(), State::kMaxExtraTrashes));
+    const auto append = [&](std::span<const std::filesystem::path> paths) {
+        for (const std::filesystem::path& path : paths) {
+            if (merged.size() >= State::kMaxExtraTrashes) {
+                return;
+            }
+            if (path.is_absolute() && std::ranges::find(merged, path) == merged.end()) {
+                merged.push_back(path);
+            }
+        }
+    };
+    append(first);
+    append(second);
+    return merged;
+}
+
 State merged_state(const State& base, const State& mine, const State& theirs) {
     State out = theirs;
     take(out, base, mine, &State::mode);
@@ -838,16 +857,7 @@ State merged_state(const State& base, const State& mine, const State& theirs) {
     take(out, base, mine, &State::palette_recent);
     take(out, base, mine, &State::sidebar_menu);
     if (mine.extra_trashes != base.extra_trashes) {
-        std::vector<std::filesystem::path> merged = theirs.extra_trashes;
-        for (const std::filesystem::path& path : mine.extra_trashes) {
-            if (merged.size() >= State::kMaxExtraTrashes) {
-                break;
-            }
-            if (std::ranges::find(merged, path) == merged.end()) {
-                merged.push_back(path);
-            }
-        }
-        out.extra_trashes = std::move(merged);
+        out.extra_trashes = merge_extra_trashes(theirs.extra_trashes, mine.extra_trashes);
     }
     // Folder by folder: what this window set or forgot since base, over theirs.
     if (mine.folder_views != base.folder_views) {

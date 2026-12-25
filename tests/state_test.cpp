@@ -661,3 +661,34 @@ TEST_CASE("state: extra trash tops round-trip, ignore invalid entries and merge 
     const State merged = merged_state(base, mine, theirs);
     CHECK(merged.extra_trashes == std::vector<std::filesystem::path>{"/mnt/sub2", "/mnt/sub1"});
 }
+
+TEST_CASE("state: merge_extra_trashes combines state and picker lists with deduplication and cap") {
+    using Paths = std::vector<std::filesystem::path>;
+    using nordend::views::merge_extra_trashes;
+
+    // Entry only in the first list, or only in the second.
+    CHECK(merge_extra_trashes(Paths{"/mnt/sub1"}, Paths{}) == Paths{"/mnt/sub1"});
+    CHECK(merge_extra_trashes(Paths{}, Paths{"/mnt/sub2"}) == Paths{"/mnt/sub2"});
+
+    // Entries in both lists: first's order kept, duplicates dropped.
+    CHECK(merge_extra_trashes(Paths{"/mnt/a", "/mnt/b", "/mnt/a"},
+                              Paths{"/mnt/b", "/mnt/c", "/mnt/c"}) ==
+          Paths{"/mnt/a", "/mnt/b", "/mnt/c"});
+
+    // Combined count capped at State::kMaxExtraTrashes.
+    Paths first;
+    Paths second;
+    for (std::size_t i = 0; i < 40; ++i) {
+        first.emplace_back(std::format("/mnt/first/{}", i));
+        second.emplace_back(std::format("/mnt/second/{}", i));
+    }
+    second.insert(second.begin(), first.front());  // duplicate should not consume a slot
+    const Paths capped = merge_extra_trashes(first, second);
+    REQUIRE(capped.size() == State::kMaxExtraTrashes);
+    for (std::size_t i = 0; i < 40; ++i) {
+        CHECK(capped[i] == first[i]);
+    }
+    for (std::size_t i = 40; i < State::kMaxExtraTrashes; ++i) {
+        CHECK(capped[i] == std::filesystem::path{std::format("/mnt/second/{}", i - 40)});
+    }
+}

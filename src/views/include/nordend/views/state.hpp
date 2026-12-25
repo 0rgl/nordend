@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -157,6 +158,11 @@ struct StateResult {
 [[nodiscard]] StateResult load_state(const std::filesystem::path& path);
 
 [[nodiscard]] std::string format_state(const State& state);
+
+// Combines two extra-trash lists without duplicates, keeping first's order then second's and
+// capping at State::kMaxExtraTrashes.
+[[nodiscard]] std::vector<std::filesystem::path> merge_extra_trashes(
+    std::span<const std::filesystem::path> first, std::span<const std::filesystem::path> second);
 
 // What another window wrote (theirs), with what this one changed since base (mine) put over it.
 // Fields that go together change together: the tabs with the one shown, the window's size with
