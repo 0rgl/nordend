@@ -32,40 +32,107 @@ bool contains(const ui::Rect& rect, float x, float y) {
 
 ConfirmDialog::ConfirmDialog(std::function<void()> redraw) : redraw_{std::move(redraw)} {}
 
-void ConfirmDialog::open(std::string title, std::string detail, std::string action, Answer answer,
-                         std::string note, Default default_button) {
-    note_ = std::move(note);
-    title_ = std::move(title);
-    detail_ = std::move(detail);
-    action_ = std::move(action);
-    default_ = default_button;
-    answer_ = std::move(answer);
-    buttons_.fill({});
-    hovered_.reset();
-    redraw_();
+ConfirmDialog::Id ConfirmDialog::open(std::string title, std::string detail, std::string action,
+                                      Answer answer, std::string note, Default default_button) {
+    const Id id = ++next_id_;
+    queue_.push_back({.id = id,
+                      .title = std::move(title),
+                      .detail = std::move(detail),
+                      .action = std::move(action),
+                      .note = std::move(note),
+                      .default_button = default_button,
+                      .answer = std::move(answer)});
+    if (queue_.size() == 1) {
+        buttons_.fill({});
+        hovered_.reset();
+        redraw_();
+    }
+    return id;
+}
+
+const std::string& ConfirmDialog::title() const noexcept {
+    static const std::string kEmpty;
+    return queue_.empty() ? kEmpty : queue_.front().title;
+}
+
+const std::string& ConfirmDialog::detail() const noexcept {
+    static const std::string kEmpty;
+    return queue_.empty() ? kEmpty : queue_.front().detail;
+}
+
+const std::string& ConfirmDialog::action() const noexcept {
+    static const std::string kEmpty;
+    return queue_.empty() ? kEmpty : queue_.front().action;
+}
+
+const std::string& ConfirmDialog::note() const noexcept {
+    static const std::string kEmpty;
+    return queue_.empty() ? kEmpty : queue_.front().note;
 }
 
 void ConfirmDialog::set_title(std::string title) {
-    if (title_ == title) {
+    if (queue_.empty() || queue_.front().title == title) {
         return;
     }
-    title_ = std::move(title);
+    queue_.front().title = std::move(title);
     redraw_();
 }
 
 void ConfirmDialog::set_detail(std::string detail) {
-    if (detail_ == detail) {
+    if (queue_.empty() || queue_.front().detail == detail) {
         return;
     }
-    detail_ = std::move(detail);
+    queue_.front().detail = std::move(detail);
     redraw_();
+}
+
+void ConfirmDialog::set_detail(Id id, std::string detail) {
+    if (id == 0) {
+        return;
+    }
+    const auto it = std::ranges::find(queue_, id, &Question::id);
+    if (it == queue_.end() || it->detail == detail) {
+        return;
+    }
+    const bool shown = it == queue_.begin();
+    it->detail = std::move(detail);
+    if (shown) {
+        redraw_();
+    }
 }
 
 void ConfirmDialog::close() {
     buttons_.fill({});
-    if (answer_) {
-        answer_ = nullptr;
-        redraw_();
+    hovered_.reset();
+    if (queue_.empty()) {
+        return;
+    }
+    std::deque<Question> pending = std::move(queue_);
+    queue_.clear();
+    redraw_();
+    for (Question& question : pending) {
+        if (question.answer) {
+            question.answer(false);
+        }
+    }
+}
+
+void ConfirmDialog::close(Id id) {
+    if (id == 0 || queue_.empty()) {
+        return;
+    }
+    if (queue_.front().id == id) {
+        choose(false);
+        return;
+    }
+    const auto it = std::ranges::find(queue_, id, &Question::id);
+    if (it == queue_.end()) {
+        return;
+    }
+    Answer answer = std::move(it->answer);
+    queue_.erase(it);
+    if (answer) {
+        answer(false);
     }
 }
 
@@ -76,11 +143,16 @@ void ConfirmDialog::confirm() {
 }
 
 void ConfirmDialog::choose(bool confirmed) {
+    if (queue_.empty()) {
+        return;
+    }
     buttons_.fill({});
-    Answer answer = std::exchange(answer_, nullptr);
+    hovered_.reset();
+    Question finished = std::move(queue_.front());
+    queue_.pop_front();
     redraw_();
-    if (answer) {
-        answer(confirmed);
+    if (finished.answer) {
+        finished.answer(confirmed);
     }
 }
 
@@ -94,7 +166,7 @@ bool ConfirmDialog::key(const ui::KeyEvent& event) {
     switch (event.keysym) {
         case XKB_KEY_Return:
         case XKB_KEY_KP_Enter:
-            choose(default_ == Default::action);
+            choose(queue_.front().default_button == Default::action);
             break;
         case XKB_KEY_Escape:
             choose(false);
@@ -132,10 +204,12 @@ void ConfirmDialog::draw(ui::Renderer& renderer, const ui::Rect& bounds,
     if (!is_open()) {
         return;
     }
+    const Question& shown = queue_.front();
     renderer.fill_rect(bounds, palette.scrim.with_alpha(0.55F));
-    const float wanted = std::max(kCardWidth, std::max(text_width(renderer, title_, kTitleSize),
-                                                       text_width(renderer, note_, kTextSize)) +
-                                                  (2.0F * kPadding));
+    const float wanted =
+        std::max(kCardWidth, std::max(text_width(renderer, shown.title, kTitleSize),
+                                      text_width(renderer, shown.note, kTextSize)) +
+                                 (2.0F * kPadding));
     const float width =
         std::min({wanted, kMaxCardWidth, std::max(1.0F, bounds.width - (2.0F * kMargin))});
     const float height = kPadding + 30.0F + 22.0F + 36.0F + kButtonHeight + kPadding;
@@ -155,17 +229,19 @@ void ConfirmDialog::draw(ui::Renderer& renderer, const ui::Rect& bounds,
     const float left = card.x + kPadding;
     const float room = std::max(0.0F, width - (2.0F * kPadding));
     float y = card.y + kPadding;
-    renderer.draw_text(title_, left, y, kTitleSize, palette.on_surface, room, ui::Ellipsis::middle);
+    renderer.draw_text(shown.title, left, y, kTitleSize, palette.on_surface, room,
+                       ui::Ellipsis::middle);
     y += 30.0F;
-    renderer.draw_text(detail_, left, y, kTextSize, palette.on_surface, room);
+    renderer.draw_text(shown.detail, left, y, kTextSize, palette.on_surface, room);
     y += 22.0F;
-    renderer.draw_text(note_, left, y, kTextSize, palette.on_surface_variant, room);
+    renderer.draw_text(shown.note, left, y, kTextSize, palette.on_surface_variant, room);
     y += 36.0F;
 
     // TRANSLATORS: a button; the key after the spaces presses it, keep it
     const std::string cancel_label{core::tr("Cancel   Esc")};
-    const std::string action_label =
-        default_ == Default::action ? std::format("{}   ↵", action_) : action_;
+    const std::string action_label = shown.default_button == Default::action
+                                         ? std::format("{}   ↵", shown.action)
+                                         : shown.action;
     float cancel_w =
         std::max(kCancelWidth, text_width(renderer, cancel_label, kTextSize) + kButtonPad);
     float action_w =

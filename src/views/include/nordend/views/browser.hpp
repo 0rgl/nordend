@@ -1635,6 +1635,7 @@ private:
     // The delete the card asks about.
     struct PendingErase {
         std::uint64_t id{0};
+        ConfirmDialog::Id confirm_id{0};
         fs::TransferRequest request;
         bool planned{false};          // added up: request is complete (empty_trash: its trashes)
         bool confirmed{false};        // submitted once planned

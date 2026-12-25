@@ -2,6 +2,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -10,16 +11,22 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <unistd.h>
+#include <utility>
 #include <vector>
 #include <xkbcommon/xkbcommon-keysyms.h>
 
 #include <doctest/doctest.h>
 
+#include "nordend/archive/archive.hpp"
 #include "nordend/core/event_loop.hpp"
 #include "nordend/core/worker_pool.hpp"
+#include "nordend/formats/archive/archive.hpp"
 #include "nordend/fs/directory_watcher.hpp"
+#include "nordend/fs/extract.hpp"
 #include "nordend/fs/mime.hpp"
 #include "nordend/fs/transfer_queue.hpp"
+#include "nordend/fs/trash.hpp"
 #include "nordend/theme/palette.hpp"
 #include "nordend/ui/icons.hpp"
 #include "nordend/ui/offscreen.hpp"
@@ -869,4 +876,141 @@ TEST_CASE("quit confirm: Escape closes quit dialog before cancelling drag") {
     browser.request_quit();
     browser.quit_dialog().confirm();
     REQUIRE(run_until(loop, [&] { return browser.transfers_pending() == 0; }));
+}
+
+TEST_CASE("confirm dialog: queues questions, closes only its own and answers false on close") {
+    ConfirmDialog dialog{[] {}};
+    std::vector<std::pair<int, bool>> answers;
+
+    const ConfirmDialog::Id first = dialog.open("Delete keep.txt?", "Adding up…", "Delete",
+                                                [&](bool ok) { answers.emplace_back(1, ok); });
+    const ConfirmDialog::Id second = dialog.open("Extract bomb.tar.gz?", "1.5 GB", "Extract",
+                                                 [&](bool ok) { answers.emplace_back(2, ok); });
+    const ConfirmDialog::Id third = dialog.open("Reset settings?", "All keys", "Reset",
+                                                [&](bool ok) { answers.emplace_back(3, ok); });
+
+    // First stays on screen; second and third wait in order.
+    CHECK(dialog.is_open());
+    CHECK(dialog.title() == "Delete keep.txt?");
+
+    // Updating a queued question's detail leaves the shown one intact.
+    dialog.set_detail(second, "2.0 GB");
+    CHECK(dialog.detail() == "Adding up…");
+
+    // Closing a queued question answers false only to it and leaves the shown one open.
+    dialog.close(third);
+    CHECK(dialog.is_open());
+    CHECK(dialog.title() == "Delete keep.txt?");
+    CHECK(answers == std::vector<std::pair<int, bool>>{{3, false}});
+
+    // Closing the shown question answers false and advances to the queued one with its new detail.
+    dialog.close(first);
+    CHECK(dialog.is_open());
+    CHECK(dialog.title() == "Extract bomb.tar.gz?");
+    CHECK(dialog.detail() == "2.0 GB");
+    CHECK(answers == std::vector<std::pair<int, bool>>{{3, false}, {1, false}});
+
+    // Closing all questions answers false to every remaining one.
+    const ConfirmDialog::Id fourth = dialog.open("Replace a.txt?", "Already there", "Replace",
+                                                 [&](bool ok) { answers.emplace_back(4, ok); });
+    (void)fourth;
+    dialog.close();
+    CHECK_FALSE(dialog.is_open());
+    CHECK(answers ==
+          std::vector<std::pair<int, bool>>{{3, false}, {1, false}, {2, false}, {4, false}});
+}
+
+TEST_CASE("browser: archive extraction question queues behind delete confirmation") {
+    const TempDir dir;
+    if (fs::space(dir.path).available <= nordend::fs::kAskAbove + (64ULL << 20U)) {
+        return;
+    }
+
+    struct RestoreTrash {
+        nordend::fs::TrashSources saved;
+
+        ~RestoreTrash() { nordend::fs::set_trash_sources(saved); }
+    };
+
+    const RestoreTrash restore_trash{nordend::fs::trash_sources()};
+    nordend::fs::set_trash_sources(
+        {.home = dir.path / "Trash", .tops = std::vector<fs::path>{}, .uid = ::geteuid()});
+    std::ofstream{dir.path / "keep.txt"} << "keep";
+    std::ofstream{dir.path / "bomb.tar.gz"} << "tiny-pack!";
+
+    struct RestoreLister {
+        ~RestoreLister() {
+            nordend::archive::set_lister(
+                [](const fs::path& path, const nordend::archive::Limits& limits) {
+                    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+                    if (fd < 0) {
+                        return nordend::archive::Listing{
+                            .format = nordend::archive::Format::unknown,
+                            .failure = nordend::archive::Failure::unreadable,
+                            .detail = "it could not be opened",
+                            .entries = {}};
+                    }
+                    nordend::archive::Listing listing = nordend::formats::archive::list(fd, limits);
+                    ::close(fd);
+                    return listing;
+                });
+        }
+    };
+
+    const RestoreLister restore_lister;
+    nordend::archive::set_lister([](const fs::path& /*path*/, const nordend::archive::Limits&) {
+        nordend::archive::Entry big;
+        big.path = "big.bin";
+        big.type = nordend::archive::Type::file;
+        big.size = nordend::fs::kAskAbove + 4096;
+        big.packed = 10;
+        return nordend::archive::Listing{.format = nordend::archive::Format::tar_gzip,
+                                         .failure = nordend::archive::Failure::none,
+                                         .detail = {},
+                                         .entries = {std::move(big)}};
+    });
+
+    EventLoop loop;
+    WorkerPool pool{loop, 4};
+    DirectoryWatcher watcher{loop};
+    Browser browser{
+        loop, pool, watcher, MimeDatabase::load(), [] {}, [](nordend::ui::CursorShape) {},
+    };
+    browser.set_home_trash(dir.path / "Trash");
+    browser.open(dir.path);
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+    browser.columns().focused_folder()->select_name("keep.txt");
+
+    // Start permanent delete first, then trigger an archive size question while delete is open.
+    const auto now = Browser::Clock::now();
+    browser.key(key(XKB_KEY_Delete, {.shift = true}), now);
+    REQUIRE(browser.confirm_dialog().is_open());
+    CHECK(browser.confirm_dialog().title().starts_with("Delete"));
+
+    browser.extract_here(dir.path / "bomb.tar.gz");
+    // Wait until the extraction question is queued behind the delete card.
+    REQUIRE(run_until(loop, [&] {
+        return browser.confirm_dialog().detail() != "Adding up the size…" &&
+               browser.confirm_dialog().pending_count() == 2;
+    }));
+    CHECK(browser.confirm_dialog().title().starts_with("Delete"));
+
+    // Escape cancels the delete (keep.txt stays) and brings the queued extraction question up.
+    CHECK(browser.key(key(XKB_KEY_Escape), now));
+    CHECK(fs::exists(dir.path / "keep.txt"));
+    REQUIRE(browser.confirm_dialog().is_open());
+    CHECK(browser.confirm_dialog().title().starts_with("Extract"));
+
+    // Empty-trash planning finishing empty while Extract is open must not close Extract.
+    browser.empty_trash();
+    REQUIRE(run_until(
+        loop, [&] { return browser.status_bar().message() == "The trash is empty already"; }));
+    CHECK(browser.confirm_dialog().is_open());
+    CHECK(browser.confirm_dialog().title().starts_with("Extract"));
+
+    // Escape cancels the extraction cleanly without hanging the transfer queue.
+    CHECK(browser.key(key(XKB_KEY_Escape), now));
+    CHECK_FALSE(browser.confirm_dialog().is_open());
+    REQUIRE(run_until(loop, [&] { return browser.transfers_pending() == 0; }));
+    CHECK(fs::exists(dir.path / "keep.txt"));
 }

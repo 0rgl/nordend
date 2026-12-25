@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <optional>
 #include <string>
@@ -26,37 +27,46 @@ class ConfirmDialog {
 public:
     enum class Default : std::uint8_t { action, cancel };
 
+    using Id = std::uint64_t;
+
     // confirmed: the action button (or Enter when Default::action); false: Escape, Cancel (or
     // Enter when Default::cancel).
     using Answer = std::function<void(bool confirmed)>;
 
     explicit ConfirmDialog(std::function<void()> redraw);
 
-    // title: "Delete “P1.ORF” permanently?"; detail: the line under it ("Adding up the size…",
-    // changed later by set_detail); action: the button that does it ("Delete"); note: the dimmed
-    // line under the detail.
-    void open(std::string title, std::string detail, std::string action, Answer answer,
-              std::string note = core::tr("Nothing goes to the trash: this cannot be undone."),
-              Default default_button = Default::action);
+    // Queues a question behind any open one and returns its id. title: "Delete “P1.ORF”
+    // permanently?"; detail: the line under it ("Adding up the size…", changed later by
+    // set_detail); action: the button that does it ("Delete"); note: the dimmed line under the
+    // detail.
+    Id open(std::string title, std::string detail, std::string action, Answer answer,
+            std::string note = core::tr("Nothing goes to the trash: this cannot be undone."),
+            Default default_button = Default::action);
 
     void set_title(std::string title);
     void set_detail(std::string detail);
+    void set_detail(Id id, std::string detail);
 
-    // Closes without answering.
+    // Closes every open and queued question, answering false to each.
     void close();
+
+    // Closes only the question with id (shown or queued), answering false to it.
+    void close(Id id);
 
     // Confirms as a click on the action button (tests).
     void confirm();
 
-    [[nodiscard]] bool is_open() const noexcept { return answer_ != nullptr; }
+    [[nodiscard]] bool is_open() const noexcept { return !queue_.empty(); }
 
-    [[nodiscard]] const std::string& title() const noexcept { return title_; }
+    [[nodiscard]] std::size_t pending_count() const noexcept { return queue_.size(); }
 
-    [[nodiscard]] const std::string& detail() const noexcept { return detail_; }
+    [[nodiscard]] const std::string& title() const noexcept;
 
-    [[nodiscard]] const std::string& action() const noexcept { return action_; }
+    [[nodiscard]] const std::string& detail() const noexcept;
 
-    [[nodiscard]] const std::string& note() const noexcept { return note_; }
+    [[nodiscard]] const std::string& action() const noexcept;
+
+    [[nodiscard]] const std::string& note() const noexcept;
 
     [[nodiscard]] ui::Rect cancel_button() const noexcept { return buttons_.at(kCancel); }
 
@@ -81,15 +91,21 @@ private:
     static constexpr std::size_t kAction = 1;
     static constexpr std::size_t kButtons = 2;
 
+    struct Question {
+        Id id{0};
+        std::string title;
+        std::string detail;
+        std::string action;
+        std::string note;
+        Default default_button{Default::action};
+        Answer answer;
+    };
+
     void choose(bool confirmed);
 
     std::function<void()> redraw_;
-    std::string title_;
-    std::string detail_;
-    std::string action_;
-    std::string note_;
-    Default default_{Default::action};
-    Answer answer_;
+    std::deque<Question> queue_;
+    Id next_id_{0};
     std::array<ui::Rect, kButtons> buttons_{};  // as last drawn
     std::optional<std::size_t> hovered_;
 };
