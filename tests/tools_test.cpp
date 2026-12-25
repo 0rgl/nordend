@@ -254,4 +254,23 @@ TEST_CASE("nordend-setup: normalizes --prefix and fails on an empty file list") 
         CHECK_FALSE(std::filesystem::exists(prefix / "unset-called"));
         CHECK(std::filesystem::exists(prefix / "bin" / "nordend"));
     }
+
+    // Repeated slashes on --prefix are collapsed so /usr and / are refused.
+    {
+        const nordend::test::TempDir dir;
+        const std::vector<std::string> env = make_env(dir.path);
+        const Ran usr =
+            run("/bin/sh",
+                {script.string(), "--yes", "--no-color", "install", "--prefix=//usr", "--dry-run"},
+                dir.path, env);
+        CHECK(exit_code(usr) != 0);
+        CHECK(contains(usr.out, "/usr belongs to your package manager"));
+
+        const Ran root =
+            run("/bin/sh",
+                {script.string(), "--yes", "--no-color", "install", "--prefix=///", "--dry-run"},
+                dir.path, env);
+        CHECK(exit_code(root) != 0);
+        CHECK(contains(root.out, "/ belongs to your package manager"));
+    }
 }
