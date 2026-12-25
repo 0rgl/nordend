@@ -29,6 +29,37 @@ TEST_CASE("window frame: only around a window drawing its own decorations, free 
     CHECK(WindowFrame::margin({.tiled_bottom = true}, true, true) == 0);
 }
 
+TEST_CASE("window size: unmaximizing with 0x0 configure restores the remembered normal size") {
+    ui::ConfiguredSize size{
+        .width = 1000, .height = 700, .normal_width = 1000, .normal_height = 700};
+
+    // Opened maximized: compositor sends the screen size, normal size stays 1000x700.
+    size.apply(1920, 1040, {.maximized = true});
+    CHECK(size.width == 1920);
+    CHECK(size.height == 1040);
+
+    // A 0x0 configure while still maximized keeps the maximized size.
+    size.apply(0, 0, {.maximized = true});
+    CHECK(size.width == 1920);
+    CHECK(size.height == 1040);
+
+    // Unmaximized with 0x0 ("client chooses"): returns to 1000x700.
+    size.apply(0, 0, {});
+    CHECK(size.width == 1000);
+    CHECK(size.height == 700);
+
+    // Floating resize updates the remembered normal size; tiling does not.
+    size.apply(1200, 800, {});
+    CHECK(size.width == 1200);
+    CHECK(size.height == 800);
+    size.apply(960, 1040, {.tiled_left = true});
+    CHECK(size.width == 960);
+    CHECK(size.height == 1040);
+    size.apply(0, 0, {});
+    CHECK(size.width == 1200);
+    CHECK(size.height == 800);
+}
+
 namespace {
 
 constexpr std::int32_t kWidth = 200;

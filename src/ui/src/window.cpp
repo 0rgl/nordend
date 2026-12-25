@@ -68,6 +68,29 @@ struct Window::ResetState {
     ResetRecovery recovery;
 };
 
+void ConfiguredSize::apply(std::int32_t pending_width, std::int32_t pending_height,
+                           const WindowState& state) noexcept {
+    const bool constrained = state.maximized || state.fullscreen || state.tiled_left ||
+                             state.tiled_right || state.tiled_top || state.tiled_bottom;
+    if (pending_width > 0 && pending_height > 0) {
+        width = pending_width;
+        height = pending_height;
+        if (!constrained) {
+            normal_width = width;
+            normal_height = height;
+        }
+    } else if (!constrained) {
+        width = pending_width > 0 ? pending_width : normal_width;
+        height = pending_height > 0 ? pending_height : normal_height;
+        if (pending_width > 0) {
+            normal_width = width;
+        }
+        if (pending_height > 0) {
+            normal_height = height;
+        }
+    }
+}
+
 std::int32_t WindowFrame::margin(const WindowState& state, bool client_decorations,
                                  bool wanted) noexcept {
     const bool tiled =
@@ -100,6 +123,8 @@ Window::Window(Display& display, EglContext& egl, FontSystem& fonts, const Windo
       egl_{egl},
       width_{options.width},
       height_{options.height},
+      normal_width_{options.width},
+      normal_height_{options.height},
       frame_wanted_{options.frame},
       corner_radius_{options.corner_radius},
       min_width_{options.min_width},
@@ -529,10 +554,15 @@ void Window::on_surface_configure(void* data, xdg_surface* surface, std::uint32_
     xdg_surface_ack_configure(surface, serial);
     self.configured_ = true;
     self.state_ = self.pending_state_;
-    if (self.pending_width_ > 0 && self.pending_height_ > 0) {
-        self.width_ = self.pending_width_;
-        self.height_ = self.pending_height_;
-    }
+    ConfiguredSize size{.width = self.width_,
+                        .height = self.height_,
+                        .normal_width = self.normal_width_,
+                        .normal_height = self.normal_height_};
+    size.apply(self.pending_width_, self.pending_height_, self.state_);
+    self.width_ = size.width;
+    self.height_ = size.height;
+    self.normal_width_ = size.normal_width;
+    self.normal_height_ = size.normal_height;
     self.update_buffer_size();  // the size, or the state that sets the frame, may have changed
     // Every configure needs a commit to apply its ack; with a frame in flight the commit
     // happens on the next frame callback, which keeps interactive resizing at display rate.
