@@ -190,6 +190,12 @@ TEST_CASE("pick filter: globs without case, types with their subtypes, by the na
     CHECK(text.passes(file("README")));           // README* is text/x-readme, a text/plain
     CHECK_FALSE(text.passes(file("data-0001")));  // nothing in the name: octet-stream
 
+    // Empty files carry application/x-zerosize from read_directory; filter them by name.
+    CHECK(text.passes(
+        {.name = "notes.txt", .size = 0, .mime = nordend::fs::MimeDatabase::kZeroSize}));
+    CHECK_FALSE(
+        text.passes({.name = "empty", .size = 0, .mime = nordend::fs::MimeDatabase::kZeroSize}));
+
     const FileFilterMatch images{{.label = "Images", .globs = {}, .types = {"image/*"}}, mime()};
     CHECK(images.passes(file("a.jpg")));
     CHECK(images.passes(file("P1010001.ORF")));  // image/x-olympus-orf
