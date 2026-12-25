@@ -13,6 +13,7 @@ complete -c nordend -l software -d 'Render on the CPU (Mesa llvmpipe) instead of
 complete -c nordend -l test-scene -d 'Show the renderer test scene'
 complete -c nordend -l version -d 'Print the version and exit'
 complete -c nordend -l about -d 'Print what Nordend runs on and exit'
+complete -c nordend -s h -l help -d 'Print this help and exit'
 complete -c nordend -l reveal -d 'Show each path selected in its folder'
 complete -c nordend -l properties -d 'Same as --reveal, with the details open'
 complete -c nordend -l set-file-chooser -d 'Make Nordend the file chooser and exit'

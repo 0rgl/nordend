@@ -545,6 +545,9 @@ int main(int argc, char** argv) {
         case nordend::app::Command::version:
             std::puts("nordend " NORDEND_VERSION);
             return 0;
+        case nordend::app::Command::help:
+            std::fputs(nordend::app::kUsage, stdout);
+            return 0;
         case nordend::app::Command::about: {
             const std::filesystem::path path =
                 args.config_path.empty() ? core::default_config_path() : args.config_path;
