@@ -239,14 +239,48 @@ std::vector<std::string> script_arguments(std::span<const std::filesystem::path>
 
 std::vector<std::string> script_environment(std::span<const std::filesystem::path> files,
                                             const std::filesystem::path& directory) {
-    std::string paths;
-    std::string uris;
+    // Linux limits each execve environment string to MAX_ARG_STRLEN (128 KiB with NUL on 4 KiB
+    // pages). Omit any variable that would exceed that limit; positional arguments remain.
+    constexpr std::size_t kMaxEnvEntry = (std::size_t{128} * 1024) - 1;
+    std::string paths = "NAUTILUS_SCRIPT_SELECTED_FILE_PATHS=";
+    std::string uris = "NAUTILUS_SCRIPT_SELECTED_URIS=";
+    bool paths_fit = true;
+    bool uris_fit = true;
     for (const std::filesystem::path& file : files) {
-        paths += file.string() + '\n';
-        uris += core::file_uri(file) + '\n';
+        if (paths_fit) {
+            const std::string& native = file.native();
+            if (native.size() >= kMaxEnvEntry - paths.size()) {
+                paths_fit = false;
+            } else {
+                paths += native;
+                paths += '\n';
+            }
+        }
+        if (uris_fit) {
+            const std::string uri = core::file_uri(file);
+            if (uri.size() >= kMaxEnvEntry - uris.size()) {
+                uris_fit = false;
+            } else {
+                uris += uri;
+                uris += '\n';
+            }
+        }
+        if (!paths_fit && !uris_fit) {
+            break;
+        }
     }
-    return {"NAUTILUS_SCRIPT_SELECTED_FILE_PATHS=" + paths, "NAUTILUS_SCRIPT_SELECTED_URIS=" + uris,
-            "NAUTILUS_SCRIPT_CURRENT_URI=" + core::file_uri(directory)};
+    std::vector<std::string> env;
+    if (paths_fit) {
+        env.push_back(std::move(paths));
+    }
+    if (uris_fit) {
+        env.push_back(std::move(uris));
+    }
+    std::string current = "NAUTILUS_SCRIPT_CURRENT_URI=" + core::file_uri(directory);
+    if (current.size() <= kMaxEnvEntry) {
+        env.push_back(std::move(current));
+    }
+    return env;
 }
 
 struct ScriptsWatcher::Impl {

@@ -202,6 +202,30 @@ TEST_CASE("scripts: arguments and environment as Nautilus gives them") {
     CHECK(nordend::fs::script_arguments({}, photos).empty());
     CHECK(nordend::fs::script_environment({}, photos).front() ==
           "NAUTILUS_SCRIPT_SELECTED_FILE_PATHS=");
+
+    // When a list exceeds the single-variable 128 KiB limit, only variables over the limit are
+    // omitted while positional arguments stay intact.
+    const fs::path base{"/home/me/batch"};
+    std::vector<fs::path> many;
+    many.reserve(1300);
+    for (int i = 0; i < 1300; ++i) {
+        many.push_back(base / (std::string(80, 'a') + std::to_string(i)));
+    }
+    // ~1300 * 99 bytes (~128.7 KB) for paths (fits under 131071) vs ~1300 * 106 bytes (~137.8 KB)
+    // for file:// URIs (over 131071): only URIs is omitted here.
+    const Names uri_over = nordend::fs::script_environment(many, base);
+    CHECK(uri_over.size() == 2);
+    CHECK(uri_over[0].starts_with("NAUTILUS_SCRIPT_SELECTED_FILE_PATHS="));
+    CHECK(uri_over[1] == "NAUTILUS_SCRIPT_CURRENT_URI=file:///home/me/batch");
+    CHECK(nordend::fs::script_arguments(many, base).size() == 1300);
+
+    // With more files, both selected-list variables exceed the limit and only CURRENT_URI stays.
+    for (int i = 1300; i < 1600; ++i) {
+        many.push_back(base / (std::string(80, 'a') + std::to_string(i)));
+    }
+    const Names both_over = nordend::fs::script_environment(many, base);
+    CHECK(both_over == Names{"NAUTILUS_SCRIPT_CURRENT_URI=file:///home/me/batch"});
+    CHECK(nordend::fs::script_arguments(many, base).size() == 1600);
 }
 
 TEST_CASE("scripts: followed live, the folder made later, a script added and removed") {
