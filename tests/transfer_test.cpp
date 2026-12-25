@@ -2890,3 +2890,99 @@ TEST_CASE("transfer: new folder files on gvfs go through a temporary name and ch
         CHECK(result.files_done == 3);
     }
 }
+
+TEST_CASE("transfer: Replace refuses copying or moving a link onto its own target") {
+    Answer replace{.resolution = Resolution::replace};
+
+    // Direct absolute/relative link and a chain, for copy, same-disk move and force_copy move.
+    for (const TransferKind kind : {TransferKind::copy, TransferKind::move}) {
+        for (const bool force_copy : {false, true}) {
+            if (kind == TransferKind::copy && force_copy) {
+                continue;
+            }
+            for (const int mode : {0, 1, 2, 3}) {
+                CAPTURE(kind);
+                CAPTURE(force_copy);
+                CAPTURE(mode);
+                const TempDir dir;
+                const fs::path a = dir.path / "a";
+                const fs::path b = dir.path / "b";
+                const fs::path m = dir.path / "m";
+                fs::create_directories(a);
+                fs::create_directories(b);
+                fs::create_directories(m);
+                std::ofstream{b / "notes.txt"} << "the only copy";
+                if (mode == 0) {
+                    fs::create_symlink(b / "notes.txt", a / "notes.txt");
+                } else if (mode == 1) {
+                    fs::create_symlink("../b/notes.txt", a / "notes.txt");
+                } else if (mode == 2) {
+                    fs::create_symlink("../b/notes.txt", m / "x");
+                    fs::create_symlink("../m/x", a / "notes.txt");
+                } else {
+                    // Relative target only hits the replaced entry from the destination folder.
+                    fs::create_symlink("notes.txt", a / "notes.txt");
+                }
+
+                const TransferResult r = nordend::fs::run_transfer({.kind = kind,
+                                                                    .source = a,
+                                                                    .names = {"notes.txt"},
+                                                                    .destination = b,
+                                                                    .force_copy = force_copy},
+                                                                   {}, replace.callbacks());
+                CHECK(r.placed.empty());
+                CHECK(r.replaced == 0);
+                CHECK(r.files_done == 0);
+                CHECK(r.errors == Names{"notes.txt: the link leads to what it would replace"});
+                CHECK_FALSE(fs::is_symlink(b / "notes.txt"));
+                CHECK(read_file(b / "notes.txt") == "the only copy");
+                CHECK(fs::is_symlink(a / "notes.txt"));
+            }
+        }
+    }
+
+    // Inside merged folders (copy and move): both target and source link stay intact.
+    for (const TransferKind kind : {TransferKind::copy, TransferKind::move}) {
+        CAPTURE(kind);
+        const TempDir dir;
+        const fs::path from = dir.path / "from";
+        const fs::path to = dir.path / "to";
+        fs::create_directories(from / "Trip");
+        fs::create_directories(to / "Trip");
+        std::ofstream{to / "Trip" / "notes.txt"} << "the only copy";
+        fs::create_symlink("../../to/Trip/notes.txt", from / "Trip" / "notes.txt");
+
+        const TransferResult r = nordend::fs::run_transfer(
+            {.kind = kind, .source = from, .names = {"Trip"}, .destination = to}, {},
+            replace.callbacks());
+        CHECK(r.replaced == 0);
+        CHECK(r.errors == Names{"Trip/notes.txt: the link leads to what it would replace"});
+        CHECK_FALSE(fs::is_symlink(to / "Trip" / "notes.txt"));
+        CHECK(read_file(to / "Trip" / "notes.txt") == "the only copy");
+        CHECK(fs::is_symlink(from / "Trip" / "notes.txt"));
+    }
+
+    // Link to another file: Replace still works for both copy and move.
+    for (const TransferKind kind : {TransferKind::copy, TransferKind::move}) {
+        CAPTURE(kind);
+        const TempDir dir;
+        const fs::path a = dir.path / "a";
+        const fs::path b = dir.path / "b";
+        const fs::path c = dir.path / "c";
+        fs::create_directories(a);
+        fs::create_directories(b);
+        fs::create_directories(c);
+        std::ofstream{b / "notes.txt"} << "old";
+        std::ofstream{c / "other.txt"} << "other";
+        fs::create_symlink("../c/other.txt", a / "notes.txt");
+
+        const TransferResult r = nordend::fs::run_transfer(
+            {.kind = kind, .source = a, .names = {"notes.txt"}, .destination = b}, {},
+            replace.callbacks());
+        CHECK(r.errors.empty());
+        CHECK(r.placed == Names{"notes.txt"});
+        CHECK(r.replaced == 1);
+        CHECK(fs::is_symlink(b / "notes.txt"));
+        CHECK(read_file(b / "notes.txt") == "other");
+    }
+}

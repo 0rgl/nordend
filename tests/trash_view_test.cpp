@@ -888,3 +888,63 @@ TEST_CASE("trash: sidecars pair with the closest photo by DeletionDate and files
         CHECK(listing(files).empty());
     }
 }
+
+TEST_CASE("trash: restoring a link with Replace refuses when it leads to the replaced file") {
+    for (const int mode : {0, 1, 2, 3}) {
+        CAPTURE(mode);
+        Trashes t;
+        const fs::path w = t.photos / "w";
+        fs::create_directories(w);
+        Trashes::make(w / "link.txt", "the only copy");
+        const fs::path files = t.sources.home / "files";
+        const fs::path info = t.sources.home / "info";
+        fs::create_directories(files);
+        fs::create_directories(info);
+        if (mode == 0) {
+            fs::create_symlink(w / "link.txt", files / "link.txt");
+        } else if (mode == 1) {
+            fs::create_symlink("link.txt", files / "link.txt");
+        } else if (mode == 2) {
+            fs::create_symlink("../w/link.txt", files / "link.txt");
+        } else {
+            fs::create_symlink("link.txt", w / "mid.txt");
+            fs::create_symlink("mid.txt", files / "link.txt");
+        }
+        std::ofstream{info / "link.txt.trashinfo"}
+            << "[Trash Info]\nPath=" << (w / "link.txt").string()
+            << "\nDeletionDate=2026-12-01T10:00:00\n";
+
+        const TransferResult r = restore({(files / "link.txt").string()}, Resolution::replace);
+        CHECK(r.placed.empty());
+        CHECK(r.files_done == 0);
+        CHECK(r.replaced == 0);
+        CHECK(r.errors == Names{"link.txt: the link leads to what it would replace"});
+        CHECK_FALSE(fs::is_symlink(w / "link.txt"));
+        CHECK(read_file(w / "link.txt") == "the only copy");
+        CHECK(fs::is_symlink(files / "link.txt"));
+    }
+
+    // Restoring a link to another file with Replace still works.
+    {
+        Trashes t;
+        const fs::path w = t.photos / "w";
+        fs::create_directories(w);
+        Trashes::make(w / "link.txt", "old");
+        Trashes::make(w / "other.txt", "kept");
+        const fs::path files = t.sources.home / "files";
+        const fs::path info = t.sources.home / "info";
+        fs::create_directories(files);
+        fs::create_directories(info);
+        fs::create_symlink("other.txt", files / "link.txt");
+        std::ofstream{info / "link.txt.trashinfo"}
+            << "[Trash Info]\nPath=" << (w / "link.txt").string()
+            << "\nDeletionDate=2026-12-01T10:00:00\n";
+
+        const TransferResult r = restore({(files / "link.txt").string()}, Resolution::replace);
+        CHECK(r.errors.empty());
+        CHECK(r.placed == Names{"link.txt"});
+        CHECK(r.replaced == 1);
+        CHECK(fs::is_symlink(w / "link.txt"));
+        CHECK(read_file(w / "link.txt") == "kept");
+    }
+}

@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "dir_pins.hpp"
+#include "names.hpp"
 #include "nordend/core/i18n.hpp"
 #include "nordend/fs/operations.hpp"
 #include "nordend/fs/places.hpp"
@@ -77,9 +78,35 @@ std::string make_free(int folder, const std::filesystem::path& contents, std::st
     return {};
 }
 
-// Follows the symlink chain from link step by step (including intermediate symlinked folders);
-// true if any step is target (by device and inode from lstat).
-bool leads_to(const std::filesystem::path& link, const struct stat& target) {
+// A link holding contents put in place of name in folder: made under a hidden name first, then
+// renamed over the old entry, so name is never missing. Nothing is left behind on failure.
+std::error_code replace_with_link(int folder, const std::filesystem::path& contents,
+                                  const std::string& name) {
+    std::string temporary;
+    for (int number = 1;; ++number) {
+        if (number > kTries) {
+            return std::make_error_code(std::errc::file_exists);
+        }
+        temporary = std::format("{}{}-{}", kTemporary, getpid(), number);
+        if (symlinkat(contents.c_str(), folder, temporary.c_str()) == 0) {
+            break;
+        }
+        if (errno != EEXIST) {
+            return last_error();
+        }
+    }
+    if (renameat(folder, temporary.c_str(), folder, name.c_str()) != 0) {
+        const std::error_code error = last_error();
+        unlinkat(folder, temporary.c_str(), 0);
+        return error;
+    }
+    return {};
+}
+
+}  // namespace
+
+bool link_leads_to(const std::filesystem::path& link, const std::filesystem::path& base_dir,
+                   const struct stat& target) {
     constexpr std::size_t kMaxPending = 4096;
     const auto push_parts = [](std::vector<std::string>& pending, const std::filesystem::path& p) {
         std::vector<std::string> parts;
@@ -107,8 +134,8 @@ bool leads_to(const std::filesystem::path& link, const struct stat& target) {
     if (first.is_absolute()) {
         cur = "/";
     } else {
-        const std::filesystem::path dir = std::filesystem::canonical(link.parent_path(), error);
-        cur = error ? link.parent_path() : dir;
+        const std::filesystem::path dir = std::filesystem::canonical(base_dir, error);
+        cur = error ? base_dir : dir;
     }
     std::vector<std::string> pending;
     if (!push_parts(pending, first)) {
@@ -149,33 +176,6 @@ bool leads_to(const std::filesystem::path& link, const struct stat& target) {
     }
     return false;
 }
-
-// A link holding contents put in place of name in folder: made under a hidden name first, then
-// renamed over the old entry, so name is never missing. Nothing is left behind on failure.
-std::error_code replace_with_link(int folder, const std::filesystem::path& contents,
-                                  const std::string& name) {
-    std::string temporary;
-    for (int number = 1;; ++number) {
-        if (number > kTries) {
-            return std::make_error_code(std::errc::file_exists);
-        }
-        temporary = std::format("{}{}-{}", kTemporary, getpid(), number);
-        if (symlinkat(contents.c_str(), folder, temporary.c_str()) == 0) {
-            break;
-        }
-        if (errno != EEXIST) {
-            return last_error();
-        }
-    }
-    if (renameat(folder, temporary.c_str(), folder, name.c_str()) != 0) {
-        const std::error_code error = last_error();
-        unlinkat(folder, temporary.c_str(), 0);
-        return error;
-    }
-    return {};
-}
-
-}  // namespace
 
 std::optional<LinkTarget> link_target(const std::filesystem::path& link) {
     std::error_code error;
@@ -348,7 +348,8 @@ TransferResult run_link(const TransferRequest& request, const core::CancelToken&
             const bool item_is_link = lstat(item.c_str(), &current_info) == 0
                                           ? S_ISLNK(current_info.st_mode)
                                           : S_ISLNK(info.st_mode);
-            if (item_is_link && leads_to(item, still_there ? current_there : there)) {
+            if (item_is_link &&
+                link_leads_to(item, item.parent_path(), still_there ? current_there : there)) {
                 result.errors.push_back(
                     core::trf("{}: the link leads to what it would replace", base));
                 continue;
