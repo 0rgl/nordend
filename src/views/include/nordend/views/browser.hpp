@@ -705,6 +705,9 @@ public:
     // Where Delete puts what is on the home trash's disk: fs::home_trash() unless set (tests).
     void set_home_trash(std::filesystem::path trash) { home_trash_ = std::move(trash); }
 
+    // Extra non-mount-point trash top directories (e.g. nested btrfs subvolumes) from state.toml.
+    void set_extra_trashes(std::vector<std::filesystem::path> tops);
+
     // The context menu at (x, y): the selection's when there is one, else the folder's. From the
     // keyboard (Menu, Shift+F10), by the cursor's entry.
     void open_menu(float x, float y, bool keyboard);
@@ -1084,6 +1087,8 @@ private:
     void arrive(std::size_t step_index);  // the history step shown, its cursor where it was
     void report_gone(const std::vector<std::string>& names);
     void trash_done(const fs::TransferResult& result);
+    void remember_extra_trash(const std::filesystem::path& top);
+    void reload_trash_views();
     void compress_done(const fs::TransferRequest& request, const fs::TransferResult& result);
     void links_done(const fs::TransferRequest& request, const fs::TransferResult& result);
     void restore_done(const fs::TransferResult& result);
@@ -1622,6 +1627,7 @@ private:
     std::size_t undo_replaced_{0};       // the undo on its way left these replaced files
     std::size_t undo_names_left_{0};     // and these names it could not give back
     std::filesystem::path home_trash_;
+    std::vector<std::filesystem::path> extra_trashes_;
     std::vector<fs::Place> places_;
     core::CancelToken sidebar_space_job_;
     bool sidebar_space_running_{false};

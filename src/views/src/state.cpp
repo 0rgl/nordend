@@ -241,6 +241,27 @@ StateResult parse_state(std::string_view text, std::string_view source) {
         }
     }
 
+    // [trash] extra: top directories of non-mount-point trashes; non-absolute entries left out.
+    if (const toml::node* extra = root.at_path("trash.extra").node()) {
+        if (const toml::array* list = extra->as_array()) {
+            for (const toml::node& item : *list) {
+                const std::optional<std::string_view> value = item.value<std::string_view>();
+                if (value && !value->empty() && value->front() == '/' &&
+                    s.extra_trashes.size() < State::kMaxExtraTrashes) {
+                    std::filesystem::path path{*value};
+                    if (std::ranges::find(s.extra_trashes, path) == s.extra_trashes.end()) {
+                        s.extra_trashes.push_back(std::move(path));
+                    }
+                }
+            }
+        } else {
+            const toml::source_position where = extra->source().begin;
+            result.problems.push_back(
+                std::format("{}:{}:{}: 'trash.extra' must be a list of strings; left out", source,
+                            where.line, where.column));
+        }
+    }
+
     // [sidebar] places_order ... drives_hidden: lists of names; what is not a string is left out.
     const auto names = [&](std::string_view key, std::vector<std::string>& out) {
         const toml::node* node = root.at_path(key).node();
@@ -636,6 +657,14 @@ std::string format_state(const State& s) {
             views += "descending = true\n";
         }
     }
+    std::string extra_trashes;
+    for (std::size_t i = 0; i < s.extra_trashes.size() && i < State::kMaxExtraTrashes; ++i) {
+        const std::string path = s.extra_trashes[i].string();
+        if (!path.empty() && path.front() == '/' && core::valid_utf8(path)) {
+            extra_trashes +=
+                std::format("{}{}", extra_trashes.empty() ? "" : ", ", toml_string(path));
+        }
+    }
     return std::format(
                "# How Nordend was left, read at start. Written by Nordend: no need to edit it.\n"
                "\n"
@@ -671,7 +700,10 @@ std::string format_state(const State& s) {
                "maximized = {}\n"
                "\n"
                "[palette]\n"
-               "recent = [{}]\n",
+               "recent = [{}]\n"
+               "\n"
+               "[trash]\n"
+               "extra = [{}]\n",
                word_of(kModes, s.mode), flag(s.show_hidden), word_of(kListSizeWords, s.list_size),
                s.grid_icon, flag(s.sidebar_visible), s.sidebar_width,
                names(s.sidebar_menu.places_order), names(s.sidebar_menu.places_hidden),
@@ -679,7 +711,7 @@ std::string format_state(const State& s) {
                flag(s.info_visible), s.info_width, flag(s.info_expanded),
                word_of(kSortKeys, s.sort_key), flag(s.sort_descending), s.details_widths[0],
                s.details_widths[1], s.details_widths[2], s.window_width, s.window_height,
-               flag(s.maximized), recent) +
+               flag(s.maximized), recent, extra_trashes) +
            tabs + views;
 }
 
@@ -805,6 +837,18 @@ State merged_state(const State& base, const State& mine, const State& theirs) {
     take(out, base, mine, &State::tabs, &State::shown_tab);
     take(out, base, mine, &State::palette_recent);
     take(out, base, mine, &State::sidebar_menu);
+    if (mine.extra_trashes != base.extra_trashes) {
+        std::vector<std::filesystem::path> merged = theirs.extra_trashes;
+        for (const std::filesystem::path& path : mine.extra_trashes) {
+            if (merged.size() >= State::kMaxExtraTrashes) {
+                break;
+            }
+            if (std::ranges::find(merged, path) == merged.end()) {
+                merged.push_back(path);
+            }
+        }
+        out.extra_trashes = std::move(merged);
+    }
     // Folder by folder: what this window set or forgot since base, over theirs.
     if (mine.folder_views != base.folder_views) {
         State::FolderViews views = theirs.folder_views;

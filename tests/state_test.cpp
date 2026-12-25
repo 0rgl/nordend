@@ -635,3 +635,29 @@ shown = true
     CHECK(browser.details().list_size() == 3);  // "larger", the window's
     CHECK(browser.grid().icon_size() == 128.0F);
 }
+
+TEST_CASE("state: extra trash tops round-trip, ignore invalid entries and merge across windows") {
+    State s;
+    s.extra_trashes = {"/mnt/btrfs/sub1", "/home/me/projekty"};
+    const StateResult round = parse(format_state(s));
+    CHECK(round.problems.empty());
+    CHECK(round.state.extra_trashes == s.extra_trashes);
+
+    const StateResult filtered =
+        parse("[trash]\nextra = [\"relative\", \"\", \"/mnt/a\", \"/mnt/a\", \"/mnt/b\"]\n");
+    CHECK(filtered.problems.empty());
+    CHECK(filtered.state.extra_trashes == std::vector<std::filesystem::path>{"/mnt/a", "/mnt/b"});
+
+    const StateResult bad = parse("[trash]\nextra = \"/mnt/a\"\n");
+    CHECK(bad.state.extra_trashes.empty());
+    REQUIRE(bad.problems.size() == 1);
+    CHECK(bad.problems[0].find("trash.extra") != std::string::npos);
+
+    State base;
+    State mine = base;
+    mine.extra_trashes = {"/mnt/sub1"};
+    State theirs = base;
+    theirs.extra_trashes = {"/mnt/sub2"};
+    const State merged = merged_state(base, mine, theirs);
+    CHECK(merged.extra_trashes == std::vector<std::filesystem::path>{"/mnt/sub2", "/mnt/sub1"});
+}

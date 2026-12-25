@@ -128,6 +128,9 @@ struct State {
     // Down) goes before config.toml's, the hidden ones add to its.
     static constexpr std::size_t kMaxSidebarNames = 64;
     fs::SidebarRules sidebar_menu;
+    // Top directories of non-mount-point trashes (e.g. nested btrfs subvolumes).
+    static constexpr std::size_t kMaxExtraTrashes = 64;
+    std::vector<std::filesystem::path> extra_trashes;
 
     bool operator==(const State&) const = default;
 };

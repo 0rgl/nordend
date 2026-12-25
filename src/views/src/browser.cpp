@@ -3137,9 +3137,44 @@ void Browser::trash_done(const fs::TransferResult& result) {
     } else if (!result.placed.empty()) {
         show_message(core::trf("{} moved to the trash", what), false);
     }
+    if (!result.trash_top.empty()) {
+        remember_extra_trash(result.trash_top);
+    }
     if (disk_usage_panel_.is_open() && !result.placed.empty()) {
         disk_usage_panel_.rescan();
     }
+}
+
+void Browser::set_extra_trashes(std::vector<std::filesystem::path> tops) {
+    extra_trashes_ = std::move(tops);
+    fs::set_extra_trash_tops(extra_trashes_);
+    reload_trash_views();
+}
+
+void Browser::remember_extra_trash(const std::filesystem::path& top) {
+    if (!top.is_absolute() || extra_trashes_.size() >= State::kMaxExtraTrashes ||
+        std::ranges::find(extra_trashes_, top) != extra_trashes_.end()) {
+        return;
+    }
+    extra_trashes_.push_back(top);
+    fs::set_extra_trash_tops(extra_trashes_);
+    reload_trash_views();
+}
+
+void Browser::reload_trash_views() {
+    trash_model_.open(fs::trash_path());
+    for_each_pane([](Pane& each) {
+        if (const std::shared_ptr<Folder> folder = folder_of(each); folder && folder->is_trash()) {
+            each.columns.open(fs::trash_path());
+            if (each.mode == Mode::grid) {
+                each.columns.suspend();
+                each.grid.show(each.columns.focused_folder());
+            } else if (each.mode == Mode::details) {
+                each.columns.suspend();
+                each.details.show(each.columns.focused_folder());
+            }
+        }
+    });
 }
 
 void Browser::restore_done(const fs::TransferResult& result) {
@@ -5086,6 +5121,7 @@ State Browser::state() const {
     state.palette_recent = palette_recent_;
     state.folder_views = folder_views_;
     state.sidebar_menu = sidebar_menu_;
+    state.extra_trashes = extra_trashes_;
     const bool save_tabs =
         tabs_.size() > 1 ||
         (tabs_.size() == 1 && tabs_.at(0).secondary != nullptr && !tabs_.at(0).split_by_option);
@@ -5349,6 +5385,9 @@ void Browser::apply(const State& state) {
     chosen_sort_ = state.sort_key;
     chosen_descending_ = state.sort_descending;
     sidebar_menu_ = state.sidebar_menu;
+    if (state.extra_trashes != extra_trashes_) {
+        set_extra_trashes(state.extra_trashes);
+    }
     show_places();
     for_each_pane([&state](Pane& each) {
         each.columns.set_show_hidden(state.show_hidden);

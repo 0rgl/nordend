@@ -143,6 +143,9 @@ struct TransferResult {
     // moved off one between disks (an undo would have to move them into it); or copied onto a
     // gvfs or MTP mount, which has no trash.
     bool no_undo{false};
+    // trash: top directory of the trash used when it is not a mount point (e.g. a nested btrfs
+    // subvolume), so it can be remembered in state.toml.
+    std::filesystem::path trash_top{};  // NOLINT(readability-redundant-member-init)
 };
 
 struct TransferCallbacks {

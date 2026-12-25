@@ -62,6 +62,9 @@ struct TrashSources {
     // /proc/self/mountinfo, as mount_points() gives them.
     std::optional<std::vector<std::filesystem::path>> tops;
     uid_t uid{0};
+    // Extra top directories remembered in state.toml (non-mount-point trashes such as nested
+    // btrfs subvolumes). Validated the same way as mount points.
+    std::vector<std::filesystem::path> extra_tops{};  // NOLINT(readability-redundant-member-init)
 
     // home_trash(), every mount point, geteuid().
     [[nodiscard]] static TrashSources from_environment();
@@ -70,6 +73,7 @@ struct TrashSources {
 // The sources the trash folder reads (loop thread; tests set their own). Until set:
 // TrashSources::from_environment(), taken on first use.
 void set_trash_sources(TrashSources sources);
+void set_extra_trash_tops(std::vector<std::filesystem::path> tops);
 [[nodiscard]] const TrashSources& trash_sources();
 
 // The mount points in /proc/self/mountinfo's text (its fifth field), octal escapes decoded
