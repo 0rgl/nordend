@@ -247,7 +247,8 @@ README's [What's next](../README.md#whats-next).
   in the caption. **Documents and tables** also open in Quick Look and the info pane, parsed
   exclusively inside the caged `nordend-preview` helper (zero external document libraries): CSV and
   TSV files are shown as aligned monospace tables (auto-detecting `,` vs `;`, RFC 4180 quotes),
-  RTF files as extracted text, ODF (`.odt`, `.ods`, `.odp`), OOXML (`.docx`, `.xlsx`, `.pptx`) and
+  RTF files as extracted text (with `\ansicpg` Windows-1250, Windows-1251 and Windows-1252
+  codepages), ODF (`.odt`, `.ods`, `.odp`), OOXML (`.docx`, `.xlsx`, `.pptx`) and
   EPUB (`.epub`) via the caged ZIP reader and a restricted streaming XML parser (capped depth, no
   DTD/external entity expansion, zip-bomb ratio and size guards); an unnamed slide or sheet
   gets a heading ("Slide 2", "Sheet 1") worded and translated by the main process. **Markdown** (`.md`, `.markdown`,
@@ -559,7 +560,9 @@ README's [What's next](../README.md#whats-next).
     `~/.local/share/nordend/scripts` shows under "Scripts", on the selection and on the empty
     space, a subfolder's as "Photos › crop"; it runs in the folder shown with the selected files
     as its arguments (relative to the folder) and `NAUTILUS_SCRIPT_SELECTED_FILE_PATHS`,
-    `NAUTILUS_SCRIPT_SELECTED_URIS` and `NAUTILUS_SCRIPT_CURRENT_URI` set, so Nautilus's scripts
+    `NAUTILUS_SCRIPT_SELECTED_URIS` and `NAUTILUS_SCRIPT_CURRENT_URI` set (any variable that would
+    exceed Linux's 128 KiB per-variable limit is omitted while positional arguments remain), so
+    Nautilus's scripts
     work as they are (link Nautilus's folder there; the window's geometry variable is gone from
     Nautilus too). Safety first: only your own executables that nobody else may write to, in
     folders nobody else may write to; a link only to what passes the same checks; hidden names,
@@ -626,7 +629,8 @@ README's [What's next](../README.md#whats-next).
   `Piramide Vincent/_7230017.ORF`); within each, the shallower path first (stradus64's issue #25).
   Spaces split what you type into terms, all needed, in any order ("monte rosa" finds `Monte
   Rosa` and `MonteRosa`). A term with `*` or `?` (`*.xlsx`, `img_??.jpg`, `[ab]*`) matches the
-  whole name as a glob, ignoring case, and mixes with fuzzy terms (`faktura *.pdf`); brackets
+  whole name as a glob, ignoring Unicode case with `?` matching a full UTF-8 character, and mixes
+  with fuzzy terms (`faktura *.pdf`); brackets
   without `*` or `?` (like `[2024]`) stay fuzzy. A name too long for its row keeps its match in
   sight, lit. Enter shows the file in the view (the columns unfold down to it), Shift+Enter opens
   it in its application. While you type, Space inserts a space; once ↑ ↓ (or Page Up/Down) have
@@ -767,7 +771,8 @@ README's [What's next](../README.md#whats-next).
 - **Select by pattern** (Ctrl+S, or "Select by Pattern…" in Ctrl+K): the card of Ctrl+F's mode; as a
   pattern such as `*.ORF` is typed, a line says how many of the entries shown match, and one row
   selects them ("Add N to the Selection" appears when something outside the matches is already
-  selected). Case is ignored, text without `*`, `?` or `[` matches anywhere in a name. Not while the
+  selected). Unicode case is ignored (`?` matches a full UTF-8 character), text without `*`, `?` or
+  `[` matches anywhere in a name. Not while the
   file chooser saves: the status bar says why (0rgl's pull request for issue #37).
 - **Status bar:** item count, selection, free space on the disk (updated after a copy into the
   folder), the three view buttons and "?". Messages appear here for a few seconds.
@@ -993,7 +998,8 @@ waits for them), so a grid of 100 MP photos peaks at about 1.2 GB in the helpers
   a space. Enter always acts on the selected row; Esc clears the search and then closes. Closed,
   it keeps no copy of the files or its rows; start and frame time are the same as without it
   ([benchmarks](benchmarks.md)).
-- Its options complete in bash, zsh and fish (installed with it; 0rgl's issue #39).
+- **`nordend --help`** (`-h`) prints usage to standard output and exits 0; its options complete in
+  bash, zsh and fish (installed with it; 0rgl's issue #39).
 - `config.toml` and `settings.toml` are followed while Nordend runs: the double click, the text size
   and the icon change at once, the font families and `[render] software` at the next start (a change
   to `[render] software` is logged once); a broken `config.toml` keeps the settings in use, a broken

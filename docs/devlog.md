@@ -4,6 +4,54 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-25 — Fixes for 0.19.5 (part B)
+
+**Done**
+- Nineteen audit and review fixes, each with regression tests:
+  - `Engine::copy_link` retries `readlink()` with a growing buffer so symlinks reporting
+    `st_size == 0` (such as `/proc/self/exe`) keep their full target.
+  - Archive extraction creates implicit folders and the extract-into folder with `0777` inside the
+    `0700` staging directory so they inherit the process `umask`, while the staging directory stays
+    `0700` and folders with explicit archive entries keep their recorded permissions.
+  - `Sidebar::set_places()` finds the previous cursor by section and path, then by volume or
+    encrypted device, so unmounted drives with empty paths do not jump to another drive.
+  - `DetailsView::draw()` displays `model.problem()` instead of raw `model.error().message()`.
+  - `InfoPane` multi-selection resolves real paths with `Folder::path_of()` in Trash and skips disk
+    measurement altogether inside archives.
+  - Shared UTF-8 case folding (`fold_utf8`, `fold_utf8_into`) and whole-character glob matching
+    (`glob_match_utf8`) with an ASCII fast path in `core/utf8.hpp` power Find Files (`NameQuery`),
+    Select by Pattern (`Folder::matching`), fuzzy search (`FuzzyQuery`) and `TypeAhead`, while
+    keeping names with invalid UTF-8 bytes matchable.
+  - The RTF preview reader honors `\ansicpg` and decodes Windows-1250 and Windows-1251 in addition
+    to Windows-1252.
+  - `FileFilterMatch` resolves `application/x-zerosize` entries by filename via
+    `MimeDatabase::to_open()` so empty files match MIME-type filters.
+  - `parse_state()` clamps valid positive details column widths to `[kColumnMin, kColumnMax]`
+    instead of rejecting widths over 800 px back to defaults.
+  - `transfer_paths_of()` ignores `request.destination` (`home_trash_`) for `TransferKind::trash`
+    so trashing on another disk does not block unmounting the home disk.
+  - `Window` tracks the last normal (unmaximized, unfullscreen, untiled) size via `ConfiguredSize`
+    and restores it on `0x0` unmaximize configures.
+  - `Seat::on_keyboard_leave()` clears depressed and latched modifiers while preserving locked
+    modifiers and layout group, and `on_keyboard_enter()` applies held keys from
+    `wl_keyboard.enter` when no `modifiers` event arrived beforehand.
+  - `Trasher`'s `disk_usage()` honors transfer pause and cancellation and omits the
+    `directorysizes` entry if stopped early.
+  - `script_environment()` omits individual `NAUTILUS_SCRIPT_*` variables that would exceed Linux's
+    128 KiB per-variable limit while keeping variables that fit and all positional arguments.
+  - `Volume` retains all `mount_points` reported by udisks2 and `with_volumes()` matches every
+    mount point of a volume. Unmounting one is refused while an operation uses any of them.
+  - `nordend-setup` skips downloading and building when the latest release is already installed,
+    but still runs the `nordend.portal` copy step and updates `install-record` / `installed-files`
+    if needed. `update` only restores a copy made before, and without a terminal nothing is asked.
+  - "Choose Folder…" forwards `--config` alongside `--software` to the child `nordend --pick`.
+  - `nordend --help` and `-h` print usage to stdout and exit 0, and are listed in bash, zsh and
+    fish completions.
+  - `run_link()` refuses Replace when an absolute link would lead through the symlinked folder it
+    replaces. Relative links are made from the real paths and are still allowed.
+
+---
+
 ## 2026-12-25 — Fixes for 0.19.5 (part A)
 
 **Done**
