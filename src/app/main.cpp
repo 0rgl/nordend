@@ -1163,6 +1163,7 @@ int main(int argc, char** argv) {
                                     columns->draw_drag_icon(renderer, bounds, theme.palette(),
                                                             icons);
                                 });
+                            seat.set_dragging(clipboard.available());
                             clipboard.start_drag(std::move(formats), window.surface(), icon,
                                                  seat.input_serial());
                         },
@@ -1193,6 +1194,7 @@ int main(int argc, char** argv) {
                     columns->drop_event(window.content_map().to_content(surface_event));
                 });
                 clipboard.set_drag_end_handler([&](bool /*dropped*/) {
+                    seat.set_dragging(false);
                     window.drop_drag_icon();
                     columns->drag_ended();
                 });

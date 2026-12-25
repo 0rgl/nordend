@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <span>
 #include <string>
 #include <xkbcommon/xkbcommon-compose.h>
 #include <xkbcommon/xkbcommon.h>
@@ -42,6 +43,17 @@ struct KeyEvent {
 // layout, or when the keymap has none.
 [[nodiscard]] xkb_keysym_t shortcut_keysym(xkb_state* state, xkb_keycode_t keycode,
                                            xkb_keysym_t keysym, std::uint32_t latin);
+
+// The modifiers active in state (all false when state is null).
+[[nodiscard]] Modifiers modifiers_of(xkb_state* state) noexcept;
+
+// Clears depressed and latched modifiers on keyboard focus leave while preserving locked modifiers
+// and the active layout group.
+void clear_depressed_modifiers(xkb_state* state) noexcept;
+
+// Applies the evdev keys held on wl_keyboard.enter to state without altering locked modifiers or
+// the active layout group.
+void apply_entered_keys(xkb_state* state, std::span<const std::uint32_t> evdev_keys) noexcept;
 
 enum class PointerButton : std::uint8_t { left, right, middle, back, forward, other };
 
@@ -146,6 +158,9 @@ public:
     // The modifiers held now, as the compositor last told (a drag reads them as it moves).
     [[nodiscard]] Modifiers modifiers() const { return current_modifiers(); }
 
+    // During Nordend's own drag the held modifiers outlive a keyboard leave: the drop reads them.
+    void set_dragging(bool dragging) noexcept;
+
 private:
     static void on_capabilities(void* data, wl_seat* seat, std::uint32_t capabilities);
     static void on_name(void* data, wl_seat* seat, const char* name);
@@ -199,6 +214,8 @@ private:
     XkbPtr<xkb_context, xkb_context_unref> context_;
     XkbPtr<xkb_keymap, xkb_keymap_unref> keymap_;
     XkbPtr<xkb_state, xkb_state_unref> state_;
+    bool modifiers_stale_{true};
+    bool dragging_{false};
     std::uint32_t latin_layouts_{0};  // latin_layouts() of the keymap
     XkbPtr<xkb_compose_table, xkb_compose_table_unref> compose_table_;
     XkbPtr<xkb_compose_state, xkb_compose_state_unref> compose_state_;
