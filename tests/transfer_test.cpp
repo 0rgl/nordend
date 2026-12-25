@@ -3140,3 +3140,23 @@ TEST_CASE("transfer: skip free-space check when f_blocks is zero") {
     CHECK(space_refusal({.blocks = 100, .available = UINT64_MAX, .fragment_size = 4096}, 1024)
               .empty());
 }
+
+TEST_CASE("transfer: copying a symlink that reports st_size 0 keeps its full target") {
+    std::error_code ec;
+    const fs::path expected = fs::read_symlink("/proc/self/exe", ec);
+    if (ec || expected.empty()) {
+        return;
+    }
+    const TempDir dir;
+    const fs::path to = dir.path / "to";
+    fs::create_directories(to);
+
+    const TransferResult result = nordend::fs::run_transfer(
+        {.kind = TransferKind::copy, .source = "/proc/self", .names = {"exe"}, .destination = to},
+        {}, {});
+    CHECK(result.refused.empty());
+    CHECK(result.errors.empty());
+    CHECK(result.placed == Names{"exe"});
+    CHECK(fs::is_symlink(to / "exe"));
+    CHECK(fs::read_symlink(to / "exe") == expected);
+}

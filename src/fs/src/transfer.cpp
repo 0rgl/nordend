@@ -1456,13 +1456,29 @@ bool Engine::copy_file(const std::filesystem::path& source, const struct stat& i
 bool Engine::copy_link(const std::filesystem::path& source, const struct stat& info,
                        const std::filesystem::path& target, const std::string& where, bool replace,
                        bool fresh) {
-    std::string link(static_cast<std::size_t>(std::max<off_t>(info.st_size, 0)) + 1, '\0');
-    const ssize_t length = readlink(source.c_str(), link.data(), link.size());
-    if (length < 0) {
-        error(where, last_error());
-        return false;
+    // Some virtual symlinks (e.g. /proc/self/exe) report st_size == 0, and a target can grow
+    // between lstat and readlink: retry with a larger buffer while readlink fills it.
+    constexpr std::size_t kMaxLinkLength = std::size_t{1} << 20U;
+    std::size_t capacity =
+        std::max<std::size_t>(static_cast<std::size_t>(std::max<off_t>(info.st_size, 0)) + 1, 256);
+    std::string link;
+    for (;;) {
+        link.resize(capacity);
+        const ssize_t length = readlink(source.c_str(), link.data(), link.size());
+        if (length < 0) {
+            error(where, last_error());
+            return false;
+        }
+        if (static_cast<std::size_t>(length) < link.size()) {
+            link.resize(static_cast<std::size_t>(length));
+            break;
+        }
+        if (capacity >= kMaxLinkLength) {
+            error(where, std::make_error_code(std::errc::filename_too_long));
+            return false;
+        }
+        capacity = std::min(capacity * 2, kMaxLinkLength);
     }
-    link.resize(static_cast<std::size_t>(length));
     const bool direct = fresh || rclone_;
     const std::filesystem::path part = direct ? target : temporary(target);
     if (symlink(link.c_str(), part.c_str()) != 0) {
