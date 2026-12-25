@@ -847,22 +847,36 @@ public:
         if (photos.empty()) {
             return sidecars;
         }
+        const auto all_dated = [this](const std::vector<std::size_t>& list) {
+            return std::ranges::all_of(list,
+                                       [this](std::size_t idx) { return found_[idx].has_deleted; });
+        };
+        const bool photos_dated = all_dated(photos);
         for (const std::string& sidecar_name :
              names.index->of(item.info.original.filename().string())) {
             const auto xit = by_original_.find(folder / sidecar_name);
-            if (xit == by_original_.end()) {
+            if (xit == by_original_.end() || xit->second.empty()) {
                 continue;
             }
+            const std::vector<std::size_t>& xmps = xit->second;
+            if (photos.size() == 1 && xmps.size() == 1) {
+                sidecars.push_back(found_[xmps[0]]);
+                continue;
+            }
+            // Names break ties only when each photo can have its own sidecar; any missing or
+            // malformed date disables date-distance matching.
+            const bool use_names = xmps.size() == photos.size();
+            const bool use_dates = photos_dated && all_dated(xmps);
             std::vector<std::size_t> owned;
-            for (const std::size_t xmp : xit->second) {
-                if (owner_of(xmp, photos) == item_index) {
+            for (const std::size_t xmp : xmps) {
+                if (owner_of(xmp, photos, use_dates, use_names) == item_index) {
                     owned.push_back(xmp);
                 }
             }
             if (owned.size() == 1) {
                 sidecars.push_back(found_[owned[0]]);
             } else if (owned.size() > 1) {
-                const std::size_t best = best_sidecar(item_index, owned);
+                const std::size_t best = best_sidecar(item_index, owned, use_dates, use_names);
                 if (best != kNoMatch) {
                     sidecars.push_back(found_[best]);
                 }
@@ -875,18 +889,21 @@ private:
     static constexpr std::size_t kNoMatch = std::numeric_limits<std::size_t>::max();
 
     // The unique photo in photos closest to xmp, or kNoMatch on an unresolvable tie.
-    [[nodiscard]] std::size_t owner_of(std::size_t xmp,
-                                       const std::vector<std::size_t>& photos) const {
+    [[nodiscard]] std::size_t owner_of(std::size_t xmp, const std::vector<std::size_t>& photos,
+                                       bool use_dates, bool use_names) const {
         if (photos.size() == 1) {
             return photos[0];
+        }
+        if (!use_dates && !use_names) {
+            return kNoMatch;
         }
         std::uint64_t best_dist = std::numeric_limits<std::uint64_t>::max();
         bool best_name = false;
         std::size_t winner = kNoMatch;
         bool tied = false;
         for (const std::size_t photo : photos) {
-            const std::uint64_t dist = date_distance(found_[xmp], found_[photo]);
-            const bool name = files_name_match(found_[xmp], found_[photo]);
+            const std::uint64_t dist = use_dates ? date_distance(found_[xmp], found_[photo]) : 0;
+            const bool name = use_names && files_name_match(found_[xmp], found_[photo]);
             const bool better =
                 winner == kNoMatch || dist < best_dist || (dist == best_dist && name && !best_name);
             if (better) {
@@ -902,15 +919,18 @@ private:
     }
 
     // The unique sidecar in owned closest to photo, or kNoMatch on an unresolvable tie.
-    [[nodiscard]] std::size_t best_sidecar(std::size_t photo,
-                                           const std::vector<std::size_t>& owned) const {
+    [[nodiscard]] std::size_t best_sidecar(std::size_t photo, const std::vector<std::size_t>& owned,
+                                           bool use_dates, bool use_names) const {
+        if (!use_dates && !use_names) {
+            return kNoMatch;
+        }
         std::uint64_t best_dist = std::numeric_limits<std::uint64_t>::max();
         bool best_name = false;
         std::size_t winner = kNoMatch;
         bool tied = false;
         for (const std::size_t xmp : owned) {
-            const std::uint64_t dist = date_distance(found_[xmp], found_[photo]);
-            const bool name = files_name_match(found_[xmp], found_[photo]);
+            const std::uint64_t dist = use_dates ? date_distance(found_[xmp], found_[photo]) : 0;
+            const bool name = use_names && files_name_match(found_[xmp], found_[photo]);
             const bool better =
                 winner == kNoMatch || dist < best_dist || (dist == best_dist && name && !best_name);
             if (better) {
