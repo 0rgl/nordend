@@ -2055,12 +2055,26 @@ void Browser::place_menu(const fs::Place& place, float x, float y) {
 }
 
 void Browser::set_places(std::vector<fs::Place> places) {
+    const bool changed = places != places_;
     places_ = std::move(places);
     if (passphrase_.is_open() && !passphrase_.is_busy() && !passphrase_.gave_up() &&
         !is_locked_disk(unlock_.volume)) {
         give_up_unlocking();
     }
     show_places();
+    if (changed && !sidebar_follow_.empty()) {
+        const std::filesystem::path target = std::exchange(sidebar_follow_, {});
+        if (sidebar_.cursor_moves() == sidebar_follow_moves_) {
+            const auto& shown = sidebar_.places();
+            const auto it = std::ranges::find_if(shown, [&target](const fs::Place& place) {
+                return place.section == fs::Place::Section::bookmarks &&
+                       place.path.lexically_normal() == target;
+            });
+            if (it != shown.end()) {
+                sidebar_.set_cursor_to(*it);
+            }
+        }
+    }
 }
 
 void Browser::set_sidebar_tree(bool on) {
@@ -7392,10 +7406,11 @@ void Browser::next_bookmark_change() {
                 show_message(core::tr("Only folders go in the sidebar"), false);
             }
             if (outcome.changed && outcome.error.empty() && places_reload_) {
-                places_reload_();
                 if (outcome.follow) {
-                    sidebar_.set_cursor_to(*outcome.follow);
+                    sidebar_follow_ = *outcome.follow;
+                    sidebar_follow_moves_ = sidebar_.cursor_moves();
                 }
+                places_reload_();
             }
             next_bookmark_change();
         });

@@ -276,6 +276,7 @@ void Sidebar::set_focused(bool focused) {
             cursor_ = 0;
         }
     }
+    ++cursor_moves_;
     redraw_();
 }
 
@@ -558,6 +559,7 @@ void Sidebar::update_hover() {
 void Sidebar::choose(std::size_t place) {
     const fs::Place chosen = places_[place];  // open_ may replace the places
     focused_ = false;
+    ++cursor_moves_;
     redraw_();
     if (open_) {
         open_(chosen);
@@ -579,6 +581,7 @@ void Sidebar::choose(const Row& row) {
                            .icon = "folder",
                            .disk = {}};
     focused_ = false;
+    ++cursor_moves_;
     redraw_();
     if (open_) {
         open_(chosen);
@@ -799,7 +802,11 @@ bool Sidebar::edit_key(const ui::KeyEvent& event) {
 void Sidebar::set_cursor_to(const std::filesystem::path& path) {
     const auto it = std::ranges::find(places_, path, &fs::Place::path);
     if (it != places_.end()) {
-        cursor_ = static_cast<std::size_t>(it - places_.begin());
+        const auto next = static_cast<std::size_t>(it - places_.begin());
+        if (cursor_ != next || !cursor_folder_.empty()) {
+            ++cursor_moves_;
+        }
+        cursor_ = next;
         cursor_folder_.clear();
         redraw_();
     }
@@ -812,13 +819,20 @@ void Sidebar::set_cursor_to(const fs::Place& place) {
                other.path == place.path;
     });
     if (it != places_.end()) {
-        cursor_ = static_cast<std::size_t>(it - places_.begin());
+        const auto next = static_cast<std::size_t>(it - places_.begin());
+        if (cursor_ != next || !cursor_folder_.empty()) {
+            ++cursor_moves_;
+        }
+        cursor_ = next;
         cursor_folder_.clear();
         redraw_();
     }
 }
 
 void Sidebar::put_cursor(const Row& row) {
+    if (row.place != cursor_ || row.folder != cursor_folder_) {
+        ++cursor_moves_;
+    }
     cursor_ = row.place;
     cursor_folder_ = row.folder;
 }
@@ -879,6 +893,7 @@ bool Sidebar::key(const ui::KeyEvent& event) {
                 cursor_ = here.place;
                 cursor_folder_ =
                     here.depth > 1 ? here.folder.parent_path() : std::filesystem::path{};
+                ++cursor_moves_;
             }
             break;
         case XKB_KEY_Return:

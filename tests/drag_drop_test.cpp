@@ -1225,6 +1225,119 @@ TEST_CASE("sidebar bookmarks: renamed with F2, moved with Alt+arrows, pointed el
     CHECK(bookmarks() == root_line + "\n" + nordend::core::file_uri(f.album) + "\n");
 }
 
+TEST_CASE("sidebar bookmarks: cursor follows repointed bookmark once async places arrive") {
+    Fixture f;
+    const fs::path other = f.root / "other";
+    fs::create_directories(other);
+
+    // Replace Fixture's synchronous reload with an asynchronous one: set_places() arrives later.
+    int reload_requests = 0;
+    f.browser.set_places_reload([&] { ++reload_requests; });
+
+    const auto read_places = [&]() {
+        std::vector<nordend::fs::Place> places{
+            {.section = nordend::fs::Place::Section::places,
+             .label = "Album",
+             .path = f.album,
+             .icon = "folder",
+             .disk = {}},
+            {.section = nordend::fs::Place::Section::places,
+             .label = "Trash",
+             .path = nordend::fs::trash_path(),
+             .icon = "trash",
+             .disk = {}},
+        };
+        for (nordend::fs::Place& place :
+             nordend::fs::parse_bookmarks(nordend::core::read_text_file(f.bookmarks).text)) {
+            places.push_back(std::move(place));
+        }
+        return places;
+    };
+    const auto settle = [&] { REQUIRE(run_until(f.loop, [&] { return !f.browser.loading(); })); };
+    const auto cursor_place = [&]() -> std::optional<nordend::fs::Place> {
+        const std::optional<std::size_t> cursor = f.browser.sidebar().cursor();
+        if (!cursor || *cursor >= f.browser.sidebar().places().size()) {
+            return std::nullopt;
+        }
+        return f.browser.sidebar().places()[*cursor];
+    };
+
+    f.browser.open(f.root);
+    settle();
+    f.browser.add_to_sidebar({f.root, f.photos});
+    settle();
+    REQUIRE(reload_requests == 1);
+    const std::vector<nordend::fs::Place> initial = read_places();
+    f.browser.set_places(initial);
+
+    // Focus the sidebar and place the cursor on the photos bookmark.
+    f.browser.sidebar().set_focused(true);
+    f.browser.sidebar().set_cursor_to(f.photos);
+    REQUIRE(cursor_place().has_value());
+    CHECK(cursor_place()->section == nordend::fs::Place::Section::bookmarks);
+    CHECK(cursor_place()->path == f.photos);
+
+    // Repoint photos -> album: bookmarks file updates, reload is queued asynchronously.
+    f.browser.repoint_bookmark(f.photos, f.album);
+    settle();
+    REQUIRE(reload_requests == 2);
+
+    // An identical set_places() before the new list arrives does not consume the pending follow.
+    f.browser.set_places(initial);
+    REQUIRE(cursor_place().has_value());
+    CHECK(cursor_place()->path == f.photos);
+
+    // When the new list arrives, the cursor moves to the repointed bookmark (not the Album place).
+    const std::vector<nordend::fs::Place> after_album = read_places();
+    f.browser.set_places(after_album);
+    REQUIRE(cursor_place().has_value());
+    CHECK(cursor_place()->section == nordend::fs::Place::Section::bookmarks);
+    CHECK(cursor_place()->path == f.album);
+
+    // The follow is one-shot: moving away and receiving another new list leaves the cursor alone.
+    f.browser.sidebar().set_cursor_to(f.root);
+    std::vector<nordend::fs::Place> with_extra = after_album;
+    with_extra.push_back({.section = nordend::fs::Place::Section::bookmarks,
+                          .label = "other",
+                          .path = other,
+                          .icon = "folder",
+                          .disk = {}});
+    f.browser.set_places(with_extra);
+    REQUIRE(cursor_place().has_value());
+    CHECK(cursor_place()->path == f.root);
+
+    // If the user moves the cursor before async set_places() arrives, do not overwrite it.
+    f.browser.set_places(after_album);
+    f.browser.sidebar().set_cursor_to(after_album.back());  // album bookmark
+    f.browser.repoint_bookmark(f.album, f.photos);
+    settle();
+    REQUIRE(reload_requests == 3);
+    CHECK(f.browser.sidebar().key(key(XKB_KEY_Up)));  // user moves cursor to root bookmark
+    REQUIRE(cursor_place().has_value());
+    CHECK(cursor_place()->path == f.root);
+    const std::vector<nordend::fs::Place> after_photos = read_places();
+    f.browser.set_places(after_photos);
+    REQUIRE(cursor_place().has_value());
+    CHECK(cursor_place()->path == f.root);
+
+    // If the repointed bookmark is absent from the next new list, do nothing and consume one-shot.
+    f.browser.sidebar().set_cursor_to(f.photos);
+    f.browser.repoint_bookmark(f.photos, f.album);
+    settle();
+    REQUIRE(reload_requests == 4);
+    std::vector<nordend::fs::Place> without_album = after_photos;
+    std::erase_if(without_album, [&](const nordend::fs::Place& place) {
+        return place.section == nordend::fs::Place::Section::bookmarks && place.path == f.photos;
+    });
+    f.browser.set_places(without_album);
+    REQUIRE(cursor_place().has_value());
+    CHECK(cursor_place()->section == nordend::fs::Place::Section::places);
+    // Even if a later list contains the bookmark, the one-shot follow has already been spent.
+    f.browser.set_places(read_places());
+    REQUIRE(cursor_place().has_value());
+    CHECK(cursor_place()->section == nordend::fs::Place::Section::places);
+}
+
 TEST_CASE("sidebar bookmarks: Ctrl+C and Ctrl+X in the label's field copy and cut it as text") {
     Fixture f;
     std::vector<nordend::views::SystemClipboard::Format> offered;
