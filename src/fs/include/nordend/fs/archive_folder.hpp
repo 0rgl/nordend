@@ -83,14 +83,23 @@ public:
                         visit) const;
 
 private:
+    struct StringHash {
+        using is_transparent = void;
+
+        std::size_t operator()(std::string_view text) const noexcept {
+            return std::hash<std::string_view>{}(text);
+        }
+    };
+
     archive::Format format_;
     archive::Failure failure_;
     std::string detail_;
     std::size_t left_out_{0};
     ArchiveTotals totals_;
     std::vector<archive::Entry> entries_;
-    std::unordered_map<std::string, std::size_t> by_path_;  // clean path -> entries_ index
-    std::unordered_map<std::string, std::vector<Entry>> folders_;
+    std::unordered_map<std::string, std::size_t, StringHash, std::equal_to<>>
+        by_path_;  // clean path -> entries_ index
+    std::unordered_map<std::string, std::vector<Entry>, StringHash, std::equal_to<>> folders_;
 };
 
 // The tree of the archive file, listed by the engine; the last few are kept while their files are
