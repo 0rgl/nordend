@@ -16,11 +16,14 @@ namespace {
 
 constexpr std::size_t kMaxName = 255;
 constexpr std::size_t kKeptTrees = 4;
+constexpr std::size_t kMaxDepth = 256;
+constexpr std::size_t kMaxImplicitFolders = 65'536;
+constexpr std::size_t kIndexThreshold = 16;
 
 // The folder holding path ("" for the top), and its last part.
-std::pair<std::string, std::string> split_last(const std::string& path) {
+std::pair<std::string_view, std::string_view> split_last(std::string_view path) {
     const std::size_t slash = path.rfind('/');
-    if (slash == std::string::npos) {
+    if (slash == std::string_view::npos) {
         return {"", path};
     }
     return {path.substr(0, slash), path.substr(slash + 1)};
@@ -89,8 +92,55 @@ ArchiveTree::ArchiveTree(archive::Listing listing, std::string_view own_name,
       detail_{std::move(listing.detail)},
       entries_{std::move(listing.entries)} {
     folders_[""];  // the top, even when empty
-    // Each folder's entries by name, while they are gathered.
-    std::unordered_map<std::string, std::unordered_map<std::string, Entry>> gathered;
+    // Name lookup table per folder, created lazily only once a folder grows past kIndexThreshold.
+    using ChildIndex = std::unordered_map<std::string, std::size_t, StringHash, std::equal_to<>>;
+    std::unordered_map<const std::vector<Entry>*, ChildIndex> child_indices;
+
+    const auto folder_entries = [&](std::string_view path) -> std::vector<Entry>& {
+        auto it = folders_.find(path);
+        if (it == folders_.end()) {
+            it = folders_.try_emplace(std::string{path}).first;
+        }
+        return it->second;
+    };
+    const auto find_child = [&](std::vector<Entry>& list, std::string_view name) -> Entry* {
+        if (list.size() > kIndexThreshold) {
+            const auto it = child_indices.find(&list);
+            if (it != child_indices.end()) {
+                const auto entry_it = it->second.find(name);
+                return entry_it == it->second.end() ? nullptr : &list[entry_it->second];
+            }
+        }
+        for (Entry& entry : list) {
+            if (entry.name == name) {
+                return &entry;
+            }
+        }
+        return nullptr;
+    };
+    const auto add_child = [&](std::vector<Entry>& list, Entry entry) {
+        const std::size_t index = list.size();
+        list.push_back(std::move(entry));
+        if (list.size() == kIndexThreshold + 1) {
+            ChildIndex& idx = child_indices[&list];
+            idx.reserve(list.size() * 2);
+            for (std::size_t k = 0; k < list.size(); ++k) {
+                idx.emplace(list[k].name, k);
+            }
+        } else if (list.size() > kIndexThreshold + 1) {
+            child_indices[&list].emplace(list[index].name, index);
+        }
+    };
+    const auto too_large = [&](const char* why) {
+        failure_ = archive::Failure::too_large;
+        detail_ = why;
+        left_out_ = 0;
+        totals_ = {};
+        std::vector<archive::Entry>{}.swap(entries_);
+        by_path_ = {};
+        folders_ = {};
+        folders_[""];
+    };
     const auto typed = [mime](Entry entry) {
         if (mime == nullptr) {
             return entry;
@@ -106,29 +156,44 @@ ArchiveTree::ArchiveTree(archive::Listing listing, std::string_view own_name,
         return entry;
     };
     // A folder and every folder above it, made up when the archive has no entry for them.
-    const auto make_folders = [&](const std::string& path) {
-        std::string folder = path;
+    std::size_t implicit_folders = 0;
+    const auto make_folders = [&](std::string_view path) {
+        if (path.empty() || folders_.contains(path)) {
+            return true;
+        }
+        std::string_view folder = path;
         while (!folder.empty()) {
-            auto [parent, name] = split_last(folder);
-            std::unordered_map<std::string, Entry>& siblings = gathered[parent];
-            const auto it = siblings.find(name);
-            if (it == siblings.end()) {
-                Entry made;
-                made.name = name;
-                made.kind = EntryKind::directory;
-                made.mode = 0755;
-                siblings.emplace(name, typed(std::move(made)));
-            } else if (!it->second.is_directory()) {
+            const auto [parent, name] = split_last(folder);
+            std::vector<Entry>& siblings = folder_entries(parent);
+            if (Entry* const existing = find_child(siblings, name)) {
+                if (existing->is_directory()) {
+                    break;
+                }
                 ++left_out_;  // a file where a folder is: the folder wins
                 Entry made;
-                made.name = name;
+                made.name = std::string{name};
                 made.kind = EntryKind::directory;
                 made.mode = 0755;
-                it->second = typed(std::move(made));
-                by_path_.erase(folder);
+                *existing = typed(std::move(made));
+                if (const auto old = by_path_.find(folder); old != by_path_.end()) {
+                    by_path_.erase(old);
+                }
+            } else {
+                Entry made;
+                made.name = std::string{name};
+                made.kind = EntryKind::directory;
+                made.mode = 0755;
+                add_child(siblings, typed(std::move(made)));
             }
-            folder = std::move(parent);
+            if (++implicit_folders > kMaxImplicitFolders) {
+                return false;
+            }
+            if (!folders_.contains(folder)) {
+                folders_.try_emplace(std::string{folder});
+            }
+            folder = parent;
         }
+        return true;
     };
     for (std::size_t i = 0; i < entries_.size(); ++i) {
         const archive::Entry& item = entries_[i];
@@ -141,10 +206,19 @@ ArchiveTree::ArchiveTree(archive::Listing listing, std::string_view own_name,
             ++left_out_;
             continue;
         }
-        auto [parent, name] = split_last(*path);
-        make_folders(parent);
+        const std::size_t depth = static_cast<std::size_t>(std::ranges::count(*path, '/')) +
+                                  (item.type == archive::Type::directory ? 1U : 0U);
+        if (depth > kMaxDepth) {
+            too_large(core::translatable("its folders are nested deeper than Nordend lists"));
+            return;
+        }
+        const auto [parent, name] = split_last(*path);
+        if (!make_folders(parent)) {
+            too_large(core::translatable("it has more folders than Nordend lists"));
+            return;
+        }
         Entry entry;
-        entry.name = name;
+        entry.name = std::string{name};
         entry.mode = static_cast<std::uint16_t>(item.mode & 07777U);
         entry.modified_ns = nanoseconds(item.mtime);
         switch (item.type) {
@@ -164,35 +238,29 @@ ArchiveTree::ArchiveTree(archive::Listing listing, std::string_view own_name,
                 entry.kind = EntryKind::other;
                 break;
         }
-        std::unordered_map<std::string, Entry>& siblings = gathered[parent];
-        const auto it = siblings.find(name);
-        if (it != siblings.end() && it->second.is_directory() && !entry.is_directory()) {
-            ++left_out_;  // a file where a folder is: the folder wins
-            continue;
+        std::vector<Entry>& siblings = folder_entries(parent);
+        if (Entry* const existing = find_child(siblings, name)) {
+            if (existing->is_directory() && !entry.is_directory()) {
+                ++left_out_;  // a file where a folder is: the folder wins
+                continue;
+            }
+            if (existing->is_directory() && entry.is_directory()) {
+                existing->mode = entry.mode;  // the archive's own entry for a folder made up before
+                existing->modified_ns = entry.modified_ns;
+                by_path_[*path] = i;
+                continue;
+            }
+            *existing = typed(std::move(entry));  // a later one wins, as in tar
+        } else {
+            add_child(siblings, typed(std::move(entry)));
         }
-        if (it != siblings.end() && it->second.is_directory() && entry.is_directory()) {
-            it->second.mode = entry.mode;  // the archive's own entry for a folder made up before
-            it->second.modified_ns = entry.modified_ns;
-            by_path_[*path] = i;
-            continue;
+        if (item.type == archive::Type::directory && !folders_.contains(*path)) {
+            folders_.try_emplace(*path);
         }
-        siblings.insert_or_assign(name, typed(std::move(entry)));  // a later one wins, as in tar
         by_path_[*path] = i;
     }
-    for (auto& [folder, children] : gathered) {
-        std::vector<Entry>& list = folders_[folder];
-        list.reserve(children.size());
-        for (auto& [name, entry] : children) {
-            list.push_back(std::move(entry));
-        }
-        // Every folder named is listed, even with nothing in it.
-        for (const Entry& entry : list) {
-            if (entry.is_directory()) {
-                folders_[folder.empty() ? entry.name : folder + "/" + entry.name];
-            }
-        }
-    }
     // What it holds, as shown.
+    std::string full_path;
     for (const auto& [folder, list] : folders_) {
         for (const Entry& entry : list) {
             if (entry.is_directory()) {
@@ -209,7 +277,16 @@ ArchiveTree::ArchiveTree(archive::Listing listing, std::string_view own_name,
             } else {
                 ++totals_.others;
             }
-            const auto it = by_path_.find(folder.empty() ? entry.name : folder + "/" + entry.name);
+            std::string_view lookup = entry.name;
+            if (!folder.empty()) {
+                full_path.clear();
+                full_path.reserve(folder.size() + 1 + entry.name.size());
+                full_path.append(folder);
+                full_path.push_back('/');
+                full_path.append(entry.name);
+                lookup = full_path;
+            }
+            const auto it = by_path_.find(lookup);
             if (it == by_path_.end()) {
                 continue;
             }
@@ -221,12 +298,12 @@ ArchiveTree::ArchiveTree(archive::Listing listing, std::string_view own_name,
 }
 
 const std::vector<Entry>* ArchiveTree::folder(std::string_view inner) const {
-    const auto it = folders_.find(std::string{inner});
+    const auto it = folders_.find(inner);
     return it == folders_.end() ? nullptr : &it->second;
 }
 
 const archive::Entry* ArchiveTree::entry(std::string_view path) const {
-    const auto it = by_path_.find(std::string{path});
+    const auto it = by_path_.find(path);
     return it == by_path_.end() ? nullptr : &entries_[it->second];
 }
 

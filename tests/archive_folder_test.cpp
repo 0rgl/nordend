@@ -538,3 +538,194 @@ TEST_CASE("archive folders: total byte counts saturate instead of wrapping uint6
     CHECK(tree.totals().files == 2);
     CHECK(tree.totals().bytes == UINT64_MAX);
 }
+
+namespace {
+
+std::string tar_long_member(std::string_view path) {
+    const auto header = [](std::string_view name, std::size_t size, char flag) {
+        std::string block(512, '\0');
+        std::ranges::copy(name.substr(0, 99), block.begin());
+        const auto octal = [&block](std::size_t at, std::size_t width, std::uint64_t value) {
+            std::string text(width - 1, '0');
+            for (std::size_t i = width - 1; i-- > 0 && value > 0; value >>= 3U) {
+                text[i] = static_cast<char>('0' + (value & 7U));
+            }
+            std::ranges::copy(text, block.begin() + static_cast<std::ptrdiff_t>(at));
+        };
+        octal(100, 8, 0644);
+        octal(124, 12, size);
+        octal(136, 12, 0);
+        block[156] = flag;
+        std::ranges::copy(std::string_view{"ustar\0"
+                                           "00",
+                                           8},
+                          block.begin() + 257);
+        std::ranges::fill(block.begin() + 148, block.begin() + 156, ' ');
+        unsigned sum = 0;
+        for (const char c : block) {
+            sum += static_cast<unsigned char>(c);
+        }
+        octal(148, 7, sum);
+        return block;
+    };
+    std::string data{path};
+    data.push_back('\0');
+    data.append((512 - (data.size() % 512)) % 512, '\0');
+    return header("././@LongLink", path.size() + 1, 'L') + data + header("f", 0, '0');
+}
+
+std::string make_zip(const std::vector<std::string>& paths) {
+    const auto put16 = [](std::string& out, std::uint32_t value) {
+        out.push_back(static_cast<char>(value & 0xFFU));
+        out.push_back(static_cast<char>((value >> 8U) & 0xFFU));
+    };
+    const auto put32 = [&put16](std::string& out, std::uint32_t value) {
+        put16(out, value & 0xFFFFU);
+        put16(out, value >> 16U);
+    };
+    std::string zip;
+    std::vector<std::uint32_t> locals;
+    locals.reserve(paths.size());
+    for (const std::string& name : paths) {
+        locals.push_back(static_cast<std::uint32_t>(zip.size()));
+        put32(zip, 0x04034B50);
+        put16(zip, 20);
+        put16(zip, 0x0800);
+        put16(zip, 0);
+        put16(zip, 0);
+        put16(zip, 0x5B6F);
+        put32(zip, 0);
+        put32(zip, 0);
+        put32(zip, 0);
+        put16(zip, static_cast<std::uint32_t>(name.size()));
+        put16(zip, 0);
+        zip += name;
+    }
+    const auto directory = static_cast<std::uint32_t>(zip.size());
+    for (std::size_t i = 0; i < paths.size(); ++i) {
+        put32(zip, 0x02014B50);
+        put16(zip, (3U << 8U) | 20U);
+        put16(zip, 20);
+        put16(zip, 0x0800);
+        put16(zip, 0);
+        put16(zip, 0);
+        put16(zip, 0x5B6F);
+        put32(zip, 0);
+        put32(zip, 0);
+        put32(zip, 0);
+        put16(zip, static_cast<std::uint32_t>(paths[i].size()));
+        put16(zip, 0);
+        put16(zip, 0);
+        put16(zip, 0);
+        put16(zip, 0);
+        put32(zip, 0100644U << 16U);
+        put32(zip, locals[i]);
+        zip += paths[i];
+    }
+    const auto directory_size = static_cast<std::uint32_t>(zip.size()) - directory;
+    put32(zip, 0x06054B50);
+    put16(zip, 0);
+    put16(zip, 0);
+    put16(zip, static_cast<std::uint32_t>(paths.size()));
+    put16(zip, static_cast<std::uint32_t>(paths.size()));
+    put32(zip, directory_size);
+    put32(zip, directory);
+    put16(zip, 0);
+    return zip;
+}
+
+std::string nested_path(std::string_view first, std::size_t depth, std::string_view part = "d") {
+    std::string path{first};
+    for (std::size_t i = 1; i < depth; ++i) {
+        path += '/';
+        path += part;
+    }
+    path += "/f";
+    return path;
+}
+
+}  // namespace
+
+TEST_CASE("archive folders: very deep paths and too many implied folders fail as too_large") {
+    TempDir dir;
+    nordend::fs::forget_archive_trees();
+
+    // 400 entries with distinct top folders and ~4090-byte paths (depth ~2045): tar and zip.
+    {
+        std::vector<std::string> paths;
+        std::string tar;
+        paths.reserve(400);
+        for (int i = 0; i < 400; ++i) {
+            std::string path = std::to_string(i) + "/";
+            while (path.size() < 4090) {
+                path += "a/";
+            }
+            path += "f";
+            tar += tar_long_member(path);
+            paths.push_back(std::move(path));
+        }
+        tar += std::string(1024, '\0');
+        dir.write("deep.tar", tar);
+        dir.write("deep.zip", make_zip(paths));
+
+        for (const char* name : {"deep.tar", "deep.zip"}) {
+            CAPTURE(name);
+            const auto tree = nordend::fs::archive_tree(dir.path / name, nullptr);
+            CHECK(tree->failure() == nordend::archive::Failure::too_large);
+            CHECK_FALSE(tree->detail().empty());
+            REQUIRE(tree->folder("") != nullptr);
+            CHECK(tree->folder("")->empty());
+            CHECK(tree->totals() == nordend::fs::ArchiveTotals{});
+        }
+    }
+
+    // 400 entries within the depth limit (depth 200, ~4000 bytes each), exceeding implied folders.
+    {
+        std::vector<std::string> paths;
+        std::string tar;
+        paths.reserve(400);
+        const std::string segment(19, 'b');
+        for (int i = 0; i < 400; ++i) {
+            std::string path = nested_path(std::to_string(i), 200, segment);
+            tar += tar_long_member(path);
+            paths.push_back(std::move(path));
+        }
+        tar += std::string(1024, '\0');
+        dir.write("wide.tar", tar);
+        dir.write("wide.zip", make_zip(paths));
+
+        for (const char* name : {"wide.tar", "wide.zip"}) {
+            CAPTURE(name);
+            const auto tree = nordend::fs::archive_tree(dir.path / name, nullptr);
+            CHECK(tree->failure() == nordend::archive::Failure::too_large);
+            CHECK_FALSE(tree->detail().empty());
+            REQUIRE(tree->folder("") != nullptr);
+            CHECK(tree->folder("")->empty());
+            CHECK(tree->totals() == nordend::fs::ArchiveTotals{});
+        }
+    }
+
+    // Deeper than usual (100 and 256 levels) still works; 257 is refused.
+    {
+        Listing ok_listing;
+        ok_listing.format = Format::tar;
+        const std::string deep100 = nested_path("top", 100);
+        const std::string deep256 = nested_path("edge", 256);
+        ok_listing.entries = {item(deep100), item(deep256)};
+        const ArchiveTree ok{ok_listing, "", nullptr};
+        CHECK(ok.failure() == nordend::archive::Failure::none);
+        CHECK(ok.entry(deep100) != nullptr);
+        CHECK(ok.entry(deep256) != nullptr);
+        CHECK(ok.totals().files == 2);
+        CHECK(ok.totals().folders == 356);
+
+        Listing too_deep;
+        too_deep.format = Format::tar;
+        too_deep.entries = {item(nested_path("over", 257))};
+        const ArchiveTree refused{too_deep, "", nullptr};
+        CHECK(refused.failure() == nordend::archive::Failure::too_large);
+        CHECK_FALSE(refused.detail().empty());
+        REQUIRE(refused.folder("") != nullptr);
+        CHECK(refused.folder("")->empty());
+    }
+}
