@@ -14,20 +14,25 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
   - Save probes (`save_pick`, Replace re-checks, and `save_files_into`) run off the window thread
     on `DirectoryWatcher::probe()` so Cancel stays responsive and late results after a folder,
     name or cancel change are ignored. `PlacesWatcher` reloads on `WorkerPool` off the loop thread
-    (one pass at a time), and `load_places` skips `stat` for explicit `user-dirs.dirs` entries on
-    remote or `autofs` mounts.
+    (one pass at a time), repointed bookmarks move the sidebar cursor one-shot on the next changed
+    `set_places()` unless the cursor moved meanwhile, and `load_places` skips `stat` for explicit
+    `user-dirs.dirs` entries on remote or `autofs` mounts.
   - Background job callbacks in `Browser` hold `std::weak_ptr<Folder>`, `DirectoryModel::stop()`
     guards `watcher_.unwatch()` with a shared alive flag on `DirectoryWatcher`, and
     `EventLoop::~EventLoop()` drops posted callbacks before closing timer descriptors.
   - `ConfirmDialog` queues overlapping questions with per-question ids, lets `ask_erase()` update
-    and close only its own question, and answers `false` on every close without a choice.
+    and close only its own question, answers `false` on every close without a choice, ignores
+    repeated Enter presses, and promotes queued questions with `Default::cancel` (no Enter hint;
+    clicking the action button still confirms).
   - Trashing from a non-mount-point top (such as a nested btrfs subvolume) reports its top
-    directory, stores it in `state.toml` under `[trash] extra` (merged across windows), and
-    includes it in Trash listings and Empty Trash after checking ownership and rejecting symbolic
-    links or missing folders.
-  - `nordend-setup` normalizes `--prefix` (trailing slashes and leading `~`) once when reading
-    arguments for `install`, `update` and `uninstall`, and stops `uninstall` with a non-zero exit
-    before changing desktop settings if `installed-files` is missing or yields no removable files.
+    directory, stores it under `[trash] extra` (merged across windows, and merged across
+    `state.toml` and `picker.toml` at startup in both modes while each mode saves only its own
+    file), and includes it in Trash listings and Empty Trash after checking ownership and
+    rejecting symbolic links or missing folders.
+  - `nordend-setup` normalizes `--prefix` (leading `~`, repeated slashes, and trailing slashes)
+    once when reading arguments for `install`, `update` and `uninstall`, refuses `/usr` and `/`
+    up front on `install`, and stops `uninstall` with a non-zero exit before changing desktop
+    settings if `installed-files` is missing or yields no removable files.
   - Copying and extraction skip the free-space check when `statvfs()` reports `f_blocks == 0`.
   - The file chooser uses `Folder::path_of()` in search results, refuses Trash entries with the
     existing message, and rejects any non-absolute path before passing choices to the caller.
