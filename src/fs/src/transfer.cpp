@@ -2553,11 +2553,12 @@ TransferResult Engine::run() {
     if (copying_) {
         struct statvfs space{};
         if (statvfs(r.destination.c_str(), &space) == 0) {
-            const std::uint64_t free = static_cast<std::uint64_t>(space.f_bavail) *
-                                       static_cast<std::uint64_t>(space.f_frsize);
-            if (progress_.bytes_total > free) {
-                result_.refused = core::trf("Not enough space: {} needed, {} free",
-                                            human_size(progress_.bytes_total), human_size(free));
+            result_.refused =
+                space_refusal({.blocks = static_cast<std::uint64_t>(space.f_blocks),
+                               .available = static_cast<std::uint64_t>(space.f_bavail),
+                               .fragment_size = static_cast<std::uint64_t>(space.f_frsize)},
+                              progress_.bytes_total);
+            if (!result_.refused.empty()) {
                 return finished();
             }
         }
@@ -2815,6 +2816,21 @@ bool synced_whole_type(std::uint64_t magic, std::string_view mount_type) noexcep
         default:
             return false;
     }
+}
+
+std::string space_refusal(DiskSpace space, std::uint64_t needed) {
+    if (space.blocks == 0) {
+        return {};
+    }
+    const std::uint64_t free =
+        space.fragment_size != 0 && space.available > UINT64_MAX / space.fragment_size
+            ? UINT64_MAX
+            : space.available * space.fragment_size;
+    if (needed == UINT64_MAX || needed > free) {
+        return core::trf("Not enough space: {} needed, {} free", human_size(needed),
+                         human_size(free));
+    }
+    return {};
 }
 
 TransferResult run_transfer(const TransferRequest& request, const core::CancelToken& token,
