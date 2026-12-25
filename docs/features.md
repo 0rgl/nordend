@@ -501,8 +501,9 @@ README's [What's next](../README.md#whats-next).
     path of the folder shown as text, whatever is selected, and the status bar says which; the
     entries' own paths come with Ctrl+C. Text on the clipboard replaces the files Nordend took.
 - **The Trash** in the sidebar (its icon full or empty):
-  - every trash as one folder: the home's and each disk's (`.Trash-1000` on a data disk), by
-    original name; the same name trashed twice shows as "a.txt" and "a.2.txt";
+  - every trash as one folder: the home's, each disk's (`.Trash-1000` on a data disk) and any
+    nested btrfs subvolume trash remembered in `state.toml`, by original name; the same name
+    trashed twice shows as "a.txt" and "a.2.txt";
   - the info pane adds where it came from and when it was deleted; previews, thumbnails and
     Quick Look work as anywhere else; it follows what other programs trash or restore, live;
   - Restore (right click) puts things back where they were, makes their folder again if it is
