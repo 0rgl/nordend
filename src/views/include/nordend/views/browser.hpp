@@ -647,6 +647,9 @@ public:
     // The bookmarks file: fs::bookmarks_file() unless set (tests).
     void set_bookmarks_file(std::filesystem::path file) { bookmarks_file_ = std::move(file); }
 
+    // The mount table read when measuring sidebar disk usage (tests).
+    void set_mountinfo(std::filesystem::path path) { place_sources_.mountinfo = std::move(path); }
+
     // Runs once the bookmarks file was written: the app reads the places again.
     void set_places_reload(std::function<void()> reload) { places_reload_ = std::move(reload); }
 
@@ -1614,6 +1617,8 @@ private:
     std::filesystem::path home_trash_;
     std::vector<fs::Place> places_;
     core::CancelToken sidebar_space_job_;
+    bool sidebar_space_running_{false};
+    bool sidebar_space_again_{false};
     core::CancelToken link_target_job_;
     fs::SidebarRules sidebar_rules_;  // config.toml's
     fs::SidebarRules sidebar_menu_;   // the menu's, over config.toml's

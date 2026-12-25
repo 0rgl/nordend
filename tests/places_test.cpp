@@ -999,3 +999,73 @@ TEST_CASE("missing_mount: systemd snapshot, fstab precedence, links and concurre
     CHECK(mismatches.load() == 0);
     CHECK(reads.load() >= 40);
 }
+
+TEST_CASE("places: sidebar disk usage skips remote mounts from mountinfo and coalesces refreshes") {
+    const TempDir dir;
+    const fs::path local = dir.path / "local";
+    const fs::path local2 = dir.path / "local2";
+    const fs::path nas = dir.path / "nas";
+    const fs::path auto_nas = dir.path / "auto";
+    fs::create_directories(local);
+    fs::create_directories(local2);
+    fs::create_directories(nas);
+    fs::create_directories(auto_nas);
+    const fs::path table = dir.path / "mountinfo";
+    std::ofstream{table} << "22 1 0:21 / / rw - ext4 /dev/sda1 rw\n"
+                         << "30 22 0:30 / " << local.string() << " rw - ext4 /dev/sda2 rw\n"
+                         << "31 22 0:31 / " << local2.string() << " rw - fuseblk /dev/sdb1 rw\n"
+                         << "32 22 0:32 / " << nas.string() << " rw - nfs4 server:/share rw\n"
+                         << "33 22 0:33 / " << auto_nas.string() << " rw - autofs systemd-1 rw\n";
+
+    EventLoop loop;
+    nordend::core::WorkerPool pool{loop, 1};
+    nordend::fs::DirectoryWatcher watcher{loop};
+    Browser browser{loop,    pool,
+                    watcher, nordend::fs::MimeDatabase::load(),
+                    [] {},   [](nordend::ui::CursorShape /*shape*/) {}};
+    browser.set_mountinfo(table);
+
+    const auto make_drive = [](std::string label, const fs::path& path) {
+        Place p;
+        p.section = Place::Section::drives;
+        p.label = std::move(label);
+        p.path = path;
+        p.disk.mounted = true;
+        return p;
+    };
+
+    // Hold the single worker thread so repeated refreshes coalesce to one follow-up pass.
+    std::atomic<bool> worker_in{false};
+    std::atomic<bool> release{false};
+    pool.submit(
+        nordend::core::Priority::visible,
+        [&](const nordend::core::CancelToken&) {
+            worker_in.store(true, std::memory_order_release);
+            while (!release.load(std::memory_order_acquire)) {
+                std::this_thread::sleep_for(1ms);
+            }
+            return 0;
+        },
+        [](int) {});
+    while (!worker_in.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+    }
+
+    browser.set_places(
+        {make_drive("local", local), make_drive("nas", nas), make_drive("auto", auto_nas)});
+    // Subsequent updates while the first measurement is pending must coalesce into one follow-up.
+    browser.set_places({make_drive("local", local)});
+    browser.set_places({make_drive("local", local), make_drive("local2", local2),
+                        make_drive("nas", nas), make_drive("auto", auto_nas)});
+    release.store(true, std::memory_order_release);
+
+    REQUIRE(run_until(loop, [&] {
+        const auto& usage = browser.sidebar().disk_usage();
+        return usage.contains(local) && usage.contains(local2);
+    }));
+    const auto& usage = browser.sidebar().disk_usage();
+    CHECK(usage.contains(local));
+    CHECK(usage.contains(local2));
+    CHECK_FALSE(usage.contains(nas));
+    CHECK_FALSE(usage.contains(auto_nas));
+}

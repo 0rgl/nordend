@@ -230,3 +230,27 @@ TEST_CASE("measure: parallel walk counts a large nested tree accurately") {
     CHECK(tally.bytes == static_cast<std::uint64_t>(kFolders * kFilesPerFolder * 4));
     CHECK(tally.complete());
 }
+
+TEST_CASE("mount_type_at: resolves deepest and last mount type without touching disk") {
+    using nordend::fs::mount_type_at;
+
+    const std::string table =
+        "22 1 0:21 / / rw - ext4 /dev/nvme0n1p2 rw\n"
+        "30 22 0:30 / /mnt/nas rw - autofs systemd-1 rw\n"
+        "31 30 0:31 / /mnt/nas rw - nfs4 server:/share rw\n"
+        "32 22 0:32 / /mnt/auto rw - autofs systemd-1 rw\n"
+        "33 22 0:33 / /mnt/my\\040share rw - fuse.sshfs user@host:/ rw\n"
+        "34 22 8:17 / /mnt/usb rw - fuseblk /dev/sdb1 rw\n";
+
+    CHECK(mount_type_at(table, "/") == "ext4");
+    CHECK(mount_type_at(table, "/home/me") == "ext4");
+    CHECK(mount_type_at(table, "/mnt/nas") == "nfs4");
+    CHECK(mount_type_at(table, "/mnt/nas/") == "nfs4");
+    CHECK(mount_type_at(table, "/mnt/nas/photos/a.jpg") == "nfs4");
+    CHECK(mount_type_at(table, "/mnt/nas2") == "ext4");
+    CHECK(mount_type_at(table, "/mnt/auto") == "autofs");
+    CHECK(mount_type_at(table, "/mnt/my share/doc") == "fuse.sshfs");
+    CHECK(mount_type_at(table, "/mnt/usb") == "fuseblk");
+    CHECK(mount_type_at(table, "relative/path").empty());
+    CHECK(mount_type_at("", "/mnt/nas").empty());
+}
