@@ -2,6 +2,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <functional>
 #include <memory>
@@ -1099,4 +1100,92 @@ TEST_CASE("trash: sidecar tie needs matching counts and missing dates disable da
         CHECK(r.files_done == 1);
         CHECK(listing(files) == Names{"photo.2.jpg.xmp", "photo.jpg.xmp"});
     }
+}
+
+TEST_CASE("trash: non-mount-point subvolume trash is reported, validated and emptied") {
+    Trashes t;
+    const fs::path disk = t.dir.path / "disk";
+    const fs::path subvol = disk / "sub";
+    const fs::path work = subvol / "work";
+    fs::create_directories(work);
+    Trashes::make(work / "a.txt", "nested");
+    const fs::path mount_table = t.dir.path / "mountinfo";
+    std::ofstream{mount_table} << "1 0 8:1 / " << disk.string() << " rw - btrfs /dev/sda1 rw\n";
+
+    // Trashing into a top that is not a mount point succeeds and reports trash_top.
+    const TransferResult trashed = nordend::fs::run_trash({.kind = TransferKind::trash,
+                                                           .source = work,
+                                                           .names = {"a.txt"},
+                                                           .destination = t.sources.home,
+                                                           .trash_top = subvol,
+                                                           .mount_table = mount_table},
+                                                          {}, {});
+    CHECK(trashed.refused.empty());
+    CHECK(trashed.errors.empty());
+    CHECK(trashed.placed == Names{"a.txt"});
+    CHECK(trashed.trash_top == subvol);
+    const fs::path sub_trash = subvol / std::format(".Trash-{}", ::geteuid());
+    CHECK(fs::exists(sub_trash / "files" / "a.txt"));
+
+    // Without extra_tops, mount-only sources miss the subvolume trash.
+    TrashSources sources = t.sources;
+    sources.tops = nordend::fs::mount_points(
+        std::format("1 0 8:1 / {} rw - btrfs /dev/sda1 rw\n", disk.string()));
+    CHECK(nordend::fs::existing_trashes(sources).empty());
+
+    // Remembered in extra_tops, it is listed and validated (real dir, owner, no symlinks).
+    const fs::path sym_top = t.dir.path / "sym_sub";
+    fs::create_directory_symlink(subvol, sym_top);
+    const fs::path bad_trash_top = t.dir.path / "bad_trash";
+    fs::create_directories(bad_trash_top);
+    fs::create_directory_symlink(sub_trash, bad_trash_top / std::format(".Trash-{}", ::geteuid()));
+    const fs::path bad_files_top = t.dir.path / "bad_files";
+    const fs::path bad_files_trash = bad_files_top / std::format(".Trash-{}", ::geteuid());
+    fs::create_directories(bad_files_trash / "info");
+    fs::create_directory_symlink(sub_trash / "files", bad_files_trash / "files");
+
+    sources.extra_tops = {t.dir.path / "missing", sym_top, bad_trash_top, bad_files_top, subvol};
+    const std::vector<nordend::fs::TrashDir> found = nordend::fs::existing_trashes(sources);
+    REQUIRE(found.size() == 1);
+    CHECK(found[0].path == sub_trash);
+    CHECK(found[0].relative_to == subvol);
+    const std::vector<nordend::fs::TrashedItem> listed = nordend::fs::list_trash(sources);
+    REQUIRE(listed.size() == 1);
+    CHECK(listed[0].name == "a.txt");
+
+    // Wrong owner is rejected.
+    TrashSources other_uid = sources;
+    other_uid.uid = ::geteuid() + 1;
+    CHECK(nordend::fs::existing_trashes(other_uid).empty());
+
+    // Applying state with extra_trashes makes the subvolume trash visible and empty_trash clears
+    // it.
+    nordend::fs::set_trash_sources(
+        {.home = t.sources.home, .tops = *sources.tops, .uid = ::geteuid()});
+    EventLoop loop;
+    nordend::core::WorkerPool pool{loop, 2};
+    nordend::fs::DirectoryWatcher watcher{loop};
+    Browser browser{loop,    pool,
+                    watcher, nordend::fs::MimeDatabase::load(),
+                    [] {},   [](nordend::ui::CursorShape) {}};
+    browser.set_home_trash(t.sources.home);
+    nordend::views::State state;
+    state.extra_trashes = {subvol};
+    browser.apply(state);
+    CHECK(browser.state().extra_trashes == std::vector<fs::path>{subvol});
+
+    browser.open(nordend::fs::trash_path());
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+    REQUIRE(browser.columns().focused_folder()->entries().size() == 1);
+    CHECK(browser.columns().focused_folder()->entries()[0].name == "a.txt");
+
+    browser.empty_trash();
+    REQUIRE(run_until(loop, [&] {
+        return browser.confirm_dialog().is_open() &&
+               browser.confirm_dialog().detail() != "Adding up the size…";
+    }));
+    browser.confirm_dialog().confirm();
+    REQUIRE(run_until(loop, [&] {
+        return browser.transfers_pending() == 0 && !fs::exists(sub_trash / "files" / "a.txt");
+    }));
 }

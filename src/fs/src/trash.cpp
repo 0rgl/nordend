@@ -30,6 +30,7 @@
 #include "names.hpp"
 #include "nordend/core/file.hpp"
 #include "nordend/core/i18n.hpp"
+#include "nordend/fs/measure.hpp"
 #include "nordend/fs/operations.hpp"
 #include "nordend/fs/places.hpp"
 
@@ -496,6 +497,13 @@ TransferResult Trasher::run() {
     if (!folders_.empty()) {
         add_directory_sizes(trash_.path, folders_);
     }
+    if (!result_.placed.empty() && !trash_.relative_to.empty()) {
+        const std::vector<std::filesystem::path> points =
+            mount_points(read_proc_file(request_.mount_table));
+        if (std::ranges::find(points, trash_.relative_to) == points.end()) {
+            result_.trash_top = trash_.relative_to;
+        }
+    }
     progress_.current.clear();
     report();
     return result_;
@@ -598,6 +606,28 @@ bool usable_trash(const std::filesystem::path& dir, uid_t uid) {
     const std::optional<struct stat> info = status_of(dir);
     return info && S_ISDIR(info->st_mode) && info->st_uid == uid && is_folder(dir / "files") &&
            is_folder(dir / "info");
+}
+
+// True when path is an absolute path of existing directories with no symbolic link component.
+bool real_dir_path(const std::filesystem::path& path) {
+    if (!path.is_absolute()) {
+        return false;
+    }
+    std::filesystem::path current;
+    for (const std::filesystem::path& part : path) {
+        if (part.empty() || part == ".") {
+            continue;
+        }
+        if (part == "..") {
+            return false;
+        }
+        current /= part;
+        const std::optional<struct stat> info = status_of(current);
+        if (!info || !S_ISDIR(info->st_mode)) {
+            return false;
+        }
+    }
+    return !current.empty();
 }
 
 // What relative paths in a trash's .trashinfo files start from: the top directory, or for the
@@ -1342,6 +1372,14 @@ std::optional<TrashSources>& sources_slot() {
 
 void set_trash_sources(TrashSources sources) { sources_slot() = std::move(sources); }
 
+void set_extra_trash_tops(std::vector<std::filesystem::path> tops) {
+    std::optional<TrashSources>& sources = sources_slot();
+    if (!sources) {
+        sources = TrashSources::from_environment();
+    }
+    sources->extra_tops = std::move(tops);
+}
+
 const TrashSources& trash_sources() {
     std::optional<TrashSources>& sources = sources_slot();
     if (!sources) {
@@ -1360,12 +1398,7 @@ std::vector<TrashDir> existing_trashes(const TrashSources& sources) {
         }
         trashes.push_back({.path = dir, .relative_to = top});
     };
-    if (!sources.home.empty() && usable_trash(sources.home, sources.uid)) {
-        add(sources.home, {});
-    }
-    const std::vector<std::filesystem::path> tops =
-        sources.tops ? *sources.tops : parse_mount_points(read_proc_file("/proc/self/mountinfo"));
-    for (const std::filesystem::path& top : tops) {
+    const auto add_top = [&](const std::filesystem::path& top) {
         const std::filesystem::path shared = top / ".Trash";
         if (const std::optional<struct stat> info = status_of(shared);
             info && S_ISDIR(info->st_mode) && (info->st_mode & S_ISVTX) != 0) {
@@ -1378,6 +1411,32 @@ std::vector<TrashDir> existing_trashes(const TrashSources& sources) {
         if (usable_trash(mine, sources.uid)) {
             add(mine, top);
         }
+    };
+    if (!sources.home.empty() && usable_trash(sources.home, sources.uid)) {
+        add(sources.home, {});
+    }
+    const std::string mountinfo =
+        sources.tops ? std::string{} : read_proc_file("/proc/self/mountinfo");
+    const std::vector<std::filesystem::path> tops =
+        sources.tops ? *sources.tops : parse_mount_points(mountinfo);
+    for (const std::filesystem::path& top : tops) {
+        add_top(top);
+    }
+    for (const std::filesystem::path& top : sources.extra_tops) {
+        if (!top.is_absolute()) {
+            continue;
+        }
+        if (!sources.tops) {
+            const std::string type = mount_type_at(mountinfo, top);
+            if (std::ranges::find(kNoTrashTypes, type) != kNoTrashTypes.end() ||
+                is_remote_mount_type(type)) {
+                continue;
+            }
+        }
+        if (!real_dir_path(top)) {
+            continue;
+        }
+        add_top(top);
     }
     return trashes;
 }
