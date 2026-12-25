@@ -65,6 +65,15 @@ const std::string& ConfirmDialog::action() const noexcept {
     return queue_.empty() ? kEmpty : queue_.front().action;
 }
 
+std::string ConfirmDialog::action_label() const {
+    if (queue_.empty()) {
+        return {};
+    }
+    const Question& shown = queue_.front();
+    return shown.default_button == Default::action ? std::format("{}   ↵", shown.action)
+                                                   : shown.action;
+}
+
 const std::string& ConfirmDialog::note() const noexcept {
     static const std::string kEmpty;
     return queue_.empty() ? kEmpty : queue_.front().note;
@@ -150,6 +159,10 @@ void ConfirmDialog::choose(bool confirmed) {
     hovered_.reset();
     Question finished = std::move(queue_.front());
     queue_.pop_front();
+    if (!queue_.empty()) {
+        // A queued question must never be confirmed by a second Enter meant for the previous one.
+        queue_.front().default_button = Default::cancel;
+    }
     redraw_();
     if (finished.answer) {
         finished.answer(confirmed);
@@ -166,7 +179,9 @@ bool ConfirmDialog::key(const ui::KeyEvent& event) {
     switch (event.keysym) {
         case XKB_KEY_Return:
         case XKB_KEY_KP_Enter:
-            choose(queue_.front().default_button == Default::action);
+            if (!event.repeat) {
+                choose(queue_.front().default_button == Default::action);
+            }
             break;
         case XKB_KEY_Escape:
             choose(false);
@@ -239,13 +254,11 @@ void ConfirmDialog::draw(ui::Renderer& renderer, const ui::Rect& bounds,
 
     // TRANSLATORS: a button; the key after the spaces presses it, keep it
     const std::string cancel_label{core::tr("Cancel   Esc")};
-    const std::string action_label = shown.default_button == Default::action
-                                         ? std::format("{}   ↵", shown.action)
-                                         : shown.action;
+    const std::string action_text = action_label();
     float cancel_w =
         std::max(kCancelWidth, text_width(renderer, cancel_label, kTextSize) + kButtonPad);
     float action_w =
-        std::max(kActionWidth, text_width(renderer, action_label, kTextSize) + kButtonPad);
+        std::max(kActionWidth, text_width(renderer, action_text, kTextSize) + kButtonPad);
     const float available = std::max(0.0F, room - kButtonGap);
     if (cancel_w + action_w > available) {
         if (available <= 0.0F) {
@@ -274,7 +287,7 @@ void ConfirmDialog::draw(ui::Renderer& renderer, const ui::Rect& bounds,
             text = action ? palette.on_error_container : palette.on_surface;
         }
         renderer.draw_box(button, {.fill = fill, .radius = ui::Corners::all(8.0F)});
-        const std::string& label = action ? action_label : cancel_label;
+        const std::string& label = action ? action_text : cancel_label;
         const float text_x = button.x + std::min(14.0F, button.width / 4.0F);
         const float text_room = std::max(0.0F, button.right() - text_x - 6.0F);
         if (text_room > 0.0F) {
