@@ -602,6 +602,23 @@ latest_release() {
 # record_field RECORD KEY: a value of an install record, read without running the file.
 record_field() { sed -n "s/^$2=//p" "$1" | head -n 1; }
 
+# Normalizes a --prefix value once: expands leading ~ and drops trailing slashes (except /).
+normalize_prefix() {
+    np=$1
+    # shellcheck disable=SC2088
+    case "$np" in
+    '~') np=$HOME ;;
+    '~/'*) np=$HOME/${np#'~/'} ;;
+    esac
+    while [ "$np" != / ]; do
+        case "$np" in
+        */) np=${np%/} ;;
+        *) break ;;
+        esac
+    done
+    printf '%s' "$np"
+}
+
 # The prefixes holding an install made by nordend-setup, one per line: --prefix's alone when
 # given, else /usr/local, ~/.local and the prefix of every nordend on PATH.
 setup_prefixes() {
@@ -783,13 +800,6 @@ EOF
     fi
 
     [ "$mode" = update ] || choose_prefix
-    prefix=${prefix%/}
-    # A literal ~ given to --prefix (as in --prefix=~/.local), expanded here.
-    # shellcheck disable=SC2088
-    case "$prefix" in
-    '~') prefix=$HOME ;;
-    '~/'*) prefix=$HOME/${prefix#'~/'} ;;
-    esac
     case "$prefix" in
     /*) ;;
     *) die "The prefix must be an absolute path: $prefix" ;;
@@ -1051,7 +1061,11 @@ command_uninstall() {
     pick_setup_prefix ||
         die "No Nordend installed by nordend-setup was found (looked in /usr/local, ~/.local and PATH; --prefix DIR for another place)."
     record=$prefix/share/nordend/install-record
+    [ -r "$prefix/share/nordend/installed-files" ] ||
+        die "The install list $(pretty_path "$prefix/share/nordend/installed-files") is missing: nothing was removed."
     files=$(removable_files "$prefix")
+    [ -n "$files" ] ||
+        die "No removable files found in $(pretty_path "$prefix"): nothing was removed."
     count=$(printf '%s\n' "$files" | grep -c .)
     heading "Remove"
     ok "Nordend $(record_field "$record" version) in $(pretty_path "$prefix"): $count files"
@@ -1223,6 +1237,7 @@ main() {
             ;;
         esac
     done
+    [ -z "$opt_prefix" ] || opt_prefix=$(normalize_prefix "$opt_prefix")
     setup_output
 
     case "$command" in
