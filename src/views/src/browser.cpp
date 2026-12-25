@@ -214,7 +214,7 @@ Browser::Browser(core::EventLoop& loop, core::WorkerPool& pool, fs::DirectoryWat
                   [this] { shortcuts_.open(); }},
       pick_bar_{redraw,
                 {.accept = [this] { accept_pick(); },
-                 .cancel = [this] { confirm_exit(cancel_); },
+                 .cancel = [this] { cancel_pick(); },
                  .new_folder = [this] { new_folder(); },
                  .item = [this](std::size_t item, float x, float y) { pick_item(item, x, y); }}},
       shortcuts_{redraw},
@@ -3623,6 +3623,7 @@ void Browser::start_inverse(const FileOperation& operation, Purpose purpose) {
 
 Browser::~Browser() {
     *alive_ = false;
+    pick_ask_job_.cancel();
     erase_.reset();
     pending_exit_ = nullptr;
     confirm_.close();
@@ -5740,7 +5741,8 @@ bool Browser::loading() const {
         return true;
     }
     if (operations_ > 0 || looking_ > 0 || menu_loads_ > 0 || transfers_.pending() > 0 ||
-        quick_look_.loading() || info_pane_.loading() || status_bar_.loading()) {
+        pick_asking_.has_value() || quick_look_.loading() || info_pane_.loading() ||
+        status_bar_.loading()) {
         return true;
     }
     const Tab& tab = tabs_.at(active_);
@@ -8110,7 +8112,7 @@ bool Browser::take_key(const ui::KeyEvent& event, Clock::time_point now) {
         }
     }
     if (pick_ && event.keysym == XKB_KEY_Escape && event.modifiers == ui::Modifiers{}) {
-        confirm_exit(cancel_);
+        cancel_pick();
         return true;
     }
     if (pick_ && (event.keysym == XKB_KEY_Return || event.keysym == XKB_KEY_KP_Enter) &&
@@ -8785,18 +8787,26 @@ void Browser::accept_pick() {
     open_selection();
 }
 
+void Browser::cancel_pick() {
+    pick_ask_job_.cancel();
+    ++pick_ask_id_;
+    pick_asking_.reset();
+    pick_ask_key_.clear();
+    confirm_exit(cancel_);
+}
+
 void Browser::save_pick() {
     const std::shared_ptr<Folder> folder = current_folder();
     if (!pick_ || !folder) {
         return;
     }
-    std::string name = pick_bar_.name();
-    if (name.empty() || name == "." || name == "..") {
+    const std::string raw_name = pick_bar_.name();
+    if (raw_name.empty() || raw_name == "." || raw_name == "..") {
         show_message(core::tr("Type a name for the file"), false);
         pick_bar_.set_name_focused(true);
         return;
     }
-    if (name.find('/') != std::string::npos) {
+    if (raw_name.find('/') != std::string::npos) {
         show_message(core::tr("A name cannot hold “/”"), true);
         pick_bar_.set_name_focused(true);
         return;
@@ -8812,85 +8822,166 @@ void Browser::save_pick() {
     if (refuse_writing(*folder)) {
         return;
     }
-    std::filesystem::path target = folder->path() / name;
-    std::error_code error;
-    const std::filesystem::file_status status = std::filesystem::status(target, error);
-    if (std::filesystem::is_directory(status)) {
-        const std::string proposed = pick_->name;
-        open(target);  // a folder's name: into it, as a chooser does
-        pick_bar_.set_name(proposed);
-        return;
-    }
-    sync_save_filter_from_name();
-    if (!pick_->filters.empty()) {
-        const fs::FileFilter& active = pick_->filters.at(pick_->filter);
-        if (fs::matched_extension_length(active, name, mime_.get()) == 0 &&
-            fs::known_extension_length(name, mime_.get()) == 0) {
-            if (const std::string ext = fs::primary_extension(active, mime_.get()); !ext.empty()) {
-                name += ext;
-                pick_bar_.set_name(name);
-                target = folder->path() / name;
-            }
-        }
-    }
-    const std::string folder_name = folder->path().filename().string();
-    when_mounted(folder->path(), [this, folder_name, target, name] {
-        const auto folder_there = [this, target, name] {
-            std::error_code ignored;
-            if (!std::filesystem::is_directory(std::filesystem::status(target, ignored))) {
-                return false;
-            }
-            show_message(core::trf("A folder named “{}” already exists", name), true);
-            pick_bar_.set_name_focused(true);
-            return true;
-        };
-        if (folder_there()) {
-            return;
-        }
-        std::error_code ignored;
-        if (!std::filesystem::exists(std::filesystem::symlink_status(target, ignored))) {
-            choose({target});
-            return;
-        }
-        confirm_.open(
-            core::trf("Replace “{}”?", name),
-            core::trf("A file with this name is already in {}.", folder_name), core::tr("Replace"),
-            [this, target, folder_there](bool confirmed) {
-                if (!confirmed || folder_there()) {
-                    return;
-                }
-                choose({target});
-            },
-            core::tr("The application writes its file over it."));
-    });
-}
-
-void Browser::when_mounted(const std::filesystem::path& folder, std::function<void()> then) {
-    if (pick_asking_) {
+    const std::filesystem::path folder_path = folder->path();
+    std::string key = folder_path.string();
+    key.push_back('\0');
+    key += raw_name;
+    if (pick_asking_ && pick_ask_key_ == key) {
         // A share that does not answer holds the question: say so, Cancel still closes.
         show_message(core::trf("Still waiting for {} to answer", pick_asking_->string()), false);
         return;
     }
-    pick_asking_ = folder;
-    pool_.submit(
-        core::Priority::visible,
-        [folder](const core::CancelToken& /*token*/) {
-            return fs::missing_mount(fs::kFstab, folder);
+    sync_save_filter_from_name();
+    std::string final_name = raw_name;
+    if (!pick_->filters.empty()) {
+        const fs::FileFilter& active = pick_->filters.at(pick_->filter);
+        if (fs::matched_extension_length(active, final_name, mime_.get()) == 0 &&
+            fs::known_extension_length(final_name, mime_.get()) == 0) {
+            if (const std::string ext = fs::primary_extension(active, mime_.get()); !ext.empty()) {
+                final_name += ext;
+            }
+        }
+    }
+    pick_ask_job_.cancel();
+    const std::uint64_t id = ++pick_ask_id_;
+    pick_asking_ = folder_path;
+    pick_ask_key_ = std::move(key);
+
+    struct SaveProbe {
+        bool raw_is_dir{false};
+        std::string unmounted;
+        bool target_is_dir{false};
+        bool target_exists{false};
+    };
+
+    pick_ask_job_ = watcher_.probe(
+        folder_path,
+        [folder_path, raw_name, final_name](const core::CancelToken& token) {
+            SaveProbe out;
+            if (token.cancelled()) {
+                return out;
+            }
+            std::error_code error;
+            out.raw_is_dir = std::filesystem::is_directory(
+                std::filesystem::status(folder_path / raw_name, error));
+            if (out.raw_is_dir || token.cancelled()) {
+                return out;
+            }
+            if (const std::optional<fs::FstabMount> missing =
+                    fs::missing_mount(fs::kFstab, folder_path)) {
+                out.unmounted = fs::unmounted_text(*missing);
+                return out;
+            }
+            if (token.cancelled()) {
+                return out;
+            }
+            const std::filesystem::path target = folder_path / final_name;
+            out.target_is_dir =
+                std::filesystem::is_directory(std::filesystem::status(target, error));
+            if (!out.target_is_dir) {
+                out.target_exists =
+                    std::filesystem::exists(std::filesystem::symlink_status(target, error));
+            }
+            return out;
         },
-        [this, alive = alive_,
-         then = std::move(then)](const std::optional<fs::FstabMount>& missing) {
+        [this, alive = alive_, id, folder_path, raw_name, final_name](const SaveProbe& out) {
             if (!*alive) {
                 return;
             }
+            if (id != pick_ask_id_) {
+                return;
+            }
             pick_asking_.reset();
+            pick_ask_key_.clear();
             if (!pick_) {
                 return;
             }
-            if (missing) {
-                show_message(fs::unmounted_text(*missing), true);
+            const std::shared_ptr<Folder> shown = current_folder();
+            if (!shown || shown->path() != folder_path || pick_bar_.name() != raw_name) {
                 return;
             }
-            then();
+            if (out.raw_is_dir) {
+                const std::string proposed = pick_->name;
+                open(folder_path / raw_name);  // a folder's name: into it, as a chooser does
+                pick_bar_.set_name(proposed);
+                return;
+            }
+            if (final_name != raw_name) {
+                pick_bar_.set_name(final_name);
+            }
+            if (!out.unmounted.empty()) {
+                show_message(out.unmounted, true);
+                return;
+            }
+            if (out.target_is_dir) {
+                show_message(core::trf("A folder named “{}” already exists", final_name), true);
+                pick_bar_.set_name_focused(true);
+                return;
+            }
+            const std::filesystem::path target = folder_path / final_name;
+            if (!out.target_exists) {
+                choose({target});
+                return;
+            }
+            confirm_.open(
+                core::trf("Replace “{}”?", final_name),
+                core::trf("A file with this name is already in {}.",
+                          folder_path.filename().string()),
+                core::tr("Replace"),
+                [this, folder_path, target, final_name](bool confirmed) {
+                    if (!confirmed) {
+                        return;
+                    }
+                    confirm_save_replace(folder_path, target, final_name);
+                },
+                core::tr("The application writes its file over it."));
+        });
+}
+
+void Browser::confirm_save_replace(const std::filesystem::path& folder_path,
+                                   const std::filesystem::path& target, const std::string& name) {
+    if (!pick_) {
+        return;
+    }
+    pick_ask_job_.cancel();
+    const std::uint64_t id = ++pick_ask_id_;
+    pick_asking_ = folder_path;
+    pick_ask_key_ = folder_path.string();
+    pick_ask_key_.push_back('\0');
+    pick_ask_key_ += "replace";
+    pick_ask_key_.push_back('\0');
+    pick_ask_key_ += name;
+    pick_ask_job_ = watcher_.probe(
+        folder_path,
+        [target](const core::CancelToken& token) {
+            if (token.cancelled()) {
+                return false;
+            }
+            std::error_code ignored;
+            return std::filesystem::is_directory(std::filesystem::status(target, ignored));
+        },
+        [this, alive = alive_, id, folder_path, target, name](bool is_dir) {
+            if (!*alive) {
+                return;
+            }
+            if (id != pick_ask_id_) {
+                return;
+            }
+            pick_asking_.reset();
+            pick_ask_key_.clear();
+            if (!pick_) {
+                return;
+            }
+            const std::shared_ptr<Folder> shown = current_folder();
+            if (!shown || shown->path() != folder_path || pick_bar_.name() != name) {
+                return;
+            }
+            if (is_dir) {
+                show_message(core::trf("A folder named “{}” already exists", name), true);
+                pick_bar_.set_name_focused(true);
+                return;
+            }
+            choose({target});
         });
 }
 
@@ -8898,20 +8989,82 @@ void Browser::save_files_into(const std::filesystem::path& folder) {
     if (!pick_ || !folder.is_absolute()) {
         return;
     }
-    when_mounted(folder, [this, folder] { save_files_mounted(folder); });
+    const std::shared_ptr<Folder> shown = current_folder();
+    const std::filesystem::path shown_path = shown ? shown->path() : std::filesystem::path{};
+    std::string key = folder.string();
+    key.push_back('\0');
+    key += "files";
+    if (pick_asking_ && pick_ask_key_ == key) {
+        show_message(core::trf("Still waiting for {} to answer", pick_asking_->string()), false);
+        return;
+    }
+    pick_ask_job_.cancel();
+    const std::uint64_t id = ++pick_ask_id_;
+    pick_asking_ = folder;
+    pick_ask_key_ = std::move(key);
+
+    struct SaveFilesProbe {
+        std::string unmounted;
+        std::vector<std::filesystem::path> paths;
+        std::vector<std::string> there;
+    };
+
+    pick_ask_job_ = watcher_.probe(
+        folder,
+        [folder, files = pick_->files](const core::CancelToken& token) {
+            SaveFilesProbe out;
+            if (token.cancelled()) {
+                return out;
+            }
+            if (const std::optional<fs::FstabMount> missing =
+                    fs::missing_mount(fs::kFstab, folder)) {
+                out.unmounted = fs::unmounted_text(*missing);
+                return out;
+            }
+            if (token.cancelled()) {
+                return out;
+            }
+            out.paths.reserve(files.size());
+            for (const std::string& name : files) {
+                if (token.cancelled()) {
+                    return out;
+                }
+                const std::filesystem::path target = folder / name;
+                std::error_code error;
+                if (std::filesystem::exists(std::filesystem::symlink_status(target, error))) {
+                    out.there.push_back(name);
+                }
+                out.paths.push_back(target);
+            }
+            return out;
+        },
+        [this, alive = alive_, id, folder, shown_path](SaveFilesProbe out) {
+            if (!*alive) {
+                return;
+            }
+            if (id != pick_ask_id_) {
+                return;
+            }
+            pick_asking_.reset();
+            pick_ask_key_.clear();
+            if (!pick_) {
+                return;
+            }
+            const std::shared_ptr<Folder> now = current_folder();
+            if (!now || now->path() != shown_path) {
+                return;
+            }
+            if (!out.unmounted.empty()) {
+                show_message(out.unmounted, true);
+                return;
+            }
+            save_files_mounted(folder, std::move(out.paths), std::move(out.there));
+        });
 }
 
-void Browser::save_files_mounted(const std::filesystem::path& folder) {
-    std::vector<std::filesystem::path> paths;
-    std::vector<std::string> there;
-    for (const std::string& name : pick_->files) {
-        const std::filesystem::path target = folder / name;
-        std::error_code error;
-        if (std::filesystem::exists(std::filesystem::symlink_status(target, error))) {
-            there.push_back(name);
-        }
-        paths.push_back(target);
-    }
+void Browser::save_files_mounted(const std::filesystem::path& folder,
+                                 std::vector<std::filesystem::path> paths,
+                                 std::vector<std::string> there) {
     if (there.empty()) {
         choose(std::move(paths));
         return;

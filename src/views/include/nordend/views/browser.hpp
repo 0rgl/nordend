@@ -1206,12 +1206,16 @@ private:
     void choose(std::vector<std::filesystem::path> paths);
     // Saving: the name typed, into the folder shown (asking before replacing).
     void save_pick();
+    // After confirming Replace in save_pick(): re-checks off the window thread that target did not
+    // become a folder meanwhile, then chooses it.
+    void confirm_save_replace(const std::filesystem::path& folder_path,
+                              const std::filesystem::path& target, const std::string& name);
     // Saving several: the names into folder (asking before replacing any).
     void save_files_into(const std::filesystem::path& folder);
-    void save_files_mounted(const std::filesystem::path& folder);
-    // Saving goes on with then once fstab has been asked about folder on a worker (a share
-    // unmounted since it was listed); one question at a time.
-    void when_mounted(const std::filesystem::path& folder, std::function<void()> then);
+    void save_files_mounted(const std::filesystem::path& folder,
+                            std::vector<std::filesystem::path> paths,
+                            std::vector<std::string> there);
+    void cancel_pick();
     void apply_pick_filter();
     void update_pick_items();
     void sync_save_filter_from_name();
@@ -1437,7 +1441,10 @@ private:
     std::function<void()> cancel_;
     std::function<void()> pending_exit_;
     std::optional<Pick> pick_;
-    std::optional<std::filesystem::path> pick_asking_;  // the folder when_mounted() waits for
+    std::optional<std::filesystem::path> pick_asking_;  // the folder a save probe waits for
+    std::string pick_ask_key_;
+    std::uint64_t pick_ask_id_{0};
+    core::CancelToken pick_ask_job_;
     Chosen chosen_;
     fs::Listing::Only only_;            // what the chooser's filter lets the views list
     std::uint64_t menu_generation_{0};  // a submenu found late fills only the menu it was for

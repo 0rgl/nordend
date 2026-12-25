@@ -450,7 +450,7 @@ TEST_CASE("pick: saving, the name typed into the folder shown, asked before repl
     f.press(XKB_KEY_Return);
     REQUIRE(run_until(f.loop, [&f] { return f.browser.confirm_dialog().is_open(); }));
     f.press(XKB_KEY_Return);  // Replace
-    REQUIRE(f.chosen.size() == 2);
+    REQUIRE(run_until(f.loop, [&f] { return f.chosen.size() == 2; }));
     CHECK(f.chosen[1] == std::vector<stdfs::path>{f.root / "a.jpg"});
 
     // A folder's name: into it.
@@ -816,8 +816,10 @@ TEST_CASE("pick: saving refuses a folder after appending an extension or before 
     stdfs::create_directory(f.root / "race.png");
     f.press(XKB_KEY_Return);
     CHECK_FALSE(f.browser.confirm_dialog().is_open());
+    REQUIRE(run_until(f.loop, [&f] {
+        return f.browser.status_bar().message().find("race.png") != std::string::npos;
+    }));
     CHECK(f.chosen.empty());
-    CHECK(f.browser.status_bar().message().find("race.png") != std::string::npos);
 }
 
 TEST_CASE("pick: refuses trash and returns real paths from search results") {
@@ -931,5 +933,62 @@ TEST_CASE("browser: closing while background jobs are in flight does not crash")
             browser.new_empty_file();
         }
         // Destroy immediately before the worker finishes and before loop drains posted callbacks.
+    }
+}
+
+TEST_CASE("pick: late save results are ignored when name, folder or cancel changes") {
+    // Changing the typed name while the save probe is in flight drops the stale result.
+    {
+        Fixture f;
+        Browser::Pick options;
+        options.save = true;
+        options.name = "first.txt";
+        f.pick(options);
+        f.browser.accept_pick();
+        f.press(XKB_KEY_a, {.ctrl = true});
+        f.type("second.txt");
+        REQUIRE(run_until(f.loop, [&f] { return !f.browser.loading(); }));
+        CHECK(f.chosen.empty());
+    }
+
+    // Navigating to another folder while the save probe is in flight drops the stale result.
+    {
+        Fixture f;
+        Browser::Pick options;
+        options.save = true;
+        options.name = "first.txt";
+        f.pick(options);
+        f.browser.accept_pick();
+        f.browser.open(f.root / "photos");
+        REQUIRE(run_until(f.loop, [&f] { return !f.browser.loading(); }));
+        CHECK(f.chosen.empty());
+        CHECK(f.shown()->path() == f.root / "photos");
+    }
+
+    // Pressing Escape (Cancel) while the save probe is in flight cancels immediately and ignores
+    // the late probe result.
+    {
+        Fixture f;
+        Browser::Pick options;
+        options.save = true;
+        options.name = "first.txt";
+        f.pick(options);
+        f.browser.accept_pick();
+        f.press(XKB_KEY_Escape);
+        CHECK(f.cancelled == 1);
+        REQUIRE(run_until(f.loop, [&f] { return !f.browser.loading(); }));
+        CHECK(f.chosen.empty());
+    }
+
+    // Multi-file save drops a stale result if the folder changes while waiting.
+    {
+        Fixture f;
+        Browser::Pick options;
+        options.files = {"new1.txt", "new2.txt"};
+        f.pick(options);
+        f.browser.accept_pick();
+        f.browser.open(f.root / "photos");
+        REQUIRE(run_until(f.loop, [&f] { return !f.browser.loading(); }));
+        CHECK(f.chosen.empty());
     }
 }
