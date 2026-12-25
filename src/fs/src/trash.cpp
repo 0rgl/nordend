@@ -999,9 +999,10 @@ bool Restorer::put_back(const Found& item, const std::filesystem::path& director
     if (replace) {
         struct stat item_info{};
         struct stat target_info{};
+        struct stat dest_dir{};
         if (lstat(item.item.c_str(), &item_info) == 0 && S_ISLNK(item_info.st_mode) &&
-            lstat(target.c_str(), &target_info) == 0 &&
-            link_leads_to(item.item, directory, target_info)) {
+            lstat(target.c_str(), &target_info) == 0 && stat(directory.c_str(), &dest_dir) == 0 &&
+            link_leads_to(item.item, directory, dest_dir, name, &target_info)) {
             result_.errors.push_back(
                 core::trf("{}: the link leads to what it would replace", where));
             return false;

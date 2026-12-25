@@ -106,7 +106,8 @@ std::error_code replace_with_link(int folder, const std::filesystem::path& conte
 }  // namespace
 
 bool link_leads_to(const std::filesystem::path& link, const std::filesystem::path& base_dir,
-                   const struct stat& target) {
+                   const struct stat& target_folder, std::string_view target_name,
+                   const struct stat* target_entry) {
     constexpr std::size_t kMaxPending = 4096;
     const auto push_parts = [](std::vector<std::string>& pending, const std::filesystem::path& p) {
         std::vector<std::string> parts;
@@ -134,8 +135,10 @@ bool link_leads_to(const std::filesystem::path& link, const std::filesystem::pat
     if (first.is_absolute()) {
         cur = "/";
     } else {
-        const std::filesystem::path dir = std::filesystem::canonical(base_dir, error);
-        cur = error ? base_dir : dir;
+        const std::filesystem::path origin =
+            base_dir.empty() ? std::filesystem::path{"."} : base_dir;
+        const std::filesystem::path dir = std::filesystem::canonical(origin, error);
+        cur = error ? origin : dir;
     }
     std::vector<std::string> pending;
     if (!push_parts(pending, first)) {
@@ -152,13 +155,22 @@ bool link_leads_to(const std::filesystem::path& link, const std::filesystem::pat
             cur = cur.parent_path();
             continue;
         }
+        const std::filesystem::path parent = cur;
         cur /= part;
         struct stat info{};
         if (lstat(cur.c_str(), &info) != 0) {
             return false;
         }
-        if (info.st_dev == target.st_dev && info.st_ino == target.st_ino) {
-            return true;
+        const bool same_name = part == target_name;
+        const bool same_entry = target_entry != nullptr && info.st_dev == target_entry->st_dev &&
+                                info.st_ino == target_entry->st_ino &&
+                                (info.st_nlink == 1 || only_case_differs(part, target_name));
+        if (same_name || same_entry) {
+            struct stat dir_info{};
+            if (stat(parent.c_str(), &dir_info) == 0 && dir_info.st_dev == target_folder.st_dev &&
+                dir_info.st_ino == target_folder.st_ino) {
+                return true;
+            }
         }
         if (S_ISLNK(info.st_mode)) {
             if (++steps > kMaxLinkSteps) {
@@ -168,7 +180,7 @@ bool link_leads_to(const std::filesystem::path& link, const std::filesystem::pat
             if (error || raw.empty()) {
                 return false;
             }
-            cur = raw.is_absolute() ? std::filesystem::path{"/"} : cur.parent_path();
+            cur = raw.is_absolute() ? std::filesystem::path{"/"} : parent;
             if (!push_parts(pending, raw)) {
                 return false;
             }
@@ -348,8 +360,8 @@ TransferResult run_link(const TransferRequest& request, const core::CancelToken&
             const bool item_is_link = lstat(item.c_str(), &current_info) == 0
                                           ? S_ISLNK(current_info.st_mode)
                                           : S_ISLNK(info.st_mode);
-            if (item_is_link &&
-                link_leads_to(item, item.parent_path(), still_there ? current_there : there)) {
+            if (item_is_link && link_leads_to(item, item.parent_path(), to, base,
+                                              still_there ? &current_there : nullptr)) {
                 result.errors.push_back(
                     core::trf("{}: the link leads to what it would replace", base));
                 continue;

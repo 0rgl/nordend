@@ -11,15 +11,21 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
   - Copies onto gvfs and kio-fuse mounts (`takes_copies_only()`) now write the files inside a new
     folder through a temporary name and a rename as well, then check the size. `close()` on gvfs
     returns before the upload ends, so its error was lost. Extraction, compression and a new file
-    from a template do the same. Other disks and rclone work as before.
+    from a template share the same check. A file of the wrong size is removed. If the server reports
+    size 0 for a file that is not empty, the file stays and the error says it could not be checked.
+    Other disks and rclone work as before.
   - A darktable `.xmp` in the trash belongs to at most one photo of its original path: the one with
-    the closest `DeletionDate`, then the one with the matching name in `files/`. When neither
-    decides, a permanent delete leaves the `.xmp` in the trash.
-  - `ArchiveTree` stops at 256 levels and at 65,536 folders made from paths alone, fails with
-    `Failure::too_large` and frees its memory. A 6 KB archive with 400 deep paths took over 3 GB;
-    it is now refused at 6 MB.
-  - "Link Here" with Replace follows the dragged link (up to 40 steps) and refuses when a step is
-    the entry it would replace. A hard link to that entry is still allowed.
+    the closest `DeletionDate`. Names in `files/` break a tie only when there are as many `.xmp`
+    files as photos. If any date is missing or malformed, dates are not used. An `.xmp` that cannot
+    be matched stays in the trash on delete and on restore.
+  - `ArchiveTree` stops at 256 levels and at 256 MiB for its paths and a fixed cost per entry, fails
+    with `Failure::too_large` and frees its memory. The kept trees share the same 256 MiB, and the
+    newest one always stays. A 6 KB archive with 400 deep paths took over 3 GB; it is now refused
+    at 6 MB. An archive close to 1,000,000 entries with long paths can be refused too.
+  - With Replace, copy, move (also inside merged folders), restore from the trash and "Link Here"
+    call `link_leads_to()`. It follows the link for up to 40 steps and refuses when a step is the
+    entry being replaced, compared by folder and name. A link to another hard link of that file is
+    still allowed.
 
 ---
 
