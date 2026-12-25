@@ -664,3 +664,70 @@ TEST_CASE("devices: unmount and eject are refused when a disk sits under the tra
     f.browser.cancel_transfer();
     REQUIRE(run_until(f.loop, [&f] { return f.browser.transfers_pending() == 0; }));
 }
+
+TEST_CASE("devices: trashing on another disk does not block unmounting the home disk") {
+    Fixture f;
+    const fs::path home_disk = f.dir.path / "home_disk";
+    const fs::path home_trash = home_disk / ".local" / "share" / "Trash";
+    const fs::path usb = f.dir.path / "usb";
+    const fs::path src = f.dir.path / "src";
+    const fs::path dst = f.dir.path / "dst";
+    fs::create_directories(home_trash);
+    fs::create_directories(usb);
+    fs::create_directories(src);
+    fs::create_directories(dst);
+    std::ofstream{usb / "clip.txt"} << "on usb";
+    std::ofstream{src / "a.txt"} << "new";
+    std::ofstream{dst / "a.txt"} << "existing";
+
+    f.browser.set_home_trash(home_trash);
+    nordend::views::Devices devices{
+        .mount = {},
+        .unmount =
+            [&f](const std::string& volume, nordend::views::Devices::Done done) {
+                f.calls.push_back("unmount " + volume);
+                f.loop.post([done = std::move(done)] { done({}); });
+            },
+        .eject = {},
+        .mount_image = {},
+        .unlock = {},
+        .lock = {},
+    };
+    f.browser.set_devices(std::move(devices));
+
+    Place home_place{.section = Place::Section::drives,
+                     .label = "HomeDisk",
+                     .path = home_disk,
+                     .icon = "usb",
+                     .disk = {.volume = "/dev/sda1", .mounted = true}};
+    Place usb_place{.section = Place::Section::drives,
+                    .label = "USB",
+                    .path = usb,
+                    .icon = "usb",
+                    .disk = {.volume = "/dev/sdb1", .mounted = true}};
+    f.browser.set_places({home_place, usb_place});
+
+    // Hold the transfer queue on a conflict card, then queue a Trash operation from usb.
+    f.browser.go_to(src, "a.txt");
+    REQUIRE(f.settle());
+    f.browser.take_selection(false);
+    f.browser.open(dst);
+    REQUIRE(f.settle());
+    f.browser.paste();
+    REQUIRE(run_until(f.loop, [&f] { return f.browser.conflict_dialog().is_open(); }));
+
+    f.browser.go_to(usb, "clip.txt");
+    REQUIRE(f.settle());
+    f.browser.trash();
+    REQUIRE(f.browser.transfers_pending() == 2);
+
+    // The usb drive is busy because it is the trash source, while home_disk is not blocked.
+    f.browser.unmount_place(usb_place);
+    CHECK(f.calls.empty());
+    f.browser.unmount_place(home_place);
+    REQUIRE(run_until(f.loop, [&f] { return !f.calls.empty(); }));
+    CHECK(f.calls == std::vector<std::string>{"unmount /dev/sda1"});
+
+    f.browser.cancel_transfer();
+    REQUIRE(run_until(f.loop, [&f] { return f.browser.transfers_pending() == 0; }));
+}
