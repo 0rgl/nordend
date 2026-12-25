@@ -299,6 +299,8 @@ std::string InfoPane::size_text() const {
 void InfoPane::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme::Palette& palette,
                     ui::IconSet& icons, const Folder& folder, Clock::time_point now) {
     toggle_ = {};
+    shown_name_.clear();
+    shown_icon_.clear();
     bounds_ = bounds;
     // Scrolls when the content (as tall as at the last draw) does not fit.
     scroller_.set_extent(content_height_, bounds.height);
@@ -311,6 +313,7 @@ void InfoPane::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme:
         renderer.pop_clip();
     };
     const auto icon = [&](std::string_view name, ui::Color color) {
+        shown_icon_.assign(name);
         icons.draw(renderer, name, out.left() + ((out.width() - kIconSize) / 2.0F), out.y(),
                    kIconSize, color);
         out.skip(kIconSize + 18.0F);
@@ -386,9 +389,10 @@ void InfoPane::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme:
     } else {
         measure({}, {});
     }
-    // For search results as a whole the pane shows only how many there are.
+    // For search results and the trash folder as a whole the pane shows only the count.
     const bool results = single == nullptr && folder.is_search();
-    if (in_archive || results) {
+    const bool trash = single == nullptr && folder.is_trash();
+    if (in_archive || results || trash) {
         forget_summary();
     } else {
         request(path, single == nullptr ? 0 : single->modified_ns,
@@ -428,7 +432,7 @@ void InfoPane::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme:
         video_thumbnail = thumbnails_->lookup(path, single->modified_ns, preview_size());
     }
     if (single == nullptr) {
-        icon(results ? "files" : "folder", palette.primary);
+        icon(results ? "files" : (trash ? "trash" : "folder"), palette.primary);
     } else if (kind == preview::Kind::image) {
         // A square as wide as the pane (at most half its height), always reserved: nothing
         // moves when the thumbnail arrives.
@@ -481,14 +485,17 @@ void InfoPane::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme:
     }
     if (results) {
         name = results_title(folder.model().search().query);
+    } else if (trash) {
+        name = core::tr("Trash");
     }
+    shown_name_ = name;
     out.centered(name, 15.0F, palette.on_surface, 22.0F);
     std::string type = core::tr("Folder");
     if (single != nullptr) {
         type =
             typed.mime == fs::kUnknownMime ? std::string{"…"} : std::string{mime.name(typed.mime)};
     }
-    if (!results) {
+    if (!results && !trash) {
         out.centered(type, kSmallSize, palette.on_surface_variant, 20.0F);
     }
 

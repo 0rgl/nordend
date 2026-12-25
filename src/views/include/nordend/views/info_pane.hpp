@@ -110,6 +110,13 @@ public:
     // The folder's size is all added up (tests).
     [[nodiscard]] bool folder_size_done() const noexcept { return size_done_; }
 
+    // Heading, icon and details toggle from the last draw (tests).
+    [[nodiscard]] const std::string& shown_name() const noexcept { return shown_name_; }
+
+    [[nodiscard]] const std::string& shown_icon() const noexcept { return shown_icon_; }
+
+    [[nodiscard]] bool has_toggle() const noexcept { return toggle_.width > 0.0F; }
+
 private:
     // No summary (inside an archive: nothing to read from disk).
     void forget_summary();
@@ -141,6 +148,8 @@ private:
     float width_{kWidth};
     ui::Rect bounds_{};  // as last drawn
     ui::Rect toggle_{};  // "More details", as last drawn; empty when not shown
+    std::string shown_name_;
+    std::string shown_icon_;
     ui::Scroller scroller_;
     float content_height_{0.0F};  // of the last draw
     // False once destroyed: results still on their way find out here.
