@@ -10,7 +10,6 @@
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
-#include <initializer_list>
 #include <set>
 #include <spawn.h>
 #include <string>
@@ -38,7 +37,7 @@ struct Ran {
 
 // Runs program with args in the folder at (optional env replaces environ), and collects what it
 // printed and how it ended.
-Ran run(const std::string& program, std::initializer_list<std::string> args,
+Ran run(const std::string& program, const std::vector<std::string>& args,
         const std::filesystem::path& at, std::vector<std::string> env = {}) {
     std::array<int, 2> ends{-1, -1};
     REQUIRE(::pipe2(ends.data(), O_CLOEXEC) == 0);
@@ -48,7 +47,7 @@ Ran run(const std::string& program, std::initializer_list<std::string> args,
     posix_spawn_file_actions_adddup2(&actions, ends[1], STDERR_FILENO);
     posix_spawn_file_actions_addchdir_np(&actions, at.c_str());
     std::vector<std::string> words{program};
-    words.insert(words.end(), args);
+    words.insert(words.end(), args.begin(), args.end());
     std::vector<char*> argv;
     argv.reserve(words.size() + 1);
     for (std::string& word : words) {
@@ -272,5 +271,156 @@ TEST_CASE("nordend-setup: normalizes --prefix and fails on an empty file list") 
                 dir.path, env);
         CHECK(exit_code(root) != 0);
         CHECK(contains(root.out, "/ belongs to your package manager"));
+    }
+}
+
+TEST_CASE("nordend-setup: same version skips build but runs the portal step") {
+    const std::filesystem::path script =
+        std::filesystem::path{NORDEND_TEST_DATA}.parent_path().parent_path() / "scripts" /
+        "nordend-setup";
+    REQUIRE(std::filesystem::exists(script));
+
+    const auto write_exec = [](const std::filesystem::path& path, std::string_view body) {
+        std::filesystem::create_directories(path.parent_path());
+        std::ofstream{path} << body;
+        REQUIRE(::chmod(path.c_str(), 0755) == 0);
+    };
+
+    struct Case {
+        std::string mode;
+        bool yes;           // --yes; without it there is no terminal to ask on
+        bool recorded;      // the portal file was copied before and is gone now
+        std::string fails;  // the file that cannot be written; "cache": in the cache folder
+        int exit;
+        bool copied;
+    };
+
+    const std::vector<Case> cases{
+        {.mode = "install", .yes = true, .recorded = false, .fails = {}, .exit = 0, .copied = true},
+        {.mode = "update", .yes = true, .recorded = true, .fails = {}, .exit = 0, .copied = true},
+        {.mode = "update", .yes = true, .recorded = false, .fails = {}, .exit = 0, .copied = false},
+        {.mode = "update",
+         .yes = false,
+         .recorded = false,
+         .fails = {},
+         .exit = 0,
+         .copied = false},
+        {.mode = "install",
+         .yes = false,
+         .recorded = false,
+         .fails = {},
+         .exit = 0,
+         .copied = false},
+        {.mode = "install",
+         .yes = true,
+         .recorded = false,
+         .fails = "install-record",
+         .exit = 1,
+         .copied = false},
+        {.mode = "install",
+         .yes = true,
+         .recorded = false,
+         .fails = "installed-files",
+         .exit = 1,
+         .copied = false},
+        {.mode = "install",
+         .yes = true,
+         .recorded = false,
+         .fails = "cache",
+         .exit = 1,
+         .copied = false},
+    };
+    for (const Case& at : cases) {
+        CAPTURE(at.mode);
+        CAPTURE(at.yes);
+        CAPTURE(at.recorded);
+        CAPTURE(at.fails);
+        const nordend::test::TempDir dir;
+        const std::filesystem::path fake_bin = dir.path / "fake-bin";
+        const std::filesystem::path prefix = dir.path / "opt";
+        const std::filesystem::path portal_dir = dir.path / "portals";
+        const std::filesystem::path build_marker = dir.path / "build-ran";
+        std::filesystem::create_directories(portal_dir);
+        std::filesystem::create_directories(dir.path / "home" / ".cache");
+        std::filesystem::create_directories(prefix / "share" / "nordend");
+        std::filesystem::create_directories(prefix / "share" / "xdg-desktop-portal" / "portals");
+
+        // Stub build tools so the test works offline without dev packages and fails if a build
+        // is attempted.
+        write_exec(
+            fake_bin / "c++",
+            "#!/bin/sh\n"
+            "case \"$1\" in -dumpfullversion) echo 15.0.0 ;; *) echo 'g++ 15.0.0' ;; esac\n");
+        write_exec(fake_bin / "cmake",
+                   "#!/bin/sh\n"
+                   "if [ \"$1\" = --version ]; then echo 'cmake version 3.30.0'; exit 0; fi\n"
+                   "echo ran > \"" +
+                       build_marker.string() + "\"\nexit 1\n");
+        write_exec(fake_bin / "ninja", "#!/bin/sh\necho 1.12.0\n");
+        write_exec(fake_bin / "msgfmt", "#!/bin/sh\necho 'msgfmt 0.22'\n");
+        write_exec(fake_bin / "pkg-config", "#!/bin/sh\nexit 0\n");
+        write_exec(fake_bin / "git",
+                   "#!/bin/sh\n"
+                   "if [ \"$1\" = --version ]; then echo 'git version 2.45.0'; exit 0; fi\n"
+                   "if [ \"$1\" = ls-remote ]; then\n"
+                   "  printf '0000000000000000000000000000000000000000\\trefs/tags/v0.19.2\\n'\n"
+                   "  exit 0\n"
+                   "fi\n"
+                   "echo ran > \"" +
+                       build_marker.string() + "\"\nexit 1\n");
+
+        if (at.fails == "cache") {
+            std::filesystem::create_directories(dir.path / "home" / ".cache" / "nordend-setup" /
+                                                "install-record");
+        } else if (!at.fails.empty()) {
+            write_exec(fake_bin / "install",
+                       "#!/bin/sh\n"
+                       "case \"$*\" in */" +
+                           at.fails +
+                           "*) exit 1 ;; esac\n"
+                           "PATH=${PATH#*:} exec install \"$@\"\n");
+        }
+
+        write_exec(prefix / "bin" / "nordend", "#!/bin/sh\necho 'nordend 0.19.2'\n");
+        std::ofstream{prefix / "share" / "xdg-desktop-portal" / "portals" / "nordend.portal"}
+            << "[portal]\nDBusName=io.github.rgl.Nordend.Portal\n";
+        std::ofstream{prefix / "share" / "nordend" / "install-record"}
+            << "version=0.19.2\ncommit=abcdef\nprefix=" << prefix.string()
+            << "\nportal=" << (at.recorded ? (portal_dir / "nordend.portal").string() : "") << '\n';
+        std::ofstream{prefix / "share" / "nordend" / "installed-files"}
+            << (prefix / "bin" / "nordend").string() << '\n'
+            << (prefix / "share" / "nordend" / "install-record").string() << '\n'
+            << (prefix / "share" / "nordend" / "installed-files").string() << '\n';
+
+        const char* const sys_path = std::getenv("PATH");  // NOLINT(concurrency-mt-unsafe)
+        const std::vector<std::string> env{
+            "HOME=" + (dir.path / "home").string(),
+            "XDG_CACHE_HOME=" + (dir.path / "home" / ".cache").string(),
+            "TMPDIR=" + dir.path.string(),
+            "NORDEND_SETUP_PORTAL_DIR=" + portal_dir.string(),
+            "PATH=" + fake_bin.string() + ":" + (sys_path != nullptr ? sys_path : "/usr/bin:/bin"),
+            "NO_COLOR=1"};
+
+        std::vector<std::string> args{script.string(), "--no-color", at.mode, "--prefix",
+                                      prefix.string()};
+        if (at.yes) {
+            args.emplace_back("--yes");
+        }
+        const Ran ran = run("/bin/sh", args, dir.path, env);
+        CHECK(exit_code(ran) == at.exit);
+        CHECK_FALSE(std::filesystem::exists(build_marker));
+        CHECK(std::filesystem::exists(portal_dir / "nordend.portal") == at.copied);
+        if (!at.copied) {
+            CHECK(contains(
+                nordend::core::read_text_file(prefix / "share" / "nordend" / "install-record").text,
+                "version=0.19.2"));
+            continue;
+        }
+        const nordend::core::TextFile record =
+            nordend::core::read_text_file(prefix / "share" / "nordend" / "install-record");
+        CHECK(contains(record.text, "portal=" + (portal_dir / "nordend.portal").string()));
+        const nordend::core::TextFile files =
+            nordend::core::read_text_file(prefix / "share" / "nordend" / "installed-files");
+        CHECK(contains(files.text, (portal_dir / "nordend.portal").string()));
     }
 }
