@@ -11,6 +11,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 #include <xkbcommon/xkbcommon-keysyms.h>
@@ -23,7 +24,9 @@
 #include "nordend/fs/entry.hpp"
 #include "nordend/fs/file_filter.hpp"
 #include "nordend/fs/mime.hpp"
+#include "nordend/fs/search.hpp"
 #include "nordend/fs/sort.hpp"
+#include "nordend/fs/trash.hpp"
 #include "nordend/theme/palette.hpp"
 #include "nordend/ui/geometry.hpp"
 #include "nordend/ui/icons.hpp"
@@ -815,4 +818,90 @@ TEST_CASE("pick: saving refuses a folder after appending an extension or before 
     CHECK_FALSE(f.browser.confirm_dialog().is_open());
     CHECK(f.chosen.empty());
     CHECK(f.browser.status_bar().message().find("race.png") != std::string::npos);
+}
+
+TEST_CASE("pick: refuses trash and returns real paths from search results") {
+    struct RestoreTrash {
+        nordend::fs::TrashSources saved;
+
+        ~RestoreTrash() { nordend::fs::set_trash_sources(saved); }
+    };
+
+    const RestoreTrash restore{nordend::fs::trash_sources()};
+    const TempDir trash_root;
+    const stdfs::path trash_dir = trash_root.path / "Trash";
+    stdfs::create_directories(trash_dir / "files" / "old");
+    stdfs::create_directories(trash_dir / "info");
+    std::ofstream{trash_dir / "info" / "old.trashinfo"}
+        << "[Trash Info]\nPath=/tmp/old\nDeletionDate=2026-12-01T10:00:00\n";
+    nordend::fs::set_trash_sources(
+        {.home = trash_dir, .tops = std::vector<stdfs::path>{}, .uid = ::geteuid()});
+
+    // Folder chooser in the trash refuses with a message and never yields trash:///.
+    {
+        Fixture f;
+        Browser::Pick options;
+        options.folders = true;
+        f.pick(options);
+        f.browser.open(nordend::fs::trash_path());
+        REQUIRE(run_until(f.loop, [&f] { return !f.browser.loading(); }));
+        f.browser.accept_pick();
+        CHECK(f.chosen.empty());
+        CHECK(f.browser.status_bar().message() == "Restore it first to open it");
+
+        f.cursor_on("old");
+        f.browser.accept_pick();
+        CHECK(f.chosen.empty());
+        CHECK(f.browser.status_bar().message() == "Restore it first to open it");
+    }
+
+    // Saving several files in the trash refuses with a message.
+    {
+        Fixture f;
+        Browser::Pick options;
+        options.files = {"a.txt", "b.txt"};
+        f.pick(options);
+        f.browser.open(nordend::fs::trash_path());
+        REQUIRE(run_until(f.loop, [&f] { return !f.browser.loading(); }));
+        f.cursor_on("old");
+        f.browser.accept_pick();
+        CHECK(f.chosen.empty());
+        CHECK(f.browser.status_bar().message() == "Nothing can be saved in the trash");
+    }
+
+    // Search results hand real absolute paths (path_of) to the application.
+    {
+        Fixture f;
+        stdfs::create_directories(f.root / "sub" / "deep");
+        std::ofstream{f.root / "sub" / "deep" / "x.txt"} << "d";
+
+        Browser::Pick folders;
+        folders.folders = true;
+        f.pick(folders);
+        f.browser.open(nordend::fs::search_path(f.root, "sub"));
+        REQUIRE(run_until(f.loop, [&f] { return !f.browser.loading(); }));
+        // No folder under cursor in search results: refused, never search:///.
+        f.browser.accept_pick();
+        CHECK(f.chosen.empty());
+        // Cursor on matched folder: real absolute path.
+        f.press(XKB_KEY_Home);
+        f.browser.accept_pick();
+        REQUIRE(f.chosen.size() == 1);
+        CHECK(f.chosen[0] == std::vector<stdfs::path>{f.root / "sub"});
+    }
+
+    {
+        Fixture f;
+        stdfs::create_directories(f.root / "sub" / "deep");
+        std::ofstream{f.root / "sub" / "deep" / "x.txt"} << "d";
+
+        Browser::Pick files;
+        f.pick(files);
+        f.browser.open(nordend::fs::search_path(f.root, "x.txt"));
+        REQUIRE(run_until(f.loop, [&f] { return !f.browser.loading(); }));
+        f.press(XKB_KEY_Home);
+        f.browser.accept_pick();
+        REQUIRE(f.chosen.size() == 1);
+        CHECK(f.chosen[0] == std::vector<stdfs::path>{f.root / "sub" / "deep" / "x.txt"});
+    }
 }
