@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <charconv>
+#include <chrono>
 #include <climits>
 #include <cstddef>
 #include <cstdint>
@@ -12,6 +14,7 @@
 #include <fcntl.h>
 #include <format>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -658,9 +661,97 @@ struct Found {
     std::filesystem::path item;       // in files/
     std::filesystem::path info_file;  // in info/
     TrashInfo info;
+    std::int64_t deleted_s{0};
+    bool has_deleted{false};
     bool directory{false};
     bool regular{false};
 };
+
+// Parses DeletionDate ("YYYY-MM-DDTHH:MM:SS") into seconds; false when malformed.
+bool parse_deletion_date(std::string_view text, std::int64_t& seconds) {
+    if (text.size() < 19 || text[4] != '-' || text[7] != '-' || text[10] != 'T' ||
+        text[13] != ':' || text[16] != ':') {
+        return false;
+    }
+    const auto parse = [&](std::size_t pos, std::size_t len, int& out) {
+        const char* const first = text.data() + pos;
+        const char* const last = first + len;
+        if (first[0] < '0' || first[0] > '9') {
+            return false;
+        }
+        const auto [end, ec] = std::from_chars(first, last, out);
+        return ec == std::errc{} && end == last;
+    };
+    int year = 0;
+    int month = 0;
+    int day = 0;
+    int hour = 0;
+    int minute = 0;
+    int second = 0;
+    if (!parse(0, 4, year) || !parse(5, 2, month) || !parse(8, 2, day) || !parse(11, 2, hour) ||
+        !parse(14, 2, minute) || !parse(17, 2, second)) {
+        return false;
+    }
+    if (month < 1 || month > 12 || day < 1 || day > 31 || hour < 0 || hour > 23 || minute < 0 ||
+        minute > 59 || second < 0 || second > 59) {
+        return false;
+    }
+    const std::chrono::year_month_day ymd{std::chrono::year{year},
+                                          std::chrono::month{static_cast<unsigned>(month)},
+                                          std::chrono::day{static_cast<unsigned>(day)}};
+    if (!ymd.ok()) {
+        return false;
+    }
+    const std::int64_t days = std::chrono::sys_days{ymd}.time_since_epoch().count();
+    seconds = (days * 86400) + (static_cast<std::int64_t>(hour) * 3600) +
+              (static_cast<std::int64_t>(minute) * 60) + second;
+    return true;
+}
+
+std::uint64_t date_distance(const Found& a, const Found& b) {
+    if (!a.has_deleted || !b.has_deleted) {
+        return std::numeric_limits<std::uint64_t>::max();
+    }
+    return a.deleted_s >= b.deleted_s ? static_cast<std::uint64_t>(a.deleted_s - b.deleted_s)
+                                      : static_cast<std::uint64_t>(b.deleted_s - a.deleted_s);
+}
+
+// Extracts the collision suffix added to orig_name to produce files_name ("" when unchanged).
+bool trash_tag(std::string_view files_name, std::string_view orig_name, std::string_view& tag) {
+    if (files_name == orig_name) {
+        tag = {};
+        return true;
+    }
+    if (files_name.starts_with(orig_name)) {
+        tag = files_name.substr(orig_name.size());
+        return true;
+    }
+    const std::size_t dot = orig_name.find('.');
+    if (dot == std::string_view::npos) {
+        return false;
+    }
+    const std::string_view prefix = orig_name.substr(0, dot);
+    const std::string_view suffix = orig_name.substr(dot);
+    if (files_name.size() >= orig_name.size() && files_name.starts_with(prefix) &&
+        files_name.ends_with(suffix)) {
+        tag = files_name.substr(prefix.size(), files_name.size() - orig_name.size());
+        return true;
+    }
+    return false;
+}
+
+bool files_name_match(const Found& sidecar, const Found& photo) {
+    const std::string sidecar_file = sidecar.item.filename().string();
+    const std::string photo_file = photo.item.filename().string();
+    if (sidecar_file == photo_file + ".xmp") {
+        return true;
+    }
+    std::string_view sidecar_tag;
+    std::string_view photo_tag;
+    return trash_tag(sidecar_file, sidecar.info.original.filename().string(), sidecar_tag) &&
+           trash_tag(photo_file, photo.info.original.filename().string(), photo_tag) &&
+           sidecar_tag == photo_tag;
+}
 
 // The items of one trash with their info, read once per trash; those read before an error too.
 std::vector<Found> read_trash(const std::filesystem::path& trash, std::error_code& error) {
@@ -681,9 +772,13 @@ std::vector<Found> read_trash(const std::filesystem::path& trash, std::error_cod
         if (!info || !status) {
             continue;
         }
+        std::int64_t deleted_s = 0;
+        const bool has_deleted = parse_deletion_date(info->deleted, deleted_s);
         found.push_back({.item = item,
                          .info_file = entry.path(),
                          .info = std::move(*info),
+                         .deleted_s = deleted_s,
+                         .has_deleted = has_deleted,
                          .directory = S_ISDIR(status->st_mode),
                          .regular = S_ISREG(status->st_mode)});
     }
@@ -700,11 +795,11 @@ public:
         for (std::size_t i = 0; i < found_.size(); ++i) {
             const Found& item = found_[i];
             by_item_.emplace(item.item, i);
-            folders_[item.info.original.parent_path()].names.push_back(
-                item.info.original.filename().string());
-            const auto [it, added] = newest_.emplace(item.info.original, i);
-            if (!added && item.info.deleted > found_[it->second].info.deleted) {
-                it->second = i;
+            const auto [it, added] = by_original_.try_emplace(item.info.original);
+            it->second.push_back(i);
+            if (added) {
+                folders_[item.info.original.parent_path()].names.push_back(
+                    item.info.original.filename().string());
             }
         }
     }
@@ -724,27 +819,112 @@ public:
         return found_[it->second];
     }
 
-    // The darktable sidecars that go with item (a regular file) when it leaves the trash: trashed
-    // from the same folder; the newest of each name. Each folder's names are indexed once.
+    // The darktable sidecars that go with item (a regular file) when it leaves the trash: each
+    // sidecar belongs to at most one photo (closest DeletionDate, tie broken by files/ name).
     [[nodiscard]] std::vector<Found> sidecars(const Found& item) {
         std::vector<Found> sidecars;
         if (!item.regular) {
             return sidecars;
         }
+        const auto self = by_item_.find(item.item);
+        if (self == by_item_.end()) {
+            return sidecars;
+        }
+        const std::size_t item_index = self->second;
         const std::filesystem::path folder = item.info.original.parent_path();
         Folder& names = folders_[folder];
         if (!names.index) {
             names.index.emplace(names.names);
         }
-        for (const std::string& sidecar : names.index->of(item.info.original.filename().string())) {
-            if (const auto it = newest_.find(folder / sidecar); it != newest_.end()) {
-                sidecars.push_back(found_[it->second]);
+        std::vector<std::size_t> photos;
+        if (const auto pit = by_original_.find(item.info.original); pit != by_original_.end()) {
+            for (const std::size_t idx : pit->second) {
+                if (found_[idx].regular) {
+                    photos.push_back(idx);
+                }
+            }
+        }
+        if (photos.empty()) {
+            return sidecars;
+        }
+        for (const std::string& sidecar_name :
+             names.index->of(item.info.original.filename().string())) {
+            const auto xit = by_original_.find(folder / sidecar_name);
+            if (xit == by_original_.end()) {
+                continue;
+            }
+            std::vector<std::size_t> owned;
+            for (const std::size_t xmp : xit->second) {
+                if (owner_of(xmp, photos) == item_index) {
+                    owned.push_back(xmp);
+                }
+            }
+            if (owned.size() == 1) {
+                sidecars.push_back(found_[owned[0]]);
+            } else if (owned.size() > 1) {
+                const std::size_t best = best_sidecar(item_index, owned);
+                if (best != kNoMatch) {
+                    sidecars.push_back(found_[best]);
+                }
             }
         }
         return sidecars;
     }
 
 private:
+    static constexpr std::size_t kNoMatch = std::numeric_limits<std::size_t>::max();
+
+    // The unique photo in photos closest to xmp, or kNoMatch on an unresolvable tie.
+    [[nodiscard]] std::size_t owner_of(std::size_t xmp,
+                                       const std::vector<std::size_t>& photos) const {
+        if (photos.size() == 1) {
+            return photos[0];
+        }
+        std::uint64_t best_dist = std::numeric_limits<std::uint64_t>::max();
+        bool best_name = false;
+        std::size_t winner = kNoMatch;
+        bool tied = false;
+        for (const std::size_t photo : photos) {
+            const std::uint64_t dist = date_distance(found_[xmp], found_[photo]);
+            const bool name = files_name_match(found_[xmp], found_[photo]);
+            const bool better =
+                winner == kNoMatch || dist < best_dist || (dist == best_dist && name && !best_name);
+            if (better) {
+                best_dist = dist;
+                best_name = name;
+                winner = photo;
+                tied = false;
+            } else if (dist == best_dist && name == best_name) {
+                tied = true;
+            }
+        }
+        return tied ? kNoMatch : winner;
+    }
+
+    // The unique sidecar in owned closest to photo, or kNoMatch on an unresolvable tie.
+    [[nodiscard]] std::size_t best_sidecar(std::size_t photo,
+                                           const std::vector<std::size_t>& owned) const {
+        std::uint64_t best_dist = std::numeric_limits<std::uint64_t>::max();
+        bool best_name = false;
+        std::size_t winner = kNoMatch;
+        bool tied = false;
+        for (const std::size_t xmp : owned) {
+            const std::uint64_t dist = date_distance(found_[xmp], found_[photo]);
+            const bool name = files_name_match(found_[xmp], found_[photo]);
+            const bool better =
+                winner == kNoMatch || dist < best_dist || (dist == best_dist && name && !best_name);
+            if (better) {
+                best_dist = dist;
+                best_name = name;
+                winner = xmp;
+                tied = false;
+            } else if (dist == best_dist && name == best_name) {
+                tied = true;
+            }
+        }
+        return tied ? kNoMatch : winner;
+    }
+
     struct Folder {
         std::vector<std::string> names;
         std::optional<SidecarIndex> index;  // over names, made when first asked
@@ -753,8 +933,8 @@ private:
     std::error_code unread_;
     std::vector<Found> found_;
     std::map<std::filesystem::path, std::size_t> by_item_;
-    std::map<std::filesystem::path, std::size_t> newest_;  // by the original path
-    std::map<std::filesystem::path, Folder> folders_;      // by the folder trashed from
+    std::map<std::filesystem::path, std::vector<std::size_t>> by_original_;
+    std::map<std::filesystem::path, Folder> folders_;  // by the folder trashed from
 };
 
 class Restorer {
