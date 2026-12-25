@@ -325,6 +325,7 @@ void DetailsView::reveal_cursor(Folder::Reveal reveal, Clock::time_point now) {
 
 void DetailsView::draw(ui::Renderer& renderer, const ui::Rect& bounds,
                        const theme::Palette& palette, ui::IconSet& icons, Clock::time_point now) {
+    shown_error_.clear();
     if (!folder_) {
         return;
     }
@@ -472,8 +473,8 @@ void DetailsView::draw(ui::Renderer& renderer, const ui::Rect& bounds,
 
     const fs::DirectoryModel& model = folder_->model();
     if (model.error()) {
-        draw_centered(renderer, model.error().message(), rows_, rows_.y + 24.0F, size_.text,
-                      palette.error);
+        shown_error_ = model.problem();
+        draw_centered(renderer, shown_error_, rows_, rows_.y + 24.0F, size_.text, palette.error);
     } else if (entries.empty() && !model.loading()) {
         draw_centered(renderer, empty_text(*folder_), rows_, rows_.y + 24.0F, size_.text,
                       palette.on_surface_variant);
