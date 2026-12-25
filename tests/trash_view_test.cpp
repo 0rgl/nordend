@@ -948,3 +948,155 @@ TEST_CASE("trash: restoring a link with Replace refuses when it leads to the rep
         CHECK(read_file(w / "link.txt") == "kept");
     }
 }
+
+TEST_CASE("trash: sidecar tie needs matching counts and missing dates disable date matching") {
+    const auto set_info = [](const fs::path& trash_dir, const fs::path& item,
+                             const fs::path& original, std::string_view date) {
+        const fs::path info = trash_dir / "info" / (item.filename().string() + ".trashinfo");
+        std::ofstream out{info};
+        out << "[Trash Info]\nPath=" << original.string() << "\n";
+        if (!date.empty()) {
+            out << "DeletionDate=" << date << "\n";
+        }
+    };
+    const auto erase_trashed = [](const Names& paths) {
+        return nordend::fs::run_erase({.kind = TransferKind::erase,
+                                       .source = nordend::fs::trash_path(),
+                                       .names = paths,
+                                       .destination = {}},
+                                      CancelToken{}, {});
+    };
+
+    const std::string t1 = "2026-12-01T10:00:00";
+    const std::string t2 = "2026-12-02T10:00:00";
+
+    // Older photo had no .xmp, so newer photo's .xmp took the matching free name "photo.jpg.xmp".
+    // When dates tie or any photo/.xmp lacks a valid date, the lone .xmp must stay in the trash.
+    struct Case {
+        const char* label;
+        std::string old_date;
+        std::string new_date;
+        std::string xmp_date;
+    };
+
+    for (const Case& c : {
+             Case{"same second", t1, t1, t1},
+             Case{"no dates", "", "", ""},
+             Case{"new pair undated", t1, "", ""},
+             Case{"new photo undated, its xmp dated", t1, "", t2},
+             Case{"xmp undated", t1, t2, ""},
+             Case{"bad date on new photo", t1, "not-a-date", t2},
+         }) {
+        for (const bool erase : {true, false}) {
+            CAPTURE(c.label);
+            CAPTURE(erase);
+            Trashes t;
+            const fs::path files = t.sources.home / "files";
+            const fs::path info = t.sources.home / "info";
+            fs::create_directories(files);
+            fs::create_directories(info);
+            Trashes::make(files / "photo.jpg", "OLD photo");
+            Trashes::make(files / "photo.2.jpg", "NEW photo");
+            Trashes::make(files / "photo.jpg.xmp", "NEW edits");
+            set_info(t.sources.home, files / "photo.jpg", t.photos / "photo.jpg", c.old_date);
+            set_info(t.sources.home, files / "photo.2.jpg", t.photos / "photo.jpg", c.new_date);
+            set_info(t.sources.home, files / "photo.jpg.xmp", t.photos / "photo.jpg.xmp",
+                     c.xmp_date);
+
+            const TransferResult r = erase ? erase_trashed({(files / "photo.jpg").string()})
+                                           : restore({(files / "photo.jpg").string()});
+            CHECK(r.errors.empty());
+            CHECK(r.files_done == 1);
+            CHECK(listing(files) == Names{"photo.2.jpg", "photo.jpg.xmp"});
+            if (!erase) {
+                CHECK(read_file(t.photos / "photo.jpg") == "OLD photo");
+                CHECK_FALSE(fs::exists(t.photos / "photo.jpg.xmp"));
+            }
+        }
+    }
+
+    // Two photos and two .xmp with one .xmp undated and non-matching names: date distance does not
+    // decide, so neither .xmp is taken.
+    {
+        Trashes t;
+        const fs::path files = t.sources.home / "files";
+        const fs::path info = t.sources.home / "info";
+        fs::create_directories(files);
+        fs::create_directories(info);
+        Trashes::make(files / "p1", "OLD photo");
+        Trashes::make(files / "p2", "NEW photo");
+        Trashes::make(files / "x1", "edits 1");
+        Trashes::make(files / "x2", "edits 2");
+        set_info(t.sources.home, files / "p1", t.photos / "photo.jpg", t1);
+        set_info(t.sources.home, files / "p2", t.photos / "photo.jpg", t2);
+        set_info(t.sources.home, files / "x1", t.photos / "photo.jpg.xmp", t1);
+        set_info(t.sources.home, files / "x2", t.photos / "photo.jpg.xmp", "");
+
+        const TransferResult r = erase_trashed({(files / "p1").string()});
+        CHECK(r.errors.empty());
+        CHECK(r.files_done == 1);
+        CHECK(listing(files) == Names{"p2", "x1", "x2"});
+    }
+
+    // Two photos and two .xmp with no dates, but matching names in files/: names still resolve it.
+    {
+        Trashes t;
+        const fs::path files = t.sources.home / "files";
+        const fs::path info = t.sources.home / "info";
+        fs::create_directories(files);
+        fs::create_directories(info);
+        Trashes::make(files / "photo.jpg", "OLD photo");
+        Trashes::make(files / "photo.jpg.xmp", "OLD edits");
+        Trashes::make(files / "photo.2.jpg", "NEW photo");
+        Trashes::make(files / "photo.2.jpg.xmp", "NEW edits");
+        set_info(t.sources.home, files / "photo.jpg", t.photos / "photo.jpg", "");
+        set_info(t.sources.home, files / "photo.jpg.xmp", t.photos / "photo.jpg.xmp", "");
+        set_info(t.sources.home, files / "photo.2.jpg", t.photos / "photo.jpg", "");
+        set_info(t.sources.home, files / "photo.2.jpg.xmp", t.photos / "photo.jpg.xmp", "");
+
+        const TransferResult r = erase_trashed({(files / "photo.jpg").string()});
+        CHECK(r.errors.empty());
+        CHECK(r.files_done == 2);
+        CHECK(listing(files) == Names{"photo.2.jpg", "photo.2.jpg.xmp"});
+    }
+
+    // Single photo with no date and one .xmp with no date: still paired as before.
+    {
+        Trashes t;
+        const fs::path files = t.sources.home / "files";
+        const fs::path info = t.sources.home / "info";
+        fs::create_directories(files);
+        fs::create_directories(info);
+        Trashes::make(files / "photo.jpg", "only photo");
+        Trashes::make(files / "other.xmp", "its edits");
+        set_info(t.sources.home, files / "photo.jpg", t.photos / "photo.jpg", "");
+        set_info(t.sources.home, files / "other.xmp", t.photos / "photo.jpg.xmp", "");
+
+        const TransferResult r = restore({(files / "photo.jpg").string()});
+        CHECK(r.errors.empty());
+        CHECK(r.files_done == 2);
+        CHECK(read_file(t.photos / "photo.jpg") == "only photo");
+        CHECK(read_file(t.photos / "photo.jpg.xmp") == "its edits");
+        CHECK(listing(files).empty());
+    }
+
+    // Single photo with two .xmp where one lacks a date: date distance cannot decide, both stay.
+    {
+        Trashes t;
+        const fs::path files = t.sources.home / "files";
+        const fs::path info = t.sources.home / "info";
+        fs::create_directories(files);
+        fs::create_directories(info);
+        Trashes::make(files / "photo.jpg", "only photo");
+        Trashes::make(files / "photo.jpg.xmp", "edits 1");
+        Trashes::make(files / "photo.2.jpg.xmp", "edits 2");
+        set_info(t.sources.home, files / "photo.jpg", t.photos / "photo.jpg", t1);
+        set_info(t.sources.home, files / "photo.jpg.xmp", t.photos / "photo.jpg.xmp", t1);
+        set_info(t.sources.home, files / "photo.2.jpg.xmp", t.photos / "photo.jpg.xmp", "");
+
+        const TransferResult r = erase_trashed({(files / "photo.jpg").string()});
+        CHECK(r.errors.empty());
+        CHECK(r.files_done == 1);
+        CHECK(listing(files) == Names{"photo.2.jpg.xmp", "photo.jpg.xmp"});
+    }
+}
