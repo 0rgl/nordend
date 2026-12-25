@@ -73,7 +73,10 @@ std::string primary_mime_extension(std::string_view mime_type, const MimeDatabas
 }
 
 // The type a chooser knows a file by: from its name, without reading it.
-MimeId type_by_name(const Entry& entry) {
+MimeId type_by_name(const Entry& entry, const MimeDatabase& database) {
+    if (entry.mime == MimeDatabase::kZeroSize) {
+        return database.to_open(entry.mime, entry.file_name());
+    }
     if (entry.mime != kUnknownMime) {
         return entry.mime;
     }
@@ -126,7 +129,7 @@ bool FileFilterMatch::passes(const Entry& entry) const {
     if (!mime_ || (types_.empty() && media_.empty())) {
         return false;
     }
-    const MimeId mime = type_by_name(entry);
+    const MimeId mime = type_by_name(entry, *mime_);
     return std::ranges::any_of(types_, [&](MimeId type) { return mime_->is_a(mime, type); }) ||
            std::ranges::any_of(
                media_, [&](const std::string& media) { return in_media(*mime_, mime, media); });
