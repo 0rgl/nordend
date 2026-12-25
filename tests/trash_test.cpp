@@ -380,3 +380,37 @@ TEST_CASE("trash: Delete moves the selection to the trash, the cursor goes on") 
     CHECK(folder->cursor_entry()->name == "P1.ORF");
     CHECK(browser.status_bar().message() == "“P3.ORF” moved to the trash");
 }
+
+TEST_CASE("trash: cancelling during folder disk_usage stops walking and omits directorysizes") {
+    const TempDir dir;
+    const fs::path src = dir.path / "src";
+    const fs::path big = src / "big";
+    const fs::path trash_dir = dir.path / "Trash";
+    fs::create_directories(big);
+    for (int i = 0; i < 20; ++i) {
+        std::ofstream{big / std::format("f{:02}.txt", i)} << "data";
+    }
+
+    const nordend::core::CancelToken token;
+    int checks = 0;
+    nordend::fs::TransferCallbacks callbacks;
+    callbacks.wait_if_paused = [&] {
+        // Call 1 is the outer loop check before moving; cancel inside disk_usage on call 3.
+        if (++checks == 3) {
+            token.cancel();
+        }
+    };
+
+    const nordend::fs::TransferResult result =
+        nordend::fs::run_trash({.kind = nordend::fs::TransferKind::trash,
+                                .source = src,
+                                .names = {"big"},
+                                .destination = trash_dir},
+                               token, callbacks);
+    CHECK(result.cancelled);
+    CHECK(result.errors.empty());
+    CHECK(result.placed == Names{"big"});
+    CHECK(fs::is_directory(trash_dir / "files" / "big"));
+    CHECK(checks == 3);  // stopped immediately instead of walking all 20 entries
+    CHECK_FALSE(fs::exists(trash_dir / "directorysizes"));
+}
