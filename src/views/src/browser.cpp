@@ -3806,8 +3806,10 @@ void Browser::new_file(const std::string& name, const std::filesystem::path& fro
                 return;
             }
             if (made.error) {
-                show_message(core::trf("Cannot make a file in {}: {}",
-                                       folder->path().filename().string(), made.error.message()),
+                show_message(made.problem.empty() ? core::trf("Cannot make a file in {}: {}",
+                                                              folder->path().filename().string(),
+                                                              made.error.message())
+                                                  : made.problem,
                              true);
                 return;
             }

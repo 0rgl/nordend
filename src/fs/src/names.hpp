@@ -150,4 +150,14 @@ inline bool same_file(int dir, const char* from, const char* to) {
 [[nodiscard]] bool link_leads_to(const std::filesystem::path& link,
                                  const std::filesystem::path& base_dir, const struct stat& target);
 
+struct VerifiedWrite {
+    std::error_code error;
+    std::string problem;  // empty when verified; ready to show after "{name}: "
+};
+
+// Checks a file placed on a takes_copies_only() mount after rename: must be a regular file
+// matching written bytes. Size 0 for a non-empty write leaves the file in place and reports it as
+// unverifiable; any other size mismatch removes the file.
+[[nodiscard]] VerifiedWrite verify_written_file(int dir, const char* name, std::uint64_t written);
+
 }  // namespace nordend::fs

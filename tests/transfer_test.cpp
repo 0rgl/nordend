@@ -2849,6 +2849,67 @@ TEST_CASE("transfer: new folder files on gvfs go through a temporary name and ch
         CHECK_FALSE(fs::exists(to / "one.jpg"));
     }
 
+    // Server reports size 0 after rename (e.g. WebDAV without getcontentlength): report an error
+    // naming the file, do not count it as done, and keep the written file on disk.
+    {
+        const TempDir dir;
+        const fs::path from = dir.path / "from";
+        const fs::path to = dir.path / "to";
+        fs::create_directories(to);
+        make_source(from);
+        const TempDir elsewhere;
+        const fs::path table = table_of(elsewhere.path, to, "fuse.gvfsd-fuse");
+
+        const TransferResult folder_result = nordend::fs::run_transfer(
+            {.kind = TransferKind::copy,
+             .source = from,
+             .names = {"Trip"},
+             .destination = to,
+             .mount_table = table,
+             .threads = 1},
+            {},
+            {.progress =
+                 [&](const TransferProgress& /*progress*/) {
+                     if (const fs::path part = find_part(to, true); !part.empty()) {
+                         [[maybe_unused]] const int cut = ::truncate(part.c_str(), 0);
+                     }
+                 },
+             .resolve = nullptr});
+        CHECK(folder_result.placed.empty());
+        CHECK(folder_result.files_done == 1);
+        REQUIRE(folder_result.errors.size() == 2);
+        CHECK(std::ranges::any_of(folder_result.errors, [](const std::string& e) {
+            return e == "Trip/big.jpg: size reported as 0; could not verify the written file";
+        }));
+        CHECK(std::ranges::any_of(folder_result.errors, [](const std::string& e) {
+            return e == "Trip/deep/big2.jpg: size reported as 0; could not verify the written file";
+        }));
+        CHECK(fs::exists(to / "Trip" / "big.jpg"));
+        CHECK(fs::exists(to / "Trip" / "deep" / "big2.jpg"));
+        CHECK(read_file(to / "Trip" / "small.txt") == "small");
+
+        const TransferResult file_result = nordend::fs::run_transfer(
+            {.kind = TransferKind::copy,
+             .source = from,
+             .names = {"one.jpg"},
+             .destination = to,
+             .mount_table = table,
+             .threads = 1},
+            {},
+            {.progress =
+                 [&](const TransferProgress& /*progress*/) {
+                     if (const fs::path part = find_part(to, false); !part.empty()) {
+                         [[maybe_unused]] const int cut = ::truncate(part.c_str(), 0);
+                     }
+                 },
+             .resolve = nullptr});
+        CHECK(file_result.placed.empty());
+        CHECK(file_result.files_done == 0);
+        CHECK(file_result.errors ==
+              Names{"one.jpg: size reported as 0; could not verify the written file"});
+        CHECK(fs::exists(to / "one.jpg"));
+    }
+
     // Plain disk: files inside a new folder still write straight under their own names.
     {
         const TempDir dir;
