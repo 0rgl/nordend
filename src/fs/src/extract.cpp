@@ -306,9 +306,12 @@ public:
             return std::move(result_);
         }
         struct stat info{};
-        windows_names_ =
-            ::fstat(destination_.get(), &info) == 0 &&
-            windows_names(mount_type_of(read_proc_file(request_.mount_table), info.st_dev));
+        const std::string mount_type =
+            ::fstat(destination_.get(), &info) == 0
+                ? mount_type_of(read_proc_file(request_.mount_table), info.st_dev)
+                : std::string{};
+        windows_names_ = windows_names(mount_type);
+        copies_only_ = takes_copies_only(mount_type);
         if (windows_names_) {
             fit_names();
         }
@@ -751,7 +754,20 @@ private:
         if (callbacks_.progress) {
             callbacks_.progress(progress_);
         }
-        Fd file{open_beneath(dir, name.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600)};
+        std::string target = name;
+        Fd file;
+        if (copies_only_) {
+            // On gvfs/MTP, write to a temporary name so rename flushes the stream or fails.
+            for (int attempt = 0; attempt < kMostNames; ++attempt) {
+                target = std::format(".nordend-part-{}-{}", ::getpid(), ++temporaries_);
+                file = Fd{open_beneath(dir, target.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600)};
+                if (file.get() >= 0 || errno != EEXIST) {
+                    break;
+                }
+            }
+        } else {
+            file = Fd{open_beneath(dir, target.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600)};
+        }
         if (file.get() < 0) {
             fail(item, errno_text(errno));
             return false;
@@ -759,14 +775,14 @@ private:
         // Never more than the archive says: an entry that holds more is refused by the engine.
         const archive::Read read = sequence.read(entry, file.get(), entry.size);
         if (read.failure != archive::Failure::none || read.bytes != entry.size) {
-            ::unlinkat(dir, name.c_str(), 0);
+            ::unlinkat(dir, target.c_str(), 0);
             fail(item, read.detail.empty() ? std::string_view{core::tr("it could not be read")}
                                            : std::string_view{core::tr(read.detail.c_str())});
             return false;
         }
         // The file as it is, not only the count the engine gave: it may write more, or grow it.
         if (!has_size(file.get(), entry.size)) {
-            ::unlinkat(dir, name.c_str(), 0);
+            ::unlinkat(dir, target.c_str(), 0);
             fail(item, core::tr("not the size the archive says, left out"));
             return false;
         }
@@ -783,9 +799,33 @@ private:
         }
         if (file.close_now() != 0) {
             const int error = errno;
-            ::unlinkat(dir, name.c_str(), 0);
+            ::unlinkat(dir, target.c_str(), 0);
             fail(item, errno_text(error));
             return false;
+        }
+        if (copies_only_) {
+            if (const std::error_code placed =
+                    place_new_at(dir, target.c_str(), dir, name.c_str())) {
+                ::unlinkat(dir, target.c_str(), 0);
+                fail(item, errno_text(placed.value()));
+                return false;
+            }
+            struct stat landed{};
+            if (::fstatat(dir, name.c_str(), &landed, AT_SYMLINK_NOFOLLOW) != 0) {
+                fail(item, errno_text(errno));
+                return false;
+            }
+            if (!S_ISREG(landed.st_mode)) {
+                fail(item, core::tr("not a file after writing"));
+                return false;
+            }
+            if (!std::cmp_equal(landed.st_size, entry.size)) {
+                ::unlinkat(dir, name.c_str(), 0);
+                fail(item, core::trf("not the size written ({} instead of {} bytes)",
+                                     static_cast<std::uint64_t>(std::max<off_t>(landed.st_size, 0)),
+                                     entry.size));
+                return false;
+            }
         }
         progress_.bytes_done = saturating_add(progress_.bytes_done, read.bytes);
         ++progress_.files_done;
@@ -857,6 +897,8 @@ private:
     std::vector<Top> tops_;
     std::string prefix_;         // of every Item::inner: the source folder and '/'
     bool windows_names_{false};  // extracted to FAT, exFAT or NTFS (windows_names)
+    bool copies_only_{false};    // extracted to gvfs, kio-fuse or MTP (takes_copies_only)
+    std::uint64_t temporaries_{0};
     std::unordered_map<std::string, NewNames> new_names_;  // by the archive's folder
     std::size_t parts_walked_{0};                          // of link targets (kMostParts)
     TransferProgress progress_;

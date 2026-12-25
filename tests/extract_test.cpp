@@ -17,13 +17,17 @@
 #include <sys/xattr.h>
 #include <system_error>
 #include <thread>
+#include <unistd.h>
+#include <utility>
 #include <vector>
 #include <xkbcommon/xkbcommon-keysyms.h>
 
 #include <doctest/doctest.h>
 
+#include "nordend/archive/archive.hpp"
 #include "nordend/core/event_loop.hpp"
 #include "nordend/core/worker_pool.hpp"
+#include "nordend/formats/archive/archive.hpp"
 #include "nordend/fs/archive_folder.hpp"
 #include "nordend/fs/directory_watcher.hpp"
 #include "nordend/fs/mime.hpp"
@@ -767,4 +771,111 @@ TEST_CASE("extract: overflowing ZIP64 entry sizes saturate and are refused") {
     const TransferResult result = extract(dir.path / "overflow.zip", names, out);
     CHECK_FALSE(result.refused.empty());
     CHECK(names_in(out).empty());
+}
+
+TEST_CASE("extract: onto a gvfs mount writes files through a temporary name and checks size") {
+    TempDir dir;
+    const std::string big(5000, 'x');
+    dir.write("trip.tar",
+              tar_member("Trip/small.txt", "small") + tar_member("Trip/big.jpg", big) + tar_end());
+
+    const auto restore_reader = [] {
+        nordend::archive::set_entry_reader([](const fs::path& path, nordend::archive::Format format,
+                                              const nordend::archive::Entry& entry, int out_fd,
+                                              std::uint64_t max_bytes) {
+            const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+            if (fd < 0) {
+                return nordend::archive::Read{.failure = nordend::archive::Failure::unreadable,
+                                              .detail = "it could not be opened",
+                                              .bytes = 0};
+            }
+            nordend::archive::Read read =
+                nordend::formats::archive::read_entry(fd, format, entry, out_fd, max_bytes);
+            ::close(fd);
+            return read;
+        });
+    };
+
+    struct RestoreGuard {
+        std::function<void()> restore;
+
+        explicit RestoreGuard(std::function<void()> fn) : restore{std::move(fn)} {}
+
+        ~RestoreGuard() { restore(); }
+
+        RestoreGuard(const RestoreGuard&) = delete;
+        RestoreGuard& operator=(const RestoreGuard&) = delete;
+        RestoreGuard(RestoreGuard&&) = delete;
+        RestoreGuard& operator=(RestoreGuard&&) = delete;
+    } const guard{restore_reader};
+
+    // On gvfs, files go through a temporary name and vanish on server refusal before rename.
+    {
+        const fs::path out = dir.path / "gvfs";
+        fs::create_directories(out);
+        bool saw_temp = false;
+        bool saw_direct = false;
+        nordend::archive::set_entry_reader(
+            [&](const fs::path& path, nordend::archive::Format format,
+                const nordend::archive::Entry& entry, int out_fd, std::uint64_t max_bytes) {
+                const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+                REQUIRE(fd >= 0);
+                nordend::archive::Read read =
+                    nordend::formats::archive::read_entry(fd, format, entry, out_fd, max_bytes);
+                ::close(fd);
+                std::error_code ignored;
+                const fs::path target =
+                    fs::read_symlink(std::format("/proc/self/fd/{}", out_fd), ignored);
+                const std::string name = target.filename().string();
+                if (name.starts_with(".nordend-part-")) {
+                    saw_temp = true;
+                } else {
+                    saw_direct = true;
+                }
+                if (entry.path == "Trip/big.jpg" && !target.empty()) {
+                    ::unlink(target.c_str());
+                }
+                return read;
+            });
+
+        const TransferResult result =
+            extract_onto("fuse.gvfsd-fuse", dir.path / "trip.tar", {"Trip"}, out);
+        CHECK(saw_temp);
+        CHECK_FALSE(saw_direct);
+        CHECK(result.files_done == 1);
+        REQUIRE(result.errors.size() == 1);
+        CHECK(result.errors[0].starts_with("Trip/big.jpg:"));
+        CHECK(read_file(out / "Trip" / "small.txt") == "small");
+        CHECK_FALSE(fs::exists(out / "Trip" / "big.jpg"));
+        CHECK(no_staging(out));
+    }
+
+    // Plain disk: files still write directly under their own names inside staging.
+    {
+        const fs::path out = dir.path / "plain";
+        fs::create_directories(out);
+        bool saw_temp = false;
+        nordend::archive::set_entry_reader(
+            [&](const fs::path& path, nordend::archive::Format format,
+                const nordend::archive::Entry& entry, int out_fd, std::uint64_t max_bytes) {
+                const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+                REQUIRE(fd >= 0);
+                nordend::archive::Read read =
+                    nordend::formats::archive::read_entry(fd, format, entry, out_fd, max_bytes);
+                ::close(fd);
+                std::error_code ignored;
+                const fs::path target =
+                    fs::read_symlink(std::format("/proc/self/fd/{}", out_fd), ignored);
+                if (target.filename().string().starts_with(".nordend-part-")) {
+                    saw_temp = true;
+                }
+                return read;
+            });
+
+        const TransferResult result = extract(dir.path / "trip.tar", {"Trip"}, out);
+        CHECK_FALSE(saw_temp);
+        CHECK(result.errors.empty());
+        CHECK(result.files_done == 2);
+        CHECK(read_file(out / "Trip" / "big.jpg") == big);
+    }
 }

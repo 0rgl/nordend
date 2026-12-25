@@ -9,12 +9,14 @@
 #include <cstdlib>
 #include <fcntl.h>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <functional>
 #include <ios>
 #include <string>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <system_error>
 #include <unistd.h>
 #include <vector>
@@ -388,4 +390,62 @@ TEST_CASE("compress: destination folder stays open during compress and closes af
     CHECK(made.errors.empty());
     CHECK(pinned_while_preparing);
     CHECK(open_descriptors() == before);
+}
+
+TEST_CASE("compress: onto a gvfs mount checks the finished archive") {
+    TempDir dir;
+    make_tree(dir.path);
+    const fs::path out = dir.path / "out";
+    fs::create_directories(out);
+    struct stat out_info{};
+    REQUIRE(::stat(out.c_str(), &out_info) == 0);
+    const TempDir elsewhere;
+    const fs::path table = elsewhere.path / "mountinfo";
+    std::ofstream{table} << std::format("1 0 {}:{} / {} rw - fuse.gvfsd-fuse gvfsd-fuse rw\n",
+                                        major(out_info.st_dev), minor(out_info.st_dev),
+                                        fs::canonical(out).string());
+
+    // Normal compress onto gvfs succeeds and passes the post-rename size check.
+    const TransferResult ok = run_compress({.kind = TransferKind::compress,
+                                            .source = dir.path,
+                                            .names = {"tree"},
+                                            .destination = out,
+                                            .mount_table = table,
+                                            .archive_name = "tree.zip",
+                                            .tar_gz = false},
+                                           {}, {});
+    CHECK(ok.refused.empty());
+    CHECK(ok.errors.empty());
+    CHECK(ok.placed == std::vector<std::string>{"tree.zip"});
+    CHECK(fs::exists(out / "tree.zip"));
+
+    // Temporary archive vanishes at close/rename (server refused it): refused, nothing placed.
+    bool removed = false;
+    const TransferResult refused = run_compress(
+        {.kind = TransferKind::compress,
+         .source = dir.path,
+         .names = {"tree"},
+         .destination = out,
+         .mount_table = table,
+         .archive_name = "gone.zip",
+         .tar_gz = false},
+        {},
+        {.progress =
+             [&](const nordend::fs::TransferProgress& progress) {
+                 if (removed || progress.preparing) {
+                     return;
+                 }
+                 std::error_code ignored;
+                 for (const fs::directory_entry& entry : fs::directory_iterator{out, ignored}) {
+                     if (entry.path().filename().string().starts_with(".nordend-part-")) {
+                         fs::remove(entry.path(), ignored);
+                         removed = true;
+                     }
+                 }
+             },
+         .resolve = nullptr});
+    CHECK(removed);
+    CHECK_FALSE(refused.refused.empty());
+    CHECK(refused.placed.empty());
+    CHECK_FALSE(fs::exists(out / "gone.zip"));
 }

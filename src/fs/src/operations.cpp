@@ -21,6 +21,8 @@
 
 #include "names.hpp"
 #include "nordend/core/i18n.hpp"
+#include "nordend/fs/measure.hpp"
+#include "nordend/fs/places.hpp"
 #include "nordend/fs/transfer.hpp"
 
 namespace nordend::fs {
@@ -251,7 +253,7 @@ MadeFolder make_folder(const std::filesystem::path& directory, std::string_view 
 }
 
 MadeFile make_file(const std::filesystem::path& directory, std::string_view name,
-                   const std::filesystem::path& from) {
+                   const std::filesystem::path& from, const std::filesystem::path& mount_table) {
     int source = -1;
     mode_t mode = 0666;  // less the umask, as any new file
     if (!from.empty()) {
@@ -266,24 +268,11 @@ MadeFile make_file(const std::filesystem::path& directory, std::string_view name
         }
         mode = info.st_mode & 0777;
     }
-    const auto [stem, extension] = split_extension(name);
-    MadeFile made{.name = {}, .error = std::make_error_code(std::errc::file_exists)};
-    constexpr int tries = 10'000;
-    for (int i = 1; i <= tries; ++i) {
-        std::string candidate =
-            i == 1 ? std::string{name} : std::format("{} {}{}", stem, i, extension);
-        const std::filesystem::path path = directory / candidate;
-        const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode);
-        if (fd < 0) {
-            if (errno == EEXIST) {
-                continue;
-            }
-            made.error = last_error();
-            break;
-        }
+    const auto copy_into = [source](int fd, std::uint64_t& written) -> std::error_code {
         std::error_code error;
         std::array<char, 65536> buffer{};
-        for (ssize_t got = 0; source >= 0 && error == std::error_code{};) {
+        written = 0;
+        for (ssize_t got = 0; source >= 0 && !error;) {
             got = read(source, buffer.data(), buffer.size());
             if (got == 0) {
                 break;
@@ -301,19 +290,103 @@ MadeFile make_file(const std::filesystem::path& directory, std::string_view name
                     error = last_error();
                 } else if (wrote > 0) {
                     done += wrote;
+                    written += static_cast<std::uint64_t>(wrote);
                 }
             }
         }
-        if (close(fd) != 0 && !error) {
-            error = last_error();
+        return error;
+    };
+
+    const auto [stem, extension] = split_extension(name);
+    MadeFile made{.name = {}, .error = std::make_error_code(std::errc::file_exists)};
+    constexpr int tries = 10'000;
+    struct stat dir_info{};
+    const bool copies_only =
+        stat(directory.c_str(), &dir_info) == 0 &&
+        takes_copies_only(mount_type_of(read_proc_file(mount_table), dir_info.st_dev));
+
+    if (copies_only) {
+        // On gvfs/MTP, write into a hidden temporary, rename into place, and verify the size.
+        std::random_device random;
+        std::filesystem::path temp;
+        int fd = -1;
+        for (int attempt = 0; attempt < 16; ++attempt) {
+            temp = directory / std::format(".nordend-part-{:08x}", random());
+            fd = open(temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, mode);
+            if (fd >= 0 || errno != EEXIST) {
+                break;
+            }
         }
-        if (error) {
-            unlink(path.c_str());
-            made.error = error;
+        if (fd < 0) {
+            made.error = last_error();
         } else {
-            made = {.name = std::move(candidate), .error = {}};
+            std::uint64_t written = 0;
+            std::error_code error = copy_into(fd, written);
+            if (close(fd) != 0 && !error) {
+                error = last_error();
+            }
+            if (error) {
+                unlink(temp.c_str());
+                made.error = error;
+            } else {
+                for (int i = 1; i <= tries; ++i) {
+                    std::string candidate =
+                        i == 1 ? std::string{name} : std::format("{} {}{}", stem, i, extension);
+                    const std::filesystem::path path = directory / candidate;
+                    error = place_new_at(AT_FDCWD, temp.c_str(), AT_FDCWD, path.c_str());
+                    if (error == std::errc::file_exists) {
+                        continue;
+                    }
+                    if (error) {
+                        unlink(temp.c_str());
+                        made.error = error;
+                        break;
+                    }
+                    struct stat landed{};
+                    if (lstat(path.c_str(), &landed) != 0) {
+                        made.error = last_error();
+                    } else if (!S_ISREG(landed.st_mode) ||
+                               !std::cmp_equal(landed.st_size, written)) {
+                        if (S_ISREG(landed.st_mode)) {
+                            unlink(path.c_str());
+                        }
+                        made.error = std::make_error_code(std::errc::io_error);
+                    } else {
+                        made = {.name = std::move(candidate), .error = {}};
+                    }
+                    break;
+                }
+                if (made.name.empty()) {
+                    unlink(temp.c_str());
+                }
+            }
         }
-        break;
+    } else {
+        for (int i = 1; i <= tries; ++i) {
+            std::string candidate =
+                i == 1 ? std::string{name} : std::format("{} {}{}", stem, i, extension);
+            const std::filesystem::path path = directory / candidate;
+            const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode);
+            if (fd < 0) {
+                if (errno == EEXIST) {
+                    continue;
+                }
+                made.error = last_error();
+                break;
+            }
+            std::uint64_t written = 0;
+            std::error_code error = copy_into(fd, written);
+            if (close(fd) != 0 && !error) {
+                error = last_error();
+            }
+            if (error) {
+                unlink(path.c_str());
+                made.error = error;
+            } else {
+                made = {.name = std::move(candidate), .error = {}};
+            }
+            break;
+        }
     }
     if (source >= 0) {
         close(source);
