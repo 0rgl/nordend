@@ -1,5 +1,6 @@
 #include "nordend/fs/places.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <fcntl.h>
@@ -528,19 +529,37 @@ TEST_CASE("places: --check-config says what [sidebar] names that is not there no
     CHECK(nordend::fs::sidebar_rule_notes({}, home.sources, uuids).empty());
 }
 
-TEST_CASE("places: the watcher follows the bookmarks") {
+TEST_CASE("places: the watcher follows the bookmarks off the loop thread") {
     Home home;
     fs::create_directories(home.sources.config_home / "gtk-3.0");
     EventLoop loop;
+    nordend::core::WorkerPool pool{loop, 2};
     int changes = 0;
-    nordend::fs::PlacesWatcher watcher{loop, home.sources, [&] { ++changes; }};
+    nordend::fs::PlacesWatcher watcher{loop, pool, home.sources, [&] { ++changes; }};
+    // Initial load runs asynchronously on the worker pool, never synchronously in the constructor.
+    CHECK(watcher.places().empty());
+    REQUIRE(run_until(loop, [&] { return changes > 0; }));
     CHECK(watcher.places().size() == 5);
+    const int before = changes;
     std::ofstream{home.sources.config_home / "gtk-3.0" / "bookmarks"} << "file:///srv\n";
-    CHECK(run_until(loop, [&] { return changes > 0; }));
+    CHECK(run_until(loop, [&] { return changes > before; }));
     const std::vector<std::string> shown = labels(watcher.places());
     REQUIRE(shown.size() == 6);
     CHECK(shown[4] == "srv");
     CHECK(shown[5] == "File system");
+}
+
+TEST_CASE("places: explicit user dir on a remote mount is kept without stat") {
+    Home home;
+    std::ofstream{home.sources.mountinfo} << "22 1 0:21 / / rw - ext4 /dev/sda1 rw\n"
+                                          << "30 22 0:30 / /mnt/nas rw - nfs4 server:/share rw\n";
+    std::ofstream{home.sources.config_home / "user-dirs.dirs"}
+        << "XDG_PICTURES_DIR=\"/mnt/nas/Pictures\"\n"
+           "XDG_MUSIC_DIR=\"$HOME/NoSuchLocalMusic\"\n";
+    const std::vector<Place> places = nordend::fs::load_places(home.sources);
+    const std::vector<std::string> names = labels(places);
+    CHECK(std::ranges::contains(names, "Pictures"));
+    CHECK_FALSE(std::ranges::contains(names, "NoSuchLocalMusic"));
 }
 
 TEST_CASE("places: icons exist in the icon font") {

@@ -992,6 +992,25 @@ std::filesystem::path templates_dir(const PlaceSources& sources) {
 }
 
 std::vector<Place> load_places(const PlaceSources& sources) {
+    const std::string mountinfo_text = read_proc_file(sources.mountinfo);
+    const auto skip_stat = [&mountinfo_text](const std::filesystem::path& path) {
+        const auto remote_or_auto = [&mountinfo_text](const std::filesystem::path& candidate) {
+            const std::string type = mount_type_at(mountinfo_text, candidate);
+            return type == "autofs" || is_remote_mount_type(type);
+        };
+        if (remote_or_auto(path)) {
+            return true;
+        }
+        std::error_code error;
+        const std::filesystem::path link = std::filesystem::read_symlink(path, error);
+        if (!error && !link.empty()) {
+            const std::filesystem::path target =
+                link.is_absolute() ? link : (path.parent_path() / link);
+            return remote_or_auto(target);
+        }
+        return false;
+    };
+
     std::vector<Place> places;
     places.push_back({.section = Place::Section::places,
                       .label = core::translatable("Home"),
@@ -1013,7 +1032,8 @@ std::vector<Place> load_places(const PlaceSources& sources) {
         } else {
             path = sources.home / kind.name;
         }
-        if (is_folder(path)) {
+        // An explicit user dir on a remote or automounted share is kept without stat()-ing it.
+        if ((user_dirs.exists && skip_stat(path)) || is_folder(path)) {
             places.push_back({.section = Place::Section::places,
                               .label = label_of(path),
                               .path = path,
@@ -1040,8 +1060,7 @@ std::vector<Place> load_places(const PlaceSources& sources) {
                       .key = "filesystem"});
     const std::string fstab_text =
         sources.fstab.empty() ? std::string{} : core::read_text_file(sources.fstab).text;
-    std::ranges::move(parse_mounts(read_proc_file(sources.mountinfo), fstab_text),
-                      std::back_inserter(places));
+    std::ranges::move(parse_mounts(mountinfo_text, fstab_text), std::back_inserter(places));
     return places;
 }
 
@@ -1207,12 +1226,12 @@ std::vector<std::string> sidebar_rule_notes(const SidebarRules& rules, const Pla
     return notes;
 }
 
-PlacesWatcher::PlacesWatcher(core::EventLoop& loop, PlaceSources sources,
+PlacesWatcher::PlacesWatcher(core::EventLoop& loop, core::WorkerPool& pool, PlaceSources sources,
                              std::function<void()> changed)
     : loop_{loop},
+      pool_{pool},
       sources_{std::move(sources)},
       changed_{std::move(changed)},
-      places_{load_places(sources_)},
       // The mount table signals a mount or an unmount as a priority event (proc(5)).
       mountinfo_fd_{open(sources_.mountinfo.c_str(), O_RDONLY | O_CLOEXEC)} {
     if (mountinfo_fd_ >= 0) {
@@ -1223,6 +1242,7 @@ PlacesWatcher::PlacesWatcher(core::EventLoop& loop, PlaceSources sources,
                   std::strerror(errno));  // NOLINT(concurrency-mt-unsafe)
     }
     watch_files();
+    reload();
 }
 
 void PlacesWatcher::watch_files() {
@@ -1238,6 +1258,7 @@ void PlacesWatcher::watch_files() {
 }
 
 PlacesWatcher::~PlacesWatcher() {
+    *alive_ = false;
     loop_.remove(mountinfo_source_);
     if (mountinfo_fd_ >= 0) {
         close(mountinfo_fd_);
@@ -1246,14 +1267,33 @@ PlacesWatcher::~PlacesWatcher() {
 
 void PlacesWatcher::reload() {
     watch_files();
-    std::vector<Place> places = load_places(sources_);
-    if (places == places_) {
-        return;  // a mount elsewhere (a container, a bind mount)
+    if (loading_) {
+        again_ = true;
+        return;
     }
-    places_ = std::move(places);
-    if (changed_) {
-        changed_();
-    }
+    loading_ = true;
+    again_ = false;
+    pool_.submit(
+        core::Priority::visible,
+        [sources = sources_](const core::CancelToken& /*token*/) { return load_places(sources); },
+        [this, alive = alive_](std::vector<Place> places) {
+            if (!*alive) {
+                return;
+            }
+            loading_ = false;
+            const bool different = !loaded_ || places != places_;
+            loaded_ = true;
+            if (different) {
+                places_ = std::move(places);
+                if (changed_) {
+                    changed_();
+                }
+            }
+            if (again_) {
+                again_ = false;
+                reload();
+            }
+        });
 }
 
 }  // namespace nordend::fs

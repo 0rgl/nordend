@@ -13,6 +13,7 @@
 
 #include "nordend/core/event_loop.hpp"
 #include "nordend/core/file_watcher.hpp"
+#include "nordend/core/worker_pool.hpp"
 
 namespace nordend::fs {
 
@@ -235,13 +236,14 @@ struct SidebarRules {
     const SidebarRules& rules, const PlaceSources& sources,
     const std::filesystem::path& uuid_dir = "/dev/disk/by-uuid");
 
-// The places, kept current: reloaded when something is mounted or unmounted (the mount table
-// polls as a priority event) and when user-dirs.dirs or the bookmarks change.
+// The places, kept current: reloaded off the loop thread when something is mounted or unmounted
+// (the mount table polls as a priority event) and when user-dirs.dirs or the bookmarks change.
 //
-// Loop thread only. Must not outlive the loop.
+// Loop thread only. Must not outlive the loop or the pool.
 class PlacesWatcher {
 public:
-    PlacesWatcher(core::EventLoop& loop, PlaceSources sources, std::function<void()> changed);
+    PlacesWatcher(core::EventLoop& loop, core::WorkerPool& pool, PlaceSources sources,
+                  std::function<void()> changed);
     ~PlacesWatcher();
 
     PlacesWatcher(const PlacesWatcher&) = delete;
@@ -251,17 +253,22 @@ public:
 
     [[nodiscard]] const std::vector<Place>& places() const noexcept { return places_; }
 
-    // Reads the places again now (Nordend wrote the bookmarks), and starts watching a file whose
-    // folder was made meanwhile.
+    // Reads the places again off the loop thread (Nordend wrote the bookmarks), and starts
+    // watching a file whose folder was made meanwhile.
     void reload();
 
 private:
     void watch_files();
 
     core::EventLoop& loop_;
+    core::WorkerPool& pool_;
     PlaceSources sources_;
     std::function<void()> changed_;
     std::vector<Place> places_;
+    bool loaded_{false};
+    bool loading_{false};
+    bool again_{false};
+    std::shared_ptr<bool> alive_{std::make_shared<bool>(true)};
     int mountinfo_fd_{-1};
     core::EventLoop::SourceId mountinfo_source_{0};
     std::vector<std::unique_ptr<core::FileWatcher>> files_;

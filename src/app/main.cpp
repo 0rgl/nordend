@@ -1220,14 +1220,14 @@ int main(int argc, char** argv) {
         std::unique_ptr<platform::SystemdMounts> systemd_mounts;
         if (columns) {
             const auto show_places = [&] {
-                if (places) {
+                if (places && !places->places().empty()) {
                     columns->set_places(
                         udisks ? platform::with_volumes(places->places(), udisks->volumes())
                                : places->places());
                 }
             };
-            places = std::make_unique<fs::PlacesWatcher>(loop, fs::PlaceSources::from_environment(),
-                                                         show_places);
+            places = std::make_unique<fs::PlacesWatcher>(
+                loop, pool, fs::PlaceSources::from_environment(), show_places);
             udisks = std::make_unique<platform::Udisks>(loop, show_places);
             systemd_mounts = std::make_unique<platform::SystemdMounts>(
                 loop,
