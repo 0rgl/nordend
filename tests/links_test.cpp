@@ -406,3 +406,134 @@ TEST_CASE("run_link: no link is made where fstab mounts something and nothing is
                       share.string()));
     CHECK(fs::is_empty(share));
 }
+
+TEST_CASE("links: Replace refuses a link that leads to the entry it would replace") {
+    // Direct link (absolute and relative) to the file being replaced.
+    for (const bool relative : {false, true}) {
+        CAPTURE(relative);
+        const TempDir dir;
+        const fs::path a = dir.path / "a";
+        const fs::path b = dir.path / "b";
+        fs::create_directories(a);
+        fs::create_directories(b);
+        std::ofstream{b / "notes.txt"} << "the only copy";
+        fs::create_symlink(relative ? fs::path{"../b/notes.txt"} : b / "notes.txt",
+                           a / "notes.txt");
+
+        Answer answer{.resolution = Resolution::replace, .asked = {}};
+        const TransferResult made = make_links(a, {"notes.txt"}, b, answer.callbacks());
+        CHECK(made.placed.empty());
+        CHECK(made.replaced == 0);
+        CHECK(made.files_done == 0);
+        CHECK(made.errors == Names{"notes.txt: the link leads to what it would replace"});
+        CHECK_FALSE(fs::is_symlink(b / "notes.txt"));
+        CHECK(read_file(b / "notes.txt") == "the only copy");
+    }
+
+    // Chain a/notes.txt -> mid/x -> b/notes.txt -> c/real.txt: replacing b/notes.txt would loop.
+    {
+        const TempDir dir;
+        const fs::path a = dir.path / "a";
+        const fs::path b = dir.path / "b";
+        const fs::path c = dir.path / "c";
+        const fs::path mid = dir.path / "mid";
+        for (const fs::path& folder : {a, b, c, mid}) {
+            fs::create_directories(folder);
+        }
+        std::ofstream{c / "real.txt"} << "kept";
+        fs::create_symlink("../c/real.txt", b / "notes.txt");
+        fs::create_symlink("../b/notes.txt", mid / "x");
+        fs::create_symlink("../mid/x", a / "notes.txt");
+
+        Answer answer{.resolution = Resolution::replace, .asked = {}};
+        const TransferResult made = make_links(a, {"notes.txt"}, b, answer.callbacks());
+        CHECK(made.placed.empty());
+        CHECK(made.replaced == 0);
+        CHECK(made.files_done == 0);
+        CHECK(made.errors == Names{"notes.txt: the link leads to what it would replace"});
+        CHECK(fs::read_symlink(b / "notes.txt") == "../c/real.txt");
+        CHECK(read_file(b / "notes.txt") == "kept");
+    }
+
+    // Plain hard link to the file being replaced: content stays, so Replace is allowed.
+    {
+        const TempDir dir;
+        const fs::path a = dir.path / "a";
+        const fs::path b = dir.path / "b";
+        fs::create_directories(a);
+        fs::create_directories(b);
+        std::ofstream{b / "notes.txt"} << "shared";
+        fs::create_hard_link(b / "notes.txt", a / "notes.txt");
+
+        Answer answer{.resolution = Resolution::replace, .asked = {}};
+        const TransferResult made = make_links(a, {"notes.txt"}, b, answer.callbacks());
+        CHECK(made.errors.empty());
+        CHECK(made.placed == Names{"notes.txt"});
+        CHECK(made.replaced == 1);
+        CHECK(fs::is_symlink(b / "notes.txt"));
+        CHECK(read_file(b / "notes.txt") == "shared");
+        CHECK(read_file(a / "notes.txt") == "shared");
+    }
+
+    // Link to another file: Replace still works.
+    {
+        const TempDir dir;
+        const fs::path a = dir.path / "a";
+        const fs::path b = dir.path / "b";
+        const fs::path c = dir.path / "c";
+        for (const fs::path& folder : {a, b, c}) {
+            fs::create_directories(folder);
+        }
+        std::ofstream{b / "notes.txt"} << "old";
+        std::ofstream{c / "other.txt"} << "other";
+        fs::create_symlink("../c/other.txt", a / "notes.txt");
+
+        Answer answer{.resolution = Resolution::replace, .asked = {}};
+        const TransferResult made = make_links(a, {"notes.txt"}, b, answer.callbacks());
+        CHECK(made.errors.empty());
+        CHECK(made.placed == Names{"notes.txt"});
+        CHECK(made.replaced == 1);
+        CHECK(fs::is_symlink(b / "notes.txt"));
+        CHECK(read_file(b / "notes.txt") == "other");
+    }
+
+    // Link through a symlinked directory that is itself the entry being replaced.
+    {
+        const TempDir dir;
+        const fs::path a = dir.path / "a";
+        const fs::path b = dir.path / "b";
+        const fs::path c = dir.path / "c";
+        for (const fs::path& folder : {a, b, c}) {
+            fs::create_directories(folder);
+        }
+        std::ofstream{c / "foo"} << "inside";
+        fs::create_directory_symlink("../c", b / "notes.txt");
+        fs::create_symlink("../b/notes.txt/foo", a / "notes.txt");
+
+        Answer answer{.resolution = Resolution::replace, .asked = {}};
+        const TransferResult made = make_links(a, {"notes.txt"}, b, answer.callbacks());
+        CHECK(made.placed.empty());
+        CHECK(made.replaced == 0);
+        CHECK(made.errors == Names{"notes.txt: the link leads to what it would replace"});
+        CHECK(fs::read_symlink(b / "notes.txt") == "../c");
+    }
+
+    // Unrelated symlink loop terminates within the step limit instead of spinning.
+    {
+        const TempDir dir;
+        const fs::path a = dir.path / "a";
+        const fs::path b = dir.path / "b";
+        fs::create_directories(a);
+        fs::create_directories(b);
+        std::ofstream{b / "notes.txt"} << "old";
+        fs::create_symlink("loop2", a / "loop1");
+        fs::create_symlink("loop1", a / "loop2");
+        fs::create_symlink("loop1", a / "notes.txt");
+
+        Answer answer{.resolution = Resolution::replace, .asked = {}};
+        const TransferResult made = make_links(a, {"notes.txt"}, b, answer.callbacks());
+        CHECK(made.errors.empty());
+        CHECK(made.placed == Names{"notes.txt"});
+        CHECK(made.replaced == 1);
+    }
+}

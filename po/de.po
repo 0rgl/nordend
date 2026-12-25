@@ -4,7 +4,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Nordend\n"
 "Report-Msgid-Bugs-To: https://github.com/0rgl/nordend/issues\n"
-"POT-Creation-Date: 2026-12-24 15:46+0100\n"
+"POT-Creation-Date: 2026-12-24 16:45+0100\n"
 "PO-Revision-Date: 2026-11-30 12:00+0100\n"
 "Last-Translator: Nordend\n"
 "Language-Team: Nordend\n"
@@ -220,7 +220,7 @@ msgstr "zu groß zum Lesen"
 msgid "the file could not be read"
 msgstr "die Datei konnte nicht gelesen werden"
 
-#: src/formats/archive/src/stream.cpp:162 src/fs/src/compress.cpp:158
+#: src/formats/archive/src/stream.cpp:162 src/fs/src/compress.cpp:159
 #: src/isolate/src/helper_main.cpp:231 src/views/src/quick_look.cpp:84
 msgid "out of memory"
 msgstr "nicht genug Speicher"
@@ -551,19 +551,27 @@ msgstr "Ignoriermuster"
 msgid "Git attributes"
 msgstr "Git-Attribute"
 
-#: src/fs/src/archive_folder.cpp:276 src/fs/src/extract.cpp:763
+#: src/fs/src/archive_folder.cpp:212
+msgid "its folders are nested deeper than Nordend lists"
+msgstr "seine Ordner sind tiefer verschachtelt, als Nordend auflistet"
+
+#: src/fs/src/archive_folder.cpp:217
+msgid "it has more folders than Nordend lists"
+msgstr "es hat mehr Ordner, als Nordend auflistet"
+
+#: src/fs/src/archive_folder.cpp:353 src/fs/src/extract.cpp:779
 msgid "it could not be read"
 msgstr "es konnte nicht gelesen werden"
 
 #: src/fs/src/batch_rename.cpp:130 src/fs/src/batch_rename.cpp:1005
-#: src/fs/src/operations.cpp:103
+#: src/fs/src/operations.cpp:105
 #, c++-format
 msgid "“{}” could not be named “{}” again"
 msgstr "„{}“ konnte nicht wieder in „{}“ umbenannt werden"
 
 #: src/fs/src/batch_rename.cpp:188 src/fs/src/batch_rename.cpp:802
-#: src/fs/src/batch_rename.cpp:863 src/fs/src/operations.cpp:906
-#: src/fs/src/operations.cpp:916
+#: src/fs/src/batch_rename.cpp:863 src/fs/src/operations.cpp:979
+#: src/fs/src/operations.cpp:989
 #, c++-format
 msgid "{} already exists"
 msgstr "{} existiert bereits"
@@ -592,14 +600,14 @@ msgid "The replacement is not valid: {}"
 msgstr "Die Ersetzung ist ungültig: {}"
 
 #: src/fs/src/batch_rename.cpp:486 src/fs/src/batch_rename.cpp:696
-#: src/fs/src/operations.cpp:193
+#: src/fs/src/operations.cpp:195
 msgid "A name cannot be empty"
 msgstr "Ein Name darf nicht leer sein"
 
 #: src/fs/src/batch_rename.cpp:725 src/fs/src/batch_rename.cpp:730
 #: src/fs/src/batch_rename.cpp:776 src/fs/src/batch_rename.cpp:864
-#: src/fs/src/batch_rename.cpp:1019 src/fs/src/operations.cpp:890
-#: src/fs/src/operations.cpp:899 src/fs/src/operations.cpp:917
+#: src/fs/src/batch_rename.cpp:1019 src/fs/src/operations.cpp:963
+#: src/fs/src/operations.cpp:972 src/fs/src/operations.cpp:990
 #, c++-format
 msgid "Cannot rename {}: {}"
 msgstr "{} kann nicht umbenannt werden: {}"
@@ -609,44 +617,55 @@ msgstr "{} kann nicht umbenannt werden: {}"
 msgid "Cannot rename in {}: {}"
 msgstr "In {} kann nicht umbenannt werden: {}"
 
-#: src/fs/src/compress.cpp:117 src/fs/src/compress.cpp:140
+#: src/fs/src/compress.cpp:118 src/fs/src/compress.cpp:141
 #, c++-format
 msgid "the archive could not be written: {}"
 msgstr "das Archiv konnte nicht geschrieben werden: {}"
 
-#: src/fs/src/compress.cpp:196
+#: src/fs/src/compress.cpp:197
 msgid "compressing failed"
 msgstr "das Komprimieren ist fehlgeschlagen"
 
-#: src/fs/src/compress.cpp:230 src/fs/src/compress.cpp:271
+#: src/fs/src/compress.cpp:231 src/fs/src/compress.cpp:272
 #, c++-format
 msgid "{}: changed while being compressed"
 msgstr "{}: beim Komprimieren geändert"
 
-#: src/fs/src/compress.cpp:304
+#: src/fs/src/compress.cpp:305
 msgid "No name for the archive"
 msgstr "Kein Name für das Archiv"
 
-#: src/fs/src/compress.cpp:310 src/views/src/browser.cpp:3809
+#: src/fs/src/compress.cpp:311 src/views/src/browser.cpp:3809
 #, c++-format
 msgid "Cannot make a file in {}: {}"
 msgstr "Datei in {} kann nicht erstellt werden: {}"
 
-#: src/fs/src/compress.cpp:335
+#: src/fs/src/compress.cpp:336
 msgid "Nothing to put in the archive"
 msgstr "Nichts für das Archiv"
 
-#: src/fs/src/compress.cpp:429 src/fs/src/extract.cpp:649
+#: src/fs/src/compress.cpp:434 src/fs/src/extract.cpp:652
 msgid "not a file, left out"
 msgstr "keine Datei, ausgelassen"
 
-#: src/fs/src/compress.cpp:557
+#: src/fs/src/compress.cpp:562
 #, c++-format
 msgid "{}: grew too large while being compressed"
 msgstr "{}: beim Komprimieren zu groß geworden"
 
+#: src/fs/src/compress.cpp:805 src/fs/src/extract.cpp:819
+#: src/fs/src/transfer.cpp:1446
+msgid "not a file after writing"
+msgstr "nach dem Schreiben keine Datei"
+
+#: src/fs/src/compress.cpp:813 src/fs/src/extract.cpp:824
+#: src/fs/src/transfer.cpp:1451
+#, c++-format
+msgid "not the size written ({} instead of {} bytes)"
+msgstr "nicht die geschriebene Größe ({} statt {} Bytes)"
+
 #. TRANSLATORS: The start of the name of a new archive: "Archive.zip".
-#: src/fs/src/compress.cpp:830
+#: src/fs/src/compress.cpp:861
 msgid "Archive"
 msgstr "Archiv"
 
@@ -707,91 +726,96 @@ msgstr "In einem Archiv lässt sich nichts ändern"
 msgid "the archive is damaged: {}"
 msgstr "das Archiv ist beschädigt: {}"
 
-#: src/fs/src/extract.cpp:337 src/fs/src/extract.cpp:353
+#: src/fs/src/extract.cpp:340 src/fs/src/extract.cpp:356
 #, c++-format
 msgid "{}: not in the archive"
 msgstr "{}: nicht im Archiv"
 
-#: src/fs/src/extract.cpp:522 src/fs/src/transfer.cpp:2519
+#: src/fs/src/extract.cpp:525 src/fs/src/transfer.cpp:2555
 #, c++-format
 msgid "Not enough space: {} needed, {} free"
 msgstr "Nicht genug Platz: {} nötig, {} frei"
 
-#: src/fs/src/extract.cpp:535
+#: src/fs/src/extract.cpp:538
 #, c++-format
 msgid "It unpacks to {} from {}: {} times its size."
 msgstr "Es wird auf {} entpackt (von {}): das {}-Fache der Größe."
 
-#: src/fs/src/extract.cpp:566
+#: src/fs/src/extract.cpp:569
 msgid "No free name for the extraction's folder"
 msgstr "Kein freier Name für den Zielordner des Entpackens"
 
-#: src/fs/src/extract.cpp:623 src/fs/src/extract.cpp:702
+#: src/fs/src/extract.cpp:626 src/fs/src/extract.cpp:705
 msgid "a link leading outside, left out"
 msgstr "eine Verknüpfung nach außen, ausgelassen"
 
-#: src/fs/src/extract.cpp:635
+#: src/fs/src/extract.cpp:638
 msgid "a link to a file not extracted, left out"
 msgstr "eine Verknüpfung auf eine nicht entpackte Datei, ausgelassen"
 
-#: src/fs/src/extract.cpp:703
+#: src/fs/src/extract.cpp:706
 msgid "a link to nothing extracted, left out"
 msgstr "eine Verknüpfung auf nichts Entpacktes, ausgelassen"
 
-#: src/fs/src/extract.cpp:732 src/fs/src/extract.cpp:770
+#: src/fs/src/extract.cpp:735 src/fs/src/extract.cpp:786
 msgid "not the size the archive says, left out"
 msgstr "nicht die im Archiv angegebene Größe, ausgelassen"
 
-#: src/fs/src/extract.cpp:743
+#: src/fs/src/extract.cpp:746
 msgid "encrypted, left out"
 msgstr "verschlüsselt, ausgelassen"
 
-#: src/fs/src/extract.cpp:747
+#: src/fs/src/extract.cpp:750
 msgid "compressed in a way not read yet, left out"
 msgstr "auf eine noch nicht unterstützte Art komprimiert, ausgelassen"
 
-#: src/fs/src/extract.cpp:970 src/fs/src/extract.cpp:986
+#: src/fs/src/extract.cpp:1012 src/fs/src/extract.cpp:1028
 #, c++-format
 msgid "No folder to extract into: {}"
 msgstr "Kein Zielordner zum Entpacken: {}"
 
-#: src/fs/src/extract.cpp:971
+#: src/fs/src/extract.cpp:1013
 msgid "HOME is not set"
 msgstr "HOME ist nicht gesetzt"
 
-#: src/fs/src/extract.cpp:999
+#: src/fs/src/extract.cpp:1041
 msgid "It unpacks to far more than the archive weighs: not opened"
 msgstr "Entpackt wäre es weit größer als das Archiv: nicht geöffnet"
 
-#: src/fs/src/links.cpp:158
+#: src/fs/src/links.cpp:233
 #, c++-format
 msgid "Link to {}"
 msgstr "Verknüpfung mit {}"
 
-#: src/fs/src/links.cpp:266
+#: src/fs/src/links.cpp:344
 #, c++-format
 msgid "{}: a folder has its name; a link does not replace a folder"
 msgstr ""
 "{}: Der Name gehört einem Ordner; eine Verknüpfung ersetzt keinen Ordner"
 
-#: src/fs/src/operations.cpp:196
+#: src/fs/src/links.cpp:353
+#, c++-format
+msgid "{}: the link leads to what it would replace"
+msgstr "{}: Die Verknüpfung führt zu dem, was sie ersetzen würde"
+
+#: src/fs/src/operations.cpp:198
 msgid "A name cannot be . or .."
 msgstr "Ein Name darf nicht . oder .. sein"
 
-#: src/fs/src/operations.cpp:199
+#: src/fs/src/operations.cpp:201
 msgid "A name cannot contain /"
 msgstr "Ein Name darf kein / enthalten"
 
-#: src/fs/src/operations.cpp:202
+#: src/fs/src/operations.cpp:204
 msgid "A name cannot contain a NUL character"
 msgstr "Ein Name darf kein NUL-Zeichen enthalten"
 
-#: src/fs/src/operations.cpp:205
+#: src/fs/src/operations.cpp:207
 #, c++-format
 msgid "The name is too long ({} bytes at most)"
 msgstr "Der Name ist zu lang (höchstens {} Bytes)"
 
-#: src/fs/src/operations.cpp:919 src/fs/src/operations.cpp:932
+#: src/fs/src/operations.cpp:992 src/fs/src/operations.cpp:1005
 #: src/views/src/browser.cpp:3309 src/views/src/browser.cpp:3312
 #: src/views/src/browser.cpp:3316 src/views/src/browser.cpp:4509
 #: src/views/src/browser.cpp:4559
@@ -799,7 +823,7 @@ msgstr "Der Name ist zu lang (höchstens {} Bytes)"
 msgid "{}; {}"
 msgstr "{}; {}"
 
-#: src/fs/src/operations.cpp:929
+#: src/fs/src/operations.cpp:1002
 #, c++-format
 msgid "Renamed, but {} could not follow: {}"
 msgstr "Umbenannt, aber {} konnte nicht folgen: {}"
@@ -832,105 +856,105 @@ msgstr "Papierkorb"
 msgid "File system"
 msgstr "Dateisystem"
 
-#: src/fs/src/transfer.cpp:940 src/fs/src/transfer.cpp:1317
-#: src/fs/src/transfer.cpp:1351 src/fs/src/transfer.cpp:1360
-#: src/fs/src/transfer.cpp:1819
+#: src/fs/src/transfer.cpp:941 src/fs/src/transfer.cpp:1323
+#: src/fs/src/transfer.cpp:1358 src/fs/src/transfer.cpp:1367
+#: src/fs/src/transfer.cpp:1852
 msgid "changed while being copied"
 msgstr "beim Kopieren geändert"
 
-#: src/fs/src/transfer.cpp:965
+#: src/fs/src/transfer.cpp:966
 #, c++-format
 msgid "Cannot move to or from {}, a phone or network folder: copy instead"
 msgstr ""
 "Verschieben nach oder aus {} nicht möglich (Telefon oder Netzwerkordner): "
 "stattdessen kopieren"
 
-#: src/fs/src/transfer.cpp:1000
+#: src/fs/src/transfer.cpp:1001
 #, c++-format
 msgid "incomplete, left on the rclone mount at {}"
 msgstr "unvollständig, auf dem rclone-Mount unter {} belassen"
 
-#: src/fs/src/transfer.cpp:1323
+#: src/fs/src/transfer.cpp:1329
 msgid "shorter than the device said: not replaced"
 msgstr "kürzer als vom Gerät angegeben: nicht ersetzt"
 
-#: src/fs/src/transfer.cpp:1326
+#: src/fs/src/transfer.cpp:1332
 msgid ""
 "shorter than the device said: check the copy before deleting the original"
 msgstr ""
 "kürzer als vom Gerät angegeben: Kopie prüfen, bevor das Original gelöscht "
 "wird"
 
-#: src/fs/src/transfer.cpp:1520 src/fs/src/transfer.cpp:1724
-#: src/fs/src/transfer.cpp:2192
+#: src/fs/src/transfer.cpp:1547 src/fs/src/transfer.cpp:1756
+#: src/fs/src/transfer.cpp:2226
 msgid "a disk is mounted there: not moved"
 msgstr "dort ist ein Laufwerk eingehängt: nicht verschoben"
 
-#: src/fs/src/transfer.cpp:1527
+#: src/fs/src/transfer.cpp:1554
 #, c++-format
 msgid "it is on a disk mounted at {}: not moved"
 msgstr "liegt auf einem unter {} eingehängten Laufwerk: nicht verschoben"
 
-#: src/fs/src/transfer.cpp:1529
+#: src/fs/src/transfer.cpp:1556
 #, c++-format
 msgid "a disk is mounted in {} ({}): not moved"
 msgstr "in {} ist ein Laufwerk eingehängt ({}): nicht verschoben"
 
-#: src/fs/src/transfer.cpp:1539
+#: src/fs/src/transfer.cpp:1566
 msgid "a folder inside a copy: not expected here"
 msgstr "ein Ordner in einer Kopie: hier nicht erwartet"
 
-#: src/fs/src/transfer.cpp:1717 src/fs/src/transfer.cpp:2208
-#: src/fs/src/transfer.cpp:2282 src/fs/src/transfer.cpp:2443
+#: src/fs/src/transfer.cpp:1749 src/fs/src/transfer.cpp:2242
+#: src/fs/src/transfer.cpp:2316 src/fs/src/transfer.cpp:2479
 #, c++-format
 msgid "Cannot move {} into itself"
 msgstr "{} kann nicht in sich selbst verschoben werden"
 
-#: src/fs/src/transfer.cpp:1718 src/fs/src/transfer.cpp:2209
-#: src/fs/src/transfer.cpp:2283 src/fs/src/transfer.cpp:2444
+#: src/fs/src/transfer.cpp:1750 src/fs/src/transfer.cpp:2243
+#: src/fs/src/transfer.cpp:2317 src/fs/src/transfer.cpp:2480
 #, c++-format
 msgid "Cannot copy {} into itself"
 msgstr "{} kann nicht in sich selbst kopiert werden"
 
-#: src/fs/src/transfer.cpp:1752 src/fs/src/transfer.cpp:2330
+#: src/fs/src/transfer.cpp:1785 src/fs/src/transfer.cpp:2365
 msgid "a special file (device, socket, pipe): not copied"
 msgstr "eine Spezialdatei (Gerät, Socket, Pipe): nicht kopiert"
 
-#: src/fs/src/transfer.cpp:2083
+#: src/fs/src/transfer.cpp:2116
 msgid "an rclone mount does not replace files: not copied"
 msgstr "ein rclone-Mount ersetzt keine Dateien: nicht kopiert"
 
-#: src/fs/src/transfer.cpp:2086
+#: src/fs/src/transfer.cpp:2119
 msgid "files on a phone or network folder are not replaced: not copied"
 msgstr ""
 "Dateien auf einem Telefon oder in einem Netzwerkordner werden nicht ersetzt: "
 "nicht kopiert"
 
-#: src/fs/src/transfer.cpp:2091 src/fs/src/transfer.cpp:2139
-#: src/fs/src/transfer.cpp:2288
+#: src/fs/src/transfer.cpp:2124 src/fs/src/transfer.cpp:2172
+#: src/fs/src/transfer.cpp:2322
 msgid "a folder has its name; a file does not replace a folder"
 msgstr "der Name gehört einem Ordner; eine Datei ersetzt keinen Ordner"
 
-#: src/fs/src/transfer.cpp:2287
+#: src/fs/src/transfer.cpp:2321
 msgid "a file has its name; a folder does not replace a file"
 msgstr "der Name gehört einer Datei; ein Ordner ersetzt keine Datei"
 
-#: src/fs/src/transfer.cpp:2312
+#: src/fs/src/transfer.cpp:2346
 msgid "an rclone mount takes copies only: not moved"
 msgstr "auf einen rclone-Mount wird nur kopiert: nicht verschoben"
 
-#: src/fs/src/transfer.cpp:2348
+#: src/fs/src/transfer.cpp:2383
 #, c++-format
 msgid "{} is not a folder"
 msgstr "{} ist kein Ordner"
 
-#: src/fs/src/transfer.cpp:2388
+#: src/fs/src/transfer.cpp:2423
 #, c++-format
 msgid "Cannot move into {}, an rclone mount: copy instead"
 msgstr ""
 "Verschieben nach {} nicht möglich, ein rclone-Mount: stattdessen kopieren"
 
-#: src/fs/src/transfer.cpp:2475
+#: src/fs/src/transfer.cpp:2511
 #, c++-format
 msgid ""
 "“{}” cannot be moved to another disk: a disk is mounted at its sidecar “{}”. "
@@ -939,7 +963,7 @@ msgstr ""
 "„{}“ kann nicht auf ein anderes Laufwerk verschoben werden: an seiner "
 "Begleitdatei „{}“ ist ein Laufwerk eingehängt. Hängen Sie es zuerst aus."
 
-#: src/fs/src/transfer.cpp:2480
+#: src/fs/src/transfer.cpp:2516
 #, c++-format
 msgid ""
 "“{}” cannot be moved to another disk: a disk is mounted there. Unmount it "
@@ -948,7 +972,7 @@ msgstr ""
 "„{}“ kann nicht auf ein anderes Laufwerk verschoben werden: dort ist ein "
 "Laufwerk eingehängt. Hängen Sie es zuerst aus."
 
-#: src/fs/src/transfer.cpp:2485
+#: src/fs/src/transfer.cpp:2521
 #, c++-format
 msgid ""
 "“{}” cannot be moved to another disk: a disk is mounted in it ({}). Unmount "
@@ -957,64 +981,64 @@ msgstr ""
 "„{}“ kann nicht auf ein anderes Laufwerk verschoben werden: darin ist ein "
 "Laufwerk eingehängt ({}). Hängen Sie es zuerst aus."
 
-#: src/fs/src/transfer.cpp:2746 src/views/src/format.cpp:16
+#: src/fs/src/transfer.cpp:2782 src/views/src/format.cpp:16
 #, c++-format
 msgid "{} byte"
 msgid_plural "{} bytes"
 msgstr[0] "{} Byte"
 msgstr[1] "{} Bytes"
 
-#: src/fs/src/trash.cpp:278 src/fs/src/trash.cpp:285
+#: src/fs/src/trash.cpp:281 src/fs/src/trash.cpp:288
 #, c++-format
 msgid "Cannot make the trash {}: {}"
 msgstr "Papierkorb {} kann nicht angelegt werden: {}"
 
-#: src/fs/src/trash.cpp:297
+#: src/fs/src/trash.cpp:300
 #, c++-format
 msgid "No trash on the disk of {}: {} cannot hold one ({})"
 msgstr ""
 "Kein Papierkorb auf dem Datenträger von {}: {} kann keinen aufnehmen ({})"
 
-#: src/fs/src/trash.cpp:362
+#: src/fs/src/trash.cpp:365
 #, c++-format
 msgid "{}: on another disk than its trash (a mount point?)"
 msgstr ""
 "{}: auf einem anderen Datenträger als sein Papierkorb (ein Einhängepunkt?)"
 
-#: src/fs/src/trash.cpp:410
+#: src/fs/src/trash.cpp:413
 msgid "These are in the trash already"
 msgstr "Diese sind bereits im Papierkorb"
 
-#: src/fs/src/trash.cpp:448
+#: src/fs/src/trash.cpp:451
 #, c++-format
 msgid "{}: it holds the trash"
 msgstr "{}: enthält den Papierkorb"
 
-#: src/fs/src/trash.cpp:452
+#: src/fs/src/trash.cpp:455
 #, c++-format
 msgid "{}: in the trash already"
 msgstr "{}: bereits im Papierkorb"
 
-#: src/fs/src/trash.cpp:722
+#: src/fs/src/trash.cpp:817
 #, c++-format
 msgid "{}: not in the trash any more"
 msgstr "{}: nicht mehr im Papierkorb"
 
-#: src/fs/src/trash.cpp:807 src/fs/src/trash.cpp:880
+#: src/fs/src/trash.cpp:987 src/fs/src/trash.cpp:1060
 #, c++-format
 msgid "{}: its folder is on another disk now: not copied back"
 msgstr ""
 "{}: sein Ordner liegt jetzt auf einem anderen Datenträger: nicht "
 "zurückkopiert"
 
-#: src/fs/src/trash.cpp:869
+#: src/fs/src/trash.cpp:1049
 #, c++-format
 msgid "{}: its trash entry points outside its disk: not restored"
 msgstr ""
 "{}: sein Papierkorb-Eintrag zeigt außerhalb seines Datenträgers: nicht "
 "wiederhergestellt"
 
-#: src/fs/src/trash.cpp:934 src/fs/src/trash.cpp:948
+#: src/fs/src/trash.cpp:1114 src/fs/src/trash.cpp:1128
 #, c++-format
 msgid "{}: a folder is not replaced; keep both or skip"
 msgstr "{}: ein Ordner wird nicht ersetzt; beide behalten oder überspringen"
