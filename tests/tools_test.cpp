@@ -6,13 +6,16 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdlib>
 #include <fcntl.h>
 #include <filesystem>
+#include <fstream>
 #include <initializer_list>
 #include <set>
 #include <spawn.h>
 #include <string>
 #include <string_view>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -33,9 +36,10 @@ struct Ran {
     int status{0};    // the wait status
 };
 
-// Runs program with args in the folder at, and collects what it printed and how it ended.
+// Runs program with args in the folder at (optional env replaces environ), and collects what it
+// printed and how it ended.
 Ran run(const std::string& program, std::initializer_list<std::string> args,
-        const std::filesystem::path& at) {
+        const std::filesystem::path& at, std::vector<std::string> env = {}) {
     std::array<int, 2> ends{-1, -1};
     REQUIRE(::pipe2(ends.data(), O_CLOEXEC) == 0);
     posix_spawn_file_actions_t actions{};
@@ -51,9 +55,17 @@ Ran run(const std::string& program, std::initializer_list<std::string> args,
         argv.push_back(word.data());
     }
     argv.push_back(nullptr);
+    std::vector<char*> envp;
+    if (!env.empty()) {
+        envp.reserve(env.size() + 1);
+        for (std::string& entry : env) {
+            envp.push_back(entry.data());
+        }
+        envp.push_back(nullptr);
+    }
     pid_t pid = -1;
-    const int spawned =
-        ::posix_spawn(&pid, program.c_str(), &actions, nullptr, argv.data(), environ);
+    const int spawned = ::posix_spawn(&pid, program.c_str(), &actions, nullptr, argv.data(),
+                                      envp.empty() ? environ : envp.data());
     posix_spawn_file_actions_destroy(&actions);
     ::close(ends[1]);
     REQUIRE(spawned == 0);
@@ -155,5 +167,91 @@ TEST_CASE("completions: each shell's file offers nordend's options, all of them 
         const nordend::core::TextFile text = nordend::core::read_text_file(completions / file);
         REQUIRE(text.exists);
         CHECK(long_options(text.text, before) == options);
+    }
+}
+
+TEST_CASE("nordend-setup: normalizes --prefix and fails on an empty file list") {
+    const std::filesystem::path script =
+        std::filesystem::path{NORDEND_TEST_DATA}.parent_path().parent_path() / "scripts" /
+        "nordend-setup";
+    REQUIRE(std::filesystem::exists(script));
+
+    const auto make_install = [](const std::filesystem::path& prefix, bool list_files) {
+        std::filesystem::create_directories(prefix / "bin");
+        std::filesystem::create_directories(prefix / "share" / "nordend");
+        const std::filesystem::path bin = prefix / "bin" / "nordend";
+        const std::filesystem::path record = prefix / "share" / "nordend" / "install-record";
+        const std::filesystem::path files = prefix / "share" / "nordend" / "installed-files";
+        std::ofstream{bin} << "#!/bin/sh\necho called > \"" << (prefix / "unset-called").string()
+                           << "\"\n";
+        REQUIRE(::chmod(bin.c_str(), 0755) == 0);
+        std::ofstream{record} << "version=0.19.2\nprefix=" << prefix.string() << "\nportal=\n";
+        std::ofstream list{files};
+        if (list_files) {
+            list << bin.string() << '\n' << record.string() << '\n' << files.string() << '\n';
+        }
+    };
+
+    const auto make_env = [](const std::filesystem::path& root) {
+        const std::filesystem::path home = root / "home";
+        const std::filesystem::path config = home / ".config";
+        const std::filesystem::path state = home / ".local" / "state";
+        std::filesystem::create_directories(config / "xdg-desktop-portal");
+        std::filesystem::create_directories(state);
+        const char* const sys_path = std::getenv("PATH");  // NOLINT(concurrency-mt-unsafe)
+        return std::vector<std::string>{
+            "HOME=" + home.string(),
+            "XDG_CONFIG_HOME=" + config.string(),
+            "XDG_STATE_HOME=" + state.string(),
+            "TMPDIR=" + root.string(),
+            std::string{"PATH="} + (sys_path != nullptr ? sys_path : "/usr/bin:/bin"),
+            "NO_COLOR=1"};
+    };
+
+    // Trailing slash on --prefix: files are removed.
+    {
+        const nordend::test::TempDir dir;
+        const std::vector<std::string> env = make_env(dir.path);
+        const std::filesystem::path prefix = dir.path / "opt";
+        make_install(prefix, true);
+        const Ran ran = run("/bin/sh",
+                            {script.string(), "--yes", "--no-color", "uninstall", "--prefix",
+                             prefix.string() + "/"},
+                            dir.path, env);
+        CHECK(exit_code(ran) == 0);
+        CHECK_FALSE(std::filesystem::exists(prefix / "bin" / "nordend"));
+        CHECK_FALSE(std::filesystem::exists(prefix / "share" / "nordend" / "install-record"));
+    }
+
+    // Literal ~ with trailing slash on --prefix=: expanded and files are removed.
+    {
+        const nordend::test::TempDir dir;
+        const std::vector<std::string> env = make_env(dir.path);
+        const std::filesystem::path prefix = dir.path / "home" / ".local";
+        make_install(prefix, true);
+        const Ran ran = run(
+            "/bin/sh", {script.string(), "--yes", "--no-color", "uninstall", "--prefix=~/.local/"},
+            dir.path, env);
+        CHECK(exit_code(ran) == 0);
+        CHECK_FALSE(std::filesystem::exists(prefix / "bin" / "nordend"));
+        CHECK_FALSE(std::filesystem::exists(prefix / "share" / "nordend" / "install-record"));
+    }
+
+    // Empty file list: fails with non-zero exit before touching desktop settings.
+    {
+        const nordend::test::TempDir dir;
+        const std::vector<std::string> env = make_env(dir.path);
+        const std::filesystem::path prefix = dir.path / "empty";
+        make_install(prefix, false);
+        std::ofstream{dir.path / "home" / ".config" / "xdg-desktop-portal" / "portals.conf"}
+            << "[preferred]\norg.freedesktop.impl.portal.FileChooser=nordend;\n";
+        const Ran ran =
+            run("/bin/sh",
+                {script.string(), "--yes", "--no-color", "uninstall", "--prefix", prefix.string()},
+                dir.path, env);
+        CHECK(exit_code(ran) != 0);
+        CHECK_FALSE(contains(ran.out, "Nordend is removed"));
+        CHECK_FALSE(std::filesystem::exists(prefix / "unset-called"));
+        CHECK(std::filesystem::exists(prefix / "bin" / "nordend"));
     }
 }
