@@ -8294,12 +8294,16 @@ bool Browser::open_selection() {
         return false;
     }
     if (cursor == nullptr && folder && pick_ && !pick_->save && !pick_->folders) {
+        if (folder->is_trash()) {
+            show_message(core::tr("Restore it first to open it"), false);
+            return true;
+        }
         // The cursor lost its file (gone from the folder meanwhile) but the selection is still
         // there: the chooser takes what is selected.
         std::vector<std::filesystem::path> paths;
         for (const fs::Entry& entry : folder->entries()) {
             if (!entry.is_directory() && folder->is_selected(entry.name)) {
-                paths.push_back(folder->path() / entry.name);
+                paths.push_back(folder->path_of(entry));
             }
         }
         if (paths.empty()) {
@@ -8366,7 +8370,7 @@ bool Browser::open_selection() {
         std::vector<std::filesystem::path> paths;
         paths.reserve(files.size());
         for (const fs::Entry& file : files) {
-            paths.push_back(folder->path() / file.name);
+            paths.push_back(folder->path_of(file));
         }
         choose(std::move(paths));
         return true;
@@ -8676,18 +8680,31 @@ void Browser::accept_pick() {
     }
     const fs::Entry* const cursor = folder->cursor_entry();
     if (pick_->folders) {
+        if (folder->is_trash()) {
+            show_message(pick_->save ? core::tr("Nothing can be saved in the trash")
+                                     : core::tr("Restore it first to open it"),
+                         false);
+            return;
+        }
+        if (pick_->save && folder->is_archive()) {
+            show_message(core::tr("Nothing can be saved inside an archive"), false);
+            return;
+        }
         // The folders selected (one only without multiple), else the cursor's, else the one shown.
         std::vector<std::filesystem::path> paths;
         if (cursor != nullptr && cursor->is_directory()) {
             if (pick_->multiple && folder->is_selected(cursor->name)) {
                 for (const fs::Entry& entry : folder->entries()) {
                     if (entry.is_directory() && folder->is_selected(entry.name)) {
-                        paths.push_back(folder->path() / entry.name);
+                        paths.push_back(folder->path_of(entry));
                     }
                 }
             } else {
-                paths.push_back(folder->path() / cursor->name);
+                paths.push_back(folder->path_of(*cursor));
             }
+        } else if (folder->is_search()) {
+            refuse_results(*folder);
+            return;
         } else {
             paths.push_back(folder->path());
         }
@@ -8835,7 +8852,7 @@ void Browser::when_mounted(const std::filesystem::path& folder, std::function<vo
 }
 
 void Browser::save_files_into(const std::filesystem::path& folder) {
-    if (!pick_) {
+    if (!pick_ || !folder.is_absolute()) {
         return;
     }
     when_mounted(folder, [this, folder] { save_files_mounted(folder); });
@@ -8881,9 +8898,17 @@ void Browser::choose(std::vector<std::filesystem::path> paths) {
                      false);
         return;
     }
+    if (const std::shared_ptr<Folder> shown = current_folder(); shown && shown->is_trash()) {
+        show_message(core::tr("Restore it first to open it"), false);
+        return;
+    }
     if (const std::shared_ptr<Folder> shown = current_folder(); shown && shown->is_archive()) {
         show_message(core::tr("What is inside an archive cannot be chosen"), false);
         return;  // the application would get paths that are not on disk
+    }
+    if (std::ranges::any_of(
+            paths, [](const std::filesystem::path& path) { return !path.is_absolute(); })) {
+        return;
     }
     Picked picked;
     picked.paths = std::move(paths);
