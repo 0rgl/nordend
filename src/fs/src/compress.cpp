@@ -795,24 +795,10 @@ private:
             error = place_new_at(AT_FDCWD, temporary_.c_str(), AT_FDCWD, target.c_str());
             if (!error) {
                 if (copies_only) {
-                    struct stat landed{};
-                    if (::lstat(target.c_str(), &landed) != 0) {
-                        result_.refused = std::format("{}: {}", name, errno_text(errno));
-                        return;
-                    }
-                    if (!S_ISREG(landed.st_mode)) {
-                        result_.refused =
-                            std::format("{}: {}", name, core::tr("not a file after writing"));
-                        return;
-                    }
-                    if (!std::cmp_equal(landed.st_size, written)) {
-                        ::unlink(target.c_str());
-                        result_.refused = std::format(
-                            "{}: {}", name,
-                            core::trf(
-                                "not the size written ({} instead of {} bytes)",
-                                static_cast<std::uint64_t>(std::max<off_t>(landed.st_size, 0)),
-                                written));
+                    if (const VerifiedWrite check =
+                            verify_written_file(AT_FDCWD, target.c_str(), written);
+                        check.error) {
+                        result_.refused = std::format("{}: {}", name, check.problem);
                         return;
                     }
                 }

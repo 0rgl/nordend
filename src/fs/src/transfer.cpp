@@ -1437,20 +1437,9 @@ bool Engine::copy_file(const std::filesystem::path& source, const struct stat& i
         }
     }
     if (onto_device) {
-        struct stat landed{};
-        if (lstat(target.c_str(), &landed) != 0) {
-            error(where, last_error());
-            return false;
-        }
-        if (!S_ISREG(landed.st_mode)) {
-            error(where, core::tr("not a file after writing"));
-            return false;
-        }
-        if (!std::cmp_equal(landed.st_size, written)) {
-            unlink(target.c_str());
-            error(where, core::trf("not the size written ({} instead of {} bytes)",
-                                   static_cast<std::uint64_t>(std::max<off_t>(landed.st_size, 0)),
-                                   written));
+        if (const VerifiedWrite check = verify_written_file(AT_FDCWD, target.c_str(), written);
+            check.error) {
+            error(where, check.problem);
             return false;
         }
     }

@@ -746,6 +746,43 @@ TEST_CASE("new file: onto a gvfs mount writes through a temporary name and check
     CHECK(truncated.name.empty());
     CHECK(truncated.error == std::errc::io_error);
     CHECK_FALSE(fs::exists(out / "Short.txt"));
+
+    // Pipe as template: size reported as 0 after rename reports an error but keeps the file.
+    std::array<int, 2> zero_fds{-1, -1};
+    REQUIRE(::pipe2(zero_fds.data(), O_CLOEXEC) == 0);
+    const fs::path zero_pipe = std::format("/proc/self/fd/{}", zero_fds[0]);
+    nordend::fs::MadeFile unverifiable;
+    std::thread zero_writer{
+        [&] { unverifiable = nordend::fs::make_file(out, "Zero.txt", zero_pipe, table); }};
+    REQUIRE(::write(zero_fds[1], "Dear,", 5) == 5);
+    fs::path zero_temp;
+    const auto zero_deadline = std::chrono::steady_clock::now() + 2s;
+    while (zero_temp.empty() && std::chrono::steady_clock::now() < zero_deadline) {
+        std::error_code ignored;
+        for (const fs::directory_entry& entry : fs::directory_iterator{out, ignored}) {
+            std::error_code size_error;
+            if (entry.path().filename().string().starts_with(".nordend-part-") &&
+                entry.file_size(size_error) == 5 && !size_error) {
+                zero_temp = entry.path();
+                break;
+            }
+        }
+        if (zero_temp.empty()) {
+            std::this_thread::sleep_for(2ms);
+        }
+    }
+    CHECK_FALSE(zero_temp.empty());
+    if (!zero_temp.empty()) {
+        [[maybe_unused]] const int cut = ::truncate(zero_temp.c_str(), 0);
+    }
+    ::close(zero_fds[1]);
+    zero_writer.join();
+    ::close(zero_fds[0]);
+    CHECK(unverifiable.name.empty());
+    CHECK(unverifiable.error == std::errc::io_error);
+    CHECK(unverifiable.problem ==
+          "Zero.txt: size reported as 0; could not verify the written file");
+    CHECK(fs::exists(out / "Zero.txt"));
 }
 
 TEST_CASE("new file: the templates folder, as the user dirs say") {

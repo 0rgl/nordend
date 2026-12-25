@@ -810,20 +810,9 @@ private:
                 fail(item, errno_text(placed.value()));
                 return false;
             }
-            struct stat landed{};
-            if (::fstatat(dir, name.c_str(), &landed, AT_SYMLINK_NOFOLLOW) != 0) {
-                fail(item, errno_text(errno));
-                return false;
-            }
-            if (!S_ISREG(landed.st_mode)) {
-                fail(item, core::tr("not a file after writing"));
-                return false;
-            }
-            if (!std::cmp_equal(landed.st_size, entry.size)) {
-                ::unlinkat(dir, name.c_str(), 0);
-                fail(item, core::trf("not the size written ({} instead of {} bytes)",
-                                     static_cast<std::uint64_t>(std::max<off_t>(landed.st_size, 0)),
-                                     entry.size));
+            if (const VerifiedWrite check = verify_written_file(dir, name.c_str(), entry.size);
+                check.error) {
+                fail(item, check.problem);
                 return false;
             }
         }

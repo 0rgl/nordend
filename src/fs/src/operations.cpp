@@ -342,17 +342,13 @@ MadeFile make_file(const std::filesystem::path& directory, std::string_view name
                         made.error = error;
                         break;
                     }
-                    struct stat landed{};
-                    if (lstat(path.c_str(), &landed) != 0) {
-                        made.error = last_error();
-                    } else if (!S_ISREG(landed.st_mode) ||
-                               !std::cmp_equal(landed.st_size, written)) {
-                        if (S_ISREG(landed.st_mode)) {
-                            unlink(path.c_str());
-                        }
-                        made.error = std::make_error_code(std::errc::io_error);
+                    const VerifiedWrite check =
+                        verify_written_file(AT_FDCWD, path.c_str(), written);
+                    if (check.error) {
+                        made.error = check.error;
+                        made.problem = std::format("{}: {}", candidate, check.problem);
                     } else {
-                        made = {.name = std::move(candidate), .error = {}};
+                        made = {.name = std::move(candidate), .error = {}, .problem = {}};
                     }
                     break;
                 }
@@ -1046,6 +1042,31 @@ std::error_code place_new_at_without_noreplace(int from_dir, const char* from, i
         return last_error();
     }
     return renameat(from_dir, from, to_dir, to) == 0 ? std::error_code{} : last_error();
+}
+
+VerifiedWrite verify_written_file(int dir, const char* name, std::uint64_t written) {
+    struct stat landed{};
+    if (::fstatat(dir, name, &landed, AT_SYMLINK_NOFOLLOW) != 0) {
+        const std::error_code code = last_error();
+        return {.error = code, .problem = code.message()};
+    }
+    if (!S_ISREG(landed.st_mode)) {
+        return {.error = std::make_error_code(std::errc::io_error),
+                .problem = core::tr("not a file after writing")};
+    }
+    if (landed.st_size == 0 && written > 0) {
+        // Servers such as WebDAV without getcontentlength report size 0; keep the file.
+        return {.error = std::make_error_code(std::errc::io_error),
+                .problem = core::tr("size reported as 0; could not verify the written file")};
+    }
+    if (!std::cmp_equal(landed.st_size, written)) {
+        ::unlinkat(dir, name, 0);
+        return {.error = std::make_error_code(std::errc::io_error),
+                .problem = core::trf("not the size written ({} instead of {} bytes)",
+                                     static_cast<std::uint64_t>(std::max<off_t>(landed.st_size, 0)),
+                                     written)};
+    }
+    return {};
 }
 
 }  // namespace nordend::fs

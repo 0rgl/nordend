@@ -45,6 +45,8 @@ struct MadeFolder {
 struct MadeFile {
     std::string name;  // empty on error
     std::error_code error;
+    // Ready to show when a check after writing failed (e.g. server reported size 0).
+    std::string problem{};  // NOLINT(readability-redundant-member-init): designated initializers
 };
 
 // Makes a file in directory called name, else "name 2" ("Letter 2.odt": the number goes before
