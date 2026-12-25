@@ -7,6 +7,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -164,6 +165,9 @@ public:
 
     [[nodiscard]] bool info_visible() const noexcept { return info_visible_; }
 
+    // Error text shown in the last draw (tests).
+    [[nodiscard]] const std::string& shown_error() const noexcept { return shown_error_; }
+
 private:
     void zoom(std::size_t index);
     // The fixed columns grow with the text: widths_ are at the usual size, shown times this.
@@ -250,6 +254,7 @@ private:
     // before that drags the entry, after it starts a band.
     std::vector<float> item_right_;
     std::size_t item_first_{0};
+    std::string shown_error_;
 };
 
 }  // namespace nordend::views

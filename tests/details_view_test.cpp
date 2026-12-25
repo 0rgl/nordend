@@ -438,3 +438,34 @@ TEST_CASE("info pane: trash without selection shows Trash without probing disk")
     CHECK(pane.shown_name() == "gone.txt");
     CHECK(pane.has_toggle());
 }
+
+TEST_CASE("details view: shows model.problem() instead of raw errno message") {
+    constexpr std::int32_t width = 1000;
+    constexpr std::int32_t height = 600;
+    std::unique_ptr<nordend::ui::Offscreen> gl;
+    try {
+        gl = std::make_unique<nordend::ui::Offscreen>(width, height);
+    } catch (const std::runtime_error& error) {
+        MESSAGE("no offscreen OpenGL: " << error.what());
+        return;
+    }
+
+    nordend::ui::FontSystem fonts;
+    nordend::ui::Renderer renderer{fonts};
+    nordend::ui::IconSet icons{fonts};
+    Fixture f;
+    REQUIRE(f.settle());
+    f.press(XKB_KEY_3, {.ctrl = true});
+
+    const fs::path archive = fs::path{NORDEND_TEST_DATA} / "archive" / "basic.zip";
+    f.browser.open(archive / "no_such_folder");
+    REQUIRE(f.settle());
+    REQUIRE(f.details.folder()->model().error());
+    REQUIRE(f.details.folder()->model().problem() == "no such folder in the archive");
+
+    renderer.begin_frame(width, height, 1.0F, {});
+    f.browser.draw(renderer, {0.0F, 0.0F, width, height}, nordend::theme::Palette{}, icons,
+                   Browser::Clock::now());
+    renderer.end_frame();
+    CHECK(f.details.shown_error() == "no such folder in the archive");
+}
