@@ -1629,6 +1629,9 @@ private:
     std::filesystem::path home_trash_;
     std::vector<std::filesystem::path> extra_trashes_;
     std::vector<fs::Place> places_;
+    // Pending one-shot cursor follow after repointing a bookmark, applied on the next new places.
+    std::filesystem::path sidebar_follow_;
+    std::uint64_t sidebar_follow_moves_{0};
     core::CancelToken sidebar_space_job_;
     bool sidebar_space_running_{false};
     bool sidebar_space_again_{false};

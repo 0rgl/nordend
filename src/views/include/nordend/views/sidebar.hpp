@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -133,6 +134,9 @@ public:
     // The place under the cursor, or the one whose tree holds it.
     [[nodiscard]] std::optional<std::size_t> cursor() const noexcept { return cursor_; }
 
+    // Incremented whenever the cursor or sidebar focus moves outside set_places().
+    [[nodiscard]] std::uint64_t cursor_moves() const noexcept { return cursor_moves_; }
+
     // The folder under the cursor in cursor()'s tree; empty on the place itself.
     [[nodiscard]] const std::filesystem::path& cursor_folder() const noexcept {
         return cursor_folder_;
@@ -261,6 +265,7 @@ private:
     std::filesystem::path current_folder_;
     std::optional<std::size_t> cursor_;  // while focused
     std::filesystem::path cursor_folder_;
+    std::uint64_t cursor_moves_{0};
     std::optional<std::size_t> hovered_;  // a row
     std::unique_ptr<FolderTree> tree_;
     bool show_hidden_{false};
