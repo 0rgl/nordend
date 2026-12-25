@@ -76,6 +76,9 @@ public:
     // The per-mount threads shared with other callers that look at paths off the loop thread.
     [[nodiscard]] ProbeLanes& probes() noexcept { return *probes_; }
 
+    // False once destroyed: a DirectoryModel destroyed later skips unwatch().
+    [[nodiscard]] std::shared_ptr<const bool> alive() const noexcept { return alive_; }
+
 private:
     struct Subscriber {
         WatchId id;
@@ -123,6 +126,7 @@ private:
     std::vector<std::pair<std::uint64_t, int>> removals_;  // number, descriptor
     std::uint64_t removals_count_{0};
     std::shared_ptr<const Instance> instance_;  // fd_'s, null without one
+    std::shared_ptr<bool> alive_{std::make_shared<bool>(true)};
     std::unique_ptr<ProbeLanes> probes_;
 };
 

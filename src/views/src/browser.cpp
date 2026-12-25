@@ -1793,9 +1793,12 @@ void Browser::erase() {
     } else {
         request.names = names;
     }
-    ask_erase(
-        std::move(request), std::move(title),
-        [folder, going = going_with_sidecars(*folder, names)] { cursor_after(*folder, going); });
+    ask_erase(std::move(request), std::move(title),
+              [weak = std::weak_ptr<Folder>{folder}, going = going_with_sidecars(*folder, names)] {
+                  if (const std::shared_ptr<Folder> target = weak.lock()) {
+                      cursor_after(*target, going);
+                  }
+              });
 }
 
 void Browser::empty_trash() {
@@ -3686,15 +3689,18 @@ void Browser::start_batch_rename() {
     }
     quick_look_.close();
     RenameTargets batch = rename_targets(*folder, names);
-    const auto open = [this, folder](std::vector<fs::RenameItem> items,
-                                     std::vector<std::string> entries) {
-        rename_panel_.open(std::move(items), std::move(entries),
-                           [this, folder](std::vector<fs::NameChange> changes) {
-                               rename_entries(folder, std::move(changes));
-                           });
+    const auto open = [this](const std::shared_ptr<Folder>& target,
+                             std::vector<fs::RenameItem> items, std::vector<std::string> entries) {
+        rename_panel_.open(
+            std::move(items), std::move(entries),
+            [this, weak = std::weak_ptr<Folder>{target}](std::vector<fs::NameChange> changes) {
+                if (const std::shared_ptr<Folder> live = weak.lock()) {
+                    rename_entries(live, std::move(changes));
+                }
+            });
     };
     if (!folder->is_search()) {
-        open(std::move(batch.items), std::move(batch.entries));
+        open(folder, std::move(batch.items), std::move(batch.entries));
         return;
     }
     ++operations_;
@@ -3705,14 +3711,15 @@ void Browser::start_batch_rename() {
             read.entries = fs::paths_beside(root, read.items);
             return read;
         },
-        [this, alive = alive_, folder, open](RenameTargets read) {
+        [this, alive = alive_, weak = std::weak_ptr<Folder>{folder}, open](RenameTargets read) {
             if (!*alive) {
                 return;
             }
             --operations_;
-            if (current_folder() == folder && !overlay_open() && !editor_.active() &&
+            if (const std::shared_ptr<Folder> target = weak.lock();
+                target && current_folder() == target && !overlay_open() && !editor_.active() &&
                 !path_entry_.active()) {
-                open(std::move(read.items), std::move(read.entries));
+                open(target, std::move(read.items), std::move(read.entries));
             }
         });
 }
@@ -3748,7 +3755,8 @@ void Browser::new_folder() {
             return std::pair{fs::make_folder(directory, fs::default_name(base, "New Folder")),
                              std::string{}};
         },
-        [this, alive = alive_, folder](const std::pair<fs::MadeFolder, std::string>& result) {
+        [this, alive = alive_, weak = std::weak_ptr<Folder>{folder},
+         directory = folder->path()](const std::pair<fs::MadeFolder, std::string>& result) {
             if (!*alive) {
                 return;
             }
@@ -3760,17 +3768,20 @@ void Browser::new_folder() {
             }
             if (made.error) {
                 show_message(core::trf("Cannot make a folder in {}: {}",
-                                       folder->path().filename().string(), made.error.message()),
+                                       directory.filename().string(), made.error.message()),
                              true);
                 return;
             }
-            folder->expect_name(made.name);  // lands when the watcher reports it
+            const std::shared_ptr<Folder> target = weak.lock();
+            if (target) {
+                target->expect_name(made.name);  // lands when the watcher reports it
+            }
             record({.kind = FileOperation::Kind::create,
-                    .items = {{.from = {}, .to = folder->path() / made.name}},
+                    .items = {{.from = {}, .to = directory / made.name}},
                     .modes = {}},
                    Purpose::user, false);
-            if (current_folder() == folder && !editor_.active()) {
-                editor_.start(folder, made.name, true);
+            if (target && current_folder() == target && !editor_.active()) {
+                editor_.start(target, made.name, true);
             }
         });
 }
@@ -3795,7 +3806,8 @@ void Browser::new_file(const std::string& name, const std::filesystem::path& fro
             }
             return std::pair{fs::make_file(directory, name, from), std::string{}};
         },
-        [this, alive = alive_, folder, from](const std::pair<fs::MadeFile, std::string>& result) {
+        [this, alive = alive_, weak = std::weak_ptr<Folder>{folder}, directory = folder->path(),
+         from](const std::pair<fs::MadeFile, std::string>& result) {
             if (!*alive) {
                 return;
             }
@@ -3806,20 +3818,23 @@ void Browser::new_file(const std::string& name, const std::filesystem::path& fro
                 return;
             }
             if (made.error) {
-                show_message(made.problem.empty() ? core::trf("Cannot make a file in {}: {}",
-                                                              folder->path().filename().string(),
-                                                              made.error.message())
-                                                  : made.problem,
+                show_message(made.problem.empty()
+                                 ? core::trf("Cannot make a file in {}: {}",
+                                             directory.filename().string(), made.error.message())
+                                 : made.problem,
                              true);
                 return;
             }
-            folder->expect_name(made.name);  // lands when the watcher reports it
+            const std::shared_ptr<Folder> target = weak.lock();
+            if (target) {
+                target->expect_name(made.name);  // lands when the watcher reports it
+            }
             record({.kind = FileOperation::Kind::create,
-                    .items = {{.from = from, .to = folder->path() / made.name}},
+                    .items = {{.from = from, .to = directory / made.name}},
                     .modes = {}},
                    Purpose::user, false);
-            if (current_folder() == folder && !editor_.active()) {
-                editor_.start(folder, made.name, false);
+            if (target && current_folder() == target && !editor_.active()) {
+                editor_.start(target, made.name, false);
             }
         });
 }
@@ -4331,8 +4346,8 @@ void Browser::rename(const std::shared_ptr<Folder>& folder, const std::string& f
             return fs::rename_entry(item.from.parent_path(), item.from.filename().string(),
                                     item.to.filename().string());
         },
-        [this, alive = alive_, folder, item, to,
-         session = editor_.session()](const fs::Renamed& renamed) {
+        [this, alive = alive_, weak = std::weak_ptr<Folder>{folder}, base = folder->base(), item,
+         to, session = editor_.session()](const fs::Renamed& renamed) {
             if (!*alive) {
                 return;
             }
@@ -4345,15 +4360,14 @@ void Browser::rename(const std::shared_ptr<Folder>& folder, const std::string& f
             // The cursor follows the new name by itself (the watcher reports a rename), unless it
             // still waits for the old one: a new folder renamed before the watcher saw it.
             // A hidden name would leave the listing: the cursor keeps it in sight.
-            if (!folder->is_search() &&
-                (folder->cursor_pending() || (!folder->shows_hidden() && to.starts_with('.')))) {
-                folder->expect_name(to);
+            if (const std::shared_ptr<Folder> target = weak.lock();
+                target && !target->is_search() &&
+                (target->cursor_pending() || (!target->shows_hidden() && to.starts_with('.')))) {
+                target->expect_name(to);
             }
-            record({.kind = FileOperation::Kind::rename,
-                    .items = {item},
-                    .modes = {},
-                    .root = folder->base()},
-                   Purpose::user, false);
+            record(
+                {.kind = FileOperation::Kind::rename, .items = {item}, .modes = {}, .root = base},
+                Purpose::user, false);
             forget_thumbnails({.moved = {item}, .files = {}, .folders = {}});
             if (!renamed.problem.empty()) {
                 show_message(renamed.problem, true);
@@ -4401,12 +4415,13 @@ void Browser::rename_entries(const std::shared_ptr<Folder>& folder,
         core::Priority::visible,
         [root = folder->base(), items = renamed_paths(folder->base(), changes)](
             const core::CancelToken& /*token*/) { return fs::rename_paths(root, items); },
-        [this, alive = alive_, folder](const fs::PathsRenamed& result) {
+        [this, alive = alive_,
+         weak = std::weak_ptr<Folder>{folder}](const fs::PathsRenamed& result) {
             if (!*alive) {
                 return;
             }
             --operations_;
-            renamed_entries(folder, result);
+            renamed_entries(weak.lock(), result);
         });
 }
 
@@ -4457,15 +4472,17 @@ void Browser::rename_several(const std::shared_ptr<Folder>& folder,
             }
             return done;
         },
-        [this, alive = alive_, folder, session = editor_.session()](const OneNamed& done) {
+        [this, alive = alive_, weak = std::weak_ptr<Folder>{folder},
+         session = editor_.session()](const OneNamed& done) {
             if (!*alive) {
                 return;
             }
             --operations_;
             const fs::PathsRenamed& result = done.result;
-            if (result.problem.empty() && !result.renamed.empty() && !folder->is_search() &&
-                current_folder() == folder) {
-                folder->expect_names(done.names);  // the kept and the followers too
+            if (const std::shared_ptr<Folder> target = weak.lock();
+                result.problem.empty() && !result.renamed.empty() && target &&
+                !target->is_search() && current_folder() == target) {
+                target->expect_names(done.names);  // the kept and the followers too
             }
             if (!result.renamed.empty() || !result.problem.empty()) {
                 renamed(result, Purpose::user);
@@ -4490,7 +4507,7 @@ std::vector<std::string> new_names(const fs::PathsRenamed& result) {
 void Browser::renamed_entries(const std::shared_ptr<Folder>& folder,
                               const fs::PathsRenamed& result) {
     // Search results follow by themselves the new names that still match.
-    if (result.problem.empty() && !folder->is_search() && current_folder() == folder) {
+    if (result.problem.empty() && folder && !folder->is_search() && current_folder() == folder) {
         folder->expect_names(new_names(result));
     }
     renamed(result, Purpose::user);
@@ -8789,7 +8806,8 @@ void Browser::save_pick() {
             }
         }
     }
-    when_mounted(folder->path(), [this, folder, target, name] {
+    const std::string folder_name = folder->path().filename().string();
+    when_mounted(folder->path(), [this, folder_name, target, name] {
         const auto folder_there = [this, target, name] {
             std::error_code ignored;
             if (!std::filesystem::is_directory(std::filesystem::status(target, ignored))) {
@@ -8809,9 +8827,7 @@ void Browser::save_pick() {
         }
         confirm_.open(
             core::trf("Replace “{}”?", name),
-            core::trf("A file with this name is already in {}.",
-                      folder->path().filename().string()),
-            core::tr("Replace"),
+            core::trf("A file with this name is already in {}.", folder_name), core::tr("Replace"),
             [this, target, folder_there](bool confirmed) {
                 if (!confirmed || folder_there()) {
                     return;

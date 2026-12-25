@@ -78,6 +78,7 @@ bool DirectoryWatcher::start() {
 DirectoryWatcher::Instance::~Instance() { close(fd); }  // drops every watch
 
 DirectoryWatcher::~DirectoryWatcher() {
+    *alive_ = false;
     probes_.reset();
     if (fd_ >= 0) {
         loop_.remove(source_);

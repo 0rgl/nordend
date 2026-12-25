@@ -79,7 +79,11 @@ void drop_unlisted(const std::filesystem::path& path, const std::vector<std::str
 DirectoryModel::DirectoryModel(core::EventLoop& loop, core::WorkerPool& pool,
                                DirectoryWatcher& watcher, std::shared_ptr<const MimeDatabase> mime,
                                std::chrono::milliseconds settle)
-    : loop_{loop}, pool_{pool}, watcher_{watcher}, settle_{settle} {
+    : loop_{loop},
+      pool_{pool},
+      watcher_{watcher},
+      watcher_alive_{watcher.alive()},
+      settle_{settle} {
     options_.mime = std::move(mime);
 }
 
@@ -395,7 +399,9 @@ void DirectoryModel::stop() {
     refresh_running_ = false;
     loop_.remove(settle_timer_);
     settle_timer_ = 0;
-    watcher_.unwatch(watch_);
+    if (*watcher_alive_) {
+        watcher_.unwatch(watch_);
+    }
     watch_ = 0;
     loading_ = false;
     writable_ = true;
@@ -404,8 +410,10 @@ void DirectoryModel::stop() {
     moved_from_.clear();
     renames_.clear();
     moved_away_.clear();
-    for (const auto& [dir, id] : trash_watches_) {
-        watcher_.unwatch(id);
+    if (*watcher_alive_) {
+        for (const auto& [dir, id] : trash_watches_) {
+            watcher_.unwatch(id);
+        }
     }
     trash_watches_.clear();
     trashed_.clear();

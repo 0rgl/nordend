@@ -905,3 +905,31 @@ TEST_CASE("pick: refuses trash and returns real paths from search results") {
         CHECK(f.chosen[0] == std::vector<stdfs::path>{f.root / "sub" / "deep" / "x.txt"});
     }
 }
+
+TEST_CASE("browser: closing while background jobs are in flight does not crash") {
+    const TempDir dir;
+    std::ofstream{dir.path / "a.txt"} << "hello";
+    // Destruction order matches app/main.cpp: Browser, DirectoryWatcher, WorkerPool, EventLoop.
+    for (int mode = 0; mode < 3; ++mode) {
+        EventLoop loop;
+        WorkerPool pool{loop, 2};
+        DirectoryWatcher watcher{loop};
+        Browser browser{loop, pool, watcher, mime(), [] {}, [](nordend::ui::CursorShape) {}};
+        if (mode == 0) {
+            Browser::Pick options;
+            options.save = true;
+            options.name = "new.txt";
+            browser.set_pick(options, [](const Browser::Picked&) {}, [] {});
+        }
+        browser.open(dir.path);
+        REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+        if (mode == 0) {
+            browser.accept_pick();
+        } else if (mode == 1) {
+            browser.new_folder();
+        } else {
+            browser.new_empty_file();
+        }
+        // Destroy immediately before the worker finishes and before loop drains posted callbacks.
+    }
+}
