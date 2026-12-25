@@ -2104,7 +2104,10 @@ void Browser::show_places() {
 }
 
 void Browser::refresh_disk_usage() {
-    sidebar_space_job_.cancel();
+    if (sidebar_space_running_) {
+        sidebar_space_again_ = true;
+        return;
+    }
     std::vector<std::filesystem::path> mounts;
     for (const fs::Place& place : sidebar_.places()) {
         if (place.disk.mounted && !place.path.empty() &&
@@ -2116,15 +2119,20 @@ void Browser::refresh_disk_usage() {
         sidebar_.set_disk_usage({});
         return;
     }
+    sidebar_space_running_ = true;
+    sidebar_space_again_ = false;
     sidebar_space_job_ = pool_.submit(
         core::Priority::prefetch,
-        [mounts = std::move(mounts)](const core::CancelToken& token) {
+        [mounts = std::move(mounts),
+         mountinfo_path = place_sources_.mountinfo](const core::CancelToken& token) {
+            const std::string mountinfo = fs::read_proc_file(mountinfo_path);
             std::map<std::filesystem::path, float> usage;
             for (const std::filesystem::path& path : mounts) {
                 if (token.cancelled()) {
                     break;
                 }
-                if (fs::is_remote(path)) {
+                const std::string type = fs::mount_type_at(mountinfo, path);
+                if (type == "autofs" || fs::is_remote_mount_type(type)) {
                     continue;
                 }
                 struct statvfs info{};
@@ -2145,8 +2153,14 @@ void Browser::refresh_disk_usage() {
             return usage;
         },
         [this, alive = alive_](std::map<std::filesystem::path, float> usage) {
-            if (*alive) {
-                sidebar_.set_disk_usage(std::move(usage));
+            if (!*alive) {
+                return;
+            }
+            sidebar_space_running_ = false;
+            sidebar_.set_disk_usage(std::move(usage));
+            if (sidebar_space_again_) {
+                sidebar_space_again_ = false;
+                refresh_disk_usage();
             }
         });
 }

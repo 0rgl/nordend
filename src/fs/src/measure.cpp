@@ -70,6 +70,34 @@ std::string mount_type_of(std::string_view mountinfo, dev_t device) {
     return {};
 }
 
+std::string mount_type_at(std::string_view mountinfo, const std::filesystem::path& path) {
+    if (!path.is_absolute()) {
+        return {};
+    }
+    std::filesystem::path normal = path.lexically_normal();
+    if (normal.has_relative_path() && !normal.has_filename()) {
+        normal = normal.parent_path();
+    }
+    const std::string& target = normal.native();
+    std::size_t best_len = 0;
+    std::string best_type;
+    for (const MountEntry& entry : every_mount(mountinfo)) {
+        std::filesystem::path point = entry.point.lexically_normal();
+        if (point.has_relative_path() && !point.has_filename()) {
+            point = point.parent_path();
+        }
+        const std::string& p = point.native();
+        const bool holds =
+            p == "/" || target == p ||
+            (target.size() > p.size() && target.starts_with(p) && target[p.size()] == '/');
+        if (holds && p.size() >= best_len) {
+            best_len = p.size();
+            best_type = entry.type;
+        }
+    }
+    return best_type;
+}
+
 bool is_network_fs_type(std::string_view type) {
     static constexpr std::array<std::string_view, 32> kNetworkTypes{
         "nfs",

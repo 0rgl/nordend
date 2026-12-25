@@ -87,6 +87,11 @@ private:
 // empty when it is not there.
 [[nodiscard]] std::string mount_type_of(std::string_view mountinfo, dev_t device);
 
+// The file system type of the deepest (and last, for stacked mounts) mount in mountinfo holding
+// path, matched by path components without touching the disk. Empty when none matches.
+[[nodiscard]] std::string mount_type_at(std::string_view mountinfo,
+                                        const std::filesystem::path& path);
+
 // Phones and cameras (MTP, PTP) and everything opened through gvfs or kio-fuse: a write that
 // failed may be told as done and a size may be wrong, so no original is removed or replaced on
 // their word.
