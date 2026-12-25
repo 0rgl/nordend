@@ -103,11 +103,11 @@ std::error_code replace_with_link(int folder, const std::filesystem::path& conte
     return {};
 }
 
-}  // namespace
-
-bool link_leads_to(const std::filesystem::path& link, const std::filesystem::path& base_dir,
-                   const struct stat& target_folder, std::string_view target_name,
-                   const struct stat* target_entry) {
+// Follows path (from start when relative) as the kernel would; true if any step is the entry
+// target_name in target_folder. steps: the links already followed.
+bool path_passes(const std::filesystem::path& start, const std::filesystem::path& path, int steps,
+                 const struct stat& target_folder, std::string_view target_name,
+                 const struct stat* target_entry) {
     constexpr std::size_t kMaxPending = 4096;
     const auto push_parts = [](std::vector<std::string>& pending, const std::filesystem::path& p) {
         std::vector<std::string> parts;
@@ -126,25 +126,12 @@ bool link_leads_to(const std::filesystem::path& link, const std::filesystem::pat
         return true;
     };
 
-    std::error_code error;
-    const std::filesystem::path first = std::filesystem::read_symlink(link, error);
-    if (error || first.empty()) {
-        return false;
-    }
-    std::filesystem::path cur;
-    if (first.is_absolute()) {
-        cur = "/";
-    } else {
-        const std::filesystem::path origin =
-            base_dir.empty() ? std::filesystem::path{"."} : base_dir;
-        const std::filesystem::path dir = std::filesystem::canonical(origin, error);
-        cur = error ? origin : dir;
-    }
+    std::filesystem::path cur = path.is_absolute() ? std::filesystem::path{"/"} : start;
     std::vector<std::string> pending;
-    if (!push_parts(pending, first)) {
+    if (!push_parts(pending, path)) {
         return false;
     }
-    int steps = 1;
+    std::error_code error;
     while (!pending.empty()) {
         const std::string part = std::move(pending.back());
         pending.pop_back();
@@ -176,6 +163,7 @@ bool link_leads_to(const std::filesystem::path& link, const std::filesystem::pat
             if (++steps > kMaxLinkSteps) {
                 return false;
             }
+            error.clear();
             const std::filesystem::path raw = std::filesystem::read_symlink(cur, error);
             if (error || raw.empty()) {
                 return false;
@@ -187,6 +175,28 @@ bool link_leads_to(const std::filesystem::path& link, const std::filesystem::pat
         }
     }
     return false;
+}
+
+}  // namespace
+
+bool link_leads_to(const std::filesystem::path& link, const std::filesystem::path& base_dir,
+                   const struct stat& target_folder, std::string_view target_name,
+                   const struct stat* target_entry) {
+    std::error_code error;
+    const std::filesystem::path first = std::filesystem::read_symlink(link, error);
+    if (error || first.empty()) {
+        return false;
+    }
+    std::filesystem::path start;
+    if (first.is_absolute()) {
+        start = "/";
+    } else {
+        const std::filesystem::path origin =
+            base_dir.empty() ? std::filesystem::path{"."} : base_dir;
+        const std::filesystem::path dir = std::filesystem::canonical(origin, error);
+        start = error ? origin : dir;
+    }
+    return path_passes(start, first, 1, target_folder, target_name, target_entry);
 }
 
 std::optional<LinkTarget> link_target(const std::filesystem::path& link) {
@@ -356,12 +366,10 @@ TransferResult run_link(const TransferRequest& request, const core::CancelToken&
                     core::trf("{}: a folder has its name; a link does not replace a folder", base));
                 continue;
             }
-            struct stat current_info = info;
-            const bool item_is_link = lstat(item.c_str(), &current_info) == 0
-                                          ? S_ISLNK(current_info.st_mode)
-                                          : S_ISLNK(info.st_mode);
-            if (item_is_link && link_leads_to(item, item.parent_path(), to, base,
-                                              still_there ? &current_there : nullptr)) {
+            const struct stat* const replaced = still_there ? &current_there : nullptr;
+            // An absolute link is read through the item's own folders too.
+            if (link_leads_to(item, item.parent_path(), to, base, replaced) ||
+                (!relative && path_passes("/", item.parent_path(), 0, to, base, replaced))) {
                 result.errors.push_back(
                     core::trf("{}: the link leads to what it would replace", base));
                 continue;

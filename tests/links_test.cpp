@@ -607,4 +607,68 @@ TEST_CASE("links: Replace refuses a link that leads to the entry it would replac
         CHECK_FALSE(fs::is_symlink(b / "notes.txt"));
         CHECK(read_file(b / "notes.txt") == "the only copy");
     }
+
+    // An item reached through the linked folder being replaced: /d/x -> /other, item /d/x/x (also
+    // /d/x/sub/x, and /d/y/x with /d/y -> /d/x). An absolute link, made across disks, would lead
+    // through itself; a relative one is made from the real paths.
+    struct stat shared{};
+    struct stat temporary{};
+    const bool two_disks = ::stat("/dev/shm", &shared) == 0 && ::access("/dev/shm", W_OK) == 0 &&
+                           ::stat(fs::temp_directory_path().c_str(), &temporary) == 0 &&
+                           shared.st_dev != temporary.st_dev;
+    WARN(two_disks);
+    for (const bool absolute : {false, true}) {
+        if (absolute && !two_disks) {
+            continue;
+        }
+        for (const std::string_view from : {"x", "x/sub", "y"}) {
+            CAPTURE(absolute);
+            CAPTURE(from);
+            const TempDir dir;
+            const TempDir far{absolute ? fs::path{"/dev/shm"} : fs::temp_directory_path()};
+            const fs::path d = dir.path / "d";
+            const fs::path other = far.path / "other";
+            fs::create_directories(d);
+            fs::create_directories(other / "sub");
+            std::ofstream{other / "x"} << "inside";
+            std::ofstream{other / "sub" / "x"} << "inside";
+            fs::create_directory_symlink(other, d / "x");
+            fs::create_directory_symlink(d / "x", d / "y");
+
+            Answer answer{.resolution = Resolution::replace, .asked = {}};
+            const TransferResult made = make_links(d / from, {"x"}, d, answer.callbacks());
+            CHECK(read_file(other / "x") == "inside");
+            if (absolute) {
+                CHECK(made.placed.empty());
+                CHECK(made.replaced == 0);
+                CHECK(made.errors == Names{"x: the link leads to what it would replace"});
+                CHECK(fs::read_symlink(d / "x") == other);
+            } else {
+                CHECK(made.errors.empty());
+                CHECK(made.replaced == 1);
+                CHECK(read_file(d / "x") == "inside");
+            }
+        }
+    }
+
+    // Copying or moving a link out of that folder keeps where it leads.
+    for (const TransferKind kind : {TransferKind::copy, TransferKind::move}) {
+        CAPTURE(static_cast<int>(kind));
+        const TempDir dir;
+        const fs::path d = dir.path / "d";
+        const fs::path other = dir.path / "other";
+        fs::create_directories(d);
+        fs::create_directories(other);
+        std::ofstream{dir.path / "file"} << "far";
+        fs::create_symlink(dir.path / "file", other / "x");
+        fs::create_directory_symlink(other, d / "x");
+
+        Answer answer{.resolution = Resolution::replace, .asked = {}};
+        const TransferResult made = nordend::fs::run_transfer(
+            {.kind = kind, .source = d / "x", .names = {"x"}, .destination = d}, {},
+            answer.callbacks());
+        CHECK(made.errors.empty());
+        CHECK(made.replaced == 1);
+        CHECK(fs::read_symlink(d / "x") == dir.path / "file");
+    }
 }

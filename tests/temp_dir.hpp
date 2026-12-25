@@ -11,13 +11,12 @@
 
 namespace nordend::test {
 
-// A temporary directory, removed with everything in it.
+// A temporary directory in parent, removed with everything in it.
 struct TempDir {
     std::filesystem::path path;
 
-    TempDir() {
-        std::string pattern =
-            (std::filesystem::temp_directory_path() / "nordend-test-XXXXXX").string();
+    explicit TempDir(const std::filesystem::path& parent = std::filesystem::temp_directory_path()) {
+        std::string pattern = (parent / "nordend-test-XXXXXX").string();
         REQUIRE(mkdtemp(pattern.data()) != nullptr);
         path = pattern;
     }
