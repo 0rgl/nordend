@@ -1088,3 +1088,81 @@ TEST_CASE("places: sidebar disk usage skips remote mounts from mountinfo and coa
     CHECK_FALSE(usage.contains(nas));
     CHECK_FALSE(usage.contains(auto_nas));
 }
+
+TEST_CASE("sidebar: cursor stays on its folder of a disk mounted at two") {
+    nordend::views::Sidebar sidebar{[] {}, [](nordend::ui::CursorShape) {}, [](const Place&) {}};
+    const auto mounted = [](const char* path) {
+        return Place{.section = Place::Section::drives,
+                     .label = "Backup",
+                     .path = path,
+                     .icon = "usb",
+                     .disk = {.volume = "/dev/sdb1", .mounted = true}};
+    };
+    sidebar.set_places({mounted("/mnt/a"), mounted("/mnt/b")});
+    sidebar.set_focused(true);
+    nordend::ui::KeyEvent down;
+    down.keysym = XKB_KEY_Down;
+    sidebar.key(down);
+    REQUIRE(sidebar.cursor() == 1);
+
+    sidebar.set_places({mounted("/mnt/a"), mounted("/mnt/b")});
+    CHECK(sidebar.cursor() == 1);
+
+    // That folder unmounted: the disk's other one.
+    sidebar.set_places({mounted("/mnt/c"), mounted("/mnt/a")});
+    CHECK(sidebar.cursor() == 0);
+}
+
+TEST_CASE("sidebar: cursor stays on the same unmounted drive and section across set_places") {
+    nordend::views::Sidebar sidebar{[] {}, [](nordend::ui::CursorShape) {}, [](const Place&) {}};
+
+    const Place home{
+        .section = Place::Section::places, .label = "Home", .path = "/home/user", .icon = "home"};
+    const Place bookmark_home{.section = Place::Section::bookmarks,
+                              .label = "Home",
+                              .path = "/home/user",
+                              .icon = "folder"};
+    const Place drive_a{
+        .section = Place::Section::drives,
+        .label = "Backup",
+        .path = {},
+        .icon = "usb",
+        .disk = {.volume = "/org/freedesktop/UDisks2/block_devices/sdb1", .mounted = false}};
+    const Place drive_b{
+        .section = Place::Section::drives,
+        .label = "Photos",
+        .path = {},
+        .icon = "usb",
+        .disk = {.volume = "/org/freedesktop/UDisks2/block_devices/sdc1", .mounted = false}};
+
+    const auto press = [&sidebar](xkb_keysym_t keysym) {
+        nordend::ui::KeyEvent event;
+        event.keysym = keysym;
+        sidebar.key(event);
+    };
+    sidebar.set_places({home, bookmark_home, drive_a, drive_b});
+    sidebar.set_focused(true);
+    // Move cursor to drive_b (index 3).
+    press(XKB_KEY_Down);
+    press(XKB_KEY_Down);
+    press(XKB_KEY_Down);
+    REQUIRE(sidebar.cursor() == 3);
+
+    // Refreshing places must keep the cursor on drive_b rather than jumping to drive_a.
+    sidebar.set_places({home, bookmark_home, drive_a, drive_b});
+    CHECK(sidebar.cursor() == 3);
+
+    // Mounting drive_b keeps the cursor on it by volume id.
+    Place drive_b_mounted = drive_b;
+    drive_b_mounted.path = "/run/media/user/Photos";
+    drive_b_mounted.disk.mounted = true;
+    sidebar.set_places({home, bookmark_home, drive_a, drive_b_mounted});
+    CHECK(sidebar.cursor() == 3);
+
+    // Cursor on a bookmark with the same path as a place stays in bookmarks.
+    press(XKB_KEY_Up);
+    press(XKB_KEY_Up);
+    REQUIRE(sidebar.cursor() == 1);
+    sidebar.set_places({home, bookmark_home, drive_a, drive_b_mounted});
+    CHECK(sidebar.cursor() == 1);
+}

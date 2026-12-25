@@ -89,14 +89,45 @@ Sidebar::Sidebar(std::function<void()> redraw, std::function<void(ui::CursorShap
 
 void Sidebar::set_places(std::vector<fs::Place> places) {
     // The cursor stays on its place when that is still listed.
-    std::optional<std::filesystem::path> at;
+    bool had_cursor = false;
+    fs::Place::Section at_section{fs::Place::Section::places};
+    std::filesystem::path at_path;
+    std::string at_volume;
+    std::string at_encrypted;
+    std::string at_label;
     if (cursor_ && *cursor_ < places_.size()) {
-        at = places_[*cursor_].path;
+        had_cursor = true;
+        const fs::Place& kept = places_[*cursor_];
+        at_section = kept.section;
+        at_path = kept.path;
+        at_volume = kept.disk.volume;
+        at_encrypted = kept.disk.encrypted;
+        at_label = kept.label;
     }
     places_ = std::move(places);
     cursor_.reset();
-    if (at) {
-        const auto it = std::ranges::find(places_, *at, &fs::Place::path);
+    if (had_cursor) {
+        const auto same = [&](const fs::Place& place) {
+            if (place.section != at_section) {
+                return false;
+            }
+            if (!at_volume.empty() && place.disk.volume == at_volume) {
+                return true;
+            }
+            if (!at_encrypted.empty() && place.disk.encrypted == at_encrypted) {
+                return true;
+            }
+            return at_path.empty() && at_volume.empty() && at_encrypted.empty() &&
+                   place.path.empty() && place.disk.volume.empty() &&
+                   place.disk.encrypted.empty() && place.label == at_label;
+        };
+        // The path first: a disk mounted at two folders has two places.
+        auto it = std::ranges::find_if(places_, [&](const fs::Place& place) {
+            return !at_path.empty() && place.section == at_section && place.path == at_path;
+        });
+        if (it == places_.end()) {
+            it = std::ranges::find_if(places_, same);
+        }
         if (it != places_.end()) {
             cursor_ = static_cast<std::size_t>(it - places_.begin());
         }
