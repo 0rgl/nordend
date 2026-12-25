@@ -264,6 +264,18 @@ TEST_CASE("document rtf: extracts text, unicode and cp1252 while skipping header
     CHECK(clipped.text.truncated);
     CHECK(clipped.text.lines.size() <= 40);
     CHECK(joined(clipped.text).find("word12345") != std::string::npos);
+
+    // Windows-1250 (Polish) and Windows-1251 (Cyrillic) via \ansicpg.
+    const std::string_view pl_rtf =
+        R"({\rtf1\ansi\ansicpg1250 za\'bf\'f3\'b3\'e6 g\'ea\'9cl\'b9 ja\'9f\'f1})";
+    const nordend::text::Loaded pl = read_bytes(pl_rtf, doc::Format::rtf);
+    REQUIRE(pl.failure == nordend::text::Failure::none);
+    CHECK(joined(pl.text) == "zażółć gęślą jaźń");
+
+    const std::string_view ru_rtf = R"({\rtf1\ansi\ansicpg1251 \'cf\'f0\'e8\'e2\'e5\'f2})";
+    const nordend::text::Loaded ru = read_bytes(ru_rtf, doc::Format::rtf);
+    REQUIRE(ru.failure == nordend::text::Failure::none);
+    CHECK(joined(ru.text) == "Привет");
 }
 
 TEST_CASE("document odf: ODT, ODS (with huge repeats) and ODP") {
