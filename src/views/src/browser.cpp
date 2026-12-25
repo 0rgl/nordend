@@ -1812,27 +1812,34 @@ void Browser::empty_trash() {
 
 void Browser::ask_erase(fs::TransferRequest request, std::string title,
                         std::function<void()> after) {
+    if (erase_) {
+        const ConfirmDialog::Id previous = erase_->confirm_id;
+        erase_.reset();
+        confirm_.close(previous);
+    }
     const std::uint64_t id = ++erase_ids_;
     const bool emptying = request.kind == fs::TransferKind::empty_trash;
+    const ConfirmDialog::Id confirm_id = confirm_.open(
+        std::move(title), core::tr("Adding up the size…"),
+        emptying ? core::tr("Empty") : core::tr("Delete"), [this, id](bool confirmed) {
+            if (!erase_ || erase_->id != id) {
+                return;
+            }
+            if (!confirmed) {
+                erase_.reset();  // Escape: nothing goes
+                return;
+            }
+            erase_->confirmed = true;
+            if (erase_->planned) {
+                submit_erase();
+            }
+        });
     erase_ = PendingErase{.id = id,
+                          .confirm_id = confirm_id,
                           .request = request,
                           .planned = false,
                           .confirmed = false,
                           .after = std::move(after)};
-    confirm_.open(std::move(title), core::tr("Adding up the size…"),
-                  emptying ? core::tr("Empty") : core::tr("Delete"), [this, id](bool confirmed) {
-                      if (!erase_ || erase_->id != id) {
-                          return;
-                      }
-                      if (!confirmed) {
-                          erase_.reset();  // Escape: nothing goes
-                          return;
-                      }
-                      erase_->confirmed = true;
-                      if (erase_->planned) {
-                          submit_erase();
-                      }
-                  });
     // The trashes are found on the worker: a disk that does not answer does not stop the loop.
     std::optional<fs::TrashSources> sources;
     if (emptying) {
@@ -1862,8 +1869,9 @@ void Browser::ask_erase(fs::TransferRequest request, std::string title,
             const auto& [complete, plan] = planned;
             if (!plan.mounted.empty() && (!emptying || plan.names.empty())) {
                 // Never another disk's files: unmounted first, or not at all.
-                confirm_.close();
+                const ConfirmDialog::Id card = erase_->confirm_id;
                 erase_.reset();
+                confirm_.close(card);
                 const fs::MountedItem& item = plan.mounted.front();
                 show_message(
                     item.at_item
@@ -1877,8 +1885,9 @@ void Browser::ask_erase(fs::TransferRequest request, std::string title,
                 return;
             }
             if (plan.names.empty()) {
-                confirm_.close();
+                const ConfirmDialog::Id card = erase_->confirm_id;
                 erase_.reset();
+                confirm_.close(card);
                 if (emptying) {
                     show_message(core::tr("The trash is empty already"), false);
                 } else {
@@ -1893,7 +1902,7 @@ void Browser::ask_erase(fs::TransferRequest request, std::string title,
                 erase_->request.only = plan.items;
             }
             erase_->planned = true;
-            confirm_.set_detail(erase_detail(plan, emptying));
+            confirm_.set_detail(erase_->confirm_id, erase_detail(plan, emptying));
             if (erase_->confirmed) {
                 submit_erase();
             }
@@ -2417,8 +2426,8 @@ void Browser::request_quit() { confirm_exit(quit_); }
 void Browser::confirm_exit(std::function<void()> action) {
     const std::size_t count = transfers_.pending();
     if (count == 0 && lock_pending_.empty()) {
-        quit_confirm_.close();
         pending_exit_ = nullptr;
+        quit_confirm_.close();
         if (action) {
             action();
         }
@@ -2437,8 +2446,8 @@ void Browser::confirm_exit(std::function<void()> action) {
                 return;
             }
             conflict_.close();
-            confirm_.close();
             erase_.reset();
+            confirm_.close();
             transfers_.cancel_all();
             if (exit) {
                 exit();
@@ -2464,8 +2473,8 @@ void Browser::sync_quit_confirm() {
         return;
     }
     if (transfers_.pending() == 0 && lock_pending_.empty()) {
-        quit_confirm_.close();
         std::function<void()> exit = std::exchange(pending_exit_, nullptr);
+        quit_confirm_.close();
         if (exit) {
             exit();
         }
@@ -3600,6 +3609,10 @@ void Browser::start_inverse(const FileOperation& operation, Purpose purpose) {
 
 Browser::~Browser() {
     *alive_ = false;
+    erase_.reset();
+    pending_exit_ = nullptr;
+    confirm_.close();
+    quit_confirm_.close();
     forget_job_.cancel();
     sidebar_space_job_.cancel();
     loop_.remove(auto_scroll_timer_);
@@ -7435,8 +7448,8 @@ void Browser::give_up_unlocking() {
 
 void Browser::keep_open() {
     if (quit_confirm_.is_open()) {
-        quit_confirm_.close();
         pending_exit_ = nullptr;
+        quit_confirm_.close();
     }
 }
 
