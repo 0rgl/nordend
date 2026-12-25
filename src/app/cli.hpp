@@ -109,4 +109,9 @@ enum class SoftwareRenderSource : std::uint8_t {
 
 [[nodiscard]] std::expected<CliArgs, std::string> parse_args(int argc, const char* const* argv);
 
+// Arguments for the child `nordend --pick --folders` opened by "Choose Folder…", forwarding
+// --config and --software from the parent window.
+[[nodiscard]] std::vector<std::string> folder_chooser_args(const CliArgs& args, std::string title,
+                                                           const std::filesystem::path& start);
+
 }  // namespace nordend::app
