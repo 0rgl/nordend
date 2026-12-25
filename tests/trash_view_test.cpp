@@ -19,6 +19,7 @@
 #include "nordend/core/worker_pool.hpp"
 #include "nordend/fs/directory_model.hpp"
 #include "nordend/fs/directory_watcher.hpp"
+#include "nordend/fs/erase.hpp"
 #include "nordend/fs/mime.hpp"
 #include "nordend/fs/places.hpp"
 #include "nordend/fs/trash.hpp"
@@ -606,4 +607,284 @@ TEST_CASE(
     CHECK_FALSE(blocked.errors.empty());
     CHECK_FALSE(fs::exists(t.photos / "P1.ORF"));
     CHECK(read_file(t.photos / "P1.ORF.xmp" / "keep.txt") == "keep");
+}
+
+TEST_CASE("trash: sidecars pair with the closest photo by DeletionDate and files/ name") {
+    const auto set_info = [](const fs::path& trash_dir, const fs::path& item,
+                             const fs::path& original, std::string_view date) {
+        const fs::path info = trash_dir / "info" / (item.filename().string() + ".trashinfo");
+        std::ofstream{info} << "[Trash Info]\nPath=" << original.string()
+                            << "\nDeletionDate=" << date << "\n";
+    };
+    const auto erase_trashed = [](const Names& paths) {
+        return nordend::fs::run_erase({.kind = TransferKind::erase,
+                                       .source = nordend::fs::trash_path(),
+                                       .names = paths,
+                                       .destination = {}},
+                                      CancelToken{}, {});
+    };
+    const auto put_pair = [](const Trashes& t, std::string_view tag, bool with_xmp,
+                             bool with_dup = false) {
+        Trashes::make(t.photos / "photo.jpg", std::string{tag} + " photo");
+        if (with_xmp) {
+            Trashes::make(t.photos / "photo.jpg.xmp", std::string{tag} + " edits");
+        }
+        if (with_dup) {
+            Trashes::make(t.photos / "photo_01.jpg.xmp", std::string{tag} + " dup");
+        }
+        const TransferResult r = nordend::fs::run_trash({.kind = TransferKind::trash,
+                                                         .source = t.photos,
+                                                         .names = {"photo.jpg"},
+                                                         .destination = t.sources.home},
+                                                        CancelToken{}, {});
+        REQUIRE(r.errors.empty());
+        REQUIRE(r.items.size() == 1);
+        return r.items.front().to;
+    };
+    const auto set_round_date = [&](const Trashes& t, std::string_view tag, std::string_view date) {
+        for (const fs::directory_entry& e : fs::directory_iterator{t.sources.home / "files"}) {
+            const std::string body = read_file(e.path());
+            if (!body.starts_with(tag)) {
+                continue;
+            }
+            const std::string name = e.path().filename().string();
+            const fs::path orig = name.contains("_01")
+                                      ? t.photos / "photo_01.jpg.xmp"
+                                      : (name.ends_with(".xmp") ? t.photos / "photo.jpg.xmp"
+                                                                : t.photos / "photo.jpg");
+            set_info(t.sources.home, e.path(), orig, date);
+        }
+    };
+
+    SUBCASE("different dates: restore OLD then NEW without false error") {
+        Trashes t;
+        const fs::path old_photo = put_pair(t, "OLD", true);
+        const fs::path new_photo = put_pair(t, "NEW", true);
+        set_round_date(t, "OLD", "2026-12-01T10:00:00");
+        set_round_date(t, "NEW", "2026-12-02T10:00:00");
+
+        const TransferResult r1 = restore({old_photo.string()});
+        CHECK(r1.errors.empty());
+        CHECK(r1.files_done == 2);
+        CHECK(read_file(t.photos / "photo.jpg") == "OLD photo");
+        CHECK(read_file(t.photos / "photo.jpg.xmp") == "OLD edits");
+        CHECK(listing(t.sources.home / "files").size() == 2);
+
+        const TransferResult r2 = restore({new_photo.string()}, Resolution::keep_both);
+        CHECK(r2.errors.empty());
+        CHECK(r2.files_done == 2);
+        CHECK(read_file(t.photos / "photo 2.jpg") == "NEW photo");
+        CHECK(read_file(t.photos / "photo 2.jpg.xmp") == "NEW edits");
+        CHECK(listing(t.sources.home / "files").empty());
+    }
+
+    SUBCASE("different dates: restore NEW first then OLD (undo order)") {
+        Trashes t;
+        const fs::path old_photo = put_pair(t, "OLD", true);
+        const fs::path new_photo = put_pair(t, "NEW", true);
+        set_round_date(t, "OLD", "2026-12-01T10:00:00");
+        set_round_date(t, "NEW", "2026-12-02T10:00:00");
+
+        const TransferResult r1 = restore({new_photo.string()});
+        CHECK(r1.errors.empty());
+        CHECK(read_file(t.photos / "photo.jpg") == "NEW photo");
+        CHECK(read_file(t.photos / "photo.jpg.xmp") == "NEW edits");
+        fs::remove(t.photos / "photo.jpg");
+        fs::remove(t.photos / "photo.jpg.xmp");
+
+        const TransferResult r2 = restore({old_photo.string()});
+        CHECK(r2.errors.empty());
+        CHECK(read_file(t.photos / "photo.jpg") == "OLD photo");
+        CHECK(read_file(t.photos / "photo.jpg.xmp") == "OLD edits");
+        CHECK(listing(t.sources.home / "files").empty());
+    }
+
+    SUBCASE("different dates: permanent delete of OLD keeps NEW's sidecar, and vice versa") {
+        for (const bool delete_old : {true, false}) {
+            CAPTURE(delete_old);
+            Trashes t;
+            const fs::path old_photo = put_pair(t, "OLD", true);
+            const fs::path new_photo = put_pair(t, "NEW", true);
+            set_round_date(t, "OLD", "2026-12-01T10:00:00");
+            set_round_date(t, "NEW", "2026-12-02T10:00:00");
+
+            const TransferResult r = erase_trashed({(delete_old ? old_photo : new_photo).string()});
+            CHECK(r.errors.empty());
+            CHECK(r.erased.size() == 1);
+            CHECK(r.files_done == 2);
+            const fs::path files = t.sources.home / "files";
+            const Names left = listing(files);
+            REQUIRE(left.size() == 2);
+            const std::string expect = delete_old ? "NEW" : "OLD";
+            for (const std::string& name : left) {
+                CHECK(read_file(files / name).starts_with(expect));
+            }
+        }
+    }
+
+    SUBCASE("same second: tie broken by files/ name, including darktable duplicates") {
+        for (const bool erase : {false, true}) {
+            for (const bool pick_old : {true, false}) {
+                CAPTURE(erase);
+                CAPTURE(pick_old);
+                Trashes t;
+                const fs::path old_photo = put_pair(t, "OLD", true, true);
+                const fs::path new_photo = put_pair(t, "NEW", true, true);
+                set_round_date(t, "OLD", "2026-12-01T10:00:00");
+                set_round_date(t, "NEW", "2026-12-01T10:00:00");
+
+                const fs::path chosen = pick_old ? old_photo : new_photo;
+                const TransferResult r =
+                    erase ? erase_trashed({chosen.string()}) : restore({chosen.string()});
+                CHECK(r.errors.empty());
+                CHECK(r.files_done == 3);
+                if (!erase) {
+                    const std::string chosen_tag = pick_old ? "OLD" : "NEW";
+                    CHECK(read_file(t.photos / "photo.jpg") == chosen_tag + " photo");
+                    CHECK(read_file(t.photos / "photo.jpg.xmp") == chosen_tag + " edits");
+                    CHECK(read_file(t.photos / "photo_01.jpg.xmp") == chosen_tag + " dup");
+                }
+                const fs::path files = t.sources.home / "files";
+                const Names left = listing(files);
+                REQUIRE(left.size() == 3);
+                const std::string expect = pick_old ? "NEW" : "OLD";
+                for (const std::string& name : left) {
+                    CHECK(read_file(files / name).starts_with(expect));
+                }
+            }
+        }
+    }
+
+    SUBCASE("sidecar only on one photo: the other photo never takes or deletes it") {
+        for (const bool erase : {false, true}) {
+            CAPTURE(erase);
+            Trashes t;
+            const fs::path old_photo = put_pair(t, "OLD", false);
+            const fs::path new_photo = put_pair(t, "NEW", true);
+            set_round_date(t, "OLD", "2026-12-01T10:00:00");
+            set_round_date(t, "NEW", "2026-12-02T10:00:00");
+
+            const TransferResult r =
+                erase ? erase_trashed({old_photo.string()}) : restore({old_photo.string()});
+            CHECK(r.errors.empty());
+            CHECK(r.files_done == 1);
+            if (!erase) {
+                CHECK(read_file(t.photos / "photo.jpg") == "OLD photo");
+                CHECK_FALSE(fs::exists(t.photos / "photo.jpg.xmp"));
+            }
+            const fs::path files = t.sources.home / "files";
+            const Names left = listing(files);
+            REQUIRE(left.size() == 2);
+            for (const std::string& name : left) {
+                CHECK(read_file(files / name).starts_with("NEW"));
+            }
+        }
+    }
+
+    SUBCASE("both photos selected together: restore and erase each take their own sidecar") {
+        {
+            Trashes t;
+            const fs::path old_photo = put_pair(t, "OLD", true);
+            const fs::path new_photo = put_pair(t, "NEW", true);
+            set_round_date(t, "OLD", "2026-12-01T10:00:00");
+            set_round_date(t, "NEW", "2026-12-02T10:00:00");
+
+            const TransferResult r =
+                restore({old_photo.string(), new_photo.string()}, Resolution::keep_both);
+            CHECK(r.errors.empty());
+            CHECK(r.files_done == 4);
+            CHECK(read_file(t.photos / "photo.jpg") == "OLD photo");
+            CHECK(read_file(t.photos / "photo.jpg.xmp") == "OLD edits");
+            CHECK(read_file(t.photos / "photo 2.jpg") == "NEW photo");
+            CHECK(read_file(t.photos / "photo 2.jpg.xmp") == "NEW edits");
+            CHECK(listing(t.sources.home / "files").empty());
+        }
+        {
+            Trashes t;
+            const fs::path old_photo = put_pair(t, "OLD", true);
+            const fs::path new_photo = put_pair(t, "NEW", true);
+            set_round_date(t, "OLD", "2026-12-01T10:00:00");
+            set_round_date(t, "NEW", "2026-12-02T10:00:00");
+
+            const TransferResult r = erase_trashed({old_photo.string(), new_photo.string()});
+            CHECK(r.errors.empty());
+            CHECK(r.erased.size() == 2);
+            CHECK(r.files_done == 4);
+            CHECK(listing(t.sources.home / "files").empty());
+        }
+    }
+
+    SUBCASE("unresolvable tie leaves the sidecar in the trash on permanent delete") {
+        Trashes t;
+        const fs::path files = t.sources.home / "files";
+        const fs::path info = t.sources.home / "info";
+        fs::create_directories(files);
+        fs::create_directories(info);
+        Trashes::make(files / "aaa", "first photo");
+        Trashes::make(files / "bbb", "second photo");
+        Trashes::make(files / "ccc", "ambiguous edits");
+        set_info(t.sources.home, files / "aaa", t.photos / "photo.jpg", "2026-12-01T10:00:00");
+        set_info(t.sources.home, files / "bbb", t.photos / "photo.jpg", "2026-12-01T10:00:00");
+        set_info(t.sources.home, files / "ccc", t.photos / "photo.jpg.xmp", "2026-12-01T10:00:00");
+
+        const TransferResult r = erase_trashed({(files / "aaa").string()});
+        CHECK(r.errors.empty());
+        CHECK(r.files_done == 1);
+        CHECK(listing(files) == Names{"bbb", "ccc"});
+    }
+
+    SUBCASE("two sidecars closer to NEW never spill over to OLD") {
+        Trashes t;
+        const fs::path files = t.sources.home / "files";
+        const fs::path info = t.sources.home / "info";
+        fs::create_directories(files);
+        fs::create_directories(info);
+        Trashes::make(files / "photo.jpg", "OLD photo");
+        Trashes::make(files / "photo.2.jpg", "NEW photo");
+        Trashes::make(files / "photo.jpg.xmp", "NEW edits 1");
+        Trashes::make(files / "photo.2.jpg.xmp", "NEW edits 2");
+        set_info(t.sources.home, files / "photo.jpg", t.photos / "photo.jpg",
+                 "2026-12-01T10:00:00");
+        set_info(t.sources.home, files / "photo.2.jpg", t.photos / "photo.jpg",
+                 "2026-12-02T12:00:00");
+        set_info(t.sources.home, files / "photo.jpg.xmp", t.photos / "photo.jpg.xmp",
+                 "2026-12-02T12:00:00");
+        set_info(t.sources.home, files / "photo.2.jpg.xmp", t.photos / "photo.jpg.xmp",
+                 "2026-12-02T12:00:10");
+
+        const TransferResult r_old = restore({(files / "photo.jpg").string()});
+        CHECK(r_old.errors.empty());
+        CHECK(r_old.files_done == 1);
+        CHECK(read_file(t.photos / "photo.jpg") == "OLD photo");
+        CHECK_FALSE(fs::exists(t.photos / "photo.jpg.xmp"));
+
+        const TransferResult r_new =
+            restore({(files / "photo.2.jpg").string()}, Resolution::keep_both);
+        CHECK(r_new.errors.empty());
+        CHECK(r_new.files_done == 2);
+        CHECK(read_file(t.photos / "photo 2.jpg") == "NEW photo");
+        CHECK(read_file(t.photos / "photo 2.jpg.xmp") == "NEW edits 1");
+        CHECK(listing(files) == Names{"photo.2.jpg.xmp"});
+    }
+
+    SUBCASE("single photo still takes a sidecar trashed separately with another date") {
+        Trashes t;
+        const fs::path files = t.sources.home / "files";
+        const fs::path info = t.sources.home / "info";
+        fs::create_directories(files);
+        fs::create_directories(info);
+        Trashes::make(files / "photo.jpg", "only photo");
+        Trashes::make(files / "photo.2.jpg.xmp", "separate edits");
+        set_info(t.sources.home, files / "photo.jpg", t.photos / "photo.jpg",
+                 "2026-12-01T10:00:00");
+        set_info(t.sources.home, files / "photo.2.jpg.xmp", t.photos / "photo.jpg.xmp",
+                 "2026-12-05T15:00:00");
+
+        const TransferResult r = restore({(files / "photo.jpg").string()});
+        CHECK(r.errors.empty());
+        CHECK(r.files_done == 2);
+        CHECK(read_file(t.photos / "photo.jpg") == "only photo");
+        CHECK(read_file(t.photos / "photo.jpg.xmp") == "separate edits");
+        CHECK(listing(files).empty());
+    }
 }
