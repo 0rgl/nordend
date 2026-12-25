@@ -51,8 +51,10 @@ EventLoop::EventLoop() : wake_fd_{eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)} {
 }
 
 EventLoop::~EventLoop() {
-    for (const Source& source : sources_) {
+    posted_.clear();
+    for (Source& source : sources_) {
         if (source.owns_fd && !source.removed) {
+            source.removed = true;
             close(source.fd);
         }
     }

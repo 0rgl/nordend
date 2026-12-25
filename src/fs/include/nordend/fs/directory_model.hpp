@@ -184,6 +184,7 @@ private:
     core::EventLoop& loop_;
     core::WorkerPool& pool_;
     DirectoryWatcher& watcher_;
+    std::shared_ptr<const bool> watcher_alive_;
     ReadOptions options_;
     std::chrono::milliseconds settle_;
     ChangeHandler change_handler_;

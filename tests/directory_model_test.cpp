@@ -346,3 +346,22 @@ TEST_CASE("model: two models on one directory share the watch") {
     f.dir.write("y", "");
     f.settle([&] { return find(f.model, "y") != nullptr; });
 }
+
+TEST_CASE("model: destroying a model after its watcher does not touch the watcher") {
+    const TempDir dir;
+    EventLoop loop;
+    WorkerPool pool{loop, 2};
+    std::shared_ptr<DirectoryModel> model;
+    {
+        DirectoryWatcher watcher{loop};
+        model = std::make_shared<DirectoryModel>(loop, pool, watcher, nullptr, 10ms);
+        bool loaded = false;
+        model->set_change_handler([&](const ModelChange& c) { loaded |= c.loaded; });
+        model->open(dir.path);
+        REQUIRE(run_until(loop, [&] { return loaded; }));
+        // Post a callback holding the model so ~EventLoop() would also drop it cleanly.
+        loop.post([kept = model] { (void)kept; });
+    }
+    // watcher is destroyed here; destroying model now must not use-after-free watcher.
+    model.reset();
+}
