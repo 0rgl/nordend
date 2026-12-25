@@ -150,7 +150,13 @@ std::string unescape(std::string_view text) {
 }
 
 // What du -B1 says: the blocks of path and everything in it, a hard link counted once.
-std::uint64_t disk_usage(const std::filesystem::path& path) {
+// Returns nullopt if stopped before finishing so directorysizes stays accurate.
+std::optional<std::uint64_t> disk_usage(const std::filesystem::path& path,
+                                        const core::CancelToken& token,
+                                        const TransferCallbacks& callbacks) {
+    if (transfer_stopped(token, callbacks)) {
+        return std::nullopt;
+    }
     std::uint64_t bytes = 0;
     std::set<std::pair<dev_t, ino_t>> linked;
     const auto add = [&](const struct stat& info) {
@@ -166,6 +172,9 @@ std::uint64_t disk_usage(const std::filesystem::path& path) {
     std::error_code ignored;
     for (std::filesystem::recursive_directory_iterator it{path, ignored}, end; it != end;
          it.increment(ignored)) {
+        if (transfer_stopped(token, callbacks)) {
+            return std::nullopt;
+        }
         if (const std::optional<struct stat> info = status_of(it->path())) {
             add(*info);
         }
@@ -370,11 +379,17 @@ std::optional<std::filesystem::path> Trasher::trash_item(const std::string& fold
             return std::nullopt;
         }
         if (S_ISDIR(info->st_mode)) {
-            struct stat written_info{};
-            stat(info_file.c_str(), &written_info);
-            folders_.push_back({.name = candidate,
-                                .bytes = disk_usage(trash_.path / "files" / candidate),
-                                .info_mtime = static_cast<std::int64_t>(written_info.st_mtime)});
+            if (const std::optional<std::uint64_t> bytes =
+                    disk_usage(trash_.path / "files" / candidate, token_, callbacks_)) {
+                struct stat written_info{};
+                stat(info_file.c_str(), &written_info);
+                folders_.push_back(
+                    {.name = candidate,
+                     .bytes = *bytes,
+                     .info_mtime = static_cast<std::int64_t>(written_info.st_mtime)});
+            } else {
+                result_.cancelled = true;
+            }
         }
         ++progress_.files_done;
         ++result_.files_done;
