@@ -676,33 +676,64 @@ TEST_CASE("archive folders: very deep paths and too many implied folders fail as
             REQUIRE(tree->folder("") != nullptr);
             CHECK(tree->folder("")->empty());
             CHECK(tree->totals() == nordend::fs::ArchiveTotals{});
+            CHECK(tree->memory_bytes() == 0);
         }
     }
 
-    // 400 entries within the depth limit (depth 200, ~4000 bytes each), exceeding implied folders.
+    // 70,000 ordinary folders without directory entries (well within the 256 MiB tree budget).
     {
-        std::vector<std::string> paths;
-        std::string tar;
-        paths.reserve(400);
-        const std::string segment(19, 'b');
-        for (int i = 0; i < 400; ++i) {
-            std::string path = nested_path(std::to_string(i), 200, segment);
-            tar += tar_long_member(path);
-            paths.push_back(std::move(path));
+        Listing plain;
+        plain.format = Format::zip;
+        plain.entries.reserve(70'000);
+        for (int i = 0; i < 70'000; ++i) {
+            plain.entries.push_back(
+                item("p" + std::to_string(i / 1000) + "/d" + std::to_string(i) + "/f.txt"));
         }
-        tar += std::string(1024, '\0');
-        dir.write("wide.tar", tar);
-        dir.write("wide.zip", make_zip(paths));
+        const ArchiveTree ok{std::move(plain), "", nullptr};
+        CHECK(ok.failure() == nordend::archive::Failure::none);
+        CHECK(ok.totals().files == 70'000);
+        CHECK(ok.totals().folders == 70'070);
+        CHECK(ok.memory_bytes() > 0);
+    }
 
-        for (const char* name : {"wide.tar", "wide.zip"}) {
-            CAPTURE(name);
-            const auto tree = nordend::fs::archive_tree(dir.path / name, nullptr);
-            CHECK(tree->failure() == nordend::archive::Failure::too_large);
-            CHECK_FALSE(tree->detail().empty());
-            REQUIRE(tree->folder("") != nullptr);
-            CHECK(tree->folder("")->empty());
-            CHECK(tree->totals() == nordend::fs::ArchiveTotals{});
+    // Explicit directory entries with ~4000-byte paths exceeding the 256 MiB tree budget.
+    {
+        std::string chain;
+        while (chain.size() + 260 < 4000) {
+            chain += std::string(250, 'a') + "/";
         }
+        chain += std::string(4000 - chain.size() - 8, 'z');
+        Listing dirs;
+        dirs.format = Format::tar;
+        dirs.entries.reserve(35'000);
+        for (int i = 0; i < 35'000; ++i) {
+            dirs.entries.push_back(item(chain + std::to_string(i) + "/", Type::directory, 0));
+        }
+        const ArchiveTree refused{std::move(dirs), "", nullptr};
+        CHECK(refused.failure() == nordend::archive::Failure::too_large);
+        CHECK_FALSE(refused.detail().empty());
+        REQUIRE(refused.folder("") != nullptr);
+        CHECK(refused.folder("")->empty());
+        CHECK(refused.totals() == nordend::fs::ArchiveTotals{});
+        CHECK(refused.memory_bytes() == 0);
+    }
+
+    // Synthesized folders within depth 256 exceeding the 256 MiB tree budget.
+    {
+        Listing wide;
+        wide.format = Format::tar;
+        wide.entries.reserve(700);
+        const std::string segment(19, 'b');
+        for (int i = 0; i < 700; ++i) {
+            wide.entries.push_back(item(nested_path(std::to_string(i), 200, segment)));
+        }
+        const ArchiveTree refused{std::move(wide), "", nullptr};
+        CHECK(refused.failure() == nordend::archive::Failure::too_large);
+        CHECK_FALSE(refused.detail().empty());
+        REQUIRE(refused.folder("") != nullptr);
+        CHECK(refused.folder("")->empty());
+        CHECK(refused.totals() == nordend::fs::ArchiveTotals{});
+        CHECK(refused.memory_bytes() == 0);
     }
 
     // Deeper than usual (100 and 256 levels) still works; 257 is refused.
@@ -728,4 +759,59 @@ TEST_CASE("archive folders: very deep paths and too many implied folders fail as
         REQUIRE(refused.folder("") != nullptr);
         CHECK(refused.folder("")->empty());
     }
+}
+
+TEST_CASE("archive folders: kept trees stay within the memory budget, keeping the newest") {
+    struct LimitReset {
+        LimitReset() = default;
+
+        ~LimitReset() {
+            nordend::fs::set_archive_tree_byte_limit(0);
+            nordend::fs::forget_archive_trees();
+        }
+
+        LimitReset(const LimitReset&) = delete;
+        LimitReset& operator=(const LimitReset&) = delete;
+        LimitReset(LimitReset&&) = delete;
+        LimitReset& operator=(LimitReset&&) = delete;
+    } const reset;
+
+    TempDir dir;
+    nordend::fs::forget_archive_trees();
+    const auto write_tar = [&](const char* name, int files) {
+        std::string tar;
+        for (int i = 0; i < files; ++i) {
+            tar += tar_member("dir/file_" + std::to_string(i) + ".txt", "x");
+        }
+        tar += std::string(1024, '\0');
+        dir.write(name, tar);
+    };
+    write_tar("a.tar", 20);
+    write_tar("b.tar", 20);
+    write_tar("c.tar", 20);
+
+    const auto probe = nordend::fs::archive_tree(dir.path / "a.tar", nullptr);
+    REQUIRE(probe->failure() == nordend::archive::Failure::none);
+    const std::size_t one = probe->memory_bytes();
+    REQUIRE(one > 0);
+    nordend::fs::forget_archive_trees();
+
+    // Budget fits two trees, not three: opening c.tar evicts a.tar while b.tar and c.tar stay.
+    nordend::fs::set_archive_tree_byte_limit((one * 2) + (one / 2));
+    const auto a1 = nordend::fs::archive_tree(dir.path / "a.tar", nullptr);
+    const auto b1 = nordend::fs::archive_tree(dir.path / "b.tar", nullptr);
+    CHECK(nordend::fs::archive_tree(dir.path / "a.tar", nullptr) == a1);
+    CHECK(nordend::fs::archive_tree(dir.path / "b.tar", nullptr) == b1);
+    const auto c1 = nordend::fs::archive_tree(dir.path / "c.tar", nullptr);
+    CHECK(nordend::fs::archive_tree(dir.path / "b.tar", nullptr) == b1);
+    CHECK(nordend::fs::archive_tree(dir.path / "c.tar", nullptr) == c1);
+    CHECK(nordend::fs::archive_tree(dir.path / "a.tar", nullptr) != a1);  // evicted and rebuilt
+
+    // Even when a single tree fills most of the budget, the newest stays kept.
+    nordend::fs::forget_archive_trees();
+    nordend::fs::set_archive_tree_byte_limit(one + (one / 4));
+    const auto a2 = nordend::fs::archive_tree(dir.path / "a.tar", nullptr);
+    const auto b2 = nordend::fs::archive_tree(dir.path / "b.tar", nullptr);
+    CHECK(nordend::fs::archive_tree(dir.path / "b.tar", nullptr) == b2);
+    CHECK(nordend::fs::archive_tree(dir.path / "a.tar", nullptr) != a2);
 }
