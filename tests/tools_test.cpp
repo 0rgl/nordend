@@ -120,6 +120,53 @@ TEST_CASE("tools: --help prints the usage and writes nothing") {
     CHECK(std::filesystem::is_empty(dir.path));
 }
 
+TEST_CASE("nordend: --help and -h print usage to stdout with status 0") {
+    const nordend::test::TempDir dir;
+    for (const char* option : {"--help", "-h"}) {
+        CAPTURE(option);
+        std::array<int, 2> out_pipe{-1, -1};
+        std::array<int, 2> err_pipe{-1, -1};
+        REQUIRE(::pipe2(out_pipe.data(), O_CLOEXEC) == 0);
+        REQUIRE(::pipe2(err_pipe.data(), O_CLOEXEC) == 0);
+        posix_spawn_file_actions_t actions{};
+        posix_spawn_file_actions_init(&actions);
+        posix_spawn_file_actions_adddup2(&actions, out_pipe[1], STDOUT_FILENO);
+        posix_spawn_file_actions_adddup2(&actions, err_pipe[1], STDERR_FILENO);
+        posix_spawn_file_actions_addchdir_np(&actions, dir.path.c_str());
+        std::string prog{NORDEND_APP};
+        std::string arg{option};
+        std::array<char*, 3> argv{prog.data(), arg.data(), nullptr};
+        pid_t pid = -1;
+        const int spawned =
+            ::posix_spawn(&pid, prog.c_str(), &actions, nullptr, argv.data(), environ);
+        posix_spawn_file_actions_destroy(&actions);
+        ::close(out_pipe[1]);
+        ::close(err_pipe[1]);
+        REQUIRE(spawned == 0);
+
+        const auto drain = [](int fd) {
+            std::string text;
+            std::array<char, 512> buf{};
+            ssize_t got = 0;
+            while ((got = ::read(fd, buf.data(), buf.size())) > 0) {
+                text.append(buf.data(), static_cast<std::size_t>(got));
+            }
+            ::close(fd);
+            return text;
+        };
+        const std::string out = drain(out_pipe[0]);
+        const std::string err = drain(err_pipe[0]);
+        int status = 0;
+        ::waitpid(pid, &status, 0);
+
+        CHECK(WIFEXITED(status));
+        CHECK(WEXITSTATUS(status) == 0);
+        CHECK(contains(out, "usage: nordend"));
+        CHECK(contains(out, "--help"));
+        CHECK(err.empty());
+    }
+}
+
 TEST_CASE("tools: an unknown option is refused, not taken for a file") {
     const nordend::test::TempDir dir;
     const Ran snapshot = run(NORDEND_SNAPSHOT_TOOL, {"--nope"}, dir.path);

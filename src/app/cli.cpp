@@ -233,6 +233,12 @@ std::expected<CliArgs, std::string> parse_args(std::span<const std::string_view>
             }
             continue;
         }
+        if (arg == "--help" || arg == "-h") {
+            if (const auto ok = set_command(Command::help); !ok) {
+                return std::unexpected(ok.error());
+            }
+            continue;
+        }
         if (arg == "--set-file-chooser") {
             if (const auto ok = set_command(Command::set_file_chooser); !ok) {
                 return std::unexpected(ok.error());

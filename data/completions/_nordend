@@ -4,7 +4,8 @@
 local -a options pick_options
 options=(
   '(- *)--version[print the version and exit]'
-  '(--version --check-config --set-file-chooser --unset-file-chooser --set-file-manager --unset-file-manager --activate --new-window --test-scene --reveal --properties --pick 1)--about[print what Nordend runs on and exit]'
+  '(- *)'{-h,--help}'[print this help and exit]'
+  '(--version --help -h --check-config --set-file-chooser --unset-file-chooser --set-file-manager --unset-file-manager --activate --new-window --test-scene --reveal --properties --pick 1)--about[print what Nordend runs on and exit]'
   '(- *)--set-file-chooser[make Nordend the file chooser and exit]'
   '(- *)--unset-file-chooser[give the file chooser back and exit]'
   '(- *)--set-file-manager[make "Show in Folder" open Nordend and exit]'

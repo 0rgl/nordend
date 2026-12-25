@@ -14,7 +14,7 @@ namespace nordend::app {
 
 inline constexpr const char* kUsage =
     "usage: nordend [--activate | --new-window] [--config FILE] [--check-config] [--software]\n"
-    "               [--test-scene] [--version] [--about] [DIR]\n"
+    "               [--test-scene] [--version] [--about] [--help] [DIR]\n"
     "       nordend --pick [--multiple] [--folders] [--title TEXT] [--accept-label TEXT]\n"
     "               [--filter LABEL [--glob PATTERN]... [--mime TYPE]...]... [--current-filter N]\n"
     "               [--parent wayland:HANDLE] [DIR]\n"
@@ -45,6 +45,7 @@ inline constexpr const char* kUsage =
     "  --check-config  report problems in the config file and exit (status 1 if any)\n"
     "  --version       print the version and exit\n"
     "  --about         print what Nordend runs on, for a bug report, and exit\n"
+    "  -h, --help      print this help and exit\n"
     "  --reveal PATH...      show each PATH selected in its folder (a tab per folder)\n"
     "  --properties PATH...  the same, with the info pane's details open\n"
     "  --set-file-chooser    make Nordend the desktop's file chooser (your portals.conf) and exit\n"
@@ -57,6 +58,7 @@ enum class Command : std::uint8_t {
     check_config,
     version,
     about,
+    help,
     set_file_chooser,
     unset_file_chooser,
     set_file_manager,

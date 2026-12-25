@@ -314,6 +314,21 @@ TEST_CASE("cli: folder_chooser_args forwards --config and --software") {
         std::vector<std::string>{"--pick", "--folders", "--title", "Choose Folder", "--", "/tmp"});
 }
 
+TEST_CASE("cli: --help and -h select the help command") {
+    for (const std::string_view flag : {"--help", "-h"}) {
+        CAPTURE(flag);
+        const auto args = parse({flag});
+        REQUIRE(args.has_value());
+        CHECK(args->command == app::Command::help);
+    }
+    CHECK_FALSE(parse({"--help", "--version"}).has_value());
+    CHECK_FALSE(parse({"--activate", "--help"}).has_value());
+    const auto literal = parse({"--", "-h"});
+    REQUIRE(literal.has_value());
+    CHECK(literal->command == app::Command::window);
+    CHECK(literal->start_dir == "-h");
+}
+
 TEST_CASE("application: Open URI and platform_data validation") {
     SUBCASE("valid local file URIs") {
         const auto plain = platform::parse_open_uri("file:///tmp/photos");
