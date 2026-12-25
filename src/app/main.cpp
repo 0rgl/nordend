@@ -708,14 +708,21 @@ int main(int argc, char** argv) {
         // How Nordend was left (ROADMAP 7.5a).
         // The file chooser keeps its own (picker.toml beside it): its folder and view are not
         // Nordend's, and the first time it shows the grid.
-        std::filesystem::path state_path = views::default_state_path();
-        if (pick && !state_path.empty()) {
-            state_path.replace_filename("picker.toml");
+        const std::filesystem::path main_state_path = views::default_state_path();
+        std::filesystem::path picker_state_path = main_state_path;
+        if (!picker_state_path.empty()) {
+            picker_state_path.replace_filename("picker.toml");
         }
+        const std::filesystem::path& state_path = pick ? picker_state_path : main_state_path;
+        const std::filesystem::path& other_state_path = pick ? main_state_path : picker_state_path;
         views::StateResult remembered = views::load_state(state_path);
         for (const std::string& problem : remembered.problems) {
             log::warn("state: {}", problem);
         }
+        const views::State other_state =
+            other_state_path.empty() ? views::State{} : views::load_state(other_state_path).state;
+        remembered.state.extra_trashes =
+            views::merge_extra_trashes(remembered.state.extra_trashes, other_state.extra_trashes);
         const views::State on_disk = remembered.state;  // what a write merges against
         if (std::error_code missing; pick && !std::filesystem::exists(state_path, missing)) {
             remembered.state.mode = views::State::Mode::grid;
@@ -1192,14 +1199,8 @@ int main(int argc, char** argv) {
             }
             columns->apply(remembered.state);
             if (pick) {
-                // picker.toml keeps the chooser's own folder and view; the sidebar and extra
-                // trashes are Nordend's.
-                const views::State main_state =
-                    views::load_state(views::default_state_path()).state;
-                columns->set_sidebar_menu(main_state.sidebar_menu);
-                if (!main_state.extra_trashes.empty()) {
-                    columns->set_extra_trashes(main_state.extra_trashes);
-                }
+                // picker.toml keeps the chooser's own folder and view; the sidebar is Nordend's.
+                columns->set_sidebar_menu(other_state.sidebar_menu);
             }
             // Without a folder (Super+E) the tabs come back as they were left; with one
             // (xdg-open) a single tab on it (ROADMAP 9.1d); with --reveal ("Show in Folder",
