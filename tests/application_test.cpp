@@ -287,6 +287,33 @@ TEST_CASE("cli: --software parsing and source precedence") {
     CHECK(app::env_enables_software_render("t"));
 }
 
+TEST_CASE("cli: folder_chooser_args forwards --config and --software") {
+    const auto parent = parse({"--config", "/tmp/custom.toml", "--software"});
+    REQUIRE(parent.has_value());
+    const std::vector<std::string> argv =
+        app::folder_chooser_args(*parent, "Choose Folder", "/tmp/-start");
+    CHECK(argv == std::vector<std::string>{"--pick", "--folders", "--title", "Choose Folder",
+                                           "--config", "/tmp/custom.toml", "--software", "--",
+                                           "/tmp/-start"});
+
+    std::vector<std::string_view> views(argv.begin(), argv.end());
+    const auto child = app::parse_args(views);
+    REQUIRE(child.has_value());
+    CHECK(child->pick.asked);
+    CHECK(child->pick.pick.folders);
+    CHECK(child->pick.title == "Choose Folder");
+    CHECK(child->config_path == "/tmp/custom.toml");
+    CHECK(child->software);
+    CHECK(child->start_dir == "/tmp/-start");
+
+    // Without --config or --software, neither option is added.
+    const auto plain = parse({});
+    REQUIRE(plain.has_value());
+    CHECK(
+        app::folder_chooser_args(*plain, "Choose Folder", "/tmp") ==
+        std::vector<std::string>{"--pick", "--folders", "--title", "Choose Folder", "--", "/tmp"});
+}
+
 TEST_CASE("application: Open URI and platform_data validation") {
     SUBCASE("valid local file URIs") {
         const auto plain = platform::parse_open_uri("file:///tmp/photos");

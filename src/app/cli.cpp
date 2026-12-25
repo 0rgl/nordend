@@ -327,4 +327,24 @@ std::expected<CliArgs, std::string> parse_args(int argc, const char* const* argv
     return parse_args(views);
 }
 
+std::vector<std::string> folder_chooser_args(const CliArgs& args, std::string title,
+                                             const std::filesystem::path& start) {
+    std::vector<std::string> out;
+    out.reserve(9);
+    out.emplace_back("--pick");
+    out.emplace_back("--folders");
+    out.emplace_back("--title");
+    out.push_back(std::move(title));
+    if (!args.config_path.empty()) {
+        out.emplace_back("--config");
+        out.push_back(args.config_path.string());
+    }
+    if (args.software) {
+        out.emplace_back("--software");
+    }
+    out.emplace_back("--");
+    out.push_back(start.string());
+    return out;
+}
+
 }  // namespace nordend::app

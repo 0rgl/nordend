@@ -1116,17 +1116,8 @@ int main(int argc, char** argv) {
                                 lines.remove_prefix(std::min(end + 1, lines.size()));
                             }
                         });
-                    std::vector<std::string> chooser_args;
-                    chooser_args.reserve(args.software ? 7 : 6);
-                    chooser_args.emplace_back("--pick");
-                    chooser_args.emplace_back("--folders");
-                    chooser_args.emplace_back("--title");
-                    chooser_args.emplace_back(core::tr("Choose Folder"));
-                    if (args.software) {
-                        chooser_args.emplace_back("--software");
-                    }
-                    chooser_args.emplace_back("--");
-                    chooser_args.push_back(start.string());
+                    const std::vector<std::string> chooser_args =
+                        nordend::app::folder_chooser_args(args, core::tr("Choose Folder"), start);
                     if (error || !folder_chooser->start(self, chooser_args)) {
                         folder_chooser.reset();
                         columns->show_message(core::tr("The folder chooser could not start"), true);
