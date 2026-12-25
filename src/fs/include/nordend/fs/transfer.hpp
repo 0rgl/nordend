@@ -227,4 +227,15 @@ struct SourceItems {
 // synced whole at the end of a copy (FAT, exFAT, NTFS, and local block FUSE such as ntfs-3g).
 [[nodiscard]] bool synced_whole_type(std::uint64_t magic, std::string_view mount_type) noexcept;
 
+// Free-space fields from statvfs(), used to check whether a copy or extraction fits.
+struct DiskSpace {
+    std::uint64_t blocks{0};
+    std::uint64_t available{0};
+    std::uint64_t fragment_size{0};
+};
+
+// Refusal message when needed bytes exceed reported free space; empty when it fits or when the
+// file system reports no total blocks (blocks == 0).
+[[nodiscard]] std::string space_refusal(DiskSpace space, std::uint64_t needed);
+
 }  // namespace nordend::fs

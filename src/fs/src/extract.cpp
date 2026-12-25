@@ -52,10 +52,6 @@ constexpr std::uint64_t saturating_add(std::uint64_t a, std::uint64_t b) noexcep
     return a > UINT64_MAX - b ? UINT64_MAX : a + b;
 }
 
-constexpr std::uint64_t saturating_mul(std::uint64_t a, std::uint64_t b) noexcept {
-    return b != 0 && a > UINT64_MAX / b ? UINT64_MAX : a * b;
-}
-
 std::string errno_text(int error) {
     return std::error_code{error, std::generic_category()}.message();
 }
@@ -519,11 +515,12 @@ private:
     bool check(const std::filesystem::path& archive) {
         struct statvfs space{};
         if (::statvfs(request_.destination.c_str(), &space) == 0) {
-            const std::uint64_t free = saturating_mul(static_cast<std::uint64_t>(space.f_bavail),
-                                                      static_cast<std::uint64_t>(space.f_frsize));
-            if (progress_.bytes_total == UINT64_MAX || progress_.bytes_total > free) {
-                result_.refused = core::trf("Not enough space: {} needed, {} free",
-                                            human_size(progress_.bytes_total), human_size(free));
+            result_.refused =
+                space_refusal({.blocks = static_cast<std::uint64_t>(space.f_blocks),
+                               .available = static_cast<std::uint64_t>(space.f_bavail),
+                               .fragment_size = static_cast<std::uint64_t>(space.f_frsize)},
+                              progress_.bytes_total);
+            if (!result_.refused.empty()) {
                 return false;
             }
         }

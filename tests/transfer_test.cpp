@@ -3120,3 +3120,23 @@ TEST_CASE("transfer: Replace refuses copying or moving a link onto its own targe
         CHECK(fs::is_symlink(a / "notes.txt"));
     }
 }
+
+TEST_CASE("transfer: skip free-space check when f_blocks is zero") {
+    using nordend::fs::DiskSpace;
+    using nordend::fs::space_refusal;
+
+    // A file system that reports no block count (e.g. FUSE without statfs): never refused.
+    CHECK(space_refusal({.blocks = 0, .available = 0, .fragment_size = 4096}, 5).empty());
+    CHECK(space_refusal({.blocks = 0, .available = 0, .fragment_size = 0}, UINT64_MAX).empty());
+
+    // A file system with a block count still refuses when free bytes are smaller than needed.
+    CHECK(space_refusal({.blocks = 100, .available = 0, .fragment_size = 4096}, 5)
+              .starts_with("Not enough space: "));
+    CHECK(space_refusal({.blocks = 100, .available = 1, .fragment_size = 4096}, 4096).empty());
+    CHECK(space_refusal({.blocks = 100, .available = 1, .fragment_size = 4096}, 4097)
+              .starts_with("Not enough space: "));
+    CHECK(space_refusal({.blocks = 100, .available = UINT64_MAX, .fragment_size = 4096}, UINT64_MAX)
+              .starts_with("Not enough space: "));
+    CHECK(space_refusal({.blocks = 100, .available = UINT64_MAX, .fragment_size = 4096}, 1024)
+              .empty());
+}
