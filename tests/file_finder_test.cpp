@@ -325,7 +325,15 @@ TEST_CASE("fuzzy paths: glob patterns match names, mix with fuzzy terms, and sor
     CHECK(xlsx.path_positions(nul_name).empty());
     FuzzyQuery utf8{"*żółć*.pdf"};
     CHECK(utf8.path_rank("a/raport_żółć_2026.PDF"));
+    CHECK(utf8.path_rank("a/RAPORT_ŻÓŁĆ_2026.pdf"));
     CHECK_FALSE(utf8.path_rank("a/raport_zolc_2026.pdf"));
+    CHECK(FuzzyQuery{"k?t.jpg"}.path_rank("a/kąt.jpg"));
+    CHECK(FuzzyQuery{"łódź"}.path_rank("a/ŁÓDŹ.jpg"));
+    CHECK(FuzzyQuery{"łódź"}.path_rank("a/ŁÓDŹ").value_or(PathRank{}).tier ==
+          PathRank::Tier::equal);
+    CHECK(FuzzyQuery{"łódź"}.path_positions("a/ŁÓDŹ.jpg") ==
+          std::vector<std::size_t>{2, 3, 4, 5, 6, 7, 8});
+    CHECK(FuzzyQuery{"caf"}.path_rank(std::string{"a/CAF\xFF"} + "e.txt"));
     const std::string long_path =
         std::string(nordend::views::kFuzzyMaxLength + 64, 'a') + "/b.xlsx";
     CHECK(xlsx.path_rank(long_path));

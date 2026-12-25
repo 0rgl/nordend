@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <array>
 #include <exception>
-#include <fnmatch.h>
 #include <format>
 #include <iterator>
 #include <string_view>
@@ -12,6 +11,7 @@
 #include <vector>
 
 #include "nordend/core/log.hpp"
+#include "nordend/core/utf8.hpp"
 
 namespace nordend::views {
 namespace {
@@ -417,7 +417,7 @@ std::vector<std::size_t> Folder::matching(const std::string& glob) const {
     }
     const std::vector<fs::Entry>& list = entries();
     for (std::size_t i = 0; i < list.size(); ++i) {
-        if (fnmatch(glob.c_str(), std::string{list[i].file_name()}.c_str(), FNM_CASEFOLD) == 0) {
+        if (core::glob_match_utf8(glob, list[i].file_name())) {
             rows.push_back(i);
         }
     }

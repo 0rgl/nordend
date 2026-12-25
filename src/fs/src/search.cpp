@@ -5,7 +5,6 @@
 #include <cerrno>
 #include <cstdint>
 #include <fcntl.h>
-#include <fnmatch.h>
 #include <limits>
 #include <map>
 #include <optional>
@@ -15,6 +14,7 @@
 
 #include "names.hpp"
 #include "nordend/core/i18n.hpp"
+#include "nordend/core/utf8.hpp"
 #include "nordend/fs/directory.hpp"
 #include "nordend/fs/places.hpp"
 #include "nordend/fs/walk.hpp"
@@ -23,16 +23,6 @@ namespace nordend::fs {
 namespace {
 
 constexpr std::string_view kPrefix = "search:///?";
-
-char lower(char c) noexcept {
-    return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a' - 'A')) : c;
-}
-
-std::string lowered(std::string_view text) {
-    std::string out{text};
-    std::ranges::transform(out, out.begin(), lower);
-    return out;
-}
 
 // path's folder ("" at the top) and its last part.
 std::pair<std::string_view, std::string_view> split(std::string_view path) {
@@ -203,23 +193,27 @@ NameQuery::NameQuery(std::string_view query) {
         if (word.find_first_of("*?") != std::string_view::npos) {
             globs_.emplace_back(word);
         } else if (!word.empty()) {
-            words_.push_back(lowered(word));
+            words_.push_back(core::fold_utf8(word));
         }
         query.remove_prefix(space == std::string_view::npos ? query.size() : space + 1);
     }
 }
 
 bool NameQuery::matches(std::string_view name) {
-    name_.assign(name);
-    if (!std::ranges::all_of(globs_, [this](const std::string& glob) {
-            return ::fnmatch(glob.c_str(), name_.c_str(), FNM_CASEFOLD) == 0;
+    if (empty()) {
+        return false;
+    }
+    if (!std::ranges::all_of(globs_, [name](const std::string& glob) {
+            return core::glob_match_utf8(glob, name);
         })) {
         return false;
     }
-    std::ranges::transform(name_, name_.begin(), lower);
-    return !empty() && std::ranges::all_of(words_, [this](const std::string& word) {
-        return name_.contains(word);
-    });
+    if (words_.empty()) {
+        return true;
+    }
+    core::fold_utf8_into(name, name_);
+    return std::ranges::all_of(words_,
+                               [this](const std::string& word) { return name_.contains(word); });
 }
 
 SearchResult search_folder(const SearchPlace& place, const SearchOptions& options,

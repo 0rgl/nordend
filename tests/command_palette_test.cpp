@@ -134,9 +134,11 @@ TEST_CASE("fuzzy: in order anywhere, any case, best placement first") {
     CHECK(fuzzy_positions("nt", "New Tab") == std::vector<std::size_t>{0, 4});
     CHECK(fuzzy_positions("xyz", "New Tab").empty());
     CHECK(fuzzy_positions("", "New Tab").empty());
-    // UTF-8 bytes are compared as they are.
+    // UTF-8 case folding works across accented letters in fuzzy matching.
     CHECK(fuzzy_score("città", "Go to Città"));
+    CHECK(fuzzy_score("łódź", "ŁÓDŹ.jpg"));
     CHECK(fuzzy_positions("tà", "Città").size() == 3);
+    CHECK(fuzzy_positions("łódź", "ŁÓDŹ.jpg") == std::vector<std::size_t>{0, 1, 2, 3, 4, 5, 6});
     // Wildcards stay literal fuzzy characters in the command palette (not globs).
     CHECK_FALSE(fuzzy_score("*.txt", "notes.txt"));
     CHECK(fuzzy_score("*.txt", "Select *.txt"));
@@ -755,6 +757,24 @@ TEST_CASE("select by name: matching ignores case and leaves hidden files out whi
     REQUIRE(f.settle());
     CHECK(names(f.folder()->matching("*.orf")) ==
           std::set<std::string>{"P1.ORF", "p2.orf", ".hidden.orf"});
+}
+
+TEST_CASE("select by name: UTF-8 case folding and ? over whole characters") {
+    Fixture f;
+    std::ofstream{f.a / "ŁÓDŹ.jpg"} << "a";
+    std::ofstream{f.a / "kąt.jpg"} << "b";
+    REQUIRE(run_until(
+        f.loop, [&f] { return f.browser.columns().focused_folder()->entries().size() == 4; }));
+    const auto folder = f.browser.columns().focused_folder();
+    const auto names = [&folder](const std::vector<std::size_t>& rows) {
+        std::set<std::string> out;
+        for (const std::size_t r : rows) {
+            out.insert(folder->entries()[r].name);
+        }
+        return out;
+    };
+    CHECK(names(folder->matching("*łódź*")) == std::set<std::string>{"ŁÓDŹ.jpg"});
+    CHECK(names(folder->matching("k?t.jpg")) == std::set<std::string>{"kąt.jpg"});
 }
 
 TEST_CASE(
