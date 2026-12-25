@@ -976,6 +976,17 @@ bool Restorer::put_back(const Found& item, const std::filesystem::path& director
                         const std::string& name, bool replace) {
     const std::string where = item.info.original.filename().string();
     const std::filesystem::path target = directory / name;
+    if (replace) {
+        struct stat item_info{};
+        struct stat target_info{};
+        if (lstat(item.item.c_str(), &item_info) == 0 && S_ISLNK(item_info.st_mode) &&
+            lstat(target.c_str(), &target_info) == 0 &&
+            link_leads_to(item.item, directory, target_info)) {
+            result_.errors.push_back(
+                core::trf("{}: the link leads to what it would replace", where));
+            return false;
+        }
+    }
     std::error_code moved;
     if (!replace) {
         moved = rename_new(AT_FDCWD, item.item, target);

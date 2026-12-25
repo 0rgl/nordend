@@ -145,4 +145,9 @@ inline bool same_file(int dir, const char* from, const char* to) {
     return code == EINVAL || code == ENOSYS || code == EOPNOTSUPP;
 }
 
+// Follows the symlink chain starting at the target of link, resolving a relative first step from
+// base_dir; true if any step matches target (by device and inode from lstat).
+[[nodiscard]] bool link_leads_to(const std::filesystem::path& link,
+                                 const std::filesystem::path& base_dir, const struct stat& target);
+
 }  // namespace nordend::fs

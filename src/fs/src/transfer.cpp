@@ -2326,6 +2326,16 @@ bool Engine::place(const std::filesystem::path& source, const std::filesystem::p
         error(where, std::make_error_code(std::errc::file_exists));  // it would remove itself
         return false;
     }
+    if (has_existing && S_ISLNK(info.st_mode) &&
+        (link_leads_to(source, source.parent_path(), existing) ||
+         link_leads_to(source, target.parent_path(), existing))) {
+        {
+            const std::scoped_lock lock{state_};
+            result_.errors.push_back(
+                core::trf("{}: the link leads to what it would replace", where));
+        }
+        return false;
+    }
     if (has_existing && folder) {
         std::vector<PlacedItem> made;  // place_all merges itself and keeps these
         return merge(source, target, where, made);
