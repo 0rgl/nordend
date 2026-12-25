@@ -29,6 +29,7 @@
 #include "nordend/core/file.hpp"
 #include "nordend/core/i18n.hpp"
 #include "nordend/core/utf8.hpp"
+#include "nordend/fs/measure.hpp"
 #include "nordend/fs/operations.hpp"
 #include "nordend/fs/places.hpp"
 
@@ -339,6 +340,7 @@ public:
         if (!make_temporary()) {
             return std::move(result_);
         }
+        std::uint64_t written = 0;
         try {
             Out out{fd_};
             if (request_.tar_gz) {
@@ -347,6 +349,7 @@ public:
                 write_zip(out);
             }
             out.flush();
+            written = out.offset();
             if (transfer_stopped(token_, callbacks_)) {
                 throw Stop{};
             }
@@ -362,7 +365,9 @@ public:
         }
         // An archive that was not written whole never takes its name, and one that has it is on
         // the disk: what it holds may be deleted next.
-        const int unsynced = ::fsync(fd_) == 0 || errno == EINVAL ? 0 : errno;
+        const int unsynced =
+            ::fsync(fd_) == 0 || errno == EINVAL || errno == ENOSYS || errno == EOPNOTSUPP ? 0
+                                                                                           : errno;
         if (::close(fd_) != 0 || unsynced != 0) {
             result_.refused = std::format("{}: {}", request_.archive_name,
                                           errno_text(unsynced != 0 ? unsynced : errno));
@@ -374,7 +379,7 @@ public:
             result_.cancelled = true;
             return std::move(result_);
         }
-        publish();
+        publish(written);
         return std::move(result_);
     }
 
@@ -771,7 +776,11 @@ private:
     }
 
     // The archive under its name, or the first free "x 2"; never over anything.
-    void publish() {
+    void publish(std::uint64_t written) {
+        struct stat dest_info{};
+        const bool copies_only = ::stat(request_.destination.c_str(), &dest_info) == 0 &&
+                                 takes_copies_only(mount_type_of(
+                                     read_proc_file(request_.mount_table), dest_info.st_dev));
         // "Trip 2.tar.gz", "Trip 2.zip": the number before the whole ending.
         const std::string& wanted = request_.archive_name;
         const std::size_t dot = extension_start(wanted);
@@ -782,13 +791,35 @@ private:
                 name =
                     std::format("{} {}{}", wanted.substr(0, dot), attempt + 1, wanted.substr(dot));
             }
-            error = place_new_at(AT_FDCWD, temporary_.c_str(), AT_FDCWD,
-                                 (request_.destination / name).c_str());
+            const std::filesystem::path target = request_.destination / name;
+            error = place_new_at(AT_FDCWD, temporary_.c_str(), AT_FDCWD, target.c_str());
             if (!error) {
+                if (copies_only) {
+                    struct stat landed{};
+                    if (::lstat(target.c_str(), &landed) != 0) {
+                        result_.refused = std::format("{}: {}", name, errno_text(errno));
+                        return;
+                    }
+                    if (!S_ISREG(landed.st_mode)) {
+                        result_.refused =
+                            std::format("{}: {}", name, core::tr("not a file after writing"));
+                        return;
+                    }
+                    if (!std::cmp_equal(landed.st_size, written)) {
+                        ::unlink(target.c_str());
+                        result_.refused = std::format(
+                            "{}: {}", name,
+                            core::trf(
+                                "not the size written ({} instead of {} bytes)",
+                                static_cast<std::uint64_t>(std::max<off_t>(landed.st_size, 0)),
+                                written));
+                        return;
+                    }
+                }
                 [[maybe_unused]] const std::error_code ignored =
                     core::sync_directory(request_.destination);
                 result_.placed.push_back(name);
-                result_.items.push_back({.from = {}, .to = request_.destination / name});
+                result_.items.push_back({.from = {}, .to = target});
                 return;
             }
             if (error != std::errc::file_exists) {

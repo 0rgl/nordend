@@ -51,7 +51,8 @@ struct MadeFile {
 // the extension), "name 3"...: the first free name, taken atomically (O_EXCL). Empty, or with
 // the contents and permissions of from (a template); a copy that fails leaves nothing.
 [[nodiscard]] MadeFile make_file(const std::filesystem::path& directory, std::string_view name,
-                                 const std::filesystem::path& from = {});
+                                 const std::filesystem::path& from = {},
+                                 const std::filesystem::path& mount_table = "/proc/self/mountinfo");
 
 enum class Saving : std::uint8_t { image, text };
 

@@ -1,14 +1,19 @@
 #include "nordend/views/context_menu.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
+#include <fcntl.h>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <functional>
 #include <memory>
 #include <sstream>
 #include <string>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 #include <xkbcommon/xkbcommon-keysyms.h>
@@ -645,6 +650,102 @@ TEST_CASE("new file: numbered names, a template's contents, nothing left on fail
         nordend::fs::make_file(dir.path, "x.txt", dir.path / "no template");
     CHECK(missing.error == std::errc::no_such_file_or_directory);
     CHECK_FALSE(fs::exists(dir.path / "x.txt"));
+}
+
+TEST_CASE("new file: onto a gvfs mount writes through a temporary name and checks size") {
+    const TempDir dir;
+    const fs::path out = dir.path / "gvfs";
+    fs::create_directories(out);
+    struct stat out_info{};
+    REQUIRE(::stat(out.c_str(), &out_info) == 0);
+    const TempDir elsewhere;
+    const fs::path table = elsewhere.path / "mountinfo";
+    std::ofstream{table} << std::format("1 0 {}:{} / {} rw - fuse.gvfsd-fuse gvfsd-fuse rw\n",
+                                        major(out_info.st_dev), minor(out_info.st_dev),
+                                        fs::canonical(out).string());
+
+    const fs::path tpl = dir.path / "Letter.txt";
+    std::ofstream{tpl} << "Dear,";
+    ::chmod(tpl.c_str(), 0640);
+
+    const nordend::fs::MadeFile first = nordend::fs::make_file(out, "Letter.txt", tpl, table);
+    CHECK_FALSE(first.error);
+    CHECK(first.name == "Letter.txt");
+    CHECK(read_file(out / "Letter.txt") == "Dear,");
+    const nordend::fs::MadeFile second = nordend::fs::make_file(out, "Letter.txt", tpl, table);
+    CHECK_FALSE(second.error);
+    CHECK(second.name == "Letter 2.txt");
+    CHECK(read_file(out / "Letter 2.txt") == "Dear,");
+
+    // Pipe as template: pause mid-copy to observe the temporary file and simulate server refusal.
+    std::array<int, 2> fds{-1, -1};
+    REQUIRE(::pipe2(fds.data(), O_CLOEXEC) == 0);
+    const fs::path pipe_path = std::format("/proc/self/fd/{}", fds[0]);
+    nordend::fs::MadeFile refused;
+    std::thread writer{
+        [&] { refused = nordend::fs::make_file(out, "Drop.txt", pipe_path, table); }};
+    REQUIRE(::write(fds[1], "Dear,", 5) == 5);
+    fs::path temp;
+    const auto deadline = std::chrono::steady_clock::now() + 2s;
+    while (temp.empty() && std::chrono::steady_clock::now() < deadline) {
+        std::error_code ignored;
+        for (const fs::directory_entry& entry : fs::directory_iterator{out, ignored}) {
+            if (entry.path().filename().string().starts_with(".nordend-part-")) {
+                temp = entry.path();
+                break;
+            }
+        }
+        if (temp.empty()) {
+            std::this_thread::sleep_for(2ms);
+        }
+    }
+    CHECK_FALSE(temp.empty());
+    CHECK_FALSE(fs::exists(out / "Drop.txt"));
+    if (!temp.empty()) {
+        std::error_code ignored;
+        fs::remove(temp, ignored);
+    }
+    ::close(fds[1]);
+    writer.join();
+    ::close(fds[0]);
+    CHECK(refused.name.empty());
+    CHECK(refused.error);
+    CHECK_FALSE(fs::exists(out / "Drop.txt"));
+
+    // Pipe as template: truncate temporary file to simulate silent truncation after rename.
+    std::array<int, 2> cut_fds{-1, -1};
+    REQUIRE(::pipe2(cut_fds.data(), O_CLOEXEC) == 0);
+    const fs::path cut_pipe = std::format("/proc/self/fd/{}", cut_fds[0]);
+    nordend::fs::MadeFile truncated;
+    std::thread cut_writer{
+        [&] { truncated = nordend::fs::make_file(out, "Short.txt", cut_pipe, table); }};
+    REQUIRE(::write(cut_fds[1], "Dear,", 5) == 5);
+    fs::path cut_temp;
+    const auto cut_deadline = std::chrono::steady_clock::now() + 2s;
+    while (cut_temp.empty() && std::chrono::steady_clock::now() < cut_deadline) {
+        std::error_code ignored;
+        for (const fs::directory_entry& entry : fs::directory_iterator{out, ignored}) {
+            std::error_code size_error;
+            if (entry.path().filename().string().starts_with(".nordend-part-") &&
+                entry.file_size(size_error) == 5 && !size_error) {
+                cut_temp = entry.path();
+                break;
+            }
+        }
+        if (cut_temp.empty()) {
+            std::this_thread::sleep_for(2ms);
+        }
+    }
+    CHECK_FALSE(cut_temp.empty());
+    if (!cut_temp.empty()) {
+        [[maybe_unused]] const int cut = ::truncate(cut_temp.c_str(), 1);
+    }
+    ::close(cut_fds[1]);
+    cut_writer.join();
+    ::close(cut_fds[0]);
+    CHECK(truncated.name.empty());
+    CHECK(truncated.error == std::errc::io_error);
+    CHECK_FALSE(fs::exists(out / "Short.txt"));
 }
 
 TEST_CASE("new file: the templates folder, as the user dirs say") {

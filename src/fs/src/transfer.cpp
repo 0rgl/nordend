@@ -847,6 +847,7 @@ struct Building {
     struct stat info{};
     std::string where;
     Building* parent{nullptr};
+    bool copies_only{false};
     bool failed{false};              // something in it did not arrive (Engine::state_)
     std::vector<Arrived> arrived{};  // a move's files and links to remove (Engine::state_)
 };
@@ -1058,15 +1059,17 @@ private:
     // building under a hidden name, so nobody sees target before that folder is renamed, and a
     // cancelled copy removes it whole: items are written under their own names, no temporary.
     bool place(const std::filesystem::path& source, const std::filesystem::path& target,
-               const std::string& where, bool replace, bool fresh = false);
+               const std::string& where, bool replace, bool fresh = false,
+               bool onto_device = false);
     bool copy_file(const std::filesystem::path& source, const struct stat& info,
                    const std::filesystem::path& target, const std::string& where, bool replace,
-                   bool fresh);
+                   bool fresh, bool onto_device);
     bool copy_link(const std::filesystem::path& source, const struct stat& info,
                    const std::filesystem::path& target, const std::string& where, bool replace,
                    bool fresh);
     bool copy_folder(const std::filesystem::path& source, const struct stat& info,
-                     const std::filesystem::path& target, const std::string& where, bool fresh);
+                     const std::filesystem::path& target, const std::string& where, bool fresh,
+                     bool onto_device);
     // Walks a folder being built: links and folders made at once, files handed to the copiers.
     void fill(Building& folder, std::deque<Building>& folders);
     // The items named in source, each regular file with its sidecars (sidecars_of among
@@ -1092,7 +1095,8 @@ private:
     // names together or not at all.
     void give_names_in(std::string_view source, const std::vector<const ChangedName*>& changed,
                        const Arrivals& placed);
-    bool copy_data(int from, int to, std::uint64_t size, const std::string& where, bool replace);
+    bool copy_data(int from, int to, std::uint64_t size, const std::string& where, bool replace,
+                   std::uint64_t& bytes_written);
     // A free hidden name next to target for a temporary.
     std::filesystem::path temporary(const std::filesystem::path& target);
 
@@ -1133,6 +1137,7 @@ private:
     // The destination is an rclone mount, where a rename is a move on the server: items are
     // written under their own names at once, never renamed, replaced or removed.
     bool rclone_{false};
+    bool onto_copies_only_{false};
     std::mutex devices_;
     std::map<dev_t, bool> copies_only_;  // devices_: takes_copies_only() of each disk met
     bool windows_names_{false};          // data is copied to FAT, exFAT or NTFS (windows_names)
@@ -1260,8 +1265,9 @@ std::filesystem::path Engine::temporary(const std::filesystem::path& target) {
     }
 }
 
-bool Engine::copy_data(int from, int to, std::uint64_t size, const std::string& where,
-                       bool replace) {
+bool Engine::copy_data(int from, int to, std::uint64_t size, const std::string& where, bool replace,
+                       std::uint64_t& bytes_written) {
+    bytes_written = 0;
     if (size > kBuffer) {
         posix_fadvise(from, 0, 0, POSIX_FADV_SEQUENTIAL);
     }
@@ -1330,6 +1336,7 @@ bool Engine::copy_data(int from, int to, std::uint64_t size, const std::string& 
                 error(where, last_error());
                 return false;
             }
+            bytes_written = static_cast<std::uint64_t>(done);
             return true;
         }
         add_bytes(static_cast<std::uint64_t>(copied));
@@ -1343,7 +1350,7 @@ bool Engine::copy_data(int from, int to, std::uint64_t size, const std::string& 
 
 bool Engine::copy_file(const std::filesystem::path& source, const struct stat& info,
                        const std::filesystem::path& target, const std::string& where, bool replace,
-                       bool fresh) {
+                       bool fresh, bool onto_device) {
     // Never through a link, never blocked on a pipe: the file must still be the one lstat saw.
     const Fd from{open(source.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
     if (from.get() < 0) {
@@ -1360,7 +1367,9 @@ bool Engine::copy_file(const std::filesystem::path& source, const struct stat& i
         error(where, core::tr("changed while being copied"));
         return false;
     }
-    const bool direct = fresh || rclone_;
+    // On gvfs/MTP, files inside a new folder still go through a temporary name and rename, because
+    // close() returns before the upload finishes and rename forces the stream to flush or fail.
+    const bool direct = rclone_ || (fresh && !onto_device);
     const std::filesystem::path part = direct ? target : temporary(target);
     Fd to{open(part.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600)};
     if (to.get() < 0) {
@@ -1378,11 +1387,11 @@ bool Engine::copy_file(const std::filesystem::path& source, const struct stat& i
     // A copy's file waits for its disk (PacedWriter); its room is taken before it is written.
     const auto size = static_cast<std::uint64_t>(opened.st_size);
     std::optional<PacedWriter::Room> room;
-    if (!moving_ && !replace && size < kDropCacheFrom) {
+    if (!moving_ && !replace && !onto_device && size < kDropCacheFrom) {
         room.emplace(paced_, size);
     }
-    if (!copy_data(from.get(), to.get(), static_cast<std::uint64_t>(opened.st_size), where,
-                   replace)) {
+    std::uint64_t written = 0;
+    if (!copy_data(from.get(), to.get(), size, where, replace, written)) {
         give_up();
         return false;
     }
@@ -1424,6 +1433,24 @@ bool Engine::copy_file(const std::filesystem::path& source, const struct stat& i
                 replace ? rename_over(part, target) : publish(part, target, &kept)) {
             error(where, placed);
             give_up();
+            return false;
+        }
+    }
+    if (onto_device) {
+        struct stat landed{};
+        if (lstat(target.c_str(), &landed) != 0) {
+            error(where, last_error());
+            return false;
+        }
+        if (!S_ISREG(landed.st_mode)) {
+            error(where, core::tr("not a file after writing"));
+            return false;
+        }
+        if (!std::cmp_equal(landed.st_size, written)) {
+            unlink(target.c_str());
+            error(where, core::trf("not the size written ({} instead of {} bytes)",
+                                   static_cast<std::uint64_t>(std::max<off_t>(landed.st_size, 0)),
+                                   written));
             return false;
         }
     }
@@ -1532,8 +1559,8 @@ bool Engine::refuse_mounted(const std::filesystem::path& source, const std::stri
 }
 
 bool Engine::copy_folder(const std::filesystem::path& source, const struct stat& info,
-                         const std::filesystem::path& target, const std::string& where,
-                         bool fresh) {
+                         const std::filesystem::path& target, const std::string& where, bool fresh,
+                         bool onto_device) {
     if (fresh) {
         // fill() makes folders inside one being built itself; nothing else asks for one.
         error(where, core::tr("a folder inside a copy: not expected here"));
@@ -1553,8 +1580,12 @@ bool Engine::copy_folder(const std::filesystem::path& source, const struct stat&
     const std::size_t names_before = result_.changed_names.size();
     const std::size_t lost_before = result_.changed_names_lost;
     std::deque<Building> folders;  // references stay valid as it grows: the copiers hold some
-    Building& top = folders.emplace_back(
-        Building{.source = source, .made = part, .info = info, .where = where, .parent = nullptr});
+    Building& top = folders.emplace_back(Building{.source = source,
+                                                  .made = part,
+                                                  .info = info,
+                                                  .where = where,
+                                                  .parent = nullptr,
+                                                  .copies_only = onto_device});
     fill(top, folders);
     wait_for_copiers();
     const auto forget_names = [&] {
@@ -1690,7 +1721,8 @@ void Engine::fill(Building& folder, std::deque<Building>& folders) {
             hand_over({.work =
                            [this, source = entry.path(), target, info = *info,
                             where = std::move(where), changes, &folder] {
-                               if (!copy_file(source, info, target, where, false, true)) {
+                               if (!copy_file(source, info, target, where, false, true,
+                                              folder.copies_only)) {
                                    return false;
                                }
                                arrived(folder, source.filename().string(), info);
@@ -1737,7 +1769,8 @@ void Engine::fill(Building& folder, std::deque<Building>& folders) {
                                                             .made = target,
                                                             .info = *info,
                                                             .where = std::move(where),
-                                                            .parent = &folder});
+                                                            .parent = &folder,
+                                                            .copies_only = folder.copies_only});
             fill(inner, folders);
         } else if (S_ISLNK(info->st_mode)) {
             if (!copy_link(entry.path(), *info, target, where, false, true)) {
@@ -2127,7 +2160,7 @@ std::vector<Outcome> Engine::place_all(const std::filesystem::path& source,
         // The photo first, its sidecars only once it arrived.
         // NOLINTNEXTLINE(misc-no-recursion): place merges, a merge places: a folder's depth
         auto item = [this, &source, &target, &group, &outcomes, sidecar_target, index, name, label,
-                     where, replace, changes] {
+                     where, replace, changes, onto_device] {
             bool there = replace && taken(target / name);
             if (replace) {
                 for (const std::string& sidecar : group.sidecars) {
@@ -2145,7 +2178,8 @@ std::vector<Outcome> Engine::place_all(const std::filesystem::path& source,
             }
             std::optional<Fd> opened;
             const std::filesystem::path from = open_folder(group, source, label, opened);
-            if (from.empty() || !place(from / group.name, target / name, label, replace)) {
+            if (from.empty() ||
+                !place(from / group.name, target / name, label, replace, false, onto_device)) {
                 return false;  // the photo did not arrive: its sidecars stay with it
             }
             {
@@ -2157,7 +2191,7 @@ std::vector<Outcome> Engine::place_all(const std::filesystem::path& source,
             }
             for (const std::string& sidecar : group.sidecars) {
                 if (place(from / sidecar, target / sidecar_target(sidecar, name),
-                          group.label(sidecar, where), replace)) {
+                          group.label(sidecar, where), replace, false, onto_device)) {
                     if (!there && !request_.give_back.empty()) {
                         const std::scoped_lock lock{state_};
                         also_placed_.push_back(
@@ -2266,7 +2300,7 @@ bool Engine::merge(const std::filesystem::path& source, const std::filesystem::p
 
 // NOLINTNEXTLINE(misc-no-recursion): a folder's depth; a link is copied, never followed
 bool Engine::place(const std::filesystem::path& source, const std::filesystem::path& target,
-                   const std::string& where, bool replace, bool fresh) {
+                   const std::string& where, bool replace, bool fresh, bool onto_device) {
     if (cancelled()) {
         return false;
     }
@@ -2318,11 +2352,12 @@ bool Engine::place(const std::filesystem::path& source, const std::filesystem::p
     if (moving_ && refuse_mounted(source, where)) {
         return false;  // each item a move copies, the merged ones too
     }
+    const bool copies_only_target = onto_device || onto_copies_only_;
     if (folder) {
-        return copy_folder(source, info, target, where, fresh);
+        return copy_folder(source, info, target, where, fresh, copies_only_target);
     }
     if (S_ISREG(info.st_mode)) {
-        return copy_file(source, info, target, where, replace, fresh);
+        return copy_file(source, info, target, where, replace, fresh, copies_only_target);
     }
     if (S_ISLNK(info.st_mode)) {
         return copy_link(source, info, target, where, replace, fresh);
@@ -2389,6 +2424,7 @@ TransferResult Engine::run() {
         return finished();
     }
     const bool onto_device = copies_only(to->st_dev);
+    onto_copies_only_ = onto_device;
     if (moving_ && (onto_device || (from && copies_only(from->st_dev)))) {
         result_.refused = copy_instead(onto_device ? r.destination : r.source);
         return finished();

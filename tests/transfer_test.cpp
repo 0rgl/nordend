@@ -2718,3 +2718,175 @@ TEST_CASE("transfer: fuseblk is synced whole, non-block FUSE mounts are not") {
     CHECK(nordend::fs::synced_whole_type(0x7366746eULL, "ntfs3"));
     CHECK_FALSE(nordend::fs::synced_whole_type(EXT4_SUPER_MAGIC, "ext4"));
 }
+
+TEST_CASE("transfer: new folder files on gvfs go through a temporary name and check size") {
+    const auto make_source = [](const fs::path& root) {
+        fs::create_directories(root / "Trip" / "deep");
+        const std::string big(5000, 'x');
+        std::ofstream{root / "one.jpg"} << big;
+        std::ofstream{root / "Trip" / "big.jpg"} << big;
+        std::ofstream{root / "Trip" / "deep" / "big2.jpg"} << big;
+        std::ofstream{root / "Trip" / "small.txt"} << "small";
+    };
+    const auto find_part = [](const fs::path& top, bool inside_folder) -> fs::path {
+        std::error_code ignored;
+        for (const fs::directory_entry& entry : fs::recursive_directory_iterator{top, ignored}) {
+            if (!entry.is_regular_file(ignored)) {
+                continue;
+            }
+            const bool nested = entry.path().parent_path() != top;
+            if (nested != inside_folder) {
+                continue;
+            }
+            if (entry.path().filename().string().starts_with(".nordend-part-") &&
+                entry.file_size(ignored) == 5000) {
+                return entry.path();
+            }
+        }
+        return {};
+    };
+
+    // Server refuses large files at close/rename: temporary file disappears before publish().
+    {
+        const TempDir dir;
+        const fs::path from = dir.path / "from";
+        const fs::path to = dir.path / "to";
+        fs::create_directories(to);
+        make_source(from);
+        const TempDir elsewhere;
+        const fs::path table = table_of(elsewhere.path, to, "fuse.gvfsd-fuse");
+
+        int saw_temp = 0;
+        const TransferResult result = nordend::fs::run_transfer(
+            {.kind = TransferKind::copy,
+             .source = from,
+             .names = {"Trip"},
+             .destination = to,
+             .mount_table = table,
+             .threads = 1},
+            {},
+            {.progress =
+                 [&](const TransferProgress& /*progress*/) {
+                     if (const fs::path part = find_part(to, true); !part.empty()) {
+                         ++saw_temp;
+                         std::error_code ignored;
+                         fs::remove(part, ignored);
+                     }
+                 },
+             .resolve = nullptr});
+        CHECK(saw_temp == 2);
+        CHECK(result.placed.empty());
+        CHECK(result.files_done == 1);
+        REQUIRE(result.errors.size() == 2);
+        CHECK(std::ranges::any_of(
+            result.errors, [](const std::string& e) { return e.starts_with("Trip/big.jpg:"); }));
+        CHECK(std::ranges::any_of(result.errors, [](const std::string& e) {
+            return e.starts_with("Trip/deep/big2.jpg:");
+        }));
+        CHECK(read_file(to / "Trip" / "small.txt") == "small");
+        CHECK_FALSE(fs::exists(to / "Trip" / "big.jpg"));
+        CHECK_FALSE(fs::exists(to / "Trip" / "deep" / "big2.jpg"));
+    }
+
+    // Server truncates files silently: size after rename does not match what was written.
+    {
+        const TempDir dir;
+        const fs::path from = dir.path / "from";
+        const fs::path to = dir.path / "to";
+        fs::create_directories(to);
+        make_source(from);
+        const TempDir elsewhere;
+        const fs::path table = table_of(elsewhere.path, to, "fuse.gvfsd-fuse");
+
+        const TransferResult folder_result = nordend::fs::run_transfer(
+            {.kind = TransferKind::copy,
+             .source = from,
+             .names = {"Trip"},
+             .destination = to,
+             .mount_table = table,
+             .threads = 1},
+            {},
+            {.progress =
+                 [&](const TransferProgress& /*progress*/) {
+                     if (const fs::path part = find_part(to, true); !part.empty()) {
+                         [[maybe_unused]] const int cut = ::truncate(part.c_str(), 100);
+                     }
+                 },
+             .resolve = nullptr});
+        CHECK(folder_result.placed.empty());
+        CHECK(folder_result.files_done == 1);
+        REQUIRE(folder_result.errors.size() == 2);
+        CHECK(std::ranges::any_of(folder_result.errors, [](const std::string& e) {
+            return e.starts_with("Trip/big.jpg:");
+        }));
+        CHECK(std::ranges::any_of(folder_result.errors, [](const std::string& e) {
+            return e.starts_with("Trip/deep/big2.jpg:");
+        }));
+        CHECK(read_file(to / "Trip" / "small.txt") == "small");
+        CHECK_FALSE(fs::exists(to / "Trip" / "big.jpg"));
+        CHECK_FALSE(fs::exists(to / "Trip" / "deep" / "big2.jpg"));
+
+        // Single loose file on gvfs, truncated after write.
+        const TransferResult file_result = nordend::fs::run_transfer(
+            {.kind = TransferKind::copy,
+             .source = from,
+             .names = {"one.jpg"},
+             .destination = to,
+             .mount_table = table,
+             .threads = 1},
+            {},
+            {.progress =
+                 [&](const TransferProgress& /*progress*/) {
+                     if (const fs::path part = find_part(to, false); !part.empty()) {
+                         [[maybe_unused]] const int cut = ::truncate(part.c_str(), 100);
+                     }
+                 },
+             .resolve = nullptr});
+        CHECK(file_result.placed.empty());
+        CHECK(file_result.files_done == 0);
+        REQUIRE(file_result.errors.size() == 1);
+        CHECK(file_result.errors[0].starts_with("one.jpg:"));
+        CHECK_FALSE(fs::exists(to / "one.jpg"));
+    }
+
+    // Plain disk: files inside a new folder still write straight under their own names.
+    {
+        const TempDir dir;
+        const fs::path from = dir.path / "from";
+        const fs::path to = dir.path / "to";
+        fs::create_directories(to);
+        make_source(from);
+
+        bool saw_temp_inside = false;
+        bool saw_direct_inside = false;
+        const TransferResult result = nordend::fs::run_transfer(
+            {.kind = TransferKind::copy,
+             .source = from,
+             .names = {"Trip"},
+             .destination = to,
+             .threads = 1},
+            {},
+            {.progress =
+                 [&](const TransferProgress& /*progress*/) {
+                     std::error_code ignored;
+                     for (const fs::directory_entry& entry :
+                          fs::recursive_directory_iterator{to, ignored}) {
+                         if (!entry.is_regular_file(ignored) || entry.path().parent_path() == to) {
+                             continue;
+                         }
+                         const std::string name = entry.path().filename().string();
+                         if (name.starts_with(".nordend-part-")) {
+                             saw_temp_inside = true;
+                         } else if (name == "big.jpg" || name == "big2.jpg") {
+                             saw_direct_inside = true;
+                         }
+                     }
+                 },
+             .resolve = nullptr});
+        CHECK_FALSE(saw_temp_inside);
+        CHECK(saw_direct_inside);
+        CHECK(result.errors.empty());
+        CHECK(result.placed == Names{"Trip"});
+        CHECK(result.files_done == 3);
+    }
+}
