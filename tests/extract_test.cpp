@@ -879,3 +879,74 @@ TEST_CASE("extract: onto a gvfs mount writes files through a temporary name and 
         CHECK(read_file(out / "Trip" / "big.jpg") == big);
     }
 }
+
+TEST_CASE("extract: folders without archive entries use umask while staging stays 0700") {
+    struct UmaskGuard {
+        mode_t previous;
+
+        explicit UmaskGuard(mode_t mask) : previous{::umask(mask)} {}
+
+        ~UmaskGuard() { ::umask(previous); }
+
+        UmaskGuard(const UmaskGuard&) = delete;
+        UmaskGuard& operator=(const UmaskGuard&) = delete;
+    };
+
+    const auto mode_of = [](const fs::path& path) -> mode_t {
+        struct stat info{};
+        REQUIRE(::stat(path.c_str(), &info) == 0);
+        return info.st_mode & 07777U;
+    };
+
+    TempDir dir;
+    // Implicit parents top/ and top/sub/ have no directory entries; explicit/ has its own 0700
+    // entry.
+    dir.write("dirs.tar", tar_member("top/sub/f.txt", "hello") +
+                              tar_member("explicit/", "", '5', {}, 0700) +
+                              tar_member("explicit/g.txt", "kept") + tar_end());
+
+    {
+        const UmaskGuard mask{022};
+        const fs::path out = dir.path / "out_022";
+        fs::create_directories(out);
+
+        bool checked_staging = false;
+        TransferCallbacks callbacks;
+        callbacks.progress = [&](const nordend::fs::TransferProgress&) {
+            if (checked_staging) {
+                return;
+            }
+            for (const fs::directory_entry& entry : fs::directory_iterator{out}) {
+                if (entry.path().filename().string().starts_with(".nordend-extract-")) {
+                    CHECK(mode_of(entry.path()) == 0700U);
+                    checked_staging = true;
+                }
+            }
+        };
+
+        const TransferResult result =
+            extract(dir.path / "dirs.tar", {"top", "explicit"}, out, {}, callbacks);
+        CHECK(result.errors.empty());
+        CHECK(checked_staging);
+        CHECK(mode_of(out / "top") == 0755U);
+        CHECK(mode_of(out / "top" / "sub") == 0755U);
+        CHECK(mode_of(out / "explicit") == 0700U);
+
+        // extract_into folder also has no archive entry and takes permissions from umask.
+        const TransferResult into = extract(dir.path / "dirs.tar", {"top"}, out, "wrapped");
+        CHECK(into.errors.empty());
+        CHECK(mode_of(out / "wrapped") == 0755U);
+        CHECK(mode_of(out / "wrapped" / "top") == 0755U);
+        CHECK(mode_of(out / "wrapped" / "top" / "sub") == 0755U);
+    }
+
+    {
+        const UmaskGuard mask{077};
+        const fs::path out = dir.path / "out_077";
+        fs::create_directories(out);
+        const TransferResult result = extract(dir.path / "dirs.tar", {"top"}, out);
+        CHECK(result.errors.empty());
+        CHECK(mode_of(out / "top") == 0700U);
+        CHECK(mode_of(out / "top" / "sub") == 0700U);
+    }
+}
