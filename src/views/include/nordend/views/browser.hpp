@@ -1520,8 +1520,10 @@ private:
     void keep_open();
     // May run the exit that waited for it.
     void lock_settled(const std::string& encrypted);
-    // True when an active, paused or queued transfer uses this disk (or any partition on its
-    // drive).
+    // Every folder this disk (or any partition on its drive) is mounted at.
+    [[nodiscard]] std::vector<std::filesystem::path> disk_mounts(const fs::Place& place,
+                                                                 bool whole_drive) const;
+    // True when an active, paused or queued transfer uses one of them.
     [[nodiscard]] bool disk_busy(const fs::Place& place, bool whole_drive) const;
     void leave_disk(const std::filesystem::path& mount_point);
     std::optional<std::filesystem::path> bookmarks_file_;

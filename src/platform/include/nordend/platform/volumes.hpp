@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -62,6 +63,19 @@ struct Volume {
     std::string encrypted{};      // NOLINT(readability-redundant-member-init): as uuid. Unlocked:
                                   // the LUKS Block it comes from (object itself when no file
                                   // system does)
+    // All mount points of this file system (udisks2 may report more than one).
+    std::vector<std::filesystem::path> mount_points{};  // NOLINT(readability-redundant-member-init)
+
+    [[nodiscard]] bool mounted_at(const std::filesystem::path& path) const {
+        if (!mount_points.empty()) {
+            return std::ranges::find(mount_points, path) != mount_points.end();
+        }
+        return mount_point && *mount_point == path;
+    }
+
+    [[nodiscard]] bool is_mounted() const noexcept {
+        return mount_point.has_value() || !mount_points.empty();
+    }
 
     bool operator==(const Volume&) const = default;
 };

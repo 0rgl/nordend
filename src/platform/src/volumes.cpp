@@ -89,7 +89,8 @@ std::vector<Volume> volumes_from(const std::vector<UdisksObject>& objects) {
              .image = image ? on_disk.backing_file : std::filesystem::path{},
              .uuid = object.id_uuid,
              .locked = locked,
-             .encrypted = luks != nullptr ? luks->path : std::string{}});
+             .encrypted = luks != nullptr ? luks->path : std::string{},
+             .mount_points = object.mount_points});
     };
     for (const UdisksObject& object : objects) {
         if (object.block && object.filesystem && object.id_usage == "filesystem") {
@@ -118,7 +119,7 @@ std::vector<fs::Place> with_volumes(std::vector<fs::Place> places,
             continue;
         }
         const auto volume = std::ranges::find_if(volumes, [&place](const Volume& candidate) {
-            return candidate.mount_point && *candidate.mount_point == place.path;
+            return candidate.mounted_at(place.path);
         });
         if (volume != volumes.end()) {
             const bool image = !volume->image.empty();
@@ -137,7 +138,7 @@ std::vector<fs::Place> with_volumes(std::vector<fs::Place> places,
         }
     }
     for (const Volume& volume : volumes) {
-        if (volume.mount_point) {
+        if (volume.is_mounted()) {
             continue;  // listed from the mount table, where it is mounted
         }
         std::string_view icon = volume.external ? "usb" : "database-off";  // literals: they last
@@ -172,7 +173,7 @@ std::vector<const Volume*> on_same_drive(const std::vector<Volume>& volumes,
     }
     for (const Volume& other : volumes) {
         const bool same = &other == &*it || (it->drive != "/" && other.drive == it->drive);
-        if (same && other.mount_point) {
+        if (same && other.is_mounted()) {
             found.push_back(&other);
         }
     }

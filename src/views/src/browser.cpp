@@ -7802,10 +7802,8 @@ void Browser::leave_disk(const std::filesystem::path& mount_point) {
     active_ = saved_tab;
 }
 
-bool Browser::disk_busy(const fs::Place& place, bool whole_drive) const {
-    if (submitted_.empty()) {
-        return false;
-    }
+std::vector<std::filesystem::path> Browser::disk_mounts(const fs::Place& place,
+                                                        bool whole_drive) const {
     std::vector<std::filesystem::path> mounts;
     const auto add_mount = [&mounts](const std::filesystem::path& path) {
         const std::filesystem::path normal = normalize_dir(path);
@@ -7816,14 +7814,20 @@ bool Browser::disk_busy(const fs::Place& place, bool whole_drive) const {
     add_mount(place.path);
     const bool shared_drive = whole_drive && !place.disk.drive.empty() && place.disk.drive != "/";
     for (const fs::Place& other : places_) {
-        if (other.path.empty()) {
-            continue;
-        }
-        if ((shared_drive && other.disk.drive == place.disk.drive) ||
+        if ((!place.disk.volume.empty() && other.disk.volume == place.disk.volume) ||
+            (shared_drive && other.disk.drive == place.disk.drive) ||
             (!place.disk.encrypted.empty() && other.disk.encrypted == place.disk.encrypted)) {
             add_mount(other.path);
         }
     }
+    return mounts;
+}
+
+bool Browser::disk_busy(const fs::Place& place, bool whole_drive) const {
+    if (submitted_.empty()) {
+        return false;
+    }
+    const std::vector<std::filesystem::path> mounts = disk_mounts(place, whole_drive);
     for (const Submitted& entry : submitted_) {
         for (const std::filesystem::path& path : entry.paths) {
             if (std::ranges::any_of(mounts, [&](const std::filesystem::path& mount) {
@@ -7851,7 +7855,9 @@ void Browser::unmount_place(const fs::Place& place) {
             true);
         return;
     }
-    leave_disk(place.path);
+    for (const std::filesystem::path& mount : disk_mounts(place, false)) {
+        leave_disk(mount);
+    }
     ++operations_;
     devices_.unmount(place.disk.volume, [this, alive = alive_,
                                          name = place.label](const std::string& error) {
@@ -7880,7 +7886,9 @@ void Browser::lock_place(const fs::Place& place) {
             true);
         return;
     }
-    leave_disk(place.path);
+    for (const std::filesystem::path& mount : disk_mounts(place, false)) {
+        leave_disk(mount);
+    }
     ++operations_;
     lock_pending_.push_back(place.disk.encrypted);
     devices_.lock(
@@ -7915,7 +7923,9 @@ void Browser::eject_place(const fs::Place& place) {
             true);
         return;
     }
-    leave_disk(place.path);
+    for (const std::filesystem::path& mount : disk_mounts(place, true)) {
+        leave_disk(mount);
+    }
     show_message(core::trf("Ejecting “{}”…", place.label), false);
     ++operations_;
     // Another volume on the same drive may be the encrypted one.
