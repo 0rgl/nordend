@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <unistd.h>
 #include <vector>
 #include <xkbcommon/xkbcommon-keysyms.h>
 
@@ -19,6 +20,7 @@
 #include "nordend/core/worker_pool.hpp"
 #include "nordend/fs/directory_watcher.hpp"
 #include "nordend/fs/mime.hpp"
+#include "nordend/fs/trash.hpp"
 #include "nordend/theme/palette.hpp"
 #include "nordend/ui/icons.hpp"
 #include "nordend/ui/offscreen.hpp"
@@ -367,4 +369,72 @@ TEST_CASE("info pane: a folder's size, or a selection's, is added up once the cu
     f.press(XKB_KEY_Down, {.shift = true});  // b.txt, c.txt: files only, their sizes as listed
     draw();
     CHECK_FALSE(pane.folder_size());
+}
+
+TEST_CASE("info pane: trash without selection shows Trash without probing disk") {
+    constexpr std::int32_t width = 1000;
+    constexpr std::int32_t height = 600;
+    std::unique_ptr<nordend::ui::Offscreen> gl;
+    try {
+        gl = std::make_unique<nordend::ui::Offscreen>(width, height);
+    } catch (const std::runtime_error& error) {
+        MESSAGE("no offscreen OpenGL: " << error.what());
+        return;
+    }
+
+    struct RestoreTrash {
+        nordend::fs::TrashSources saved;
+
+        ~RestoreTrash() { nordend::fs::set_trash_sources(saved); }
+    };
+
+    const RestoreTrash restore{nordend::fs::trash_sources()};
+    const TempDir trash_root;
+    const fs::path trash_dir = trash_root.path / "Trash";
+    fs::create_directories(trash_dir / "files");
+    fs::create_directories(trash_dir / "info");
+    std::ofstream{trash_dir / "files" / "gone.txt"} << "hello";
+    std::ofstream{trash_dir / "info" / "gone.txt.trashinfo"}
+        << "[Trash Info]\nPath=/tmp/gone.txt\nDeletionDate=2026-12-20T10:00:00\n";
+    nordend::fs::set_trash_sources(
+        {.home = trash_dir, .tops = std::vector<fs::path>{}, .uid = ::geteuid()});
+
+    nordend::ui::FontSystem fonts;
+    nordend::ui::Renderer renderer{fonts};
+    nordend::ui::IconSet icons{fonts};
+    Fixture f;
+    REQUIRE(f.settle());
+    f.browser.set_home_trash(trash_dir);
+    f.press(XKB_KEY_3, {.ctrl = true});
+    if (!f.browser.info_visible()) {
+        f.press(XKB_KEY_I, {.ctrl = true});
+    }
+    f.browser.open(nordend::fs::trash_path());
+    REQUIRE(f.settle());
+    REQUIRE(f.details.folder()->entries().size() == 1);
+    REQUIRE(f.details.folder()->cursor_entry() == nullptr);
+
+    const nordend::views::InfoPane& pane = f.browser.info_pane();
+    const auto draw = [&] {
+        renderer.begin_frame(width, height, 1.0F, {});
+        f.browser.draw(renderer, {0.0F, 0.0F, width, height}, nordend::theme::Palette{}, icons,
+                       Browser::Clock::now());
+        renderer.end_frame();
+    };
+
+    draw();
+    CHECK_FALSE(pane.loading());
+    CHECK(pane.summary() == nullptr);
+    CHECK(pane.shown_name() == "Trash");
+    CHECK(pane.shown_icon() == "trash");
+    CHECK_FALSE(pane.has_toggle());
+
+    // Selecting an item in the trash still summarizes that file as before.
+    f.press(XKB_KEY_Down);
+    draw();
+    REQUIRE(run_until(f.loop, [&] { return pane.summary() != nullptr; }));
+    CHECK(pane.summary()->info.error.empty());
+    draw();
+    CHECK(pane.shown_name() == "gone.txt");
+    CHECK(pane.has_toggle());
 }
