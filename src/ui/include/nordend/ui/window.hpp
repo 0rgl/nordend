@@ -72,6 +72,18 @@ struct WindowState {
     bool operator==(const WindowState&) const = default;
 };
 
+// Tracks a toplevel's current and last normal (unmaximized, unfullscreen, untiled) size so a 0x0
+// configure restores the remembered normal size.
+struct ConfiguredSize {
+    std::int32_t width{0};
+    std::int32_t height{0};
+    std::int32_t normal_width{0};
+    std::int32_t normal_height{0};
+
+    void apply(std::int32_t pending_width, std::int32_t pending_height,
+               const WindowState& state) noexcept;
+};
+
 // Rounded corners and a soft shadow, as GTK draws them, for a window whose decorations are its
 // own: the surface is larger than the window by a transparent margin on every side, which holds
 // the shadow; the window geometry tells the compositor where the window itself is. None when
@@ -254,6 +266,8 @@ private:
     EglContext& egl_;
     std::int32_t width_;  // logical size, from configure
     std::int32_t height_;
+    std::int32_t normal_width_;  // last floating size, restored on 0x0 configure
+    std::int32_t normal_height_;
     std::int32_t scale_120_{120};   // scale numerator over 120
     std::int32_t buffer_width_{0};  // physical size, in pixels
     std::int32_t buffer_height_{0};
