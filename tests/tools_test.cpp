@@ -319,6 +319,69 @@ TEST_CASE("nordend-setup: normalizes --prefix and fails on an empty file list") 
         CHECK(exit_code(root) != 0);
         CHECK(contains(root.out, "/ belongs to your package manager"));
     }
+
+    // Dot segments (. or ..) in --prefix or picked prefix are refused for install and update,
+    // while dot-bearing names like .nordend and a..b stay allowed.
+    {
+        const nordend::test::TempDir dir;
+        const std::filesystem::path os_release = dir.path / "os-release";
+        std::ofstream{os_release} << "ID=nixos\nPRETTY_NAME=\"NixOS\"\n";
+        std::vector<std::string> env = make_env(dir.path);
+        env.push_back("NORDEND_SETUP_OS_RELEASE=" + os_release.string());
+
+        for (const std::string& bad :
+             {std::string{"/usr/."}, std::string{"/usr/local/.."}, (dir.path / "a/./b").string(),
+              (dir.path / "a/../b").string()}) {
+            CAPTURE(bad);
+            const Ran inst = run(
+                "/bin/sh",
+                {script.string(), "--yes", "--no-color", "install", "--prefix", bad, "--dry-run"},
+                dir.path, env);
+            CHECK(exit_code(inst) != 0);
+            CHECK(contains(inst.out, "must not contain . or .."));
+
+            const Ran upd = run(
+                "/bin/sh",
+                {script.string(), "--yes", "--no-color", "update", "--prefix", bad, "--dry-run"},
+                dir.path, env);
+            CHECK(exit_code(upd) != 0);
+            CHECK(contains(upd.out, "must not contain . or .."));
+        }
+
+        // Update without --prefix still validates the picked prefix (e.g. HOME containing ..).
+        {
+            const std::filesystem::path local_install = dir.path / "home" / ".local";
+            make_install(local_install, true);
+            std::filesystem::create_directories(dir.path / "home" / "sub");
+            std::vector<std::string> dot_home_env = env;
+            dot_home_env[0] = "HOME=" + (dir.path / "home" / "sub" / "..").string();
+            const Ran upd =
+                run("/bin/sh", {script.string(), "--yes", "--no-color", "update", "--dry-run"},
+                    dir.path, dot_home_env);
+            CHECK(exit_code(upd) != 0);
+            CHECK(contains(upd.out, "must not contain . or .."));
+        }
+
+        // Dot-bearing directory names pass validation and remain uninstallable.
+        for (const char* const name : {".nordend", "a..b"}) {
+            CAPTURE(name);
+            const std::filesystem::path prefix = dir.path / name;
+            const Ran inst = run("/bin/sh",
+                                 {script.string(), "--yes", "--no-color", "install", "--prefix",
+                                  prefix.string(), "--dry-run"},
+                                 dir.path, env);
+            CHECK(contains(inst.out, "NixOS"));
+            CHECK_FALSE(contains(inst.out, "must not contain . or .."));
+
+            make_install(prefix, true);
+            const Ran uninst = run(
+                "/bin/sh",
+                {script.string(), "--yes", "--no-color", "uninstall", "--prefix", prefix.string()},
+                dir.path, env);
+            CHECK(exit_code(uninst) == 0);
+            CHECK_FALSE(std::filesystem::exists(prefix / "bin" / "nordend"));
+        }
+    }
 }
 
 TEST_CASE("nordend-setup: same version skips build but runs the portal step") {
