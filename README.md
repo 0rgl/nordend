@@ -122,7 +122,10 @@ is trusted for this repository only. Updates come with `sudo apt upgrade`.
 
 The Open Build Service project `home:0rgl:nordend` builds Nordend for Arch (x86_64) from the
 [`PKGBUILD`](packaging/arch/PKGBUILD), its tests included, and signs the packages and the
-repository. Add the signing key once:
+repository.
+
+pacman only installs packages signed with a key it trusts, so add the project's key once. The
+second command prints the key's fingerprint. Go on only if it matches the one in the comment:
 
 ```sh
 curl -fLO https://download.opensuse.org/repositories/home:/0rgl:/nordend/Arch/x86_64/home_0rgl_nordend_Arch.key
