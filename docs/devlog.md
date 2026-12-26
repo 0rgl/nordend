@@ -4,6 +4,19 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-26 — Last fixes before 0.19.5
+
+**Done**
+- A folder and a file trashed from it earlier, restored together: the file (with its `.xmp`) gets a
+  free name without asking, in either order and through links. `Restorer` keeps the folders it has
+  put back and the ones it had to make; a folder that was there before still asks.
+- Replace on a hard link to the same file removes the trash entry, as `rename()` does nothing there.
+  Only when `statx` shows two separate names on one mount; otherwise it is refused.
+- `nordend-setup` refuses `.` and `..` in the prefix for install and update, before any change.
+- `Engine::copy_link()` limits its first buffer to 1 MiB, whatever `st_size` says.
+
+---
+
 ## 2026-12-26 — One more fix for 0.19.5
 
 **Done**
