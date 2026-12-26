@@ -16,7 +16,7 @@ Nordend covers what you expect from a desktop file manager and adds a few things
       <li>Tabs, each with its own folder and history, restored at the next start.</li>
       <li>Split view (<kbd>F3</kbd>) with two folders side by side, in every new tab if you like.</li>
       <li>Command palette (<kbd>Ctrl</kbd>+<kbd>K</kbd>) with every command, place and tab.</li>
-      <li>Fuzzy file search (<kbd>Ctrl</kbd>+<kbd>F</kbd>), with first results in milliseconds even among 270 000 files.</li>
+      <li>Fuzzy file search (<kbd>Ctrl</kbd>+<kbd>F</kbd>) that ignores case in every alphabet, with first results in milliseconds even among 270 000 files.</li>
       <li>Search results as a folder (<kbd>Ctrl</kbd>+<kbd>Enter</kbd>): sort, select, rename, copy, move or compress files found in different folders.</li>
       <li>Sidebar with places, bookmarks, disks (mount, unmount, eject, unlock LUKS) and an optional folder tree.</li>
       <li>An info pane with a preview, dates, EXIF and folder sizes.</li>
