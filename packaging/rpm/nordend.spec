@@ -19,7 +19,7 @@
 %endif
 
 Name:           nordend
-Version:        0.19.2
+Version:        0.19.5
 Release:        1%{?dist}
 Summary:        Native Wayland file manager
 
@@ -155,6 +155,12 @@ test -x %{_vpath_builddir}/tests/nordend-tests
 %{_datadir}/zsh/site-functions/_nordend
 
 %changelog
+* Sat Dec 26 2026 0rgl <30941756+0rgl@users.noreply.github.com> - 0.19.5-1
+- Files written to gvfs and kio-fuse folders are checked; a trashed .xmp
+  stays with its own photo; a link does not replace the file it leads
+  to; archives with extremely deep folders are refused; shares that stop
+  answering no longer block jobs, the file chooser or the sidebar
+
 * Thu Dec 24 2026 0rgl <30941756+0rgl@users.noreply.github.com> - 0.19.2-1
 - File commands act only on the file shown in Quick Look; a dropped move
   no longer lets the other program delete the originals; Replace writes

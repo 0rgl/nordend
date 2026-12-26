@@ -1045,7 +1045,11 @@ FileChooser and portals.conf; org.freedesktop.FileManager1; org.freedesktop.Appl
 
 ## Next
 
-0.19.2 is out (file commands act only on the file Quick Look shows; safer dropped moves, Replace
+0.19.5 is out (files written through gvfs and kio-fuse are checked; each trashed `.xmp` stays with
+its own photo; a link does not replace the file it leads to; a memory limit for archives; shares
+that stop answering no longer block jobs, the file chooser or the sidebar; search ignores case in
+every alphabet),
+after 0.19.2 (file commands act only on the file Quick Look shows; safer dropped moves, Replace
 and disks in use; nine smaller fixes for copies, renames and archives),
 after 0.19.1 (files no longer lost through a second path to the same folder, a change during a
 move, Empty Trash, or edits to files opened from an archive; only copies to and from phones and
