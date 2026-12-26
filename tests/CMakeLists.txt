@@ -37,6 +37,7 @@ add_executable(nordend-tests
     folder_tree_test.cpp
     gl_robustness_test.cpp
     gtk_colors_test.cpp
+    gvfs_test.cpp
     header_test.cpp
     i18n_test.cpp
     keyboard_layout_test.cpp
