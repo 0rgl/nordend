@@ -33,6 +33,7 @@ add_library(nordend_views
     src/info_pane.cpp
     src/markdown_view.cpp
     src/name_editor.cpp
+    src/network_auth_card.cpp
     src/operations_panel.cpp
     src/pane.cpp
     src/passphrase_card.cpp
