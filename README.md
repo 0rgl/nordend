@@ -124,12 +124,17 @@ The Open Build Service project `home:0rgl:nordend` builds Nordend for Arch (x86_
 [`PKGBUILD`](packaging/arch/PKGBUILD), its tests included, and signs the packages and the
 repository.
 
-pacman only installs packages signed with a key it trusts, so add the project's key once. The
-second command prints the key's fingerprint. Go on only if it matches the one in the comment:
+pacman only installs packages signed with a key it trusts, so add the project's key once.
+Download it and look at its fingerprint:
 
 ```sh
 curl -fLO https://download.opensuse.org/repositories/home:/0rgl:/nordend/Arch/x86_64/home_0rgl_nordend_Arch.key
-gpg --show-keys home_0rgl_nordend_Arch.key    # E9993D2FB39098EA9A685F8D2B0E9BFABFC6D0B6
+gpg --show-keys home_0rgl_nordend_Arch.key
+```
+
+It should be `E9993D2FB39098EA9A685F8D2B0E9BFABFC6D0B6`. If it is, tell pacman to trust the key:
+
+```sh
 sudo pacman-key --add home_0rgl_nordend_Arch.key
 sudo pacman-key --lsign-key E9993D2FB39098EA9A685F8D2B0E9BFABFC6D0B6
 ```
