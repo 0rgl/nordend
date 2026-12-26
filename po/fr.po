@@ -4,7 +4,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Nordend\n"
 "Report-Msgid-Bugs-To: https://github.com/0rgl/nordend/issues\n"
-"POT-Creation-Date: 2026-12-26 12:58+0100\n"
+"POT-Creation-Date: 2026-12-26 22:46+0100\n"
 "PO-Revision-Date: 2026-11-30 12:00+0100\n"
 "Last-Translator: Nordend\n"
 "Language-Team: Nordend\n"
@@ -788,7 +788,7 @@ msgstr "{} : un dossier porte ce nom ; un lien ne remplace pas un dossier"
 msgid "{}: the link leads to what it would replace"
 msgstr "{} : le lien mène à ce qu’il remplacerait"
 
-#: src/fs/src/measure.cpp:363
+#: src/fs/src/measure.cpp:364
 msgid ""
 "Nordend only copies files from a phone or camera: nothing was changed there"
 msgstr ""
@@ -1158,6 +1158,56 @@ msgstr "impossible de lire mimeapps.list : {}"
 msgid "cannot write mimeapps.list: {}"
 msgstr "impossible d’écrire mimeapps.list : {}"
 
+#: src/platform/src/gvfs.cpp:336 src/platform/src/gvfs.cpp:358
+#: src/platform/src/gvfs.cpp:375 src/platform/src/gvfs.cpp:1165
+#, fuzzy
+#| msgid "Yes, did not fire"
+msgid "Server did not respond"
+msgstr "Oui, non déclenché"
+
+#: src/platform/src/gvfs.cpp:339 src/platform/src/gvfs.cpp:378
+#: src/platform/src/gvfs.cpp:1264 src/platform/src/gvfs.cpp:1282
+#: src/platform/src/gvfs.cpp:1332 src/platform/src/gvfs.cpp:2033
+#: src/platform/src/gvfs.cpp:2100 src/platform/src/gvfs.cpp:2136
+#, fuzzy
+#| msgid "Preview unavailable"
+msgid "gvfs is not available"
+msgstr "Aperçu indisponible"
+
+#: src/platform/src/gvfs.cpp:351
+#, fuzzy, c++-format
+#| msgid "{} is not installed"
+msgid "gvfs backend for {} is not installed"
+msgstr "{} n’est pas installé"
+
+#: src/platform/src/gvfs.cpp:355 src/platform/src/gvfs.cpp:1257
+#: src/views/src/browser.cpp:2711
+msgid "Cancelled"
+msgstr "Annulé"
+
+#: src/platform/src/gvfs.cpp:364
+msgid "Authentication failed"
+msgstr ""
+
+#: src/platform/src/gvfs.cpp:372 src/platform/src/udisks.cpp:275
+#: src/platform/src/volumes.cpp:202
+msgid "in use"
+msgstr "en cours d’utilisation"
+
+#: src/platform/src/gvfs.cpp:622 src/platform/src/gvfs.cpp:2108
+msgid "Invalid network address"
+msgstr ""
+
+#: src/platform/src/gvfs.cpp:1965
+msgid "gvfs-fuse is not available"
+msgstr ""
+
+#: src/platform/src/gvfs.cpp:1976
+#, fuzzy
+#| msgid "Choose one folder"
+msgid "Could not find mounted folder"
+msgstr "Choisissez un seul dossier"
+
 #: src/platform/src/opener.cpp:36
 #, c++-format
 msgid "Starting {}…"
@@ -1292,10 +1342,6 @@ msgstr "{} a été arrêté par le signal {}"
 #, c++-format
 msgid "{} quit at once with status {}"
 msgstr "{} s’est terminé aussitôt avec le statut {}"
-
-#: src/platform/src/udisks.cpp:275 src/platform/src/volumes.cpp:202
-msgid "in use"
-msgstr "en cours d’utilisation"
 
 #: src/platform/src/udisks.cpp:279
 msgid "not allowed"
@@ -1955,10 +2001,6 @@ msgstr " · {}/s · {} restant"
 #, c++-format
 msgid "Moving {} of {} items"
 msgstr "Déplacement : {} sur {} éléments"
-
-#: src/views/src/browser.cpp:2711
-msgid "Cancelled"
-msgstr "Annulé"
 
 #: src/views/src/browser.cpp:2716
 msgid "Done"

@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Nordend\n"
 "Report-Msgid-Bugs-To: https://github.com/0rgl/nordend/issues\n"
-"POT-Creation-Date: 2026-12-26 12:58+0100\n"
+"POT-Creation-Date: 2026-12-26 22:46+0100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -788,7 +788,7 @@ msgstr ""
 msgid "{}: the link leads to what it would replace"
 msgstr ""
 
-#: src/fs/src/measure.cpp:363
+#: src/fs/src/measure.cpp:364
 msgid ""
 "Nordend only copies files from a phone or camera: nothing was changed there"
 msgstr ""
@@ -1145,6 +1145,49 @@ msgstr ""
 msgid "cannot write mimeapps.list: {}"
 msgstr ""
 
+#: src/platform/src/gvfs.cpp:336 src/platform/src/gvfs.cpp:358
+#: src/platform/src/gvfs.cpp:375 src/platform/src/gvfs.cpp:1165
+msgid "Server did not respond"
+msgstr ""
+
+#: src/platform/src/gvfs.cpp:339 src/platform/src/gvfs.cpp:378
+#: src/platform/src/gvfs.cpp:1264 src/platform/src/gvfs.cpp:1282
+#: src/platform/src/gvfs.cpp:1332 src/platform/src/gvfs.cpp:2033
+#: src/platform/src/gvfs.cpp:2100 src/platform/src/gvfs.cpp:2136
+msgid "gvfs is not available"
+msgstr ""
+
+#: src/platform/src/gvfs.cpp:351
+#, c++-format
+msgid "gvfs backend for {} is not installed"
+msgstr ""
+
+#: src/platform/src/gvfs.cpp:355 src/platform/src/gvfs.cpp:1257
+#: src/views/src/browser.cpp:2711
+msgid "Cancelled"
+msgstr ""
+
+#: src/platform/src/gvfs.cpp:364
+msgid "Authentication failed"
+msgstr ""
+
+#: src/platform/src/gvfs.cpp:372 src/platform/src/udisks.cpp:275
+#: src/platform/src/volumes.cpp:202
+msgid "in use"
+msgstr ""
+
+#: src/platform/src/gvfs.cpp:622 src/platform/src/gvfs.cpp:2108
+msgid "Invalid network address"
+msgstr ""
+
+#: src/platform/src/gvfs.cpp:1965
+msgid "gvfs-fuse is not available"
+msgstr ""
+
+#: src/platform/src/gvfs.cpp:1976
+msgid "Could not find mounted folder"
+msgstr ""
+
 #: src/platform/src/opener.cpp:36
 #, c++-format
 msgid "Starting {}…"
@@ -1276,10 +1319,6 @@ msgstr ""
 #: src/platform/src/opener.cpp:599
 #, c++-format
 msgid "{} quit at once with status {}"
-msgstr ""
-
-#: src/platform/src/udisks.cpp:275 src/platform/src/volumes.cpp:202
-msgid "in use"
 msgstr ""
 
 #: src/platform/src/udisks.cpp:279
@@ -1932,10 +1971,6 @@ msgstr ""
 #: src/views/src/browser.cpp:2687
 #, c++-format
 msgid "Moving {} of {} items"
-msgstr ""
-
-#: src/views/src/browser.cpp:2711
-msgid "Cancelled"
 msgstr ""
 
 #: src/views/src/browser.cpp:2716
