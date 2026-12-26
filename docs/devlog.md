@@ -4,6 +4,20 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-26 — A sign-in card for network shares
+
+**Done**
+- `views::NetworkAuthCard` asks for the username, domain and password of a share, or as a guest, and
+  shows what gvfs says about an unknown certificate or SSH key. The window does not use it yet.
+- "Remember password" is off until ticked. FTP and plain WebDAV say that the password is sent
+  unencrypted.
+- Enter and Escape refuse an unknown certificate or key; accepting takes a click on its button.
+  Control characters and those that change the direction of the text are taken out of the
+  server's words, so that they cannot disguise a fingerprint.
+- The password can be pasted, as app passwords are long and random, but not copied or cut.
+
+---
+
 ## 2026-12-26 — A gvfs client
 
 **Done**
