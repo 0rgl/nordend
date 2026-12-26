@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Nordend\n"
 "Report-Msgid-Bugs-To: https://github.com/0rgl/nordend/issues\n"
-"POT-Creation-Date: 2026-12-26 22:46+0100\n"
+"POT-Creation-Date: 2026-12-26 23:18+0100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -1167,7 +1167,7 @@ msgstr ""
 msgid "Cancelled"
 msgstr ""
 
-#: src/platform/src/gvfs.cpp:364
+#: src/platform/src/gvfs.cpp:364 src/views/src/network_auth_card.cpp:202
 msgid "Authentication failed"
 msgstr ""
 
@@ -3158,7 +3158,9 @@ msgid "No matches"
 msgstr ""
 
 #. TRANSLATORS: a button; the key after the spaces presses it, keep it
-#: src/views/src/confirm_dialog.cpp:256 src/views/src/passphrase_card.cpp:210
+#: src/views/src/confirm_dialog.cpp:256 src/views/src/network_auth_card.cpp:796
+#: src/views/src/network_auth_card.cpp:838
+#: src/views/src/passphrase_card.cpp:210
 msgid "Cancel   Esc"
 msgstr ""
 
@@ -3494,6 +3496,46 @@ msgstr ""
 
 #: src/views/src/info_pane.cpp:625 src/views/src/quick_look.cpp:2175
 msgid "Version"
+msgstr ""
+
+#: src/views/src/network_auth_card.cpp:195
+#: src/views/src/network_auth_card.cpp:222
+#, c++-format
+msgid "Connect to “{}”"
+msgstr ""
+
+#: src/views/src/network_auth_card.cpp:200
+msgid ""
+"This connection is not encrypted. Your password will be sent in plain text."
+msgstr ""
+
+#: src/views/src/network_auth_card.cpp:711
+msgid "Username"
+msgstr ""
+
+#: src/views/src/network_auth_card.cpp:714
+msgid "Domain"
+msgstr ""
+
+#: src/views/src/network_auth_card.cpp:717
+msgid "Password"
+msgstr ""
+
+#: src/views/src/network_auth_card.cpp:779
+msgid "Connect as guest"
+msgstr ""
+
+#: src/views/src/network_auth_card.cpp:783
+msgid "Remember password"
+msgstr ""
+
+#: src/views/src/network_auth_card.cpp:788
+msgid "Connecting…"
+msgstr ""
+
+#. TRANSLATORS: a button; the key after the spaces presses it, keep it
+#: src/views/src/network_auth_card.cpp:798
+msgid "Connect   ↵"
 msgstr ""
 
 #: src/views/src/operations_panel.cpp:322

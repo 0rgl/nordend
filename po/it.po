@@ -1188,7 +1188,7 @@ msgstr "{} non è installato"
 msgid "Cancelled"
 msgstr "Annullato"
 
-#: src/platform/src/gvfs.cpp:364
+#: src/platform/src/gvfs.cpp:364 src/views/src/network_auth_card.cpp:202
 msgid "Authentication failed"
 msgstr ""
 
@@ -3194,7 +3194,9 @@ msgid "No matches"
 msgstr "Nessuna corrispondenza"
 
 #. TRANSLATORS: a button; the key after the spaces presses it, keep it
-#: src/views/src/confirm_dialog.cpp:256 src/views/src/passphrase_card.cpp:210
+#: src/views/src/confirm_dialog.cpp:256 src/views/src/network_auth_card.cpp:796
+#: src/views/src/network_auth_card.cpp:838
+#: src/views/src/passphrase_card.cpp:210
 msgid "Cancel   Esc"
 msgstr "Annulla   Esc"
 
@@ -3535,6 +3537,53 @@ msgstr "Produttore"
 #: src/views/src/info_pane.cpp:625 src/views/src/quick_look.cpp:2175
 msgid "Version"
 msgstr "Versione"
+
+#: src/views/src/network_auth_card.cpp:195
+#: src/views/src/network_auth_card.cpp:222
+#, fuzzy, c++-format
+#| msgid "Copied path “{}”"
+msgid "Connect to “{}”"
+msgstr "Percorso «{}» copiato"
+
+#: src/views/src/network_auth_card.cpp:200
+msgid ""
+"This connection is not encrypted. Your password will be sent in plain text."
+msgstr ""
+
+#: src/views/src/network_auth_card.cpp:711
+#, fuzzy
+#| msgid "Rename"
+msgid "Username"
+msgstr "Rinomina"
+
+#: src/views/src/network_auth_card.cpp:714
+msgid "Domain"
+msgstr ""
+
+#: src/views/src/network_auth_card.cpp:717
+msgid "Password"
+msgstr ""
+
+#: src/views/src/network_auth_card.cpp:779
+msgid "Connect as guest"
+msgstr ""
+
+#: src/views/src/network_auth_card.cpp:783
+msgid "Remember password"
+msgstr ""
+
+#: src/views/src/network_auth_card.cpp:788
+#, fuzzy
+#| msgid "Counting…"
+msgid "Connecting…"
+msgstr "Conteggio…"
+
+#. TRANSLATORS: a button; the key after the spaces presses it, keep it
+#: src/views/src/network_auth_card.cpp:798
+#, fuzzy
+#| msgid "Unlock   ↵"
+msgid "Connect   ↵"
+msgstr "Sblocca   ↵"
 
 #: src/views/src/operations_panel.cpp:322
 msgid "Operations"
