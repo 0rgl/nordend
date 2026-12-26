@@ -1459,8 +1459,9 @@ bool Engine::copy_link(const std::filesystem::path& source, const struct stat& i
     // Some virtual symlinks (e.g. /proc/self/exe) report st_size == 0, and a target can grow
     // between lstat and readlink: retry with a larger buffer while readlink fills it.
     constexpr std::size_t kMaxLinkLength = std::size_t{1} << 20U;
+    const auto hint = static_cast<std::uint64_t>(std::max<off_t>(info.st_size, 0));
     std::size_t capacity =
-        std::max<std::size_t>(static_cast<std::size_t>(std::max<off_t>(info.st_size, 0)) + 1, 256);
+        hint >= kMaxLinkLength ? kMaxLinkLength : std::max<std::size_t>(hint + 1, 256);
     std::string link;
     for (;;) {
         link.resize(capacity);
