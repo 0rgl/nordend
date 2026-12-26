@@ -9,6 +9,7 @@
 #include "nordend/core/file.hpp"
 #include "nordend/core/i18n.hpp"
 #include "nordend/core/memory.hpp"
+#include "nordend/fs/places.hpp"
 #include "nordend/fs/trash.hpp"
 
 namespace nordend::views {
@@ -74,6 +75,9 @@ std::optional<std::filesystem::path> typed_path(std::string_view text,
     }
     if (text.starts_with("trash:")) {
         return std::nullopt;  // the trash has no folders of its own in Nordend
+    }
+    if (fs::is_network_address(text)) {
+        return std::nullopt;  // connected, not looked up in a folder
     }
     if (text.starts_with("file:")) {
         return core::path_from_uri(text);
@@ -148,11 +152,12 @@ Completion complete(std::string_view typed, std::span<const std::string> folders
     return out;
 }
 
-PathEntry::PathEntry(std::function<void()> redraw, List list, Go go,
+PathEntry::PathEntry(std::function<void()> redraw, List list, Go go, OpenAddress open_address,
                      std::function<void(std::string problem)> message, std::filesystem::path home)
     : redraw_{std::move(redraw)},
       list_{std::move(list)},
       go_{std::move(go)},
+      open_address_{std::move(open_address)},
       message_{std::move(message)},
       home_{std::move(home)} {}
 
@@ -266,8 +271,8 @@ void PathEntry::edited() {
 void PathEntry::update_red(const TypedParts& parts) {
     const std::string& text = field_.text();
     const std::optional<std::filesystem::path> folder = folder_of(parts.folder);
-    if (text.empty()) {
-        invalid_ = false;  // nothing typed: no colour, and Enter does nothing
+    if (text.empty() || fs::is_network_address(text)) {
+        invalid_ = false;  // nothing to look up: no colour
     } else if (!folder) {
         // The part before the member names the trash or nothing at all: the trash's own path
         // goes somewhere ("trash:///"), anything after it or instead of it does not.
@@ -510,6 +515,15 @@ void PathEntry::enter() {
     }
     const std::string text = field_.text();
     if (text.empty()) {
+        return;
+    }
+    if (fs::is_network_address(text)) {
+        if (open_address_(text)) {
+            close();
+        } else {
+            invalid_ = true;
+            redraw_();
+        }
         return;
     }
     const TypedParts parts = split_typed(text);

@@ -694,6 +694,10 @@ README's [What's next](../README.md#whats-next).
   window and can be pasted; "Remember password" is off until you tick it. An unencrypted connection
   says so first, and Enter never accepts an unknown certificate or SSH key. Thumbnails already made
   are shown there, but no file is read to make one. Without such bookmarks gvfs is not contacted.
+  A share is also opened by typing its address in the header (Ctrl+L): `smb://server/share`,
+  `sftp://user@server/folder`, `davs://…`. For Nextcloud, `nextcloud://user@server` is enough, with
+  the folder it is installed in after the server if it has one. The share is listed in NETWORK while
+  it is connected; "Add to Sidebar" or Ctrl+D in one of its folders bookmarks the address.
 - **Disks:** through udisks2, a disk plugged in appears among the drives, quieter, without
   mounting itself; a click mounts it and opens it, and a disk that
   mounts read-only says why (an NTFS disk not closed properly) and what fixes it. Mounted local
@@ -775,7 +779,7 @@ README's [What's next](../README.md#whats-next).
   the folder's path, all selected. Tab completes the folder name after the last `/` (with several
   matches their common start, then each in turn; Shift+Tab goes back; the status bar says how
   many), from a listing made on a worker once per folder typed, so no key waits on the disk.
-  `~`, relative paths, a pasted `file://` URI and `trash:///` work; inside an archive it completes
+  `~`, relative paths, a pasted `file://` URI, `trash:///` and network addresses work; inside an archive it completes
   like anywhere else. The field turns red when nothing starts with what is typed; Enter goes only
   to a path that exists, and a file's path opens its folder with the cursor on it. Escape, a click
   elsewhere or another tab gives the breadcrumb back (0rgl's issue #35 and pull request).

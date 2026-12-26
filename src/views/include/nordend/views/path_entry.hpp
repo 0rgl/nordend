@@ -70,7 +70,10 @@ public:
     // go(path, file): Enter on a folder (file empty) or on a file in path.
     using Go = std::function<void(const std::filesystem::path& path, const std::string& file)>;
 
-    PathEntry(std::function<void()> redraw, List list, Go go,
+    // open_address(address): Enter on a network address; false when it is malformed.
+    using OpenAddress = std::function<bool(const std::string& address)>;
+
+    PathEntry(std::function<void()> redraw, List list, Go go, OpenAddress open_address,
               std::function<void(std::string problem)> message, std::filesystem::path home);
 
     // How the text starts: all of it selected, so writing replaces it (Ctrl+L), or the caret at
@@ -140,6 +143,7 @@ private:
     std::function<void()> redraw_;
     List list_;
     Go go_;
+    OpenAddress open_address_;
     std::function<void(std::string)> message_;
     std::filesystem::path home_;
     std::filesystem::path shown_;

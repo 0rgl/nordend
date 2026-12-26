@@ -1230,6 +1230,7 @@ int main(int argc, char** argv) {
                     std::vector<fs::Place> list =
                         udisks ? platform::with_volumes(places->places(), udisks->volumes())
                                : places->places();
+                    list = columns->with_typed_shares(std::move(list));
                     if (gvfs) {
                         list = gvfs->apply(std::move(list));
                     }
@@ -1237,7 +1238,9 @@ int main(int argc, char** argv) {
                 }
             };
             gvfs = std::make_unique<platform::LazyGvfs>(loop, show_places);
-            columns->set_network_shares(nordend::app::make_network_shares(*gvfs));
+            views::NetworkShares shares = nordend::app::make_network_shares(*gvfs);
+            shares.refresh = show_places;
+            columns->set_network_shares(std::move(shares));
             places = std::make_unique<fs::PlacesWatcher>(
                 loop, pool, fs::PlaceSources::from_environment(), show_places);
             udisks = std::make_unique<platform::Udisks>(loop, show_places);
