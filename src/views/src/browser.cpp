@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <format>
 #include <map>
 #include <memory>
@@ -233,6 +234,20 @@ Browser::Browser(core::EventLoop& loop, core::WorkerPool& pool, fs::DirectoryWat
       passphrase_{{.redraw = redraw,
                    .submit = [this](std::string_view passphrase) { unlock_disk(passphrase); },
                    .cancel = [this] { unlock_ = {}; }}},
+      network_auth_{{.redraw = redraw,
+                     .submit_password =
+                         [this](const NetworkAuthCard::PasswordReply& reply) {
+                             if (const auto answer = std::exchange(auth_.password, nullptr)) {
+                                 answer(reply, false);
+                             }
+                         },
+                     .submit_choice =
+                         [this](std::size_t choice) {
+                             if (const auto answer = std::exchange(auth_.choice, nullptr)) {
+                                 answer(choice, false);
+                             }
+                         },
+                     .cancel = [this] { cancel_network_connect(std::string{auth_.uri}); }}},
       rename_panel_{pool, redraw},
       disk_usage_panel_{
           loop,
@@ -293,7 +308,18 @@ Browser::Browser(core::EventLoop& loop, core::WorkerPool& pool, fs::DirectoryWat
             core::give_back_free_memory();
         }
     });
-    sidebar_.set_eject_handler([this](const fs::Place& place) { eject_place(place); });
+    sidebar_.set_eject_handler([this](const fs::Place& place) {
+        if (place.section == fs::Place::Section::network) {
+            unmount_network_place(place);
+        } else {
+            eject_place(place);
+        }
+    });
+    sidebar_.set_cancel_connect_handler([this](const fs::Place& place) {
+        if (place.section == fs::Place::Section::network) {
+            cancel_network_connect(place.network.uri);
+        }
+    });
     status_bar_.set_cancel_handler([this] { cancel_transfer(); });
     status_bar_.set_pause_handler([this] { toggle_pause_transfer(); });
     status_bar_.set_operations_handler([this] { open_operations(); });
@@ -304,6 +330,9 @@ Browser::Browser(core::EventLoop& loop, core::WorkerPool& pool, fs::DirectoryWat
         [this](const std::filesystem::path& folder, const std::string& label) {
             rename_bookmark(folder, label);
         });
+    sidebar_.set_rename_network_handler([this](const std::string& uri, const std::string& label) {
+        rename_network_bookmark(uri, label);
+    });
     sidebar_.set_move_handler(
         [this](const fs::Place& place, int step) { move_place(place, step); });
     home_trash_ = fs::home_trash();
@@ -1420,6 +1449,9 @@ bool item_inside_mount(const std::filesystem::path& source, const std::vector<st
 
 void Browser::set_mountinfo(std::filesystem::path path) {
     place_sources_.mountinfo = std::move(path);
+    if (thumbnails_) {
+        thumbnails_->set_mountinfo(place_sources_.mountinfo);
+    }
     for_each_pane([this](Pane& each) {
         each.columns.set_mount_table(place_sources_.mountinfo);
         each.grid.set_mount_table(place_sources_.mountinfo);
@@ -1566,7 +1598,8 @@ void Browser::paste_text() {
         }
         ++operations_;
         system_.read(std::string{type},
-                     [this, alive = alive_](const std::optional<std::string>& text) {
+                     [this, alive = alive_, for_card = network_auth_.is_open(),
+                      input = network_auth_.input()](std::optional<std::string> text) {
                          if (!*alive) {
                              return;
                          }
@@ -1575,7 +1608,13 @@ void Browser::paste_text() {
                              return;
                          }
                          // Into the field that has the keyboard, in take_key()'s order.
-                         if (rename_panel_.is_open()) {
+                         if (for_card || network_auth_.is_open()) {
+                             // Asked for in another field or for another server: dropped.
+                             if (for_card && network_auth_.input() == input) {
+                                 network_auth_.paste(*text);
+                             }
+                             ::explicit_bzero(text->data(), text->size());
+                         } else if (rename_panel_.is_open()) {
                              rename_panel_.paste(*text);
                          } else if (settings_.is_open()) {
                              settings_.paste(*text);
@@ -1609,7 +1648,9 @@ bool Browser::text_field_key(const ui::KeyEvent& event) {
         return false;
     }
     std::string text;
-    if (rename_panel_.is_open()) {
+    if (network_auth_.is_open()) {
+        text = cut ? network_auth_.cut() : network_auth_.selected_text();
+    } else if (rename_panel_.is_open()) {
         text = cut ? rename_panel_.cut() : rename_panel_.field().selected_text();
     } else if (settings_.is_open()) {
         text = cut ? settings_.cut() : settings_.field().selected_text();
@@ -2054,6 +2095,10 @@ void Browser::place_menu(const fs::Place& place, float x, float y) {
         menu_.open(x, y, std::move(items), false);
         return;
     }
+    if (place.section == fs::Place::Section::network) {
+        network_place_menu(place, x, y);
+        return;
+    }
     std::vector<MenuItem> items;
     if (fs::is_trash(place.path)) {
         MenuItem empty;
@@ -2079,7 +2124,99 @@ void Browser::place_menu(const fs::Place& place, float x, float y) {
     menu_.open(x, y, std::move(items), false);
 }
 
+void Browser::network_place_menu(const fs::Place& place, float x, float y) {
+    ++menu_generation_;
+    menu_loaders_.clear();
+    std::vector<std::string> shown;
+    for (const fs::Place& other : places_) {
+        if (other.section == fs::Place::Section::network) {
+            shown.push_back(other.network.uri);
+        }
+    }
+    const bool first = !shown.empty() && shown.front() == place.network.uri;
+    const bool last = !shown.empty() && shown.back() == place.network.uri;
+    const bool connecting = place.network.connecting || connecting_.contains(place.network.uri);
+    std::vector<MenuItem> items;
+    MenuItem open_item;
+    open_item.id = "open_network";
+    open_item.label = core::tr("Open");
+    open_item.enabled = !connecting;
+    open_item.action = [this, place] { open_place(place); };
+    items.push_back(std::move(open_item));
+    if (!pick_) {
+        MenuItem open_new_tab;
+        open_new_tab.id = "open_network_tab";
+        open_new_tab.label = core::trn("Open in New Tab", "Open in New Tabs", 1);
+        open_new_tab.enabled = !connecting;
+        open_new_tab.action = [this, place] {
+            if (place.network.mounted && !place.path.empty()) {
+                open_tab(place.path, true);
+            } else {
+                connect_network_place(place, true, true);
+            }
+        };
+        items.push_back(std::move(open_new_tab));
+    }
+    if (connecting) {
+        MenuItem cancel_item;
+        cancel_item.id = "cancel_network";
+        cancel_item.label = core::tr("Cancel");
+        cancel_item.action = [this, uri = place.network.uri] { cancel_network_connect(uri); };
+        items.push_back(std::move(cancel_item));
+    } else {
+        MenuItem disconnect;
+        disconnect.id = "disconnect_network";
+        disconnect.label = core::tr("Disconnect");
+        disconnect.enabled = place.network.mounted;
+        disconnect.action = [this, place] { unmount_network_place(place); };
+        items.push_back(std::move(disconnect));
+    }
+    MenuItem copy_addr;
+    copy_addr.id = "copy_network_address";
+    copy_addr.label = core::tr("Copy Address");
+    copy_addr.separator = true;
+    copy_addr.action = [this, uri = place.network.uri] {
+        copy_text(uri, core::tr("Address copied"));
+    };
+    items.push_back(std::move(copy_addr));
+    MenuItem rename;
+    rename.id = "rename_network";
+    rename.label = core::tr("Rename…");
+    rename.keys = "F2";
+    rename.action = [this, uri = place.network.uri] { sidebar_.start_rename_network(uri); };
+    items.push_back(std::move(rename));
+    MenuItem up;
+    up.id = "move_network_up";
+    up.label = core::tr("Move Up");
+    up.keys = "Alt+↑";
+    up.enabled = !first;
+    up.separator = true;
+    up.action = [this, uri = place.network.uri] { move_network_bookmark(uri, -1); };
+    items.push_back(std::move(up));
+    MenuItem down;
+    down.id = "move_network_down";
+    down.label = core::tr("Move Down");
+    down.keys = "Alt+↓";
+    down.enabled = !last;
+    down.action = [this, uri = place.network.uri] { move_network_bookmark(uri, 1); };
+    items.push_back(std::move(down));
+    MenuItem remove;
+    remove.id = "remove_network";
+    remove.label = core::tr("Remove from Sidebar");
+    remove.separator = true;
+    remove.action = [this, uri = place.network.uri] { remove_network_from_sidebar(uri); };
+    items.push_back(std::move(remove));
+    menu_.open(x, y, std::move(items), false);
+}
+
 void Browser::set_places(std::vector<fs::Place> places) {
+    std::vector<std::pair<std::filesystem::path, std::string>> prev_mounted_shares;
+    for (const fs::Place& prev : places_) {
+        if (prev.section == fs::Place::Section::network && prev.network.mounted &&
+            !prev.network.mount_point.empty()) {
+            prev_mounted_shares.emplace_back(prev.network.mount_point, prev.label);
+        }
+    }
     const bool changed = places != places_;
     places_ = std::move(places);
     if (passphrase_.is_open() && !passphrase_.is_busy() && !passphrase_.gave_up() &&
@@ -2087,6 +2224,29 @@ void Browser::set_places(std::vector<fs::Place> places) {
         give_up_unlocking();
     }
     show_places();
+    for (const fs::Place& place : places_) {
+        if (place.section == fs::Place::Section::network && place.network.mounted &&
+            !place.network.mount_point.empty()) {
+            const bool was_mounted = std::ranges::any_of(
+                prev_mounted_shares,
+                [&](const auto& prev) { return prev.first == place.network.mount_point; });
+            if (!was_mounted) {
+                unmounting_network_.erase(place.network.mount_point.string());
+            }
+        }
+    }
+    for (const auto& [mp, label] : prev_mounted_shares) {
+        const bool still_mounted = std::ranges::any_of(places_, [&mp](const fs::Place& place) {
+            return place.section == fs::Place::Section::network && place.network.mounted &&
+                   place.network.mount_point == mp;
+        });
+        if (!still_mounted) {
+            const bool ours = unmounting_network_.erase(mp.string()) > 0;
+            if (!ours) {
+                mark_share_disconnected(mp, label);
+            }
+        }
+    }
     if (changed && !sidebar_follow_.empty()) {
         const std::filesystem::path target = std::exchange(sidebar_follow_, {});
         if (sidebar_.cursor_moves() == sidebar_follow_moves_) {
@@ -2128,6 +2288,10 @@ void Browser::show_places() {
     for (fs::Place& place : places) {
         if (fs::is_trash(place.path)) {
             place.icon = trash_full_ ? "trash-filled" : "trash";
+        }
+        if (place.section == fs::Place::Section::network &&
+            connecting_.contains(place.network.uri)) {
+            place.network.connecting = true;
         }
     }
     // config.toml's [sidebar] decides what is shown and in which order; the menu's order goes
@@ -2225,6 +2389,10 @@ std::string Browser::sidebar_name(const fs::Place& place) {
 void Browser::move_place(const fs::Place& place, int step) {
     if (place.section == fs::Place::Section::bookmarks) {
         move_bookmark(place.path, step);
+        return;
+    }
+    if (place.section == fs::Place::Section::network) {
+        move_network_bookmark(place.network.uri, step);
         return;
     }
     const std::string name = sidebar_name(place);
@@ -2481,6 +2649,7 @@ void Browser::confirm_exit(std::function<void()> action) {
     if (count == 0 && lock_pending_.empty()) {
         pending_exit_ = nullptr;
         quit_confirm_.close();
+        cancel_all_network_connects();
         if (action) {
             action();
         }
@@ -2501,6 +2670,7 @@ void Browser::confirm_exit(std::function<void()> action) {
             conflict_.close();
             erase_.reset();
             confirm_.close();
+            cancel_all_network_connects();
             transfers_.cancel_all();
             if (exit) {
                 exit();
@@ -3703,6 +3873,7 @@ void Browser::start_inverse(const FileOperation& operation, Purpose purpose) {
 
 Browser::~Browser() {
     *alive_ = false;
+    cancel_all_network_connects();
     pick_ask_job_.cancel();
     erase_.reset();
     pending_exit_ = nullptr;
@@ -5686,6 +5857,7 @@ void Browser::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme::
     operations_panel_.draw(renderer, bounds, palette, icons, now);
     conflict_.draw(renderer, bounds, palette);  // over panels and views
     confirm_.draw(renderer, bounds, palette);
+    network_auth_.draw(renderer, bounds, palette, now);
     passphrase_.draw(renderer, bounds, palette);
     quit_confirm_.draw(renderer, bounds, palette);  // last: over every other card
     if (thumbnails_) {
@@ -5810,7 +5982,8 @@ bool Browser::animating() const {
         pane_animating(*tab.primary) || (tab.secondary && pane_animating(*tab.secondary));
     return view || tab_bar_.animating() || info_pane_.animating() || sidebar_.animating() ||
            shortcuts_.animating() || settings_.animating() || quick_look_.animating(Clock::now()) ||
-           disk_usage_panel_.animating() || operations_panel_.animating();
+           disk_usage_panel_.animating() || operations_panel_.animating() ||
+           network_auth_.animating();
 }
 
 bool Browser::pane_loading(const Pane& target) const {
@@ -5889,6 +6062,10 @@ ui::CursorShape Browser::cursor_at(float x, float y) const {
     if (passphrase_.is_open()) {
         return hand(passphrase_.clickable_at(x, y));
     }
+    if (network_auth_.is_open()) {
+        return network_auth_.text_cursor_at(x, y) ? Shape::text
+                                                  : hand(network_auth_.clickable_at(x, y));
+    }
     if (conflict_.is_open()) {
         return hand(conflict_.clickable_at(x, y));
     }
@@ -5957,10 +6134,10 @@ ui::CursorShape Browser::cursor_at(float x, float y) const {
 }
 
 bool Browser::overlay_open() const {
-    return quit_confirm_.is_open() || passphrase_.is_open() || conflict_.is_open() ||
-           confirm_.is_open() || rename_panel_.is_open() || disk_usage_panel_.is_open() ||
-           operations_panel_.is_open() || palette_.is_open() || menu_.is_open() ||
-           shortcuts_.is_open() || settings_.is_open() || quick_look_.is_open();
+    return quit_confirm_.is_open() || passphrase_.is_open() || network_auth_.is_open() ||
+           conflict_.is_open() || confirm_.is_open() || rename_panel_.is_open() ||
+           disk_usage_panel_.is_open() || operations_panel_.is_open() || palette_.is_open() ||
+           menu_.is_open() || shortcuts_.is_open() || settings_.is_open() || quick_look_.is_open();
 }
 
 void Browser::take_pointer(const ui::PointerEvent& event, Clock::time_point now) {
@@ -5993,6 +6170,10 @@ void Browser::take_pointer(const ui::PointerEvent& event, Clock::time_point now)
     }
     if (passphrase_.is_open()) {
         passphrase_.pointer(event);
+        return;
+    }
+    if (network_auth_.is_open()) {
+        network_auth_.pointer(event, now);
         return;
     }
     if (conflict_.is_open()) {
@@ -6548,9 +6729,10 @@ void Browser::set_window_header(std::optional<float> reserve) {
 
 bool Browser::window_drag_at(float x, float y) const {
     if (!header_reserve_ || quit_confirm_.is_open() || passphrase_.is_open() ||
-        conflict_.is_open() || confirm_.is_open() || rename_panel_.is_open() ||
-        disk_usage_panel_.is_open() || operations_panel_.is_open() || palette_.is_open() ||
-        menu_.is_open() || shortcuts_.is_open() || settings_.is_open() || quick_look_.is_open()) {
+        network_auth_.is_open() || conflict_.is_open() || confirm_.is_open() ||
+        rename_panel_.is_open() || disk_usage_panel_.is_open() || operations_panel_.is_open() ||
+        palette_.is_open() || menu_.is_open() || shortcuts_.is_open() || settings_.is_open() ||
+        quick_look_.is_open()) {
         return false;
     }
     if (sidebar_top_.contains(x, y)) {
@@ -7324,6 +7506,27 @@ void Browser::move_bookmark(const std::filesystem::path& folder, int step) {
     next_bookmark_change();
 }
 
+void Browser::remove_network_from_sidebar(const std::string& uri) {
+    BookmarkChange change;
+    change.remove_network = uri;
+    bookmark_changes_.push_back(std::move(change));
+    next_bookmark_change();
+}
+
+void Browser::rename_network_bookmark(const std::string& uri, std::string label) {
+    BookmarkChange change;
+    change.rename_network = std::pair{uri, std::move(label)};
+    bookmark_changes_.push_back(std::move(change));
+    next_bookmark_change();
+}
+
+void Browser::move_network_bookmark(const std::string& uri, int step) {
+    BookmarkChange change;
+    change.move_network = std::pair{uri, step};
+    bookmark_changes_.push_back(std::move(change));
+    next_bookmark_change();
+}
+
 void Browser::next_bookmark_change() {
     if (bookmark_busy_ || bookmark_changes_.empty()) {
         return;
@@ -7417,6 +7620,48 @@ void Browser::next_bookmark_change() {
                     changed = true;  // the sidebar shows it: no message
                 }
             }
+            if (change.remove_network) {
+                const std::vector<fs::Place> before = fs::parse_network_bookmarks(text);
+                std::string removed_label = *change.remove_network;
+                for (const fs::Place& p : before) {
+                    if (p.network.uri == *change.remove_network) {
+                        removed_label = p.label;
+                        break;
+                    }
+                }
+                if (std::optional<std::string> less =
+                        fs::remove_network_bookmark(text, *change.remove_network)) {
+                    text = std::move(*less);
+                    changed = true;
+                    outcome.removed = std::move(removed_label);
+                }
+            }
+            if (change.rename_network) {
+                const auto& [uri, label] = *change.rename_network;
+                if (std::optional<std::string> renamed =
+                        fs::rename_network_bookmark(text, uri, label);
+                    renamed && *renamed != text) {
+                    text = std::move(*renamed);
+                    changed = true;
+                    std::string shown = label;
+                    if (shown.empty()) {
+                        for (const fs::Place& p : fs::parse_network_bookmarks(text)) {
+                            if (p.network.uri == uri) {
+                                shown = p.label;
+                                break;
+                            }
+                        }
+                    }
+                    outcome.edited = core::trf("Renamed “{}” in the sidebar", shown);
+                }
+            }
+            if (change.move_network) {
+                const auto& [uri, step] = *change.move_network;
+                if (std::optional<std::string> moved = fs::move_network_bookmark(text, uri, step)) {
+                    text = std::move(*moved);
+                    changed = true;
+                }
+            }
             outcome.changed = changed;
             if (changed) {
                 if (const std::error_code error = core::write_file_atomically(file, text)) {
@@ -7464,11 +7709,335 @@ void Browser::next_bookmark_change() {
 }
 
 void Browser::open_place(const fs::Place& place) {
+    if (place.section == fs::Place::Section::network) {
+        if (place.network.connecting || connecting_.contains(place.network.uri)) {
+            return;
+        }
+        if (place.network.mounted && !place.path.empty()) {
+            open(place.path);
+            return;
+        }
+        connect_network_place(place, true, false);
+        return;
+    }
     if (!place.disk.mounted) {
         mount_place(place, true);
         return;
     }
     open(place.path);
+}
+
+std::string Browser::network_error_message(const NetworkShares::Error& error,
+                                           const std::string& label, const std::string& scheme) {
+    switch (error.kind) {
+        case NetworkShares::ErrorKind::none:
+            return {};
+        case NetworkShares::ErrorKind::no_gvfs:
+            return core::tr(
+                "gvfs is not available: install the gvfs package to connect to network shares");
+        case NetworkShares::ErrorKind::no_fuse:
+            return core::tr(
+                "gvfs-fuse is not available: install gvfs-fuse to open network shares as folders");
+        case NetworkShares::ErrorKind::no_backend: {
+            const std::string_view pkg = scheme == "smb" ? "gvfs-smb" : "gvfs-backends";
+            return core::trf("Cannot connect to “{}”: install {} for {} shares", label, pkg,
+                             scheme.empty() ? std::string{"network"} : scheme);
+        }
+        case NetworkShares::ErrorKind::timeout:
+            return core::trf("“{}” did not respond: check the address and network connection",
+                             label);
+        case NetworkShares::ErrorKind::auth_failed:
+            return core::trf("Sign-in to “{}” was rejected: check your username and password",
+                             label);
+        case NetworkShares::ErrorKind::cancelled:
+            return core::trf("Connection to “{}” cancelled", label);
+        case NetworkShares::ErrorKind::invalid_uri:
+            return core::trf("“{}” has an invalid network address", label);
+        case NetworkShares::ErrorKind::busy:
+            return core::trf("“{}” is in use: close the files open from it", label);
+        case NetworkShares::ErrorKind::other:
+            return error.message.empty()
+                       ? core::trf("Could not connect to “{}”", label)
+                       : core::trf("Could not connect to “{}”: {}", label, error.message);
+    }
+    return {};
+}
+
+void Browser::AuthPrompt::abort() {
+    if (const auto answer = std::exchange(password, nullptr)) {
+        answer({}, true);
+    }
+    if (const auto answer = std::exchange(choice, nullptr)) {
+        answer(0, true);
+    }
+}
+
+void Browser::ask_auth(AuthPrompt prompt) {
+    if (auth_.seq != 0 && auth_.seq != prompt.seq) {
+        auth_waiting_.push_back(std::move(prompt));
+        return;
+    }
+    auth_.abort();
+    auth_ = std::move(prompt);
+    auth_.show();
+}
+
+void Browser::end_auth(std::uint64_t seq) {
+    // Taken out first: an answer may come back here.
+    std::vector<AuthPrompt> ended;
+    for (auto it = auth_waiting_.begin(); it != auth_waiting_.end();) {
+        if (it->seq == seq) {
+            ended.push_back(std::move(*it));
+            it = auth_waiting_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    const bool had_card = auth_.seq == seq;
+    if (had_card) {
+        ended.push_back(std::exchange(auth_, {}));
+        network_auth_.close();
+    }
+    for (AuthPrompt& prompt : ended) {
+        prompt.abort();
+    }
+    if (had_card && auth_.seq == 0 && !auth_waiting_.empty()) {
+        AuthPrompt next = std::move(auth_waiting_.front());
+        auth_waiting_.pop_front();
+        ask_auth(std::move(next));
+    }
+}
+
+void Browser::connect_network_place(const fs::Place& place, bool open_after, bool new_tab) {
+    if (!network_.mount || place.network.uri.empty()) {
+        return;
+    }
+    const std::string uri = place.network.uri;
+    if (connecting_.contains(uri)) {
+        return;  // One connection per share across all tabs.
+    }
+    const std::uint64_t seq = ++network_connect_seq_;
+    const std::string server = place.network.host.empty() ? place.label : place.network.host;
+    connecting_.emplace(uri, ActiveNetworkConnect{.seq = seq,
+                                                  .mount_id = 0,
+                                                  .label = place.label,
+                                                  .server = server,
+                                                  .scheme = place.network.scheme,
+                                                  .open_after = open_after,
+                                                  .new_tab = new_tab,
+                                                  .prompted_password = false});
+    show_places();
+
+    NetworkShares::MountCallbacks callbacks;
+    callbacks.on_password = [this, alive = alive_, uri, seq](
+                                const NetworkAuthCard::PasswordRequest& prompt,
+                                NetworkShares::AnswerPassword answer) {
+        if (!*alive) {
+            if (answer) {
+                answer({}, true);
+            }
+            return;
+        }
+        const auto it = connecting_.find(uri);
+        if (it == connecting_.end() || it->second.seq != seq) {
+            if (answer) {
+                answer({}, true);
+            }
+            return;
+        }
+        NetworkAuthCard::PasswordRequest req = prompt;
+        req.server = it->second.server;
+        req.unencrypted = it->second.scheme == "ftp" || it->second.scheme == "dav";
+        req.retry = it->second.prompted_password;
+        it->second.prompted_password = true;
+
+        ask_auth({.uri = uri,
+                  .seq = seq,
+                  .show = [this, req = std::move(req)] { network_auth_.open_password(req); },
+                  .password = std::move(answer),
+                  .choice = nullptr});
+    };
+    callbacks.on_question = [this, alive = alive_, uri, seq](
+                                const NetworkAuthCard::QuestionRequest& prompt,
+                                NetworkShares::AnswerChoice answer) {
+        if (!*alive) {
+            if (answer) {
+                answer(0, true);
+            }
+            return;
+        }
+        const auto it = connecting_.find(uri);
+        if (it == connecting_.end() || it->second.seq != seq) {
+            if (answer) {
+                answer(0, true);
+            }
+            return;
+        }
+        NetworkAuthCard::QuestionRequest req = prompt;
+        req.server = it->second.server;
+
+        ask_auth({.uri = uri,
+                  .seq = seq,
+                  .show = [this, req = std::move(req)] { network_auth_.open_question(req); },
+                  .password = nullptr,
+                  .choice = std::move(answer)});
+    };
+
+    const NetworkShares::MountId mount_id = network_.mount(
+        uri, std::move(callbacks),
+        [this, alive = alive_, uri, seq](const std::filesystem::path& folder,
+                                         const NetworkShares::Error& error) {
+            if (!*alive) {
+                return;
+            }
+            const auto it = connecting_.find(uri);
+            if (it == connecting_.end() || it->second.seq != seq) {
+                return;  // Already cancelled.
+            }
+            const ActiveNetworkConnect finished = std::move(it->second);
+            connecting_.erase(it);
+            end_auth(seq);
+            show_places();
+
+            if (error.kind != NetworkShares::ErrorKind::none) {
+                const bool is_error = error.kind != NetworkShares::ErrorKind::cancelled;
+                show_message(network_error_message(error, finished.label, finished.scheme),
+                             is_error);
+                return;
+            }
+            if (finished.open_after && !folder.empty()) {
+                if (finished.new_tab && !pick_) {
+                    open_tab(folder, true);
+                } else {
+                    open(folder);
+                }
+            }
+        });
+    if (const auto it = connecting_.find(uri); it != connecting_.end() && it->second.seq == seq) {
+        if (mount_id == 0) {
+            connecting_.erase(it);
+            end_auth(seq);
+            show_places();
+        } else {
+            it->second.mount_id = mount_id;
+        }
+    }
+}
+
+void Browser::cancel_network_connect(const std::string& uri) {
+    const auto it = connecting_.find(uri);
+    if (it == connecting_.end()) {
+        return;
+    }
+    const ActiveNetworkConnect active = std::move(it->second);
+    connecting_.erase(it);
+    end_auth(active.seq);
+    if (network_.cancel_mount && active.mount_id != 0) {
+        network_.cancel_mount(active.mount_id);
+    }
+    if (*alive_) {
+        show_places();
+        show_message(core::trf("Connection to “{}” cancelled", active.label), false);
+    }
+}
+
+void Browser::cancel_all_network_connects() {
+    if (connecting_.empty()) {
+        return;
+    }
+    const std::map<std::string, ActiveNetworkConnect> pending = std::exchange(connecting_, {});
+    std::deque<AuthPrompt> prompts = std::exchange(auth_waiting_, {});
+    prompts.push_back(std::exchange(auth_, {}));
+    network_auth_.close();
+    for (AuthPrompt& prompt : prompts) {
+        prompt.abort();
+    }
+    if (network_.cancel_mount) {
+        for (const auto& [uri, active] : pending) {
+            if (active.mount_id != 0) {
+                network_.cancel_mount(active.mount_id);
+            }
+        }
+    }
+    if (*alive_) {
+        show_places();
+    }
+}
+
+void Browser::unmount_network_place(const fs::Place& place) {
+    if (!network_.unmount || !place.network.mounted || place.network.dbus_id.empty() ||
+        place.network.object_path.empty()) {
+        return;
+    }
+    if (disk_busy(place, false)) {
+        show_message(core::trf("“{}” cannot be disconnected while a file operation is using it",
+                               place.label),
+                     true);
+        return;
+    }
+    const std::filesystem::path mp =
+        place.network.mount_point.empty() ? place.path : place.network.mount_point;
+    if (!mp.empty()) {
+        unmounting_network_.insert(mp.string());
+    }
+    for (const std::filesystem::path& mount : disk_mounts(place, false)) {
+        leave_disk(mount);
+    }
+    ++operations_;
+    network_.unmount(
+        place.network.dbus_id, place.network.object_path,
+        [this, alive = alive_, name = place.label,
+         mp_key = mp.string()](const NetworkShares::Error& error) {
+            if (!*alive) {
+                return;
+            }
+            --operations_;
+            if (error.kind != NetworkShares::ErrorKind::none) {
+                unmounting_network_.erase(mp_key);
+                if (error.kind == NetworkShares::ErrorKind::busy) {
+                    show_message(core::trf("“{}” is in use: close the files open from it", name),
+                                 true);
+                } else {
+                    show_message(
+                        error.message.empty()
+                            ? core::trf("“{}” could not be disconnected", name)
+                            : core::trf("“{}” could not be disconnected: {}", name, error.message),
+                        true);
+                }
+                return;
+            }
+            const bool still_mounted = std::ranges::any_of(places_, [&mp_key](const fs::Place& p) {
+                return p.section == fs::Place::Section::network && p.network.mounted &&
+                       p.network.mount_point.string() == mp_key;
+            });
+            if (!still_mounted) {
+                unmounting_network_.erase(mp_key);
+            }
+            show_message(core::trf("“{}” disconnected", name), false);
+        });
+}
+
+void Browser::mark_share_disconnected(const std::filesystem::path& mount_point,
+                                      const std::string& label) {
+    sidebar_.release_under(mount_point);
+    if (mount_point.empty()) {
+        return;
+    }
+    const std::filesystem::path normal_mp = normalize_dir(mount_point);
+    const std::string message = core::trf("“{}” was disconnected", label);
+    const auto disconnect_if_inside = [&](Folder* folder) {
+        if (folder != nullptr && !folder->model().error() &&
+            path_inside_mount(folder->base(), normal_mp)) {
+            folder->mark_disconnected(message);
+        }
+    };
+    for_each_pane([&](Pane& p) {
+        for (std::size_t i = 0; i < p.columns.column_count(); ++i) {
+            disconnect_if_inside(&p.columns.column(i).folder());
+        }
+        disconnect_if_inside(p.grid.folder().get());
+        disconnect_if_inside(p.details.folder().get());
+    });
 }
 
 void Browser::mount_place(const fs::Place& place, bool open) {
@@ -7829,12 +8398,18 @@ void Browser::leave_disk(const std::filesystem::path& mount_point) {
         const bool saved_secondary = tab.secondary_active;
         const auto check = [&](bool secondary) {
             tab.secondary_active = secondary;
-            const std::shared_ptr<Folder> shown = current_folder();
-            if (!shown) {
-                return;
+            Pane& p = secondary ? *tab.secondary : *tab.primary;
+            bool in_mount = false;
+            if (const std::shared_ptr<Folder> shown = current_folder()) {
+                const std::filesystem::path inside = shown->base().lexically_relative(mount_point);
+                in_mount = !inside.empty() && *inside.begin() != "..";
             }
-            const std::filesystem::path inside = shown->base().lexically_relative(mount_point);
-            if (!inside.empty() && *inside.begin() != "..") {
+            for (std::size_t c = 0; !in_mount && c < p.columns.column_count(); ++c) {
+                const std::filesystem::path inside =
+                    p.columns.column(c).folder().base().lexically_relative(mount_point);
+                in_mount = !inside.empty() && *inside.begin() != "..";
+            }
+            if (in_mount) {
                 open(home);
             }
         };
@@ -7857,6 +8432,10 @@ std::vector<std::filesystem::path> Browser::disk_mounts(const fs::Place& place,
         }
     };
     add_mount(place.path);
+    if (place.section == fs::Place::Section::network) {
+        add_mount(place.network.mount_point);
+        return mounts;
+    }
     const bool shared_drive = whole_drive && !place.disk.drive.empty() && place.disk.drive != "/";
     for (const fs::Place& other : places_) {
         if ((!place.disk.volume.empty() && other.disk.volume == place.disk.volume) ||
@@ -8040,6 +8619,12 @@ bool Browser::take_key(const ui::KeyEvent& event, Clock::time_point now) {
     if (passphrase_.is_open()) {
         // Before conflict_, which may open in the middle of typing.
         return passphrase_.key(event);
+    }
+    if (network_auth_.is_open()) {
+        if (network_auth_.accepts_text() && text_field_key(event)) {
+            return true;
+        }
+        return network_auth_.key(event, now);
     }
     if (drag_ && event.keysym == XKB_KEY_Escape && event.modifiers == ui::Modifiers{}) {
         if (dnd_.cancel) {

@@ -7,6 +7,8 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -14,6 +16,7 @@
 
 #include "nordend/core/event_loop.hpp"
 #include "nordend/core/secret.hpp"
+#include "nordend/fs/places.hpp"
 #include "nordend/platform/dbus/address.hpp"
 #include "nordend/platform/dbus/error.hpp"
 #include "nordend/platform/dbus/limits.hpp"
@@ -277,6 +280,55 @@ public:
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
+};
+
+// Fills in the path and mount of every network place that is mounted, by whichever program.
+[[nodiscard]] std::vector<fs::Place> with_gvfs_mounts(std::vector<fs::Place> places,
+                                                      std::span<const GvfsMount> mounts);
+
+// Gvfs made only when there is a network bookmark or a share is mounted, so that without them it
+// costs nothing.
+//
+// Loop thread only. Must not outlive the loop.
+class LazyGvfs {
+public:
+    LazyGvfs(core::EventLoop& loop, std::function<void()> changed);
+    LazyGvfs(core::EventLoop& loop, std::function<void()> changed, const dbus::Address& bus_address,
+             std::filesystem::path gvfs_root,
+             std::chrono::milliseconds reconnect_initial = Gvfs::kDefaultReconnectInitial,
+             std::chrono::milliseconds reconnect_max = Gvfs::kDefaultReconnectMax,
+             Gvfs::Timeouts timeouts = {});
+
+    ~LazyGvfs();
+
+    LazyGvfs(const LazyGvfs&) = delete;
+    LazyGvfs& operator=(const LazyGvfs&) = delete;
+    LazyGvfs(LazyGvfs&&) = delete;
+    LazyGvfs& operator=(LazyGvfs&&) = delete;
+
+    [[nodiscard]] bool has_client() const noexcept { return client_ != nullptr; }
+
+    [[nodiscard]] Gvfs* client() const noexcept { return client_.get(); }
+
+    Gvfs& ensure();
+
+    // with_gvfs_mounts() for the mounts there are; makes no client without network places.
+    [[nodiscard]] std::vector<fs::Place> apply(std::vector<fs::Place> places);
+
+    Gvfs::MountId mount(std::string_view uri, Gvfs::MountCallbacks callbacks, Gvfs::MountDone done);
+    void cancel_mount(Gvfs::MountId id);
+    void unmount(std::string_view dbus_id, std::string_view object_path, Gvfs::Done done);
+
+private:
+    core::EventLoop& loop_;
+    std::function<void()> changed_;
+    bool explicit_bus_{false};
+    dbus::Address bus_address_{};
+    std::filesystem::path gvfs_root_;
+    std::chrono::milliseconds reconnect_initial_{Gvfs::kDefaultReconnectInitial};
+    std::chrono::milliseconds reconnect_max_{Gvfs::kDefaultReconnectMax};
+    Gvfs::Timeouts timeouts_{};
+    std::unique_ptr<Gvfs> client_;
 };
 
 }  // namespace nordend::platform

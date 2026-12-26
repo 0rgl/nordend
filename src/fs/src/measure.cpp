@@ -102,7 +102,7 @@ std::string mount_type_at(std::string_view mountinfo, const std::filesystem::pat
 }
 
 bool is_network_fs_type(std::string_view type) {
-    static constexpr std::array<std::string_view, 32> kNetworkTypes{
+    static constexpr std::array<std::string_view, 33> kNetworkTypes{
         "nfs",
         "nfs4",
         "cifs",
@@ -127,6 +127,7 @@ bool is_network_fs_type(std::string_view type) {
         "fuse.gcsfuse",
         "fuse.glusterfs",
         "fuse.google-drive-ocamlfuse",
+        "fuse.gvfsd-fuse",
         "fuse.kio-fuse",
         "fuse.onedrive",
         "fuse.rclone",

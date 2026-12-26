@@ -852,6 +852,10 @@ void DirectoryModel::notify(const ModelChange& change) {
     }
 }
 
+void DirectoryModel::mark_disconnected(std::string problem) {
+    fail_with(std::make_error_code(std::errc::not_connected), std::move(problem));
+}
+
 void DirectoryModel::fail(std::error_code error) { fail_with(error, {}); }
 
 void DirectoryModel::fail_with(std::error_code error, std::string problem) {

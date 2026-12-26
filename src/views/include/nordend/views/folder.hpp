@@ -108,6 +108,8 @@ public:
     // Search results only (DirectoryModel).
     void reload() { model_.reload(); }
 
+    void mark_disconnected(std::string problem) { model_.mark_disconnected(std::move(problem)); }
+
     void recheck(const std::vector<std::filesystem::path>& changed,
                  const std::vector<fs::PlacedItem>& renamed) {
         model_.recheck(changed, renamed);

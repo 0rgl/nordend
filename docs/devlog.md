@@ -4,6 +4,24 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-26 — Network shares in the sidebar
+
+**Done**
+- Network addresses in the GTK bookmarks have a NETWORK section between the bookmarks and the
+  drives. A click connects a share through gvfs and opens it, and its row can cancel and disconnect.
+  A share connected by another program counts as connected. Asked for by @dMopp in #7.
+- Without such bookmarks there is no D-Bus connection for gvfs and nothing to wake up for. With them,
+  starting Nordend neither starts gvfs nor contacts a server.
+- When several shares connect at once, their questions wait in line. One share has the card until it
+  is connected or given up, so a password never reaches another server.
+- After a cancelled connection only a mount that was not there before it is unmounted, never one
+  another program made.
+- Thumbnails on gvfs shares come only from the cache, looked up without touching the share. Other
+  network mounts are as before.
+- A password in a bookmark is neither shown nor copied, and the line in the file keeps it.
+
+---
+
 ## 2026-12-26 — A sign-in card for network shares
 
 **Done**

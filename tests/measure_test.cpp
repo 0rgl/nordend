@@ -160,6 +160,8 @@ TEST_CASE("fs types: network and removable FUSE classification") {
     CHECK(nordend::fs::is_network_fs_type("fuse.sshfs"));
     CHECK(nordend::fs::is_network_fs_type("fuse.davfs2"));
     CHECK(nordend::fs::is_network_fs_type("fuse.kio-fuse"));
+    CHECK(nordend::fs::is_network_fs_type("fuse.gvfsd-fuse"));
+    CHECK(nordend::fs::is_remote_mount_type("fuse.gvfsd-fuse"));
     CHECK_FALSE(nordend::fs::is_network_fs_type("ext4"));
     CHECK_FALSE(nordend::fs::is_network_fs_type("fuseblk"));
     CHECK_FALSE(nordend::fs::is_network_fs_type("fuse.mtpfs"));
@@ -240,7 +242,8 @@ TEST_CASE("mount_type_at: resolves deepest and last mount type without touching 
         "31 30 0:31 / /mnt/nas rw - nfs4 server:/share rw\n"
         "32 22 0:32 / /mnt/auto rw - autofs systemd-1 rw\n"
         "33 22 0:33 / /mnt/my\\040share rw - fuse.sshfs user@host:/ rw\n"
-        "34 22 8:17 / /mnt/usb rw - fuseblk /dev/sdb1 rw\n";
+        "34 22 8:17 / /mnt/usb rw - fuseblk /dev/sdb1 rw\n"
+        "35 22 0:35 / /run/user/1000/gvfs rw - fuse.gvfsd-fuse gvfsd-fuse rw\n";
 
     CHECK(mount_type_at(table, "/") == "ext4");
     CHECK(mount_type_at(table, "/home/me") == "ext4");
@@ -251,6 +254,8 @@ TEST_CASE("mount_type_at: resolves deepest and last mount type without touching 
     CHECK(mount_type_at(table, "/mnt/auto") == "autofs");
     CHECK(mount_type_at(table, "/mnt/my share/doc") == "fuse.sshfs");
     CHECK(mount_type_at(table, "/mnt/usb") == "fuseblk");
+    CHECK(mount_type_at(table, "/run/user/1000/gvfs/smb-share:server=nas,share=photos/a.jpg") ==
+          "fuse.gvfsd-fuse");
     CHECK(mount_type_at(table, "relative/path").empty());
     CHECK(mount_type_at("", "/mnt/nas").empty());
 }

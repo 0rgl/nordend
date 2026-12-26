@@ -61,14 +61,23 @@ public:
     Sidebar(std::function<void()> redraw, std::function<void(ui::CursorShape)> set_cursor,
             std::function<void(const fs::Place&)> open);
 
-    // The eject icon of an external disk was clicked.
+    // The eject icon of an external disk (or disconnect icon of a mounted network share) was
+    // clicked.
     void set_eject_handler(std::function<void(const fs::Place&)> eject) {
         eject_ = std::move(eject);
+    }
+
+    // The cancel (x) icon of a connecting network share was clicked.
+    void set_cancel_connect_handler(std::function<void(const fs::Place&)> cancel) {
+        cancel_connect_ = std::move(cancel);
     }
 
     // Where the eject icon of the place at a window point is, as last drawn; nullopt when it
     // has none (tests).
     [[nodiscard]] std::optional<ui::Rect> eject_icon(const std::filesystem::path& path) const;
+
+    // Where the action icon (disconnect or cancel) of a network place is, as last drawn (tests).
+    [[nodiscard]] std::optional<ui::Rect> network_action_icon(std::string_view uri) const;
 
     void set_places(std::vector<fs::Place> places);
 
@@ -164,20 +173,27 @@ public:
     void set_bookmark_drop(bool shown);
 
     // Bookmarks renamed from the sidebar (an empty label gives the folder's name back); a place,
-    // a bookmark or a disk moved one up (step -1) or down (+1) among those shown.
+    // a bookmark, a network share or a disk moved one up (step -1) or down (+1) among those shown.
     using RenameHandler =
         std::function<void(const std::filesystem::path& folder, const std::string& label)>;
+    using RenameNetworkHandler =
+        std::function<void(const std::string& uri, const std::string& label)>;
     using MoveHandler = std::function<void(const fs::Place& place, int step)>;
 
     void set_rename_handler(RenameHandler rename) { rename_ = std::move(rename); }
+
+    void set_rename_network_handler(RenameNetworkHandler rename) {
+        rename_network_ = std::move(rename);
+    }
 
     void set_move_handler(MoveHandler move) { move_ = std::move(move); }
 
     // A text field over the label of folder's bookmark, its label selected. Enter or a press
     // elsewhere confirms, Escape cancels. Nothing when folder is not a bookmark.
     void start_rename(const std::filesystem::path& folder);
+    void start_rename_network(const std::string& uri);
 
-    [[nodiscard]] bool renaming() const noexcept { return renaming_.has_value(); }
+    [[nodiscard]] bool renaming() const noexcept { return renaming_active_; }
 
     // The label's field, while renaming.
     [[nodiscard]] const ui::TextField& field() const noexcept { return field_; }
@@ -253,6 +269,7 @@ private:
     std::function<void(ui::CursorShape)> set_cursor_;
     std::function<void(const fs::Place&)> open_;
     std::function<void(const fs::Place&)> eject_;
+    std::function<void(const fs::Place&)> cancel_connect_;
     // A place's eject icon, by place, as last drawn (empty for the others).
     std::vector<ui::Rect> eject_rects_;
     std::optional<std::size_t> hovered_eject_;
@@ -283,10 +300,14 @@ private:
 
     std::optional<Drag> drag_;
     RenameHandler rename_;
+    RenameNetworkHandler rename_network_;
     MoveHandler move_;
-    ui::TextField field_;                            // the label being edited
-    std::optional<std::filesystem::path> renaming_;  // whose bookmark
-    std::string renaming_from_;                      // its label when the edit began
+    ui::TextField field_;  // the label being edited
+    bool renaming_active_{false};
+    bool renaming_network_{false};
+    std::filesystem::path renaming_folder_;  // when !renaming_network_
+    std::string renaming_uri_;               // when renaming_network_
+    std::string renaming_from_;              // its label when the edit began
     bool over_edge_{false};
     float pointer_x_{0.0F};
     float pointer_y_{0.0F};

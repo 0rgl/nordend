@@ -400,6 +400,7 @@ struct FakeGvfsDaemon {
     std::vector<WireMountEntry> mounts;
 
     int list_mounts_calls{0};
+    bool fail_list_mounts{false};
     bool last_list_no_auto_start{false};
     bool last_list_user_visible_only{false};
     std::function<void(MountLocationCall)> on_mount_location;
@@ -494,6 +495,19 @@ private:
             REQUIRE(vis.has_value());
             REQUIRE(reader.finish().has_value());
             last_list_user_visible_only = *vis;
+
+            if (fail_list_mounts) {
+                dbus::Writer body;
+                REQUIRE(body.string("ListMounts2 unavailable").has_value());
+                dbus::Header hdr{};
+                hdr.type = dbus::MessageType::error;
+                hdr.reply_serial = h.serial;
+                hdr.destination = h.sender;
+                hdr.error_name = "org.freedesktop.DBus.Error.Failed";
+                REQUIRE(conn->send(hdr, body).has_value());
+                bus->sync();
+                return;
+            }
 
             dbus::Writer body;
             REQUIRE(body.open_array("(sossssssbay(aya{sv})ay)").has_value());
@@ -1361,6 +1375,127 @@ TEST_CASE("Gvfs cancel without prompt unmounts a mount that still completes late
     CHECK(backend.last_unmount_obj_path == "/");
     CHECK(backend.last_unmount_flags == 0);
     CHECK(done_calls == 1);
+}
+
+TEST_CASE("Gvfs cancel does not unmount a pre-existing share mounted by another user") {
+    const TempDir dir;
+    const std::filesystem::path sock = dir.path / "bus";
+    const PrivateBus private_bus{sock};
+    if (!private_bus.running()) {
+        return;
+    }
+    const dbus::Address bus_addr{dbus::AddressKind::unix_path, sock.string(), {}};
+    const std::filesystem::path gvfs_root = dir.path / "gvfs";
+
+    EventLoop loop;
+    FakeGvfsDaemon daemon{loop, bus_addr};
+    FakeGvfsBackend other_backend{loop, bus_addr, "org.gtk.vfs.mountpoint_7201"};
+    FakeGvfsBackend our_backend{loop, bus_addr, "org.gtk.vfs.mountpoint_7202"};
+
+    // Pre-existing mount owned by another user before our mount request starts.
+    WireMountEntry other_user_mount;
+    other_user_mount.dbus_id = other_backend.unique_name();
+    other_user_mount.object_path = "/org/gtk/vfs/mount/1";
+    other_user_mount.fuse_mountpoint =
+        (gvfs_root / "smb-share:server=nas,share=photos,user=other").string();
+    other_user_mount.spec = make_smb_spec("nas", "photos", "other");
+    daemon.mounts.push_back(other_user_mount);
+
+    Gvfs client{loop, {}, bus_addr, gvfs_root};
+    REQUIRE(run_loop_until(loop, [&] { return client.mounts().size() == 1; }));
+
+    // 1. Bookmark without user cancelled; late OK reply with no new mount must NOT unmount other's.
+    MountLocationCall call1;
+    bool got_call1 = false;
+    daemon.on_mount_location = [&](MountLocationCall call) {
+        call1 = std::move(call);
+        got_call1 = true;
+    };
+    const auto id1 =
+        client.mount("smb://nas/photos", {}, [](const GvfsMountResult&, const GvfsError&) {});
+    REQUIRE(run_loop_until(loop, [&] { return got_call1; }));
+    client.cancel_mount(id1);
+    // Late Mounted signal re-announcing the pre-existing mount plus late OK reply.
+    daemon.emit_mounted(other_user_mount);
+    daemon.reply_mount_ok(call1);
+
+    // 2. Second cancelled mount creates a brand-new mount for "me": cleanup unmounts only ours.
+    MountLocationCall call2;
+    bool got_call2 = false;
+    daemon.on_mount_location = [&](MountLocationCall call) {
+        call2 = std::move(call);
+        got_call2 = true;
+    };
+    const auto id2 =
+        client.mount("smb://nas/photos", {}, [](const GvfsMountResult&, const GvfsError&) {});
+    REQUIRE(run_loop_until(loop, [&] { return got_call2; }));
+    client.cancel_mount(id2);
+
+    WireMountEntry our_late_mount;
+    our_late_mount.dbus_id = our_backend.unique_name();
+    our_late_mount.object_path = "/org/gtk/vfs/mount/2";
+    our_late_mount.fuse_mountpoint =
+        (gvfs_root / "smb-share:server=nas,share=photos,user=me").string();
+    our_late_mount.spec = make_smb_spec("nas", "photos", "me");
+    daemon.emit_mounted(our_late_mount);
+    daemon.reply_mount_ok(call2);
+
+    REQUIRE(run_loop_until(loop, [&] { return our_backend.unmount_calls == 1; }));
+    CHECK(other_backend.unmount_calls == 0);
+}
+
+TEST_CASE("Gvfs cancel leaves mount untouched when initial mount list is unknown") {
+    const TempDir dir;
+    const std::filesystem::path sock = dir.path / "bus";
+    const PrivateBus private_bus{sock};
+    if (!private_bus.running()) {
+        return;
+    }
+    const dbus::Address bus_addr{dbus::AddressKind::unix_path, sock.string(), {}};
+    const std::filesystem::path gvfs_root = dir.path / "gvfs";
+
+    EventLoop loop;
+    FakeGvfsDaemon daemon{loop, bus_addr};
+    daemon.fail_list_mounts = true;
+    FakeGvfsBackend backend{loop, bus_addr, "org.gtk.vfs.mountpoint_7203"};
+
+    Gvfs client{loop, {}, bus_addr, gvfs_root};
+    REQUIRE(run_loop_until(loop, [&] { return daemon.list_mounts_calls == 1; }));
+
+    MountLocationCall held;
+    bool got_call = false;
+    daemon.on_mount_location = [&](MountLocationCall call) {
+        held = std::move(call);
+        got_call = true;
+    };
+    const auto id =
+        client.mount("smb://nas/photos", {}, [](const GvfsMountResult&, const GvfsError&) {});
+    REQUIRE(run_loop_until(loop, [&] { return got_call; }));
+    client.cancel_mount(id);
+
+    // Now daemon recovers and reports a mount: since baseline before mount was unknown, leave it.
+    daemon.fail_list_mounts = false;
+    WireMountEntry m;
+    m.dbus_id = backend.unique_name();
+    m.object_path = "/org/gtk/vfs/mount/1";
+    m.fuse_mountpoint = (gvfs_root / "smb-share:server=nas,share=photos").string();
+    m.spec = make_smb_spec("nas", "photos");
+    daemon.emit_mounted(m);
+    daemon.reply_mount_ok(held);
+
+    // Wait for client to process the Mounted signal, then verify no unmount was sent.
+    REQUIRE(run_loop_until(loop, [&] { return client.mounts().size() == 1; }));
+    // Synchronize bus round-trip with a benign marker mount.
+    WireMountEntry marker;
+    marker.dbus_id = ":1.999";
+    marker.object_path = "/org/gtk/vfs/mount/99";
+    marker.fuse_mountpoint = (gvfs_root / "sftp:host=marker").string();
+    marker.spec.mount_prefix = "/";
+    marker.spec.set("type", "sftp");
+    marker.spec.set("host", "marker");
+    daemon.emit_mounted(marker);
+    REQUIRE(run_loop_until(loop, [&] { return client.mounts().size() == 2; }));
+    CHECK(backend.unmount_calls == 0);
 }
 
 TEST_CASE("Gvfs daemon vanishing clears mounts and fails in-flight mounts") {

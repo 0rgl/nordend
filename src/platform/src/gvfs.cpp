@@ -240,6 +240,24 @@ bool mount_matches_spec(const GvfsMount& mount, const GvfsMountSpec& requested) 
            path_has_prefix(requested.mount_prefix, mount.spec.mount_prefix);
 }
 
+// The user and domain may be missing from the bookmark: they are typed when signing in.
+bool mount_matches_spec_relaxed(const GvfsMount& mount, const GvfsMountSpec& requested) noexcept {
+    if (!path_has_prefix(requested.mount_prefix, mount.spec.mount_prefix)) {
+        return false;
+    }
+    for (const auto& [k, v] : requested.items) {
+        if (mount.spec.get(k) != v) {
+            return false;
+        }
+    }
+    for (const auto& [k, v] : mount.spec.items) {
+        if (requested.get(k).empty() && k != "user" && k != "domain") {
+            return false;
+        }
+    }
+    return true;
+}
+
 std::filesystem::path resolve_mount_folder(const GvfsMount& mount,
                                            const GvfsMountSpec& requested_spec,
                                            std::string_view requested_path) {
@@ -1005,6 +1023,13 @@ struct Gvfs::Impl {
         aborted_signal,
     };
 
+    struct MountKey {
+        std::string dbus_id;
+        std::string object_path;
+
+        bool operator==(const MountKey&) const = default;
+    };
+
     struct PendingMount {
         MountId id{0};
         GvfsMountSpec spec;
@@ -1014,6 +1039,8 @@ struct Gvfs::Impl {
         MountDone done;
         core::EventLoop::SourceId timer{0};
         bool waiting_for_bus{false};
+        bool baseline_known{false};
+        std::vector<MountKey> baseline_mounts;
         bool mount_location_done{false};
         bool mount_location_created{false};
         bool cancelled{false};
@@ -1026,6 +1053,8 @@ struct Gvfs::Impl {
     struct CancelledMount {
         MountId id{0};
         GvfsMountSpec spec;
+        bool baseline_known{false};
+        std::vector<MountKey> baseline_mounts;
         bool unmounted{false};
     };
 
@@ -1056,6 +1085,8 @@ struct Gvfs::Impl {
     std::unique_ptr<DbusLoop> bus;
     bool unavailable_logged{false};
     bool ever_connected{false};
+    bool initial_mounts_known{false};
+    bool initial_query_pending{false};
 
     std::string daemon_owner;
     std::vector<GvfsMount> mounts;
@@ -1128,16 +1159,79 @@ struct Gvfs::Impl {
     }
 
     [[nodiscard]] const GvfsMount* find_matching_mount(const GvfsMountSpec& spec) const noexcept {
-        const auto it = std::ranges::find_if(
+        const auto exact = std::ranges::find_if(
             mounts, [&](const GvfsMount& m) { return mount_matches_spec(m, spec); });
-        return it == mounts.end() ? nullptr : &*it;
+        if (exact != mounts.end()) {
+            return &*exact;
+        }
+        const auto relaxed = std::ranges::find_if(
+            mounts, [&](const GvfsMount& m) { return mount_matches_spec_relaxed(m, spec); });
+        return relaxed == mounts.end() ? nullptr : &*relaxed;
     }
 
-    [[nodiscard]] bool has_active_mount_for(const GvfsMountSpec& spec) const noexcept {
+    [[nodiscard]] std::vector<MountKey> snapshot_mount_keys() const {
+        std::vector<MountKey> keys;
+        keys.reserve(mounts.size());
+        for (const GvfsMount& m : mounts) {
+            keys.push_back(MountKey{.dbus_id = m.dbus_id, .object_path = m.object_path});
+        }
+        return keys;
+    }
+
+    [[nodiscard]] static bool is_in_baseline(const GvfsMount& mount,
+                                             const std::vector<MountKey>& baseline) noexcept {
+        return std::ranges::any_of(baseline, [&](const MountKey& key) {
+            return key.dbus_id == mount.dbus_id && key.object_path == mount.object_path;
+        });
+    }
+
+    // Cleanup after cancel/timeout may only unmount a mount that did not exist before our request
+    // started; when the baseline is unknown, leave it alone.
+    [[nodiscard]] static bool mount_matches_for_cleanup(
+        const GvfsMount& mount, const GvfsMountSpec& spec, bool baseline_known,
+        const std::vector<MountKey>& baseline) noexcept {
+        if (!baseline_known || is_in_baseline(mount, baseline)) {
+            return false;
+        }
+        return mount_matches_spec(mount, spec) || mount_matches_spec_relaxed(mount, spec);
+    }
+
+    [[nodiscard]] const GvfsMount* find_cleanup_mount(
+        const GvfsMountSpec& spec, bool baseline_known,
+        const std::vector<MountKey>& baseline) const noexcept {
+        if (!baseline_known) {
+            return nullptr;
+        }
+        const GvfsMount* exact = nullptr;
+        for (const GvfsMount& m : mounts) {
+            if (!is_in_baseline(m, baseline) && mount_matches_spec(m, spec)) {
+                if (exact != nullptr) {
+                    return nullptr;
+                }
+                exact = &m;
+            }
+        }
+        if (exact != nullptr) {
+            return exact;
+        }
+        const GvfsMount* relaxed = nullptr;
+        for (const GvfsMount& m : mounts) {
+            if (!is_in_baseline(m, baseline) && mount_matches_spec_relaxed(m, spec)) {
+                if (relaxed != nullptr) {
+                    return nullptr;
+                }
+                relaxed = &m;
+            }
+        }
+        return relaxed;
+    }
+
+    [[nodiscard]] bool has_active_mount_for(const GvfsMount& mount) const noexcept {
         return std::ranges::any_of(pending_mounts, [&](const auto& pair) {
             const PendingMount& op = *pair.second;
-            return !op.cancelled && !op.finished && op.spec.items == spec.items &&
-                   path_has_prefix(op.spec.mount_prefix, spec.mount_prefix);
+            return !op.cancelled && !op.finished &&
+                   (mount_matches_spec(mount, op.spec) ||
+                    mount_matches_spec_relaxed(mount, op.spec));
         });
     }
 
@@ -1246,8 +1340,11 @@ struct Gvfs::Impl {
             return;
         }
         if (!op.waiting_for_bus && !op.mount_location_done) {
-            cancelled_mounts.push_back(
-                CancelledMount{.id = op.id, .spec = op.spec, .unmounted = false});
+            cancelled_mounts.push_back(CancelledMount{.id = op.id,
+                                                      .spec = op.spec,
+                                                      .baseline_known = op.baseline_known,
+                                                      .baseline_mounts = op.baseline_mounts,
+                                                      .unmounted = false});
         }
         op.cancelled = true;
         finish_mount(id, {}, error);
@@ -1273,6 +1370,8 @@ struct Gvfs::Impl {
         const std::string reason = connection ? std::string{connection->last_error().reason}
                                               : std::string{"connection lost"};
         daemon_owner.clear();
+        initial_mounts_known = false;
+        initial_query_pending = false;
         verified_senders.clear();
         ++verification_epoch;
         pending_verifications = 0;
@@ -1324,6 +1423,8 @@ struct Gvfs::Impl {
         const std::shared_ptr<bool> guard = alive;
         if (new_owner.empty()) {
             daemon_owner.clear();
+            initial_mounts_known = true;
+            initial_query_pending = false;
             verified_senders.clear();
             cancelled_mounts.clear();
             clear_mounts();
@@ -1335,7 +1436,11 @@ struct Gvfs::Impl {
         }
         if (daemon_owner != new_owner) {
             daemon_owner.assign(new_owner);
-            list_mounts({});
+            list_mounts([this, guard = alive](bool ok) {
+                if (*guard && ok) {
+                    initial_mounts_known = true;
+                }
+            });
         }
     }
 
@@ -1353,10 +1458,13 @@ struct Gvfs::Impl {
         }
         const GvfsMount& fresh = parsed->mount;
 
-        // If a cancelled or timed-out mount still completed late, unmount it automatically.
-        if (!has_active_mount_for(fresh.spec)) {
+        // If a cancelled or timed-out mount still completed late, unmount it only when it did not
+        // exist before our request started.
+        if (!has_active_mount_for(fresh)) {
             for (CancelledMount& cancelled : cancelled_mounts) {
-                if (!cancelled.unmounted && mount_matches_spec(fresh, cancelled.spec)) {
+                if (!cancelled.unmounted &&
+                    mount_matches_for_cleanup(fresh, cancelled.spec, cancelled.baseline_known,
+                                              cancelled.baseline_mounts)) {
                     cancelled.unmounted = true;
                     send_unmount_raw(fresh.dbus_id, fresh.object_path, {});
                     break;
@@ -1441,9 +1549,10 @@ struct Gvfs::Impl {
         return subscribe(std::move(unmounted_rule), &Impl::on_unmounted_signal);
     }
 
-    void on_connection_ready() {
-        ever_connected = true;
-        backoff.note_ready();
+    void flush_waiting_mounts() {
+        if (!available() || !connection->ready() || initial_query_pending) {
+            return;
+        }
         std::vector<MountId> ready_ids;
         for (const auto& [id, op] : pending_mounts) {
             if (op->waiting_for_bus && !op->cancelled && !op->finished) {
@@ -1462,6 +1571,12 @@ struct Gvfs::Impl {
         }
     }
 
+    void on_connection_ready() {
+        ever_connected = true;
+        backoff.note_ready();
+        flush_waiting_mounts();
+    }
+
     void query_daemon_owner() {
         if (!available()) {
             return;
@@ -1477,25 +1592,49 @@ struct Gvfs::Impl {
             .member = "GetNameOwner",
             .flags = dbus::kNoAutoStart,
         };
+        initial_query_pending = true;
         if (connection->call(
                 params, body,
                 [this, guard = alive](std::expected<dbus::ReceivedMessage, dbus::CallError> reply) {
                     if (!*guard) {
                         return;
                     }
-                    if (!reply || reply->header().signature != "s") {
+                    if (!reply) {
                         daemon_owner.clear();
+                        initial_mounts_known = is_service_unavailable(reply.error());
+                        initial_query_pending = false;
+                        flush_waiting_mounts();
+                        return;
+                    }
+                    if (reply->header().signature != "s") {
+                        daemon_owner.clear();
+                        initial_mounts_known = false;
+                        initial_query_pending = false;
+                        flush_waiting_mounts();
                         return;
                     }
                     dbus::Reader r = reply->reader();
                     const auto owner = r.string();
                     if (!owner || !r.finish() || owner->empty()) {
+                        initial_mounts_known = false;
+                        initial_query_pending = false;
+                        flush_waiting_mounts();
                         return;
                     }
                     daemon_owner.assign(*owner);
-                    list_mounts({});
+                    list_mounts([this, guard](bool ok) {
+                        if (!*guard) {
+                            return;
+                        }
+                        initial_mounts_known = ok;
+                        initial_query_pending = false;
+                        flush_waiting_mounts();
+                    });
                 })) {
             sync();
+        } else {
+            initial_query_pending = false;
+            flush_waiting_mounts();
         }
     }
 
@@ -1978,14 +2117,17 @@ struct Gvfs::Impl {
         }
         const GvfsMountSpec spec = op.spec;
         const bool created = op.mount_location_created;
-        list_mounts([this, guard = alive, id, spec, created](bool ok) {
+        const bool baseline_known = op.baseline_known;
+        const std::vector<MountKey> baseline = op.baseline_mounts;
+        list_mounts([this, guard = alive, id, spec, created, baseline_known, baseline](bool ok) {
             if (!*guard) {
                 return;
             }
             if (!pending_mounts.contains(id)) {
-                if (ok && created && !has_active_mount_for(spec)) {
-                    if (const GvfsMount* const stale = find_matching_mount(spec);
-                        stale != nullptr) {
+                if (ok && created) {
+                    if (const GvfsMount* const stale =
+                            find_cleanup_mount(spec, baseline_known, baseline);
+                        stale != nullptr && !has_active_mount_for(*stale)) {
                         send_unmount_raw(stale->dbus_id, stale->object_path, {});
                     }
                 }
@@ -2001,21 +2143,27 @@ struct Gvfs::Impl {
             return;
         }
         const GvfsMountSpec spec = it->spec;
+        const bool baseline_known = it->baseline_known;
+        const std::vector<MountKey> baseline = it->baseline_mounts;
         const bool already_unmounted = it->unmounted;
         cancelled_mounts.erase(it);
 
-        if (!succeeded || already_unmounted || has_active_mount_for(spec)) {
+        if (!succeeded || already_unmounted || !baseline_known) {
             return;
         }
-        if (const GvfsMount* const found = find_matching_mount(spec); found != nullptr) {
-            send_unmount_raw(found->dbus_id, found->object_path, {});
+        if (const GvfsMount* const found = find_cleanup_mount(spec, baseline_known, baseline);
+            found != nullptr) {
+            if (!has_active_mount_for(*found)) {
+                send_unmount_raw(found->dbus_id, found->object_path, {});
+            }
             return;
         }
-        list_mounts([this, guard = alive, spec](bool ok) {
-            if (!*guard || !ok || has_active_mount_for(spec)) {
+        list_mounts([this, guard = alive, spec, baseline_known, baseline](bool ok) {
+            if (!*guard || !ok) {
                 return;
             }
-            if (const GvfsMount* const found = find_matching_mount(spec); found != nullptr) {
+            if (const GvfsMount* const found = find_cleanup_mount(spec, baseline_known, baseline);
+                found != nullptr && !has_active_mount_for(*found)) {
                 send_unmount_raw(found->dbus_id, found->object_path, {});
             }
         });
@@ -2023,6 +2171,8 @@ struct Gvfs::Impl {
 
     void send_mount_location(PendingMount& op) {
         op.waiting_for_bus = false;
+        op.baseline_known = initial_mounts_known;
+        op.baseline_mounts = op.baseline_known ? snapshot_mount_keys() : std::vector<MountKey>{};
         const MountId id = op.id;
         auto fail_local = [&](std::string_view reason) {
             finish_mount(id, {}, GvfsError{GvfsErrorKind::other, std::string{reason}});
@@ -2122,7 +2272,7 @@ struct Gvfs::Impl {
         pending_mounts.emplace(id, std::move(op));
         start_mount_timer(*raw);
 
-        if (!connection->ready()) {
+        if (!connection->ready() || initial_query_pending) {
             raw->waiting_for_bus = true;
             return id;
         }
@@ -2245,6 +2395,112 @@ void Gvfs::unmount(const std::filesystem::path& fuse_mountpoint, Done done) {
         return;
     }
     impl_->send_unmount_raw(it->dbus_id, it->object_path, std::move(done));
+}
+
+std::vector<fs::Place> with_gvfs_mounts(std::vector<fs::Place> places,
+                                        std::span<const GvfsMount> mounts) {
+    for (fs::Place& place : places) {
+        if (place.section != fs::Place::Section::network || place.network.uri.empty()) {
+            continue;
+        }
+        place.path.clear();
+        place.disk.mounted = false;
+        place.network.mounted = false;
+        place.network.mount_point.clear();
+        place.network.dbus_id.clear();
+        place.network.object_path.clear();
+
+        const auto parsed = parse_gvfs_uri(place.network.uri);
+        if (!parsed) {
+            continue;
+        }
+        const GvfsMount* matched = nullptr;
+        for (const GvfsMount& m : mounts) {
+            if (!m.fuse_mountpoint.empty() && mount_matches_spec(m, parsed->spec)) {
+                matched = &m;
+                break;
+            }
+        }
+        if (matched == nullptr) {
+            for (const GvfsMount& m : mounts) {
+                if (!m.fuse_mountpoint.empty() && mount_matches_spec_relaxed(m, parsed->spec)) {
+                    matched = &m;
+                    break;
+                }
+            }
+        }
+        if (matched == nullptr) {
+            continue;
+        }
+        place.network.mounted = true;
+        place.network.mount_point = matched->fuse_mountpoint;
+        place.path = resolve_mount_folder(*matched, parsed->spec, parsed->path);
+        place.network.dbus_id = matched->dbus_id;
+        place.network.object_path = matched->object_path;
+        place.disk.mounted = true;
+    }
+    return places;
+}
+
+LazyGvfs::LazyGvfs(core::EventLoop& loop, std::function<void()> changed)
+    : loop_{loop}, changed_{std::move(changed)} {}
+
+LazyGvfs::LazyGvfs(core::EventLoop& loop, std::function<void()> changed,
+                   const dbus::Address& bus_address, std::filesystem::path gvfs_root,
+                   std::chrono::milliseconds reconnect_initial,
+                   std::chrono::milliseconds reconnect_max, Gvfs::Timeouts timeouts)
+    : loop_{loop},
+      changed_{std::move(changed)},
+      explicit_bus_{true},
+      bus_address_{bus_address},
+      gvfs_root_{std::move(gvfs_root)},
+      reconnect_initial_{reconnect_initial},
+      reconnect_max_{reconnect_max},
+      timeouts_{timeouts} {}
+
+LazyGvfs::~LazyGvfs() = default;
+
+Gvfs& LazyGvfs::ensure() {
+    if (!client_) {
+        if (explicit_bus_) {
+            client_ = std::make_unique<Gvfs>(loop_, changed_, bus_address_, gvfs_root_,
+                                             reconnect_initial_, reconnect_max_, timeouts_);
+        } else {
+            client_ = std::make_unique<Gvfs>(loop_, changed_);
+        }
+    }
+    return *client_;
+}
+
+std::vector<fs::Place> LazyGvfs::apply(std::vector<fs::Place> places) {
+    const bool has_network = std::ranges::any_of(places, [](const fs::Place& place) {
+        return place.section == fs::Place::Section::network;
+    });
+    if (!has_network) {
+        return places;
+    }
+    return with_gvfs_mounts(std::move(places), ensure().mounts());
+}
+
+Gvfs::MountId LazyGvfs::mount(std::string_view uri, Gvfs::MountCallbacks callbacks,
+                              Gvfs::MountDone done) {
+    return ensure().mount(uri, std::move(callbacks), std::move(done));
+}
+
+void LazyGvfs::cancel_mount(Gvfs::MountId id) {
+    if (client_) {
+        client_->cancel_mount(id);
+    }
+}
+
+void LazyGvfs::unmount(std::string_view dbus_id, std::string_view object_path, Gvfs::Done done) {
+    if (!client_) {
+        if (done) {
+            done({});
+        }
+        return;
+    }
+    client_->unmount(dbus_id, object_path, std::move(done));
 }
 
 }  // namespace nordend::platform
