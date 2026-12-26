@@ -2,7 +2,7 @@
 # Nordend's xbps-src template for Void Linux. Copy this folder into a
 # void-packages checkout as srcpkgs/nordend, then: ./xbps-src pkg nordend
 pkgname=nordend
-version=0.19.2
+version=0.19.5
 revision=1
 build_style=cmake
 # NORDEND_WERROR: a newer compiler's new warning must not break the package
@@ -20,7 +20,7 @@ maintainer="0rgl <30941756+0rgl@users.noreply.github.com>"
 license="MIT"
 homepage="https://github.com/0rgl/nordend"
 distfiles="https://github.com/0rgl/nordend/archive/v${version}.tar.gz"
-checksum=2b065fe7c179b951a06b4d0aaf9a7d3cb2df69f945c609aa1646b56cbe5f18ee
+checksum=3a7005ac9b32bc798cd7c0a124cd535674596173561a883570d28cc3546fd445
 
 post_install() {
 	vlicense LICENSE
