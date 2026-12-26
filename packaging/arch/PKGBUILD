@@ -16,13 +16,14 @@ depends=(
   hicolor-icon-theme
   libgcc
   libglvnd
-  libjxl
+  libjxl.so
   libstdc++
-  libwebp
+  libtomlplusplus.so
+  libwebp.so
+  libwebpdemux.so
   libxkbcommon
   pcre2
   shared-mime-info
-  tomlplusplus
   wayland
   zlib
 )
@@ -45,6 +46,13 @@ optdepends=(
 )
 source=("$pkgname-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz")
 b2sums=('c0f863c187960dea20dc4ae609c75e35771e07c15187b980c6a32c5f00a5603d4ac82b938ce7ff37963ac811d003235f51c70a7e1a4321df8458632b4f5d23c2')
+
+# The Open Build Service rebuilds this when a library changes. With its build number as pkgrel,
+# pacman sees the rebuild as an update.
+if [[ -r /.buildenv ]]; then
+  _release=$(sed -n "s/^BUILD_RELEASE='\([0-9.]*\)'$/\1/p" /.buildenv)
+  pkgrel=${_release:-$pkgrel}
+fi
 
 build() {
   local cmake_options=(

@@ -1,0 +1,46 @@
+# Builds the Arch Linux package in the Open Build Service once packaging/arch/PKGBUILD on main
+# points to a new release.
+name: obs-arch
+
+on:
+  push:
+    branches: [main]
+    paths: [packaging/arch/PKGBUILD]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  trigger:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: packaging
+      # nordend-arch takes the tarball's address from the spec. During a release the spec is ahead,
+      # until the PKGBUILD follows and starts this workflow again.
+      - name: The spec and the PKGBUILD have the same version
+        id: versions
+        run: |
+          spec=$(sed -n 's/^Version: *//p' packaging/rpm/nordend.spec)
+          pkgver=$(sed -n 's/^pkgver=//p' packaging/arch/PKGBUILD)
+          if [ "$spec" = "$pkgver" ]; then
+            echo "same=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::the spec is at $spec, the PKGBUILD at $pkgver: no build"
+          fi
+      - name: Run the source services of nordend-arch
+        if: steps.versions.outputs.same == 'true'
+        env:
+          OBS_TOKEN: ${{ secrets.OBS_RUNSERVICE_TOKEN_ARCH }}
+        run: |
+          set -euo pipefail
+          if [ -z "${OBS_TOKEN}" ]; then
+            echo "OBS_RUNSERVICE_TOKEN_ARCH not configured; skipping OBS trigger."
+            exit 0
+          fi
+          printf 'header = "Authorization: Token %s"\n' "${OBS_TOKEN}" \
+            | curl -fsS --retry 3 --connect-timeout 15 --max-time 60 -X POST -K - \
+              "https://api.opensuse.org/trigger/runservice?project=home:0rgl:nordend&package=nordend-arch"
