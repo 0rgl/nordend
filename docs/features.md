@@ -404,12 +404,16 @@ README's [What's next](../README.md#whats-next).
     rclone mount at …"). Moving into it and Replace are refused (copy, Skip, Keep both and Merge
     work), and Ctrl+Z does not undo such a copy. With rclone's VFS cache, rclone may still be
     uploading after the bar ends;
-  - on a phone or camera (MTP, PTP) and in anything opened through gvfs or kio-fuse, files are only
-    copied. Moving to or from there and Replace are refused, since a failed write may look like a
-    finished one and a file's size may be wrong. Dragging copies there too. Skip, Keep both, Merge
-    and renaming in place work, and Ctrl+Z does not undo a copy made there. A copy shorter than
-    the size the device gave never replaces a file. Otherwise it is kept, with a warning to check
-    it before deleting the original;
+  - a phone or camera (MTP, PTP, or iPhone/AFC, mounted through a standalone FUSE filesystem,
+    gvfs or kio-fuse) is read-only: copying from the device and opening files work, while
+    writing, moving, renaming, linking, deleting, extracting, compressing onto it, changing
+    permissions, and saving from the file chooser are refused before anything changes. A copy
+    shorter than the size the device gave never replaces a file; otherwise it is kept, with a
+    warning to check it before deleting the original;
+  - on network shares opened through gvfs or kio-fuse (`smb-share`, `sftp`, `ftp`, `dav`), files
+    are only copied: moving to or from there and Replace are refused, since a failed write may
+    look like a finished one and a file's size may be wrong. Dragging copies there too. Skip, Keep
+    both, Merge and renaming in place work, and Ctrl+Z does not undo a copy made there;
   - copying to FAT, exFAT or NTFS, or moving there from another disk, replaces each
     `\ : * ? " < > |` and control character in a name with `_`, and does the same with a dot or
     space at the end ("02:11" becomes "02_11"), for files inside folders too. If another file in
