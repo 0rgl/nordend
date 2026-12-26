@@ -118,6 +118,39 @@ is trusted for this repository only. Updates come with `sudo apt upgrade`.
 </details>
 
 <details>
+<summary><b>On Arch Linux</b>: packages from the Open Build Service, updated with pacman</summary>
+
+The Open Build Service project `home:0rgl:nordend` builds Nordend for Arch (x86_64) from the
+[`PKGBUILD`](packaging/arch/PKGBUILD), its tests included, and signs the packages and the
+repository. Add the signing key once:
+
+```sh
+curl -fLO https://download.opensuse.org/repositories/home:/0rgl:/nordend/Arch/x86_64/home_0rgl_nordend_Arch.key
+gpg --show-keys home_0rgl_nordend_Arch.key    # E9993D2FB39098EA9A685F8D2B0E9BFABFC6D0B6
+sudo pacman-key --add home_0rgl_nordend_Arch.key
+sudo pacman-key --lsign-key E9993D2FB39098EA9A685F8D2B0E9BFABFC6D0B6
+```
+
+Then add the repository at the end of `/etc/pacman.conf`:
+
+```ini
+[home_0rgl_nordend_Arch]
+SigLevel = Required
+Server = https://download.opensuse.org/repositories/home:/0rgl:/nordend/Arch/$arch
+```
+
+And install Nordend:
+
+```sh
+sudo pacman -Syu nordend
+```
+
+Updates come with `sudo pacman -Syu`. If pacman says the key has expired,
+download it and add it again.
+
+</details>
+
+<details>
 <summary><b>On Void Linux</b>: a package built from its xbps-src template</summary>
 
 Nordend comes with an xbps-src template in [`packaging/void`](packaging/void). It builds the

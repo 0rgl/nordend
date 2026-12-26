@@ -1,8 +1,8 @@
-# The Arch Linux package (packaging/arch/PKGBUILD, published in the AUR) built from the commit
-# under test: its dependencies, makepkg with the test suite in check() (run as a plain user, as in
-# ci.yml), namcap, then the package installed, asked for its version and removed. The tarball is
-# this commit's, so the release's checksum is not checked here. Weekly too, since Arch moves on
-# under the PKGBUILD.
+# The Arch Linux package (packaging/arch/PKGBUILD, which the Open Build Service builds for users)
+# built from the commit under test: its dependencies, makepkg with the test suite in check() (run
+# as a plain user, as in ci.yml), namcap, then the package installed, asked for its version and
+# removed. The tarball is this commit's, so the release's checksum is not checked here. Weekly
+# too, since Arch moves on under the PKGBUILD.
 name: arch
 
 on:

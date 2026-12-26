@@ -1,0 +1,13 @@
+<services>
+  <service name="obs_scm">
+    <param name="scm">git</param>
+    <param name="url">https://github.com/0rgl/nordend.git</param>
+    <param name="revision">main</param>
+    <param name="subdir">packaging</param>
+    <param name="filename">nordend-arch</param>
+    <param name="versionformat">%ct.%h</param>
+    <param name="extract">arch/PKGBUILD</param>
+    <param name="extract">rpm/nordend.spec</param>
+  </service>
+  <service name="download_files"/>
+</services>

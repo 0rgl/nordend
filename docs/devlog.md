@@ -4,6 +4,20 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-26 — A pacman repository for Arch Linux
+
+**Done**
+- `packaging/obs/nordend-arch/_service` builds the PKGBUILD in the Open Build Service, which
+  publishes a pacman repository with signed packages and a signed database. The `obs-arch`
+  workflow triggers it when the PKGBUILD changes on `main` (secret `OBS_RUNSERVICE_TOKEN_ARCH`).
+- The PKGBUILD takes `pkgrel` from the OBS build number, so pacman sees rebuilds.
+- README: "On Arch Linux".
+
+**Open**
+- The AUR package waits for the AUR to accept new accounts.
+
+---
+
 ## 2026-12-26 — Nordend 0.19.5
 
 **Done**

@@ -877,6 +877,15 @@ README's [What's next](../README.md#whats-next).
   `runservice`, the release workflow fetches the public `nordend.dsc` from OBS and checks that it
   matches `packaging/debian/nordend.dsc` (ignoring `Version:`), stopping with an error if the
   template in OBS is out of date.
+- **Arch Linux:** a second OBS package, `nordend-arch`, builds `packaging/arch/PKGBUILD` from
+  `main` (`packaging/obs/nordend-arch/_service`) into a signed pacman repository. It is separate
+  because the PKGBUILD gets a release's checksum only after the tag, and two tarballs in one
+  package stop the Debian builds. `download_files` does not see a PKGBUILD that `obs_scm`
+  extracts, so it takes the tarball's address from the RPM spec. The `obs-arch` workflow triggers
+  a run when the PKGBUILD changes on `main`. It skips the run while the spec is at
+  another version, as during a release. In OBS `pkgrel` is the build number, so pacman also
+  updates to rebuilds for new library versions; the `.so` dependencies keep a library from being
+  updated before that.
 - **musl** (#189): built and tested on Alpine edge in CI (the `musl` job). Programs, the
   preview helper, `--version` checks and `nordend --pick` start with `clone` (`CLONE_VM`,
   `CLONE_VFORK`) and `close_range` there, glibc's `posix_spawn` with `closefrom` elsewhere:
