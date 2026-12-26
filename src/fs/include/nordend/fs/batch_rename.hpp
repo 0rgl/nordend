@@ -136,8 +136,9 @@ struct BatchRenamed {
 // first. Nothing is ever replaced (RENAME_NOREPLACE; a check first on file systems without it).
 // When a step fails, the steps done are undone in reverse: all or nothing. Changes naming anything
 // but an entry of directory, or two wanting one name, are refused. Blocking: run it on a worker.
-[[nodiscard]] BatchRenamed rename_batch(const std::filesystem::path& directory,
-                                        std::span<const NameChange> changes);
+[[nodiscard]] BatchRenamed rename_batch(
+    const std::filesystem::path& directory, std::span<const NameChange> changes,
+    const std::filesystem::path& mount_table = "/proc/self/mountinfo");
 
 struct PathsRenamed {
     std::filesystem::path root;       // as given
@@ -150,8 +151,9 @@ struct PathsRenamed {
 // rename_batch() for entries of several folders: all of them or none. What is inside a renamed
 // folder has to come before it. A folder reached from root through a link, or on another disk, is
 // refused; an empty root allows any.
-[[nodiscard]] PathsRenamed rename_paths(const std::filesystem::path& root,
-                                        std::span<const PlacedItem> changes);
+[[nodiscard]] PathsRenamed rename_paths(
+    const std::filesystem::path& root, std::span<const PlacedItem> changes,
+    const std::filesystem::path& mount_table = "/proc/self/mountinfo");
 
 // The paths below root of everything in the folders that hold paths.
 [[nodiscard]] std::vector<std::string> paths_beside(const std::filesystem::path& root,

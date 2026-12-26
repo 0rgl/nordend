@@ -16,6 +16,8 @@
 
 #include "nordend/core/i18n.hpp"
 #include "nordend/core/log.hpp"
+#include "nordend/fs/measure.hpp"
+#include "nordend/fs/places.hpp"
 #include "nordend/fs/sort.hpp"
 
 namespace nordend::fs {
@@ -765,7 +767,8 @@ void DirectoryModel::refresh() {
                 drop_unlisted(path, names, moved_away, refreshed.entries);
             }
             if (check_writable) {
-                refreshed.writable = faccessat(AT_FDCWD, path.c_str(), W_OK, AT_EACCESS) == 0;
+                refreshed.writable = faccessat(AT_FDCWD, path.c_str(), W_OK, AT_EACCESS) == 0 &&
+                                     !is_phone_path(read_proc_file(options.mount_table), path);
             }
             return refreshed;
         },

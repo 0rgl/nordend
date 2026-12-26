@@ -305,6 +305,11 @@ public:
             result_.refused = core::tr("No name for the archive");
             return std::move(result_);
         }
+        mounts_ = read_proc_file(request_.mount_table);
+        if (is_phone_path(mounts_, request_.destination)) {
+            result_.refused = phone_read_only_text();
+            return std::move(result_);
+        }
         std::error_code away;
         const int source = open_below(request_.root, request_.source, away);
         if (source < 0) {
@@ -779,8 +784,7 @@ private:
     void publish(std::uint64_t written) {
         struct stat dest_info{};
         const bool copies_only = ::stat(request_.destination.c_str(), &dest_info) == 0 &&
-                                 takes_copies_only(mount_type_of(
-                                     read_proc_file(request_.mount_table), dest_info.st_dev));
+                                 takes_copies_only(mount_type_of(mounts_, dest_info.st_dev));
         // "Trip 2.tar.gz", "Trip 2.zip": the number before the whole ending.
         const std::string& wanted = request_.archive_name;
         const std::size_t dot = extension_start(wanted);
@@ -824,6 +828,7 @@ private:
     std::vector<std::uint8_t> piece_;
     TransferProgress progress_;
     TransferResult result_;
+    std::string mounts_;
     std::filesystem::path temporary_;
     int fd_{-1};
 };

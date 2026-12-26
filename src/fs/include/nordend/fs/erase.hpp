@@ -34,6 +34,8 @@ struct ErasePlan {
     // sidecars too: never erased. For erase they refuse the whole request, left out of items;
     // empty_trash leaves them in the trash.
     std::vector<MountedItem> mounted;
+    // Set when the whole request is refused before counting (e.g. a read-only phone mount).
+    std::string refused{};  // NOLINT(readability-redundant-member-init): designated initializers
 };
 
 // What request removes:

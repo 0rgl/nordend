@@ -85,9 +85,8 @@ constexpr std::string_view kTrashedFiles = "files";
 // The groups a file system is mounted at or in, at the item or a sidecar, leave groups for mounted
 // (ErasePlan::mounted).
 void leave_mounted(std::vector<Group>& groups, Mounted& mounted,
-                   const std::filesystem::path& source, const std::filesystem::path& mount_table) {
-    const std::vector<std::filesystem::path> points =
-        every_mount_point(read_proc_file(mount_table));
+                   const std::filesystem::path& source, std::string_view mountinfo) {
+    const std::vector<std::filesystem::path> points = every_mount_point(mountinfo);
     // As the mount table names a path: source or the trash resolved (once each). What is below it
     // is not: only real folders are gone through, and a link to a mount point is only a link.
     std::map<std::filesystem::path, std::filesystem::path> resolved;
@@ -125,13 +124,17 @@ void leave_mounted(std::vector<Group>& groups, Mounted& mounted,
 // The items of request (ErasePlan's comment), grouped with their sidecars; those a file system is
 // mounted at or in go to mounted instead. folders gets the request's source, unless the items are
 // in a trash.
-std::vector<Group> groups_of(const TransferRequest& request, std::vector<std::string>& errors,
-                             Mounted& mounted, std::optional<OpenFolders>& folders) {
+std::vector<Group> groups_of(const TransferRequest& request, std::string_view mountinfo,
+                             std::vector<std::string>& errors, Mounted& mounted,
+                             std::optional<OpenFolders>& folders, std::string& refused) {
     std::vector<Group> groups;
     if (request.kind == TransferKind::empty_trash) {
         const std::set<std::filesystem::path> only{request.only.begin(), request.only.end()};
         for (const std::string& trash : request.names) {
             const std::filesystem::path files = std::filesystem::path{trash} / "files";
+            if (is_phone_path(mountinfo, files)) {
+                continue;
+            }
             for (std::string& name : names_in(files)) {
                 if (!only.empty() && !only.contains(files / name)) {
                     continue;
@@ -143,7 +146,7 @@ std::vector<Group> groups_of(const TransferRequest& request, std::vector<std::st
                                   .trash = trash});
             }
         }
-        leave_mounted(groups, mounted, request.source, request.mount_table);
+        leave_mounted(groups, mounted, request.source, mountinfo);
         return groups;
     }
     if (is_trash(request.source)) {
@@ -155,6 +158,10 @@ std::vector<Group> groups_of(const TransferRequest& request, std::vector<std::st
                 errors.push_back(std::move(group.error()));
                 continue;
             }
+            if (is_phone_path(mountinfo, group->item.parent_path())) {
+                refused = phone_read_only_text();
+                return {};
+            }
             groups.push_back({.item = std::move(group->item),
                               .folder = {},
                               .name = group->info.original.filename().string(),
@@ -162,7 +169,27 @@ std::vector<Group> groups_of(const TransferRequest& request, std::vector<std::st
                               .trash = paths[i].parent_path().parent_path()});
         }
     } else {
+        if (is_phone_path(mountinfo, request.source)) {
+            refused = phone_read_only_text();
+            return {};
+        }
         Picked picked = by_folder(request.source, request.names);
+        for (const ItemsIn& items : picked.folders) {
+            const std::filesystem::path folder =
+                items.folder.empty() ? request.source : request.source / items.folder;
+            if (!items.folder.empty() && is_phone_path(mountinfo, folder)) {
+                refused = phone_read_only_text();
+                return {};
+            }
+            if (is_phone_mount_root(mountinfo, folder)) {
+                for (const std::string& name : items.names) {
+                    if (is_phone_path(mountinfo, folder / name, false)) {
+                        refused = phone_read_only_text();
+                        return {};
+                    }
+                }
+            }
+        }
         std::ranges::move(picked.errors, std::back_inserter(errors));
         folders.emplace(request.source, picked.disk);
         for (const ItemsIn& items : picked.folders) {
@@ -209,7 +236,7 @@ std::vector<Group> groups_of(const TransferRequest& request, std::vector<std::st
     }
     std::erase_if(groups,
                   [&following](const Group& group) { return following.contains(group.item); });
-    leave_mounted(groups, mounted, request.source, request.mount_table);
+    leave_mounted(groups, mounted, request.source, mountinfo);
     return groups;
 }
 
@@ -361,9 +388,14 @@ TransferResult Eraser::run() {
         pins.pin(request_.source);
         pins.pin_entries(request_.source, request_.names);
     }
+    const std::string mounts = read_proc_file(request_.mount_table);
     Mounted mounted;
     std::optional<OpenFolders> folders;
-    std::vector<Group> groups = groups_of(request_, result_.errors, mounted, folders);
+    std::vector<Group> groups =
+        groups_of(request_, mounts, result_.errors, mounted, folders, result_.refused);
+    if (!result_.refused.empty()) {
+        return result_;
+    }
     // empty_trash leaves them, as its card said; erase was asked for all or nothing.
     if (!mounted.empty() && request_.kind != TransferKind::empty_trash) {
         for (const MountedItem& item : mounted) {
@@ -460,10 +492,13 @@ TransferResult Eraser::run() {
 
 ErasePlan plan_erase(const TransferRequest& request, const core::CancelToken& token) {
     ErasePlan plan;
+    const std::string mounts = read_proc_file(request.mount_table);
     std::optional<OpenFolders> folders;
-    std::vector<Group> groups = groups_of(request, plan.errors, plan.mounted, folders);
-    if (!plan.mounted.empty() && request.kind != TransferKind::empty_trash) {
-        return plan;  // refused whole: nothing counted, nothing to read on a dead share
+    std::vector<Group> groups =
+        groups_of(request, mounts, plan.errors, plan.mounted, folders, plan.refused);
+    if (!plan.refused.empty() ||
+        (!plan.mounted.empty() && request.kind != TransferKind::empty_trash)) {
+        return plan;  // refused whole: nothing counted, nothing to read on a dead share or phone
     }
     const std::unordered_set<std::string_view> picked{request.names.begin(), request.names.end()};
     Measurer counter{counting(), token};

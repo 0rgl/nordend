@@ -150,6 +150,8 @@ public:
         folder_release_ = std::move(handler);
     }
 
+    void set_mount_table(std::filesystem::path path) { mount_table_ = std::move(path); }
+
     // The column and row at a window point, as last drawn; nullopt off the columns (a divider,
     // the info pane, outside).
     [[nodiscard]] std::optional<ViewHit> hit(float x, float y) const;
@@ -227,6 +229,7 @@ private:
     const DropMark* drop_{nullptr};
     std::function<void(ui::CursorShape)> set_cursor_;
     InfoPane* info_pane_;
+    std::filesystem::path mount_table_{"/proc/self/mountinfo"};
     ui::Rect info_area_{};  // where the info pane was last drawn; empty when not shown
 
     std::vector<Slot> columns_;

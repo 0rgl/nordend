@@ -36,11 +36,15 @@ namespace nordend::fs {
 struct MadeFolder {
     std::string name;  // empty on error
     std::error_code error;
+    // Ready to show when refused (e.g. a read-only phone mount).
+    std::string problem{};  // NOLINT(readability-redundant-member-init): designated initializers
 };
 
 // Makes a folder in directory called base, else "base 2", "base 3"...: the first free name,
 // taken atomically (mkdir fails on an existing one, and the next is tried).
-[[nodiscard]] MadeFolder make_folder(const std::filesystem::path& directory, std::string_view base);
+[[nodiscard]] MadeFolder make_folder(
+    const std::filesystem::path& directory, std::string_view base,
+    const std::filesystem::path& mount_table = "/proc/self/mountinfo");
 
 struct MadeFile {
     std::string name;  // empty on error
@@ -71,6 +75,7 @@ enum class SaveProblem : std::uint8_t {
     not_a_picture,  // an image whose first bytes are none of image_extension()'s
     failed,         // error says why
     not_mounted,    // the folder is where fstab mounts something that is not: why says so
+    refused,        // refused before writing (e.g. a phone mount): why says so
 };
 
 struct Saved {
@@ -92,11 +97,13 @@ struct Saved {
 // up (failed, operation_canceled).
 [[nodiscard]] Saved save_stream(const std::filesystem::path& directory, int source,
                                 std::string_view stem, Saving kind, const core::CancelToken& token,
-                                const SaveLimits& limits = {});
+                                const SaveLimits& limits = {},
+                                const std::filesystem::path& mount_table = "/proc/self/mountinfo");
 
 // The same for text already read: "stem.txt".
 [[nodiscard]] Saved save_text(const std::filesystem::path& directory, std::string_view text,
-                              std::string_view stem);
+                              std::string_view stem,
+                              const std::filesystem::path& mount_table = "/proc/self/mountinfo");
 
 // The templates "New File" offers: the regular files in directory (links to them too), not
 // hidden nor backups ("~"), sorted by name; empty when there is no such folder.
@@ -158,8 +165,9 @@ struct Renamed {
 // RENAME_NOREPLACE; on file systems without it, a check first). A regular file takes its darktable
 // sidecars along; if one of their new names is taken, nothing is renamed. A change of case alone
 // works where case does not count (FAT, exFAT), through a hidden name.
-[[nodiscard]] Renamed rename_entry(const std::filesystem::path& directory, const std::string& from,
-                                   const std::string& to);
+[[nodiscard]] Renamed rename_entry(
+    const std::filesystem::path& directory, const std::string& from, const std::string& to,
+    const std::filesystem::path& mount_table = "/proc/self/mountinfo");
 
 // Moves from (in the folder from_dir) to to (in to_dir) without replacing anything: file_exists
 // when to is taken. For an entry no one else uses yet, such as a finished archive or an extracted

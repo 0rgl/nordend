@@ -59,7 +59,7 @@ void GridView::show(std::shared_ptr<Folder> folder) {
 
 void GridView::open(const std::filesystem::path& directory) {
     auto folder = std::make_shared<Folder>(loop_, pool_, watcher_, mime_, directory, redraw_,
-                                           show_hidden_, only_);
+                                           show_hidden_, only_, mount_table_);
     if (folder_release_) {
         folder->set_destroy_handler(folder_release_);
     }

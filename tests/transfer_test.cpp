@@ -1358,9 +1358,8 @@ TEST_CASE("transfer: onto rclone, no move and no file replaced; folders merge, n
     CHECK(read_file(t.to / "notes 2.txt") == "notes.txt");
 }
 
-TEST_CASE("transfer: on gvfs and MTP mounts nothing is moved or replaced, only copied") {
-    for (const std::string_view type :
-         {"fuse.gvfsd-fuse", "fuse.kio-fuse", "fuse.jmtpfs", "fuse.aft-mtp-mount"}) {
+TEST_CASE("transfer: on gvfs and kio-fuse mounts nothing is moved or replaced, only copied") {
+    for (const std::string_view type : {"fuse.gvfsd-fuse", "fuse.kio-fuse"}) {
         CAPTURE(type);
         Tree t;
         const TempDir elsewhere;

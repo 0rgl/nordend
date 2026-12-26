@@ -98,6 +98,14 @@ private:
 [[nodiscard]] bool takes_copies_only(std::string_view mount_type);
 [[nodiscard]] bool takes_copies_only(dev_t device);
 
+// True when path is on a phone or camera, by mountinfo's text alone: the device is never asked.
+// follow_last false judges a link itself and not where it leads.
+[[nodiscard]] bool is_phone_path(std::string_view mountinfo, const std::filesystem::path& path,
+                                 bool follow_last = true);
+
+// The refusal message shown whenever a write or deletion on a phone or camera is turned away.
+[[nodiscard]] std::string phone_read_only_text();
+
 // For tests: the decision is_remote makes from statfs's f_type and the mount's type in mountinfo.
 [[nodiscard]] bool is_remote_type(std::int64_t magic, std::string_view mount_type);
 

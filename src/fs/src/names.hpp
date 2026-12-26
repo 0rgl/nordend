@@ -163,4 +163,9 @@ struct VerifiedWrite {
 // unverifiable; any other size mismatch removes the file.
 [[nodiscard]] VerifiedWrite verify_written_file(int dir, const char* name, std::uint64_t written);
 
+// True when folder resolves to the mount root of fuse.gvfsd-fuse or fuse.kio-fuse, where direct
+// children may name phone or camera backends while the root itself is not one.
+[[nodiscard]] bool is_phone_mount_root(std::string_view mountinfo,
+                                       const std::filesystem::path& folder);
+
 }  // namespace nordend::fs

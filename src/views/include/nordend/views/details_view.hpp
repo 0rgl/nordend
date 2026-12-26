@@ -139,6 +139,8 @@ public:
     // The name being edited, which the view leaves for the editor to draw (the browser's).
     void set_edit_slot(EditSlot* edit) { edit_ = edit; }
 
+    void set_mount_table(std::filesystem::path path) { mount_table_ = std::move(path); }
+
     // The entries cut and not pasted yet, drawn faded (the browser's).
     void set_cut_marks(const CutMarks* cut) { cut_ = cut; }
 
@@ -219,6 +221,7 @@ private:
     float pane_edge_{-1.0F};  // x of the info pane's edge as last drawn; < 0 without a pane
 
     std::shared_ptr<Folder> folder_;
+    std::filesystem::path mount_table_{"/proc/self/mountinfo"};
     bool show_hidden_{false};
     bool alternate_rows_{false};
     fs::Listing::Only only_;

@@ -25,12 +25,14 @@ bool hidden_name(const std::string& name) { return !name.empty() && name.front()
 
 Folder::Folder(core::EventLoop& loop, core::WorkerPool& pool, fs::DirectoryWatcher& watcher,
                std::shared_ptr<const fs::MimeDatabase> mime, std::filesystem::path directory,
-               std::function<void()> redraw, bool show_hidden, fs::Listing::Only only)
+               std::function<void()> redraw, bool show_hidden, fs::Listing::Only only,
+               std::filesystem::path mount_table)
     : pool_{pool},
       mime_{std::move(mime)},
       redraw_{std::move(redraw)},
       model_{loop, pool, watcher, mime_} {
     model_.set_change_handler([this](const fs::ModelChange& change) { on_change(change); });
+    model_.set_mount_table(std::move(mount_table));
     model_.set_filter(show_hidden, {});
     model_.set_only(std::move(only));
     model_.open(std::move(directory));

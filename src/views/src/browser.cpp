@@ -393,6 +393,7 @@ std::unique_ptr<Pane> Browser::make_pane(const Pane* from) {
         view.set_menu_handler([this](float x, float y) { open_menu(x, y, false); });
         view.set_drop_mark(&drop_mark_);
         view.set_cut_marks(&cut_marks_);
+        view.set_mount_table(place_sources_.mountinfo);
         view.set_folder_release_handler([this, alive = alive_](std::size_t entries) {
             if (*alive && entries >= kLargeFolderTrimThreshold) {
                 idle_trim_.request();
@@ -1417,8 +1418,20 @@ bool item_inside_mount(const std::filesystem::path& source, const std::vector<st
 
 }  // namespace
 
+void Browser::set_mountinfo(std::filesystem::path path) {
+    place_sources_.mountinfo = std::move(path);
+    for_each_pane([this](Pane& each) {
+        each.columns.set_mount_table(place_sources_.mountinfo);
+        each.grid.set_mount_table(place_sources_.mountinfo);
+        each.details.set_mount_table(place_sources_.mountinfo);
+    });
+}
+
 void Browser::submit(fs::TransferRequest request, std::uint64_t batch,
                      std::optional<std::uint64_t> empty_clipboard) {
+    if (request.mount_table == "/proc/self/mountinfo") {
+        request.mount_table = place_sources_.mountinfo;
+    }
     if (const auto it = batches_.find(batch); it != batches_.end()) {
         ++it->second.pending;
     }
@@ -1819,6 +1832,9 @@ void Browser::ask_erase(fs::TransferRequest request, std::string title,
         erase_.reset();
         confirm_.close(previous);
     }
+    if (request.mount_table == "/proc/self/mountinfo") {
+        request.mount_table = place_sources_.mountinfo;
+    }
     const std::uint64_t id = ++erase_ids_;
     const bool emptying = request.kind == fs::TransferKind::empty_trash;
     const ConfirmDialog::Id confirm_id = confirm_.open(
@@ -1869,6 +1885,13 @@ void Browser::ask_erase(fs::TransferRequest request, std::string title,
                 return;  // given up, or another one asked since
             }
             const auto& [complete, plan] = planned;
+            if (!plan.refused.empty()) {
+                const ConfirmDialog::Id card = erase_->confirm_id;
+                erase_.reset();
+                confirm_.close(card);
+                show_message(plan.refused, true);
+                return;
+            }
             if (!plan.mounted.empty() && (!emptying || plan.names.empty())) {
                 // Never another disk's files: unmounted first, or not at all.
                 const ConfirmDialog::Id card = erase_->confirm_id;
@@ -3214,7 +3237,9 @@ void Browser::erase_done(const fs::TransferRequest& request, const fs::TransferR
     const std::string what = placed_items(result);
     const std::string size =
         result.bytes_done > 0 ? std::format(" ({})", format_size(result.bytes_done)) : "";
-    if (result.cancelled) {
+    if (!result.refused.empty()) {
+        show_message(result.refused, true);
+    } else if (result.cancelled) {
         show_message(core::trf("Stopped: {} deleted so far", what), false);
     } else if (!result.errors.empty()) {
         show_message(core::trf("Deleted {}; {} could not be: {}", what, result.errors.size(),
@@ -3474,8 +3499,9 @@ void Browser::set_running(bool allow) {
     ++operations_;
     pool_.submit(
         core::Priority::visible,
-        [files = std::move(found.files), allow](const core::CancelToken& /*token*/) {
-            return fs::set_running(files, allow);
+        [files = std::move(found.files), allow,
+         mountinfo = place_sources_.mountinfo](const core::CancelToken& /*token*/) {
+            return fs::set_running(files, allow, mountinfo);
         },
         [this, alive = alive_](const fs::ModeResult& result) {
             if (*alive) {
@@ -3566,8 +3592,9 @@ void Browser::start_inverse(const FileOperation& operation, Purpose purpose) {
             ++operations_;
             pool_.submit(
                 core::Priority::visible,
-                [modes = operation.modes](const core::CancelToken& /*token*/) {
-                    return fs::restore_modes(modes, true);
+                [modes = operation.modes,
+                 mountinfo = place_sources_.mountinfo](const core::CancelToken& /*token*/) {
+                    return fs::restore_modes(modes, true, mountinfo);
                 },
                 [this, alive = alive_, purpose](const fs::ModeResult& result) {
                     if (*alive) {
@@ -3596,8 +3623,10 @@ void Browser::start_inverse(const FileOperation& operation, Purpose purpose) {
             ++operations_;
             pool_.submit(
                 core::Priority::visible,
-                [root = operation.root, back = std::move(back)](
-                    const core::CancelToken& /*token*/) { return fs::rename_paths(root, back); },
+                [root = operation.root, back = std::move(back),
+                 mountinfo = place_sources_.mountinfo](const core::CancelToken& /*token*/) {
+                    return fs::rename_paths(root, back, mountinfo);
+                },
                 [this, alive = alive_, purpose](const fs::PathsRenamed& result) {
                     if (*alive) {
                         --operations_;
@@ -3823,7 +3852,8 @@ void Browser::new_folder() {
     ++operations_;
     pool_.submit(
         core::Priority::visible,
-        [directory = folder->path()](const core::CancelToken& /*token*/) {
+        [directory = folder->path(),
+         mountinfo = place_sources_.mountinfo](const core::CancelToken& /*token*/) {
             // A share unmounted since the folder was listed: nothing goes onto the disk beneath.
             if (const std::optional<fs::FstabMount> missing =
                     fs::missing_mount(fs::kFstab, directory)) {
@@ -3831,8 +3861,9 @@ void Browser::new_folder() {
             }
             // TRANSLATORS: the name a new folder gets.
             const std::string base = core::trc("file name", "New Folder");
-            return std::pair{fs::make_folder(directory, fs::default_name(base, "New Folder")),
-                             std::string{}};
+            return std::pair{
+                fs::make_folder(directory, fs::default_name(base, "New Folder"), mountinfo),
+                std::string{}};
         },
         [this, alive = alive_, weak = std::weak_ptr<Folder>{folder},
          directory = folder->path()](const std::pair<fs::MadeFolder, std::string>& result) {
@@ -3846,8 +3877,10 @@ void Browser::new_folder() {
                 return;
             }
             if (made.error) {
-                show_message(core::trf("Cannot make a folder in {}: {}",
-                                       directory.filename().string(), made.error.message()),
+                show_message(made.problem.empty()
+                                 ? core::trf("Cannot make a folder in {}: {}",
+                                             directory.filename().string(), made.error.message())
+                                 : made.problem,
                              true);
                 return;
             }
@@ -3878,12 +3911,13 @@ void Browser::new_file(const std::string& name, const std::filesystem::path& fro
     ++operations_;
     pool_.submit(
         core::Priority::visible,
-        [directory = folder->path(), name, from](const core::CancelToken& /*token*/) {
+        [directory = folder->path(), name, from,
+         mountinfo = place_sources_.mountinfo](const core::CancelToken& /*token*/) {
             if (const std::optional<fs::FstabMount> missing =
                     fs::missing_mount(fs::kFstab, directory)) {
                 return std::pair{fs::MadeFile{}, fs::unmounted_text(*missing)};
             }
-            return std::pair{fs::make_file(directory, name, from), std::string{}};
+            return std::pair{fs::make_file(directory, name, from, mountinfo), std::string{}};
         },
         [this, alive = alive_, weak = std::weak_ptr<Folder>{folder}, directory = folder->path(),
          from](const std::pair<fs::MadeFile, std::string>& result) {
@@ -4410,10 +4444,10 @@ void Browser::rename(const std::shared_ptr<Folder>& folder, const std::string& f
     ++operations_;
     pool_.submit(
         core::Priority::visible,
-        [item, root = folder->base(),
-         results = folder->is_search()](const core::CancelToken& /*token*/) {
+        [item, root = folder->base(), results = folder->is_search(),
+         mountinfo = place_sources_.mountinfo](const core::CancelToken& /*token*/) {
             if (results) {
-                fs::PathsRenamed done = fs::rename_paths(root, {&item, 1});
+                fs::PathsRenamed done = fs::rename_paths(root, {&item, 1}, mountinfo);
                 fs::Renamed renamed;
                 if (!done.problem.empty()) {
                     renamed.error = std::make_error_code(std::errc::io_error);
@@ -4423,7 +4457,7 @@ void Browser::rename(const std::shared_ptr<Folder>& folder, const std::string& f
                 return renamed;
             }
             return fs::rename_entry(item.from.parent_path(), item.from.filename().string(),
-                                    item.to.filename().string());
+                                    item.to.filename().string(), mountinfo);
         },
         [this, alive = alive_, weak = std::weak_ptr<Folder>{folder}, base = folder->base(), item,
          to, session = editor_.session()](const fs::Renamed& renamed) {
@@ -4492,8 +4526,10 @@ void Browser::rename_entries(const std::shared_ptr<Folder>& folder,
     ++operations_;
     pool_.submit(
         core::Priority::visible,
-        [root = folder->base(), items = renamed_paths(folder->base(), changes)](
-            const core::CancelToken& /*token*/) { return fs::rename_paths(root, items); },
+        [root = folder->base(), items = renamed_paths(folder->base(), changes),
+         mountinfo = place_sources_.mountinfo](const core::CancelToken& /*token*/) {
+            return fs::rename_paths(root, items, mountinfo);
+        },
         [this, alive = alive_,
          weak = std::weak_ptr<Folder>{folder}](const fs::PathsRenamed& result) {
             if (!*alive) {
@@ -4522,7 +4558,8 @@ void Browser::rename_several(const std::shared_ptr<Folder>& folder,
     pool_.submit(
         core::Priority::visible,
         [base = folder->base(), results = folder->is_search(), batch = std::move(batch),
-         name = std::move(name), keep = std::move(keep)](const core::CancelToken& /*token*/) {
+         name = std::move(name), keep = std::move(keep),
+         mountinfo = place_sources_.mountinfo](const core::CancelToken& /*token*/) {
             const fs::RenamePlan plan = fs::plan_one_name(
                 batch.items, name, results ? fs::paths_beside(base, batch.items) : batch.entries,
                 keep);
@@ -4547,7 +4584,7 @@ void Browser::rename_several(const std::shared_ptr<Folder>& folder,
                 done.names.emplace_back(it != after.end() ? it->second : item.name);
             }
             if (!changes.empty()) {
-                done.result = fs::rename_paths(base, renamed_paths(base, changes));
+                done.result = fs::rename_paths(base, renamed_paths(base, changes), mountinfo);
             }
             return done;
         },
@@ -7023,14 +7060,16 @@ void Browser::drop_without_files(const ForeignDrop& drop, const std::optional<Dr
     ++operations_;
     pool_.submit(
         core::Priority::visible,
-        [folder = drop.folder, text = std::move(text)](const core::CancelToken& /*token*/) {
+        [folder = drop.folder, text = std::move(text),
+         mountinfo = place_sources_.mountinfo](const core::CancelToken& /*token*/) {
             if (std::optional<fs::Saved> unmounted = unmounted_drop(folder)) {
                 return std::move(*unmounted);
             }
             // TRANSLATORS: the name of a file made from text dropped from another program.
             return fs::save_text(
                 folder, text,
-                fs::default_name(core::trc("file name", "Dropped text"), "Dropped text"));
+                fs::default_name(core::trc("file name", "Dropped text"), "Dropped text"),
+                mountinfo);
         },
         [this, alive = alive_, folder = drop.folder](const fs::Saved& saved) {
             if (*alive) {
@@ -7060,12 +7099,12 @@ void Browser::save_drop(const ForeignDrop& drop, const DropContent& content) {
     ++operations_;
     pool_.submit(
         core::Priority::visible,
-        [folder = drop.folder, source, stem = std::move(stem),
-         kind = content.kind](const core::CancelToken& token) {
+        [folder = drop.folder, source, stem = std::move(stem), kind = content.kind,
+         mountinfo = place_sources_.mountinfo](const core::CancelToken& token) {
             if (std::optional<fs::Saved> unmounted = unmounted_drop(folder)) {
                 return std::move(*unmounted);
             }
-            return fs::save_stream(folder, source->fd, stem, kind, token);
+            return fs::save_stream(folder, source->fd, stem, kind, token, {}, mountinfo);
         },
         [this, alive = alive_, drop](const fs::Saved& saved) {
             if (!*alive) {
@@ -7118,6 +7157,7 @@ void Browser::drop_saved(const std::filesystem::path& folder, const fs::Saved& s
             show_message(core::tr("The dropped image is in a format Nordend does not know"), true);
             return;
         case fs::SaveProblem::not_mounted:
+        case fs::SaveProblem::refused:
             show_message(saved.why, true);
             return;
         case fs::SaveProblem::failed:
@@ -7193,11 +7233,16 @@ void Browser::drop_paths(const std::filesystem::path& folder,
     std::filesystem::path from = paths.front().parent_path();  // before paths moves away
     pool_.submit(
         core::Priority::visible,
-        [folder, from = std::move(from)](const core::CancelToken& /*token*/) {
+        [folder, from = std::move(from),
+         mountinfo = place_sources_.mountinfo](const core::CancelToken& /*token*/) {
             struct stat to_stat{};
             struct stat from_stat{};
-            return ::stat(folder.c_str(), &to_stat) == 0 && ::stat(from.c_str(), &from_stat) == 0 &&
-                   to_stat.st_dev == from_stat.st_dev && !fs::takes_copies_only(to_stat.st_dev);
+            if (::stat(folder.c_str(), &to_stat) != 0 || ::stat(from.c_str(), &from_stat) != 0 ||
+                to_stat.st_dev != from_stat.st_dev) {
+                return false;
+            }
+            return !fs::takes_copies_only(
+                fs::mount_type_of(fs::read_proc_file(mountinfo), to_stat.st_dev));
         },
         [this, alive = alive_, folder, base, paths = std::move(paths)](bool same_disk) {
             if (!*alive) {
@@ -8915,14 +8960,15 @@ void Browser::save_pick() {
 
     struct SaveProbe {
         bool raw_is_dir{false};
-        std::string unmounted;
+        std::string refused;
         bool target_is_dir{false};
         bool target_exists{false};
     };
 
     pick_ask_job_ = watcher_.probe(
         folder_path,
-        [folder_path, raw_name, final_name](const core::CancelToken& token) {
+        [folder_path, raw_name, final_name,
+         mountinfo = place_sources_.mountinfo](const core::CancelToken& token) {
             SaveProbe out;
             if (token.cancelled()) {
                 return out;
@@ -8935,13 +8981,18 @@ void Browser::save_pick() {
             }
             if (const std::optional<fs::FstabMount> missing =
                     fs::missing_mount(fs::kFstab, folder_path)) {
-                out.unmounted = fs::unmounted_text(*missing);
+                out.refused = fs::unmounted_text(*missing);
+                return out;
+            }
+            const std::filesystem::path target = folder_path / final_name;
+            const std::string mounts = fs::read_proc_file(mountinfo);
+            if (fs::is_phone_path(mounts, folder_path) || fs::is_phone_path(mounts, target)) {
+                out.refused = fs::phone_read_only_text();
                 return out;
             }
             if (token.cancelled()) {
                 return out;
             }
-            const std::filesystem::path target = folder_path / final_name;
             out.target_is_dir =
                 std::filesystem::is_directory(std::filesystem::status(target, error));
             if (!out.target_is_dir) {
@@ -8975,8 +9026,8 @@ void Browser::save_pick() {
             if (final_name != raw_name) {
                 pick_bar_.set_name(final_name);
             }
-            if (!out.unmounted.empty()) {
-                show_message(out.unmounted, true);
+            if (!out.refused.empty()) {
+                show_message(out.refused, true);
                 return;
             }
             if (out.target_is_dir) {
@@ -9017,16 +9068,30 @@ void Browser::confirm_save_replace(const std::filesystem::path& folder_path,
     pick_ask_key_ += "replace";
     pick_ask_key_.push_back('\0');
     pick_ask_key_ += name;
+
+    struct ReplaceProbe {
+        bool is_dir{false};
+        std::string refused;
+    };
+
     pick_ask_job_ = watcher_.probe(
         folder_path,
-        [target](const core::CancelToken& token) {
+        [folder_path, target,
+         mountinfo = place_sources_.mountinfo](const core::CancelToken& token) {
+            ReplaceProbe out;
             if (token.cancelled()) {
-                return false;
+                return out;
+            }
+            const std::string mounts = fs::read_proc_file(mountinfo);
+            if (fs::is_phone_path(mounts, folder_path) || fs::is_phone_path(mounts, target)) {
+                out.refused = fs::phone_read_only_text();
+                return out;
             }
             std::error_code ignored;
-            return std::filesystem::is_directory(std::filesystem::status(target, ignored));
+            out.is_dir = std::filesystem::is_directory(std::filesystem::status(target, ignored));
+            return out;
         },
-        [this, alive = alive_, id, folder_path, target, name](bool is_dir) {
+        [this, alive = alive_, id, folder_path, target, name](const ReplaceProbe& out) {
             if (!*alive) {
                 return;
             }
@@ -9042,7 +9107,11 @@ void Browser::confirm_save_replace(const std::filesystem::path& folder_path,
             if (!shown || shown->path() != folder_path || pick_bar_.name() != name) {
                 return;
             }
-            if (is_dir) {
+            if (!out.refused.empty()) {
+                show_message(out.refused, true);
+                return;
+            }
+            if (out.is_dir) {
                 show_message(core::trf("A folder named “{}” already exists", name), true);
                 pick_bar_.set_name_focused(true);
                 return;
@@ -9070,21 +9139,27 @@ void Browser::save_files_into(const std::filesystem::path& folder) {
     pick_ask_key_ = std::move(key);
 
     struct SaveFilesProbe {
-        std::string unmounted;
+        std::string refused;
         std::vector<std::filesystem::path> paths;
         std::vector<std::string> there;
     };
 
     pick_ask_job_ = watcher_.probe(
         folder,
-        [folder, files = pick_->files](const core::CancelToken& token) {
+        [folder, files = pick_->files,
+         mountinfo = place_sources_.mountinfo](const core::CancelToken& token) {
             SaveFilesProbe out;
             if (token.cancelled()) {
                 return out;
             }
             if (const std::optional<fs::FstabMount> missing =
                     fs::missing_mount(fs::kFstab, folder)) {
-                out.unmounted = fs::unmounted_text(*missing);
+                out.refused = fs::unmounted_text(*missing);
+                return out;
+            }
+            const std::string mounts = fs::read_proc_file(mountinfo);
+            if (fs::is_phone_path(mounts, folder)) {
+                out.refused = fs::phone_read_only_text();
                 return out;
             }
             if (token.cancelled()) {
@@ -9097,7 +9172,14 @@ void Browser::save_files_into(const std::filesystem::path& folder) {
                 }
                 const std::filesystem::path target = folder / name;
                 std::error_code error;
-                if (std::filesystem::exists(std::filesystem::symlink_status(target, error))) {
+                const std::filesystem::file_status st =
+                    std::filesystem::symlink_status(target, error);
+                if ((std::filesystem::is_symlink(st) || std::filesystem::exists(st)) &&
+                    fs::is_phone_path(mounts, target)) {
+                    out.refused = fs::phone_read_only_text();
+                    return out;
+                }
+                if (std::filesystem::exists(st)) {
                     out.there.push_back(name);
                 }
                 out.paths.push_back(target);
@@ -9120,8 +9202,8 @@ void Browser::save_files_into(const std::filesystem::path& folder) {
             if (!now || now->path() != shown_path) {
                 return;
             }
-            if (!out.unmounted.empty()) {
-                show_message(out.unmounted, true);
+            if (!out.refused.empty()) {
+                show_message(out.refused, true);
                 return;
             }
             save_files_mounted(folder, std::move(out.paths), std::move(out.there));

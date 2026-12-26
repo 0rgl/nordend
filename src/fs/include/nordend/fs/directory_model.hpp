@@ -76,6 +76,9 @@ public:
     // Shows another directory: clears the listing (a reset change), watches and loads it.
     void open(std::filesystem::path path);
 
+    // Mount table read on workers when checking whether a directory is writable (tests).
+    void set_mount_table(std::filesystem::path path) { options_.mount_table = std::move(path); }
+
     void set_change_handler(ChangeHandler handler) { change_handler_ = std::move(handler); }
 
     void set_order(SortOrder order);

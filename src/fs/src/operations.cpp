@@ -238,7 +238,13 @@ std::string default_name(std::string_view translated, std::string_view english) 
     return std::string{name_problem(translated) ? english : translated};
 }
 
-MadeFolder make_folder(const std::filesystem::path& directory, std::string_view base) {
+MadeFolder make_folder(const std::filesystem::path& directory, std::string_view base,
+                       const std::filesystem::path& mount_table) {
+    if (is_phone_path(read_proc_file(mount_table), directory)) {
+        return {.name = {},
+                .error = std::make_error_code(std::errc::read_only_file_system),
+                .problem = phone_read_only_text()};
+    }
     constexpr int tries = 10'000;
     for (int i = 1; i <= tries; ++i) {
         std::string name = i == 1 ? std::string{base} : std::format("{} {}", base, i);
@@ -254,6 +260,12 @@ MadeFolder make_folder(const std::filesystem::path& directory, std::string_view 
 
 MadeFile make_file(const std::filesystem::path& directory, std::string_view name,
                    const std::filesystem::path& from, const std::filesystem::path& mount_table) {
+    const std::string mounts = read_proc_file(mount_table);
+    if (is_phone_path(mounts, directory)) {
+        return {.name = {},
+                .error = std::make_error_code(std::errc::read_only_file_system),
+                .problem = phone_read_only_text()};
+    }
     int source = -1;
     mode_t mode = 0666;  // less the umask, as any new file
     if (!from.empty()) {
@@ -301,9 +313,8 @@ MadeFile make_file(const std::filesystem::path& directory, std::string_view name
     MadeFile made{.name = {}, .error = std::make_error_code(std::errc::file_exists)};
     constexpr int tries = 10'000;
     struct stat dir_info{};
-    const bool copies_only =
-        stat(directory.c_str(), &dir_info) == 0 &&
-        takes_copies_only(mount_type_of(read_proc_file(mount_table), dir_info.st_dev));
+    const bool copies_only = stat(directory.c_str(), &dir_info) == 0 &&
+                             takes_copies_only(mount_type_of(mounts, dir_info.st_dev));
 
     if (copies_only) {
         // On gvfs/MTP, write into a hidden temporary, rename into place, and verify the size.
@@ -424,7 +435,14 @@ std::string_view image_extension(std::span<const std::byte> head) noexcept {
 }
 
 Saved save_stream(const std::filesystem::path& directory, int source, std::string_view stem,
-                  Saving kind, const core::CancelToken& token, const SaveLimits& limits) {
+                  Saving kind, const core::CancelToken& token, const SaveLimits& limits,
+                  const std::filesystem::path& mount_table) {
+    if (is_phone_path(read_proc_file(mount_table), directory)) {
+        return {.name = {},
+                .problem = SaveProblem::refused,
+                .error = std::make_error_code(std::errc::read_only_file_system),
+                .why = phone_read_only_text()};
+    }
     using Clock = std::chrono::steady_clock;
     const Clock::time_point deadline = Clock::now() + limits.time;
     constexpr std::size_t head_size = 12;
@@ -506,7 +524,13 @@ Saved save_stream(const std::filesystem::path& directory, int source, std::strin
 }
 
 Saved save_text(const std::filesystem::path& directory, std::string_view text,
-                std::string_view stem) {
+                std::string_view stem, const std::filesystem::path& mount_table) {
+    if (is_phone_path(read_proc_file(mount_table), directory)) {
+        return {.name = {},
+                .problem = SaveProblem::refused,
+                .error = std::make_error_code(std::errc::read_only_file_system),
+                .why = phone_read_only_text()};
+    }
     if (text.empty()) {
         return problem(SaveProblem::empty);
     }
@@ -948,9 +972,16 @@ std::vector<std::pair<std::string, std::string>> sidecar_renames(const SidecarIn
 }
 
 Renamed rename_entry(const std::filesystem::path& directory, const std::string& from,
-                     const std::string& to) {
+                     const std::string& to, const std::filesystem::path& mount_table) {
     Renamed result;
     if (from == to) {
+        return result;
+    }
+    const std::string mounts = read_proc_file(mount_table);
+    if (is_phone_path(mounts, directory) || is_phone_path(mounts, directory / from, false) ||
+        is_phone_path(mounts, directory / to, false)) {
+        result.error = std::make_error_code(std::errc::read_only_file_system);
+        result.problem = phone_read_only_text();
         return result;
     }
     struct stat info{};

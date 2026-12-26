@@ -399,6 +399,11 @@ std::optional<std::filesystem::path> Trasher::trash_item(const std::string& fold
 }
 
 TransferResult Trasher::run() {
+    const std::string mounts = read_proc_file(request_.mount_table);
+    if (is_phone_path(mounts, request_.source)) {
+        result_.refused = phone_read_only_text();
+        return result_;
+    }
     std::error_code canonical;
     source_ = std::filesystem::canonical(request_.source, canonical);
     if (canonical) {
@@ -409,6 +414,22 @@ TransferResult Trasher::run() {
     pins.pin(source_);
     pins.pin_entries(source_, request_.names);
     Picked picked = by_folder(source_, request_.names);
+    for (const ItemsIn& items : picked.folders) {
+        const std::filesystem::path folder =
+            items.folder.empty() ? source_ : source_ / items.folder;
+        if (!items.folder.empty() && is_phone_path(mounts, folder)) {
+            result_.refused = phone_read_only_text();
+            return result_;
+        }
+        if (is_phone_mount_root(mounts, folder)) {
+            for (const std::string& name : items.names) {
+                if (is_phone_path(mounts, folder / name, false)) {
+                    result_.refused = phone_read_only_text();
+                    return result_;
+                }
+            }
+        }
+    }
     result_.errors = std::move(picked.errors);
     if (picked.folders.empty()) {
         return result_;
@@ -513,8 +534,7 @@ TransferResult Trasher::run() {
         add_directory_sizes(trash_.path, folders_);
     }
     if (!result_.placed.empty() && !trash_.relative_to.empty()) {
-        const std::vector<std::filesystem::path> points =
-            mount_points(read_proc_file(request_.mount_table));
+        const std::vector<std::filesystem::path> points = mount_points(mounts);
         if (std::ranges::find(points, trash_.relative_to) == points.end()) {
             result_.trash_top = trash_.relative_to;
         }
@@ -539,8 +559,14 @@ constexpr auto kNoTrashTypes = std::to_array<std::string_view>({
     "devpts",
     "devtmpfs",
     "efivarfs",
+    "fuse.aft-mtp-mount",
+    "fuse.gphotofs",
     "fuse.gvfsd-fuse",
+    "fuse.jmtpfs",
+    "fuse.kio-fuse",
+    "fuse.mtpfs",
     "fuse.portal",
+    "fuse.simple-mtpfs",
     "fusectl",
     "hugetlbfs",
     "mqueue",
@@ -1225,6 +1251,7 @@ TransferResult Restorer::run() {
         return !ignored && real != dir && has_own_ancestor(real);
     };
 
+    const std::string mounts = read_proc_file(request_.mount_table);
     for (const Group& group : groups) {
         if (transfer_stopped(token_, callbacks_)) {
             result_.cancelled = true;
@@ -1234,6 +1261,10 @@ TransferResult Restorer::run() {
         const std::string original = group.item.info.original.filename().string();
         progress_.current = original;
         // Checked before a folder is made: a restore that can only fail makes nothing.
+        if (is_phone_path(mounts, directory)) {
+            result_.errors.push_back(std::format("{}: {}", original, phone_read_only_text()));
+            continue;
+        }
         if (group.item.info.outside) {
             result_.errors.push_back(
                 core::trf("{}: its trash entry points outside its disk: not restored", original));
