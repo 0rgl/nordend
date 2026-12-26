@@ -9,10 +9,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/0rgl/nordend/releases/tag/v0.19.2"><img src="https://img.shields.io/badge/release-v0.19.2-2a6a9e" alt="release v0.19.2"></a>
+  <a href="https://github.com/0rgl/nordend/releases/tag/v0.19.5"><img src="https://img.shields.io/badge/release-v0.19.5-2a6a9e" alt="release v0.19.5"></a>
   <img src="https://img.shields.io/badge/C%2B%2B-23-00599C?logo=cplusplus&logoColor=white" alt="C++23">
   <img src="https://img.shields.io/badge/Wayland-native-FFBC00?logo=wayland&logoColor=black" alt="Wayland native">
-  <img src="https://img.shields.io/badge/tests-1303%20%C2%B7%20ASan%20%C2%B7%20TSan-4B32C3" alt="1303 tests, ASan, TSan">
+  <img src="https://img.shields.io/badge/tests-1352%20%C2%B7%20ASan%20%C2%B7%20TSan-4B32C3" alt="1352 tests, ASan, TSan">
   <img src="https://img.shields.io/badge/fuzzed-14%20parsers-c0392b" alt="14 parsers fuzzed">
   <a href="https://github.com/0rgl/nordend/actions/workflows/ci.yml"><img src="https://github.com/0rgl/nordend/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <img src="https://img.shields.io/badge/license-MIT-3DA639" alt="MIT license">
@@ -25,12 +25,11 @@
 </p>
 
 > [!NOTE]
-> **Latest update · Nordend 0.19.2**
+> **Latest update · Nordend 0.19.5**
 >
-> **More fixes for bugs that could lose or damage files.** File commands act only on the file
-> Quick Look shows. The originals of files dropped from another program as a move stay safe if the
-> copy fails. Replace writes the new file to the disk before the old one goes, and a disk in use
-> cannot be unmounted, locked or ejected from Nordend.
+> **Fixes for files, the Trash, network shares, archives and search.** Files written to network
+> shares through gvfs are checked. Each `.xmp` in the Trash stays with its own photo. Search
+> ignores case in every alphabet.
 > [Install it](#install).
 
 ## Install
@@ -53,7 +52,7 @@ Nordend needs 14): the script says so.
 Download it, read it, run it:
 
 ```sh
-curl -fLO https://raw.githubusercontent.com/0rgl/nordend/v0.19.2/scripts/nordend-setup
+curl -fLO https://raw.githubusercontent.com/0rgl/nordend/v0.19.5/scripts/nordend-setup
 less nordend-setup
 sh nordend-setup           # asks what to do; or: sh nordend-setup install
 ```
@@ -137,7 +136,7 @@ cp -r /tmp/nordend/packaging/void/nordend srcpkgs/
 sudo xbps-install -R hostdir/binpkgs nordend
 ```
 
-The package is the latest release, **0.19.2**. What `main` gains after it comes with the next
+The package is the latest release, **0.19.5**. What `main` gains after it comes with the next
 release; to have it at once, build from source.
 
 </details>
@@ -229,7 +228,7 @@ command and it shows where things stand and asks what to do, or name the command
 A new release, for example:
 
 ```sh
-nordend-setup check     # ✓ Nordend 0.19.2 is out: nordend-setup update
+nordend-setup check     # ✓ Nordend 0.19.5 is out: nordend-setup update
 nordend-setup update    # builds and installs it; your settings stay
 ```
 
@@ -536,9 +535,9 @@ The latest three; every release is in [CHANGELOG.md](CHANGELOG.md):
 
 | Version | What it brought |
 |---|---|
+| [0.19.5](https://github.com/0rgl/nordend/releases/tag/v0.19.5), 2026-12-26 | Files written through gvfs, for example to WebDAV, are checked; each trashed `.xmp` stays with its own photo; a link does not replace the file it leads to; two versions of a file restored together are both kept (#313, #315); archives with more than 256 levels of folders are not opened (#309, #310); shares that do not answer no longer block jobs, the file chooser or the sidebar (#311); search ignores case in every alphabet, and smaller fixes (#312) |
 | [0.19.2](https://github.com/0rgl/nordend/releases/tag/v0.19.2), 2026-12-24 | File commands act only on the file shown in Quick Look, a dropped move no longer lets the other program delete the originals, Replace writes the new file to the disk first, and a disk in use cannot be ejected (#303); nine smaller fixes for renames, copies, archives, Redo and the save dialog (#304) |
 | [0.19.1](https://github.com/0rgl/nordend/releases/tag/v0.19.1), 2026-12-23 | Files are no longer lost when moved between two paths to the same folder, changed during a move, trashed while Empty Trash is asking, or edited after opening from an archive (#299); only copies to and from phones and gvfs or kio-fuse folders, from Bradly7412's #298 (#300); an option to open every tab in split view (#297) |
-| [0.19.0](https://github.com/0rgl/nordend/releases/tag/v0.19.0), 2026-12-23 | A cancelled move of a folder to another disk no longer loses files (#293); Find Files results as a folder, with file operations, from kobzar's #217 (#289, #290, #291); LUKS disks in Drives (#288); names that FAT, exFAT and NTFS refuse are changed, and given back by Ctrl+Z (#285, #287, #294); swapped folders are not followed (#294); a tab bar that scrolls (#286); alternating row colours, by didntchooseaname (#282) |
 
 ## What's next
 
