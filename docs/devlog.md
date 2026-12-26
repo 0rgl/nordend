@@ -4,6 +4,20 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-26 — Phones and cameras are read-only
+
+**Done**
+- Nordend opens and copies files from phones and cameras, and refuses every operation that would
+  change one before it starts. A device may report a wrong size, and a write to it may be told as
+  done when it was not.
+- `fs::is_phone_path()` decides from the mount table: `fuse.mtpfs`, `fuse.jmtpfs`,
+  `fuse.simple-mtpfs`, `fuse.aft-mtp-mount`, `fuse.gphotofs` and `fuse.ifuse` by type, `mtp:`,
+  `gphoto2:` and `afc:` folders in the gvfs mount, `camera` and `mtp` in kio-fuse. Network shares on
+  the same gvfs mount stay writable.
+- Reading a folder reads the mount table once more, on the worker: 13 µs.
+
+---
+
 ## 2026-12-26 — A pacman repository for Arch Linux
 
 **Done**
