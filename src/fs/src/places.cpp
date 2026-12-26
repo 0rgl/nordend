@@ -132,6 +132,210 @@ bool is_folder(const std::filesystem::path& path) {
     return std::filesystem::is_directory(path, ignored);
 }
 
+std::string ascii_lower(std::string_view text) {
+    std::string out(text.size(), '\0');
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
+        out[i] = c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+    }
+    return out;
+}
+
+bool is_network_scheme(std::string_view scheme) {
+    static constexpr std::array<std::string_view, 8> kSchemes{"smb",  "sftp",  "ssh", "ftp",
+                                                              "ftps", "ftpis", "dav", "davs"};
+    return std::ranges::find(kSchemes, scheme) != kSchemes.end();
+}
+
+bool decode_strict(std::string_view raw, bool reject_slash, std::string& out) {
+    out.clear();
+    out.reserve(raw.size());
+    for (std::size_t i = 0; i < raw.size(); ++i) {
+        char c = raw[i];
+        if (c == '%') {
+            if (i + 2 >= raw.size()) {
+                return false;
+            }
+            const int hi = hex_digit(raw[i + 1]);
+            const int lo = hex_digit(raw[i + 2]);
+            if (hi < 0 || lo < 0) {
+                return false;
+            }
+            const auto byte = static_cast<unsigned char>((hi << 4) | lo);
+            if (byte < 0x20U || byte == 0x7FU || (reject_slash && byte == '/')) {
+                return false;
+            }
+            c = static_cast<char>(byte);
+            i += 2;
+        } else {
+            const auto byte = static_cast<unsigned char>(c);
+            if (byte < 0x20U || byte == 0x7FU) {
+                return false;
+            }
+        }
+        out.push_back(c);
+    }
+    return true;
+}
+
+struct ParsedNetworkBookmark {
+    std::string clean_uri;
+    std::string key;
+    std::string scheme;
+    std::string host;
+    std::string default_label;
+    std::string label;
+};
+
+std::optional<ParsedNetworkBookmark> parse_network_bookmark_line(std::string_view line) {
+    line = trim(line);
+    if (line.empty()) {
+        return std::nullopt;
+    }
+    const std::size_t space = line.find(' ');
+    const std::string_view raw_uri = line.substr(0, space);
+    if (raw_uri.size() > 4096U) {
+        return std::nullopt;
+    }
+    const std::size_t sep = raw_uri.find("://");
+    if (sep == std::string_view::npos || sep == 0) {
+        return std::nullopt;
+    }
+    const std::string scheme = ascii_lower(raw_uri.substr(0, sep));
+    if (!is_network_scheme(scheme)) {
+        return std::nullopt;
+    }
+    std::string_view rest = raw_uri.substr(sep + 3);
+    std::string_view suffix;
+    if (const std::size_t q_or_hash = rest.find_first_of("?#");
+        q_or_hash != std::string_view::npos) {
+        suffix = rest.substr(q_or_hash);
+        rest = rest.substr(0, q_or_hash);
+    }
+    const std::size_t path_start = rest.find('/');
+    const std::string_view authority =
+        path_start == std::string_view::npos ? rest : rest.substr(0, path_start);
+    const std::string_view raw_path =
+        path_start == std::string_view::npos ? std::string_view{} : rest.substr(path_start);
+    if (authority.empty()) {
+        return std::nullopt;
+    }
+
+    std::string_view raw_user;
+    std::string_view hostport = authority;
+    if (const std::size_t at = authority.rfind('@'); at != std::string_view::npos) {
+        const std::string_view userinfo = authority.substr(0, at);
+        hostport = authority.substr(at + 1);
+        const std::size_t colon = userinfo.find(':');
+        raw_user = colon == std::string_view::npos ? userinfo : userinfo.substr(0, colon);
+        std::string check_user;
+        if (!decode_strict(raw_user, false, check_user)) {
+            return std::nullopt;
+        }
+    }
+    if (hostport.empty()) {
+        return std::nullopt;
+    }
+
+    std::string host;
+    std::string_view port_part;
+    if (hostport.front() == '[') {
+        const std::size_t close = hostport.find(']');
+        if (close == std::string_view::npos || close <= 1) {
+            return std::nullopt;
+        }
+        host = std::string{hostport.substr(0, close + 1)};
+        port_part = hostport.substr(close + 1);
+        if (!port_part.empty() && port_part.front() != ':') {
+            return std::nullopt;
+        }
+    } else {
+        const std::size_t colon = hostport.find(':');
+        const std::string_view raw_host =
+            colon == std::string_view::npos ? hostport : hostport.substr(0, colon);
+        if (colon != std::string_view::npos) {
+            port_part = hostport.substr(colon);
+        }
+        if (!decode_strict(raw_host, true, host) || host.empty() ||
+            host.find_first_of("/[]: \t") != std::string::npos) {
+            return std::nullopt;
+        }
+    }
+    if (!port_part.empty()) {
+        const std::string_view digits = port_part.substr(1);
+        if (digits.empty() || digits.size() > 5 ||
+            !std::ranges::all_of(digits, [](char c) { return c >= '0' && c <= '9'; })) {
+            return std::nullopt;
+        }
+    }
+
+    std::vector<std::string> segments;
+    for (std::size_t pos = 0; pos < raw_path.size();) {
+        const std::size_t slash = raw_path.find('/', pos);
+        const std::size_t end = slash == std::string_view::npos ? raw_path.size() : slash;
+        const std::string_view seg = raw_path.substr(pos, end - pos);
+        if (!seg.empty()) {
+            std::string decoded;
+            if (!decode_strict(seg, true, decoded)) {
+                return std::nullopt;
+            }
+            if (decoded != "." && decoded != "..") {
+                segments.push_back(std::move(decoded));
+            }
+        }
+        if (slash == std::string_view::npos) {
+            break;
+        }
+        pos = slash + 1;
+    }
+
+    std::string clean_uri = scheme + "://";
+    if (!raw_user.empty()) {
+        clean_uri += raw_user;
+        clean_uri += '@';
+    }
+    clean_uri += hostport;
+    clean_uri += raw_path;
+    clean_uri += suffix;
+
+    std::string key = scheme + "://";
+    if (!raw_user.empty()) {
+        key += raw_user;
+        key += '@';
+    }
+    key += ascii_lower(host);
+    key += port_part;
+    std::string_view norm_path = raw_path;
+    while (norm_path.size() > 1 && norm_path.ends_with('/')) {
+        norm_path.remove_suffix(1);
+    }
+    if (!norm_path.empty() && norm_path != "/") {
+        key += norm_path;
+    }
+
+    std::string share;
+    if (!segments.empty()) {
+        share = scheme == "smb" ? segments.front() : segments.back();
+    }
+    const std::string default_label = share.empty() ? host : core::trf("{} on {}", share, host);
+    const std::string_view file_label =
+        space == std::string_view::npos ? std::string_view{} : trim(line.substr(space + 1));
+
+    return ParsedNetworkBookmark{
+        .clean_uri = std::move(clean_uri),
+        .key = std::move(key),
+        .scheme = scheme,
+        .host = host,
+        .default_label = default_label,
+        .label = file_label.empty() ? default_label : std::string{file_label},
+    };
+}
+
+std::string network_bookmark_key(std::string_view uri) {
+    const std::optional<ParsedNetworkBookmark> parsed = parse_network_bookmark_line(uri);
+    return parsed ? parsed->key : std::string{};
+}
+
 }  // namespace
 
 PlaceSources PlaceSources::from_environment() {
@@ -205,6 +409,28 @@ std::vector<Place> parse_bookmarks(std::string_view text) {
                           .path = path,
                           .icon = "bookmark",
                           .disk = {}});
+    });
+    return places;
+}
+
+std::vector<Place> parse_network_bookmarks(std::string_view text) {
+    std::vector<Place> places;
+    std::set<std::string> seen;
+    for_each_line(text, [&](std::string_view line) {
+        std::optional<ParsedNetworkBookmark> parsed = parse_network_bookmark_line(line);
+        if (!parsed || !seen.insert(parsed->key).second) {
+            return;
+        }
+        Place place{.section = Place::Section::network,
+                    .label = std::move(parsed->label),
+                    .path = {},
+                    .icon = "server",
+                    .disk = {.volume = {}, .mounted = false}};
+        place.network = {.uri = std::move(parsed->clean_uri),
+                         .scheme = std::move(parsed->scheme),
+                         .host = std::move(parsed->host),
+                         .default_label = std::move(parsed->default_label)};
+        places.push_back(std::move(place));
     });
     return places;
 }
@@ -381,6 +607,95 @@ std::optional<std::string> move_bookmark(std::string_view text, const std::files
     }
     if (!place || (step < 0 && *place == 0) || (step > 0 && *place + 1 >= shown.size()) ||
         step == 0) {
+        return std::nullopt;
+    }
+    const std::size_t other = step < 0 ? *place - 1 : *place + 1;
+    std::swap(file.lines[shown[*place]], file.lines[shown[other]]);
+    return file.text();
+}
+
+std::optional<std::string> remove_network_bookmark(std::string_view text, std::string_view uri) {
+    const std::string target_key = network_bookmark_key(uri);
+    if (target_key.empty()) {
+        return std::nullopt;
+    }
+    std::string out;
+    bool removed = false;
+    while (!text.empty()) {
+        const std::size_t end = std::min(text.find('\n'), text.size());
+        const std::string_view line = text.substr(0, std::min(end + 1, text.size()));
+        const std::optional<ParsedNetworkBookmark> parsed =
+            parse_network_bookmark_line(text.substr(0, end));
+        if (parsed && parsed->key == target_key) {
+            removed = true;
+        } else {
+            out += line;
+        }
+        text.remove_prefix(line.size());
+    }
+    if (!removed) {
+        return std::nullopt;
+    }
+    return out;
+}
+
+std::optional<std::string> rename_network_bookmark(std::string_view text, std::string_view uri,
+                                                   std::string_view label) {
+    const std::string target_key = network_bookmark_key(uri);
+    if (target_key.empty()) {
+        return std::nullopt;
+    }
+    BookmarkLines file{text};
+    std::optional<std::size_t> at;
+    std::string default_label;
+    for (std::size_t i = 0; i < file.lines.size(); ++i) {
+        if (const std::optional<ParsedNetworkBookmark> parsed =
+                parse_network_bookmark_line(file.lines[i]);
+            parsed && parsed->key == target_key) {
+            at = i;
+            default_label = parsed->default_label;
+            break;
+        }
+    }
+    if (!at) {
+        return std::nullopt;
+    }
+    std::string& line = file.lines[*at];
+    std::string raw_uri{split_bookmark(line).first};
+    std::string clean;
+    for (const char c : trim(label)) {
+        clean += c == '\n' || c == '\r' || c == '\t' ? ' ' : c;
+    }
+    if (!clean.empty() && clean != default_label) {
+        raw_uri += ' ';
+        raw_uri += clean;
+    }
+    line = std::move(raw_uri);
+    return file.text();
+}
+
+std::optional<std::string> move_network_bookmark(std::string_view text, std::string_view uri,
+                                                 int step) {
+    const std::string target_key = network_bookmark_key(uri);
+    if (target_key.empty() || step == 0) {
+        return std::nullopt;
+    }
+    BookmarkLines file{text};
+    std::vector<std::size_t> shown;
+    std::set<std::string> seen;
+    std::optional<std::size_t> place;
+    for (std::size_t i = 0; i < file.lines.size(); ++i) {
+        const std::optional<ParsedNetworkBookmark> parsed =
+            parse_network_bookmark_line(file.lines[i]);
+        if (!parsed || !seen.insert(parsed->key).second) {
+            continue;
+        }
+        if (!place && parsed->key == target_key) {
+            place = shown.size();
+        }
+        shown.push_back(i);
+    }
+    if (!place || (step < 0 && *place == 0) || (step > 0 && *place + 1 >= shown.size())) {
         return std::nullopt;
     }
     const std::size_t other = step < 0 ? *place - 1 : *place + 1;
@@ -1049,9 +1364,10 @@ std::vector<Place> load_places(const PlaceSources& sources) {
                       .disk = {},
                       .key = "trash"});
 
-    std::ranges::move(
-        parse_bookmarks(core::read_text_file(sources.config_home / "gtk-3.0" / "bookmarks").text),
-        std::back_inserter(places));
+    const std::string bookmarks_text =
+        core::read_text_file(sources.config_home / "gtk-3.0" / "bookmarks").text;
+    std::ranges::move(parse_bookmarks(bookmarks_text), std::back_inserter(places));
+    std::ranges::move(parse_network_bookmarks(bookmarks_text), std::back_inserter(places));
     places.push_back({.section = Place::Section::drives,
                       .label = core::translatable("File system"),
                       .path = "/",
@@ -1134,7 +1450,7 @@ std::vector<Place> arrange_places(std::vector<Place> places, const SidebarRules&
         const auto last = std::find_if(first, places.end(), [section](const Place& place) {
             return place.section != section;
         });
-        if (section == Place::Section::bookmarks) {
+        if (section == Place::Section::bookmarks || section == Place::Section::network) {
             std::move(first, last, std::back_inserter(out));
             first = last;
             continue;

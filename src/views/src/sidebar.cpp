@@ -34,10 +34,17 @@ std::string_view title_of(fs::Place::Section section) {
             return core::tr("PLACES");
         case fs::Place::Section::bookmarks:
             return core::tr("BOOKMARKS");
+        case fs::Place::Section::network:
+            return core::tr("NETWORK");
         case fs::Place::Section::drives:
             return core::tr("DRIVES");
     }
     return {};
+}
+
+bool place_mounted(const fs::Place& place) noexcept {
+    return place.section == fs::Place::Section::network ? place.network.mounted
+                                                        : place.disk.mounted;
 }
 
 // path is inside (or is) folder, comparing whole components.
@@ -94,6 +101,7 @@ void Sidebar::set_places(std::vector<fs::Place> places) {
     std::filesystem::path at_path;
     std::string at_volume;
     std::string at_encrypted;
+    std::string at_uri;
     std::string at_label;
     if (cursor_ && *cursor_ < places_.size()) {
         had_cursor = true;
@@ -102,6 +110,7 @@ void Sidebar::set_places(std::vector<fs::Place> places) {
         at_path = kept.path;
         at_volume = kept.disk.volume;
         at_encrypted = kept.disk.encrypted;
+        at_uri = kept.network.uri;
         at_label = kept.label;
     }
     places_ = std::move(places);
@@ -110,6 +119,9 @@ void Sidebar::set_places(std::vector<fs::Place> places) {
         const auto same = [&](const fs::Place& place) {
             if (place.section != at_section) {
                 return false;
+            }
+            if (at_section == fs::Place::Section::network && !at_uri.empty()) {
+                return place.network.uri == at_uri;
             }
             if (!at_volume.empty() && place.disk.volume == at_volume) {
                 return true;
@@ -121,10 +133,13 @@ void Sidebar::set_places(std::vector<fs::Place> places) {
                    place.path.empty() && place.disk.volume.empty() &&
                    place.disk.encrypted.empty() && place.label == at_label;
         };
-        // The path first: a disk mounted at two folders has two places.
-        auto it = std::ranges::find_if(places_, [&](const fs::Place& place) {
-            return !at_path.empty() && place.section == at_section && place.path == at_path;
-        });
+        // Network places match by sanitized URI (their path changes on connect/disconnect).
+        auto it = at_section == fs::Place::Section::network && !at_uri.empty()
+                      ? std::ranges::find_if(places_, same)
+                      : std::ranges::find_if(places_, [&](const fs::Place& place) {
+                            return !at_path.empty() && place.section == at_section &&
+                                   place.path == at_path;
+                        });
         if (it == places_.end()) {
             it = std::ranges::find_if(places_, same);
         }
@@ -138,10 +153,20 @@ void Sidebar::set_places(std::vector<fs::Place> places) {
     if (focused_ && !cursor_ && !places_.empty()) {
         cursor_ = 0;
     }
-    if (renaming_ && std::ranges::none_of(places_, [&](const fs::Place& place) {
-            return place.section == fs::Place::Section::bookmarks && place.path == *renaming_;
-        })) {
-        renaming_.reset();  // gone meanwhile (another program changed the bookmarks)
+    if (renaming_active_) {
+        const bool still_there = std::ranges::any_of(places_, [&](const fs::Place& place) {
+            if (renaming_network_) {
+                return place.section == fs::Place::Section::network &&
+                       place.network.uri == renaming_uri_;
+            }
+            return place.section == fs::Place::Section::bookmarks && place.path == renaming_folder_;
+        });
+        if (!still_there) {
+            renaming_active_ = false;
+            renaming_network_ = false;
+            renaming_folder_.clear();
+            renaming_uri_.clear();
+        }
     }
     hovered_.reset();
     current_.reset();
@@ -368,14 +393,19 @@ void Sidebar::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme::
         const auto at = static_cast<std::size_t>(it - rows_.begin());
         const std::optional<FolderTree::Fold> fold = fold_at(row);
         // The label being edited: its field on a quiet row, not on the cursor's colour.
-        const bool editing = own && renaming_ && place.section == fs::Place::Section::bookmarks &&
-                             place.path == *renaming_;
+        const bool editing = own && renaming_active_ &&
+                             (renaming_network_ ? (place.section == fs::Place::Section::network &&
+                                                   place.network.uri == renaming_uri_)
+                                                : (place.section == fs::Place::Section::bookmarks &&
+                                                   place.path == renaming_folder_));
         const bool is_cursor = focused_ && cursor_ == i && cursor_folder_ == row.folder && !editing;
         const bool is_current = current_ == i && current_folder_ == row.folder;
-        const bool drop = own && drop_target_ == place.path;
-        // A disk not mounted is quieter until a click mounts it; so is a folder that could not
-        // be read.
-        const bool quiet = !place.disk.mounted || (!own && fold == FolderTree::Fold::failed);
+        const bool drop = own && !place.path.empty() && drop_target_ == place.path;
+        // A disk or share not mounted is quieter until a click mounts it; so is a folder that
+        // could not be read.
+        const bool connecting =
+            own && place.section == fs::Place::Section::network && place.network.connecting;
+        const bool quiet = !place_mounted(place) || (!own && fold == FolderTree::Fold::failed);
         std::optional<ui::Color> fill;
         ui::Color icon = quiet ? palette.on_surface_variant : palette.primary;
         ui::Color text = quiet ? palette.on_surface_variant : palette.on_surface;
@@ -409,11 +439,13 @@ void Sidebar::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme::
         icons.draw(renderer, own ? place.icon : "folder", bounds.x + kIconLeft + left,
                    y + ((kRowHeight - kIconSize) / 2.0F), kIconSize, icon);
         float text_room = bounds.width - kTextLeft - left - kInset - 4.0F;
-        if (own && place.disk.ejectable) {
-            const ui::Rect eject{bounds.right() - kInset - 6.0F - kEjectSize,
-                                 y + ((kRowHeight - kEjectSize) / 2.0F), kEjectSize, kEjectSize};
-            eject_rects_[i] = eject;
-            icons.draw(renderer, "player-eject", eject.x, eject.y, kEjectSize,
+        const bool show_network_disconnect = own && place.section == fs::Place::Section::network &&
+                                             place.network.mounted && !connecting;
+        if (own && (place.disk.ejectable || show_network_disconnect || connecting)) {
+            const ui::Rect action{bounds.right() - kInset - 6.0F - kEjectSize,
+                                  y + ((kRowHeight - kEjectSize) / 2.0F), kEjectSize, kEjectSize};
+            eject_rects_[i] = action;
+            icons.draw(renderer, connecting ? "x" : "player-eject", action.x, action.y, kEjectSize,
                        hovered_eject_ == i ? icon : text.with_alpha(0.7F));
             text_room -= kEjectSize + 8.0F;
         }
@@ -430,6 +462,15 @@ void Sidebar::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme::
             continue;
         }
         const std::string name = own ? place_label(place) : row.folder.filename().string();
+        if (connecting) {
+            renderer.draw_text(name, bounds.x + kTextLeft + left, y + 2.0F, 12.0F, text,
+                               std::max(1.0F, text_room), ui::Ellipsis::middle);
+            renderer.draw_text(
+                core::tr("Connecting…"), bounds.x + kTextLeft + left, y + 16.0F, 10.5F,
+                is_cursor ? palette.on_primary.with_alpha(0.85F) : palette.on_surface_variant,
+                std::max(1.0F, text_room), ui::Ellipsis::end);
+            continue;
+        }
         std::optional<float> usage;
         if (own && place.disk.mounted && !place.path.empty() &&
             place.section == fs::Place::Section::drives) {
@@ -462,7 +503,8 @@ void Sidebar::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme::
         // After the last bookmark, or where the first one would go: after the places.
         float line = kTop;
         for (const Row& row : rows_) {
-            if (row.place && row.section != fs::Place::Section::drives) {
+            if (row.place && (row.section == fs::Place::Section::places ||
+                              row.section == fs::Place::Section::bookmarks)) {
                 line = row.top + kRowHeight;
             }
         }
@@ -628,6 +670,16 @@ std::optional<ui::Rect> Sidebar::eject_icon(const std::filesystem::path& path) c
     return std::nullopt;
 }
 
+std::optional<ui::Rect> Sidebar::network_action_icon(std::string_view uri) const {
+    for (std::size_t i = 0; i < places_.size() && i < eject_rects_.size(); ++i) {
+        if (places_[i].section == fs::Place::Section::network && places_[i].network.uri == uri &&
+            !eject_rects_[i].empty()) {
+            return eject_rects_[i];
+        }
+    }
+    return std::nullopt;
+}
+
 void Sidebar::pointer(const ui::PointerEvent& event, Clock::time_point now) {
     using Kind = ui::PointerEvent::Kind;
     switch (event.kind) {
@@ -690,13 +742,20 @@ void Sidebar::pointer(const ui::PointerEvent& event, Clock::time_point now) {
                 break;
             }
             if (const std::optional<std::size_t> place = rows_[*row].place) {
-                const bool on_eject = *place < eject_rects_.size() &&
-                                      !eject_rects_[*place].empty() &&
-                                      event.x >= eject_rects_[*place].x - 4.0F &&
-                                      event.x < eject_rects_[*place].right() + 4.0F;
-                if (on_eject && eject_) {
-                    const fs::Place chosen = places_[*place];  // eject_ may replace the places
-                    eject_(chosen);
+                const bool on_action = *place < eject_rects_.size() &&
+                                       !eject_rects_[*place].empty() &&
+                                       event.x >= eject_rects_[*place].x - 4.0F &&
+                                       event.x < eject_rects_[*place].right() + 4.0F;
+                if (on_action) {
+                    const fs::Place chosen = places_[*place];  // callback may replace places
+                    if (chosen.section == fs::Place::Section::network &&
+                        chosen.network.connecting) {
+                        if (cancel_connect_) {
+                            cancel_connect_(chosen);
+                        }
+                    } else if (eject_) {
+                        eject_(chosen);
+                    }
                 } else {
                     choose(*place);
                 }
@@ -719,7 +778,27 @@ void Sidebar::start_rename(const std::filesystem::path& folder) {
     if (it == places_.end()) {
         return;
     }
-    renaming_ = folder;
+    renaming_active_ = true;
+    renaming_network_ = false;
+    renaming_folder_ = folder;
+    renaming_uri_.clear();
+    renaming_from_ = it->label;
+    field_.set_text(it->label);
+    field_.select_all();
+    redraw_();
+}
+
+void Sidebar::start_rename_network(const std::string& uri) {
+    const auto it = std::ranges::find_if(places_, [&](const fs::Place& place) {
+        return place.section == fs::Place::Section::network && place.network.uri == uri;
+    });
+    if (it == places_.end()) {
+        return;
+    }
+    renaming_active_ = true;
+    renaming_network_ = true;
+    renaming_folder_.clear();
+    renaming_uri_ = uri;
     renaming_from_ = it->label;
     field_.set_text(it->label);
     field_.select_all();
@@ -727,7 +806,7 @@ void Sidebar::start_rename(const std::filesystem::path& folder) {
 }
 
 bool Sidebar::rename_key(const ui::KeyEvent& event) {
-    if (!renaming_) {
+    if (!renaming_active_) {
         return false;
     }
     const bool plain = !event.modifiers.ctrl && !event.modifiers.alt;
@@ -742,7 +821,7 @@ bool Sidebar::rename_key(const ui::KeyEvent& event) {
 }
 
 bool Sidebar::rename_pointer(const ui::PointerEvent& event) {
-    if (!renaming_) {
+    if (!renaming_active_) {
         return false;
     }
     if (field_.drag(event)) {
@@ -765,7 +844,7 @@ bool Sidebar::rename_pointer(const ui::PointerEvent& event) {
 }
 
 void Sidebar::paste(std::string_view text) {
-    if (!renaming_) {
+    if (!renaming_active_) {
         return;
     }
     std::string line;
@@ -779,7 +858,7 @@ void Sidebar::paste(std::string_view text) {
 }
 
 std::string Sidebar::cut() {
-    if (!renaming_) {
+    if (!renaming_active_) {
         return {};
     }
     std::string text = field_.cut();
@@ -790,21 +869,33 @@ std::string Sidebar::cut() {
 }
 
 void Sidebar::confirm_rename() {
-    if (!renaming_) {
+    if (!renaming_active_) {
         return;
     }
-    const std::filesystem::path folder = *renaming_;
+    const bool is_network = renaming_network_;
+    const std::filesystem::path folder = std::exchange(renaming_folder_, {});
+    const std::string uri = std::exchange(renaming_uri_, {});
     const std::string label = field_.text();
-    renaming_.reset();
+    renaming_active_ = false;
+    renaming_network_ = false;
     redraw_();
-    if (label != renaming_from_ && rename_) {
-        rename_(folder, label);
+    if (label != renaming_from_) {
+        if (is_network) {
+            if (rename_network_) {
+                rename_network_(uri, label);
+            }
+        } else if (rename_) {
+            rename_(folder, label);
+        }
     }
 }
 
 void Sidebar::cancel_rename() {
-    if (renaming_) {
-        renaming_.reset();
+    if (renaming_active_) {
+        renaming_active_ = false;
+        renaming_network_ = false;
+        renaming_folder_.clear();
+        renaming_uri_.clear();
         redraw_();
     }
 }
@@ -823,6 +914,8 @@ bool Sidebar::edit_key(const ui::KeyEvent& event) {
     if (rename) {
         if (place.section == fs::Place::Section::bookmarks) {
             start_rename(place.path);
+        } else if (place.section == fs::Place::Section::network) {
+            start_rename_network(place.network.uri);
         }
     } else if (move_) {
         move_(place, event.keysym == XKB_KEY_Up ? -1 : 1);
@@ -845,9 +938,14 @@ void Sidebar::set_cursor_to(const std::filesystem::path& path) {
 
 void Sidebar::set_cursor_to(const fs::Place& place) {
     const auto it = std::ranges::find_if(places_, [&place](const fs::Place& other) {
-        return other.section == place.section && other.key == place.key &&
-               other.disk.volume == place.disk.volume && other.disk.uuid == place.disk.uuid &&
-               other.path == place.path;
+        if (other.section != place.section) {
+            return false;
+        }
+        if (place.section == fs::Place::Section::network) {
+            return other.network.uri == place.network.uri;
+        }
+        return other.key == place.key && other.disk.volume == place.disk.volume &&
+               other.disk.uuid == place.disk.uuid && other.path == place.path;
     });
     if (it != places_.end()) {
         const auto next = static_cast<std::size_t>(it - places_.begin());

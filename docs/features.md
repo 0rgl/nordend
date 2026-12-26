@@ -662,9 +662,9 @@ README's [What's next](../README.md#whats-next).
   status bar names it. A click on the Folder title sorts by folder. Nothing can be pasted, dropped
   or made in the results.
 - **Sidebar:** Places (your home and its folders: Downloads, Pictures… in your language, from
-  `user-dirs.dirs`, and the Trash), your GTK bookmarks (shared with other file managers) and
-  Drives: the file system first, then the disks. A disk appears as soon as it is mounted and
-  disappears when it is unmounted.
+  `user-dirs.dirs`, and the Trash), your GTK bookmarks, Network shares (shown between Bookmarks
+  and Drives only when network bookmarks are present) and Drives: the file system first, then the
+  disks. A disk appears as soon as it is mounted and disappears when it is unmounted.
   Ctrl+B hides the sidebar, and F6 moves the keyboard into it and back.
   **Order and hiding** (`places_order`, `places_hidden`, `drives_order`, `drives_hidden` under
   `[sidebar]` in `config.toml`, read live; `devices_order` and `devices_hidden`, their names
@@ -687,6 +687,13 @@ README's [What's next](../README.md#whats-next).
   past them, and follows changes on disk while unfolded; hidden folders only with Ctrl+H. A link
   back to a folder above it, or a folder that cannot be read, loses its chevron and says why.
   Levels on a disk are let go before it is unmounted (0rgl's issue #33 and pull request).
+- **Network shares:** bookmarks of `smb`, `sftp`, `ssh`, `ftp`, `ftps`, `ftpis`, `dav` and `davs`
+  addresses have a **NETWORK** section, shown only when there are any. A click connects a share
+  through gvfs and opens it; the icon on its row cancels or disconnects. Its menu copies the address
+  (never a password), renames, moves and removes the bookmark. The password is asked for in the
+  window and can be pasted; "Remember password" is off until you tick it. An unencrypted connection
+  says so first, and Enter never accepts an unknown certificate or SSH key. Thumbnails already made
+  are shown there, but no file is read to make one. Without such bookmarks gvfs is not contacted.
 - **Disks:** through udisks2, a disk plugged in appears among the drives, quieter, without
   mounting itself; a click mounts it and opens it, and a disk that
   mounts read-only says why (an NTFS disk not closed properly) and what fixes it. Mounted local

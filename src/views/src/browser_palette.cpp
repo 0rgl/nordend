@@ -314,9 +314,16 @@ std::vector<PaletteItem> Browser::palette_items() {
 
     // Places, as the sidebar lists them.
     for (const fs::Place& place : places_) {
-        const std::string where = place.path.empty() ? place.disk.volume : place.path.string();
+        const std::string where =
+            place.section == fs::Place::Section::network
+                ? place.network.uri
+                : (place.path.empty() ? place.disk.volume : place.path.string());
         add("go:" + where, core::trf("Go to {}", place_label(place)), "",
             [this, place] { open_place(place); });
+        if (place.section == fs::Place::Section::network && place.network.mounted) {
+            add("disconnect:" + place.network.uri, core::trf("Disconnect {}", place_label(place)),
+                "", [this, place] { unmount_network_place(place); });
+        }
         if (place.section == fs::Place::Section::drives && !place.disk.encrypted.empty()) {
             add("lock:" + place.disk.volume, core::trf("Lock {}", place_label(place)), "",
                 [this, place] { lock_place(place); });

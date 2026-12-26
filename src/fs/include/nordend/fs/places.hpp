@@ -19,7 +19,7 @@ namespace nordend::fs {
 
 // A place the sidebar lists: a folder worth one click.
 struct Place {
-    enum class Section : std::uint8_t { places, bookmarks, drives };
+    enum class Section : std::uint8_t { places, bookmarks, network, drives };
 
     Section section{Section::places};
     std::string label;
@@ -49,6 +49,25 @@ struct Place {
     // empty for a bookmark or a mount.
     std::string key{};  // NOLINT(readability-redundant-member-init): GCC wants one for
                         // designated initializers that leave it out
+
+    // A network bookmark (Section::network) from GTK bookmarks, matched to an active gvfs mount.
+    struct Network {
+        // Sanitized URI without password; credentials are never stored here.
+        std::string uri{};            // NOLINT(readability-redundant-member-init)
+        std::string scheme{};         // NOLINT(readability-redundant-member-init)
+        std::string host{};           // NOLINT(readability-redundant-member-init)
+        std::string default_label{};  // NOLINT(readability-redundant-member-init)
+        // Share mount root under $XDG_RUNTIME_DIR/gvfs when mounted; empty when disconnected.
+        std::filesystem::path mount_point{};  // NOLINT(readability-redundant-member-init)
+        bool mounted{false};
+        bool connecting{false};
+        std::string dbus_id{};      // NOLINT(readability-redundant-member-init)
+        std::string object_path{};  // NOLINT(readability-redundant-member-init)
+
+        bool operator==(const Network&) const = default;
+    };
+
+    Network network{};
 
     bool operator==(const Place&) const = default;
 };
@@ -89,6 +108,23 @@ struct UserDir {
 // The local folders in a GTK bookmarks file ("file:///path%20with%20spaces Label"); other URIs
 // (sftp://, smb://) are left out. Without a label, the folder's name.
 [[nodiscard]] std::vector<Place> parse_bookmarks(std::string_view text);
+
+// Network bookmarks (smb, sftp, ssh, ftp, ftps, ftpis, dav, davs) in a GTK bookmarks file.
+// Passwords are stripped from Place::Network::uri; unknown schemes and duplicates are skipped.
+[[nodiscard]] std::vector<Place> parse_network_bookmarks(std::string_view text);
+
+// Removes network bookmark lines matching uri (ignoring any password in the file).
+[[nodiscard]] std::optional<std::string> remove_network_bookmark(std::string_view text,
+                                                                 std::string_view uri);
+
+// Renames the network bookmark matching uri, keeping its URI token as written in the file.
+[[nodiscard]] std::optional<std::string> rename_network_bookmark(std::string_view text,
+                                                                 std::string_view uri,
+                                                                 std::string_view label);
+
+// Moves the network bookmark matching uri up (step -1) or down (+1) among shown network bookmarks.
+[[nodiscard]] std::optional<std::string> move_network_bookmark(std::string_view text,
+                                                               std::string_view uri, int step);
 
 // The GTK bookmarks file: gtk-3.0/bookmarks in config_home (GTK 4 reads the same one).
 [[nodiscard]] std::filesystem::path bookmarks_file(const PlaceSources& sources);

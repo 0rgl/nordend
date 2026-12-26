@@ -73,6 +73,10 @@ public:
     [[nodiscard]] std::optional<Ready> peek(const std::filesystem::path& file,
                                             std::int64_t modified_ns);
 
+    // Mount table path checked on workers to skip reading files on fuse.gvfsd-fuse (defaults to
+    // /proc/self/mountinfo; overridable in tests).
+    void set_mountinfo(std::filesystem::path path);
+
     // After each frame: cancels what this frame did not ask for, keeps to the budget.
     void end_frame();
 
@@ -117,6 +121,7 @@ private:
     core::WorkerPool& pool_;
     std::shared_ptr<const thumbs::Cache> cache_;
     std::function<void()> redraw_;
+    std::filesystem::path mountinfo_{"/proc/self/mountinfo"};
     std::size_t upload_budget_;
     std::size_t max_failed_slots_;
     std::unordered_map<std::string, Slot> slots_;  // by file, size and mtime

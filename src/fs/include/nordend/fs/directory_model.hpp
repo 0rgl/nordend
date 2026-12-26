@@ -132,6 +132,9 @@ public:
     // why here, error() empty.
     [[nodiscard]] std::string problem() const;
 
+    // Stops watching/loading and marks the folder disconnected with a user-facing error message.
+    void mark_disconnected(std::string problem);
+
     // A folder inside an archive: the archive's tree, and the folder's place in it.
     [[nodiscard]] bool is_archive() const noexcept { return archive_tree_ != nullptr; }
 

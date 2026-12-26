@@ -90,6 +90,11 @@ public:
     // or file is in a skipped folder.
     [[nodiscard]] Thumbnail lookup(const std::filesystem::path& file, Size size) const;
 
+    // Like lookup(), using a caller-supplied mtime (seconds) and reading only the local cache
+    // without calling stat(), access(), or canonicalizing file.
+    [[nodiscard]] Thumbnail lookup_cached(const std::filesystem::path& file, std::int64_t mtime,
+                                          Size size) const;
+
     // Like get(), but never from the cache, and a remembered failure is tried again.
     [[nodiscard]] Thumbnail make(const std::filesystem::path& file, Size size) const;
 
@@ -109,6 +114,9 @@ public:
                        const core::CancelToken& token = {}) const;
 
 private:
+    [[nodiscard]] Thumbnail lookup_for_mtime(const std::filesystem::path& file, std::int64_t mtime,
+                                             Size size) const;
+    [[nodiscard]] bool skipped_lexically(const std::filesystem::path& file) const;
     [[nodiscard]] std::filesystem::path fail_path(const std::filesystem::path& file) const;
     [[nodiscard]] std::vector<std::filesystem::path> forgettable_folders() const;
     [[nodiscard]] Thumbnail make(const std::filesystem::path& file, Size size, bool kept,

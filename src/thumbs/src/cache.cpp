@@ -498,6 +498,19 @@ Thumbnail Cache::lookup(const std::filesystem::path& file, Size size) const {
     if (skipped(file)) {
         return failure("in a skipped folder");
     }
+    return lookup_for_mtime(file, info.st_mtime, size);
+}
+
+Thumbnail Cache::lookup_cached(const std::filesystem::path& file, std::int64_t mtime,
+                               Size size) const {
+    if (skipped_lexically(file)) {
+        return failure("in a skipped folder");
+    }
+    return lookup_for_mtime(file, mtime, size);
+}
+
+Thumbnail Cache::lookup_for_mtime(const std::filesystem::path& file, std::int64_t mtime,
+                                  Size size) const {
     const std::filesystem::path relative = file.lexically_relative(root_);
     if (!relative.empty() && *relative.begin() != "..") {
         return failure("a thumbnail itself");
@@ -512,7 +525,7 @@ Thumbnail Cache::lookup(const std::filesystem::path& file, Size size) const {
         if (cached.empty() || !png_fits(cached, max_side)) {
             continue;
         }
-        const Match match = matches(cached, uri, info.st_mtime);
+        const Match match = matches(cached, uri, mtime);
         // Require matching URI and MTime and reject stale entries even at normal size.
         if (!match.ok || match.stale) {
             continue;
@@ -574,6 +587,15 @@ void Cache::set_skipped(std::span<const std::filesystem::path> folders) {
     }
     const std::scoped_lock lock{skipped_mutex_};
     skipped_ = std::move(skipped);
+}
+
+bool Cache::skipped_lexically(const std::filesystem::path& file) const {
+    std::shared_ptr<Skipped> skipped;
+    {
+        const std::scoped_lock lock{skipped_mutex_};
+        skipped = skipped_;
+    }
+    return skipped && !skipped->folders.empty() && inside_any(normal(file), skipped->folders);
 }
 
 bool Cache::skipped(const std::filesystem::path& file) const {

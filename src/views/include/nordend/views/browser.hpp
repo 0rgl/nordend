@@ -51,6 +51,7 @@
 #include "nordend/views/grid_view.hpp"
 #include "nordend/views/info_pane.hpp"
 #include "nordend/views/name_editor.hpp"
+#include "nordend/views/network_auth_card.hpp"
 #include "nordend/views/operations_panel.hpp"
 #include "nordend/views/pane.hpp"
 #include "nordend/views/passphrase_card.hpp"
@@ -145,6 +146,48 @@ struct Devices {
     // A LUKS volume (Place::Disk::encrypted) unmounted, then locked.
     std::function<void(const std::string& encrypted, Done done)>
         lock{};  // NOLINT(readability-redundant-member-init): as unlock
+};
+
+// Network shares as the app connects them (gvfs); tests give a fake.
+struct NetworkShares {
+    using MountId = std::uint64_t;
+
+    enum class ErrorKind : std::uint8_t {
+        none = 0,
+        invalid_uri,
+        no_gvfs,
+        no_backend,
+        no_fuse,
+        timeout,
+        auth_failed,
+        cancelled,
+        busy,
+        other,
+    };
+
+    struct Error {
+        ErrorKind kind{ErrorKind::none};
+        std::string message{};  // NOLINT(readability-redundant-member-init)
+    };
+
+    using AnswerPassword =
+        std::function<bool(const NetworkAuthCard::PasswordReply& reply, bool aborted)>;
+    using AnswerChoice = std::function<bool(std::size_t choice, bool aborted)>;
+
+    struct MountCallbacks {
+        std::function<void(const NetworkAuthCard::PasswordRequest& prompt, AnswerPassword answer)>
+            on_password;
+        std::function<void(const NetworkAuthCard::QuestionRequest& prompt, AnswerChoice answer)>
+            on_question;
+    };
+
+    using Mounted = std::function<void(const std::filesystem::path& folder, const Error& error)>;
+    using Done = std::function<void(const Error& error)>;
+
+    std::function<MountId(std::string_view uri, MountCallbacks callbacks, Mounted done)> mount;
+    std::function<void(MountId id)> cancel_mount;
+    std::function<void(const std::string& dbus_id, const std::string& object_path, Done done)>
+        unmount;
 };
 
 // A file Enter mounts instead of opening: an .iso (its type and the type's older names).
@@ -621,6 +664,11 @@ public:
     void repoint_bookmark(const std::filesystem::path& from, std::filesystem::path to);
     void move_bookmark(const std::filesystem::path& folder, int step);
 
+    // Network bookmark edits in the GTK bookmarks file (same worker queue).
+    void remove_network_from_sidebar(const std::string& uri);
+    void rename_network_bookmark(const std::string& uri, std::string label);
+    void move_network_bookmark(const std::string& uri, int step);
+
     // Places and Drives arranged from the sidebar's menu and Alt+Up, Alt+Down (issue #54),
     // kept in state.toml. Moving one keeps the whole section's order as shown, which goes
     // before [sidebar] places_order or drives_order; hiding one adds to places_hidden or
@@ -647,7 +695,7 @@ public:
     // The bookmarks file: fs::bookmarks_file() unless set (tests).
     void set_bookmarks_file(std::filesystem::path file) { bookmarks_file_ = std::move(file); }
 
-    // The mount table read when checking sidebar disk usage and read-only phone mounts (tests).
+    // The mount table read for sidebar disk usage, read-only phones and thumbnails (tests).
     void set_mountinfo(std::filesystem::path path);
 
     // Runs once the bookmarks file was written: the app reads the places again.
@@ -655,8 +703,17 @@ public:
 
     void set_devices(Devices devices) { devices_ = std::move(devices); }
 
-    // A place chosen in the sidebar: opened, after mounting a disk that is not mounted.
+    void set_network_shares(NetworkShares shares) { network_ = std::move(shares); }
+
+    // A place chosen in the sidebar: opened, after mounting a disk or connecting a network share.
     void open_place(const fs::Place& place);
+
+    // A network share place: connect (optionally opening in current or new tab), cancel an
+    // in-flight connect, or disconnect (checking disk_busy() and leaving open tabs first).
+    void connect_network_place(const fs::Place& place, bool open_after, bool new_tab);
+    void cancel_network_connect(const std::string& uri);
+    void cancel_all_network_connects();
+    void unmount_network_place(const fs::Place& place);
 
     // A disk's place: mounted (then opened, when open), unmounted, or ejected (unmounted and
     // powered off, the view going home first when it shows that disk), with a message.
@@ -831,6 +888,10 @@ public:
 
     [[nodiscard]] const PassphraseCard& passphrase_card() const noexcept { return passphrase_; }
 
+    [[nodiscard]] const NetworkAuthCard& network_auth_card() const noexcept {
+        return network_auth_;
+    }
+
     [[nodiscard]] const ConfirmDialog& quit_dialog() const noexcept { return quit_confirm_; }
 
     [[nodiscard]] ConfirmDialog& quit_dialog() noexcept { return quit_confirm_; }
@@ -942,6 +1003,9 @@ private:
         std::optional<std::pair<std::filesystem::path, std::string>> rename;  // folder, label
         std::optional<std::pair<std::filesystem::path, std::filesystem::path>> repoint;  // from, to
         std::optional<std::pair<std::filesystem::path, int>> move;  // folder, step
+        std::optional<std::string> remove_network;
+        std::optional<std::pair<std::string, std::string>> rename_network;  // uri, label
+        std::optional<std::pair<std::string, int>> move_network;            // uri, step
     };
 
     void next_bookmark_change();
@@ -1423,6 +1487,7 @@ private:
     UnlockRequest unlock_;
     std::vector<std::string> lock_pending_;  // being unlocked, locked or ejected
     PassphraseCard passphrase_;
+    NetworkAuthCard network_auth_;
     RenamePanel rename_panel_;
     DiskUsagePanel disk_usage_panel_;
     OperationsPanel operations_panel_;
@@ -1506,6 +1571,46 @@ private:
 
     DragAndDrop dnd_;
     Devices devices_;
+    NetworkShares network_;
+
+    struct ActiveNetworkConnect {
+        std::uint64_t seq{0};
+        NetworkShares::MountId mount_id{0};
+        std::string label;
+        std::string server;
+        std::string scheme;
+        bool open_after{false};
+        bool new_tab{false};
+        bool prompted_password{false};
+    };
+
+    std::map<std::string, ActiveNetworkConnect> connecting_;  // keyed by sanitized URI
+    std::uint64_t network_connect_seq_{0};
+
+    // A question gvfs asks while connecting a share. One share has the card until it is connected
+    // or given up, so that what is typed for one server never reaches another.
+    struct AuthPrompt {
+        std::string uri;
+        std::uint64_t seq{0};  // ActiveNetworkConnect::seq; 0 when no share has the card
+        std::function<void()> show;
+        NetworkShares::AnswerPassword password;
+        NetworkShares::AnswerChoice choice;
+
+        void abort();
+    };
+
+    AuthPrompt auth_;
+    std::deque<AuthPrompt> auth_waiting_;
+    std::unordered_set<std::string> unmounting_network_;  // mount points being unmounted by us
+
+    void network_place_menu(const fs::Place& place, float x, float y);
+    void ask_auth(AuthPrompt prompt);
+    void end_auth(std::uint64_t seq);  // aborts what this connect still asks; the next one asks
+    void mark_share_disconnected(const std::filesystem::path& mount_point,
+                                 const std::string& label);
+    [[nodiscard]] static std::string network_error_message(const NetworkShares::Error& error,
+                                                           const std::string& label,
+                                                           const std::string& scheme);
     // Leaves a folder on the disk at mount point before it goes: the view goes home.
     [[nodiscard]] bool is_locked_disk(const std::string& volume) const;
     void ask_passphrase(const fs::Place& place, bool open);

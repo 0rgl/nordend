@@ -553,3 +553,80 @@ TEST_CASE("thumbnails: oversized image is scaled down on a worker before GPU upl
     thumbnails.end_frame();
     CHECK(glGetError() == GL_NO_ERROR);
 }
+
+TEST_CASE("thumbnails: fuse.gvfsd-fuse skips share reads, reuses cache, leaves nfs4 alone") {
+    nordend::test::TempDir dir;
+    const fs::path gvfs_dir = dir.path / "gvfs" / "smb-share:server=nas,share=photos";
+    const fs::path nfs_dir = dir.path / "nfs";
+    const fs::path local_dir = dir.path / "local";
+    fs::create_directories(gvfs_dir);
+    fs::create_directories(nfs_dir);
+    fs::create_directories(local_dir);
+    const fs::path gvfs_img = gvfs_dir / "a.png";
+    // Not created on disk: proves cache reuse on fuse.gvfsd-fuse never stats or reads the share.
+    const fs::path gvfs_cached = gvfs_dir / "cached.png";
+    const fs::path nfs_img = nfs_dir / "b.png";
+    const fs::path local_img = local_dir / "c.png";
+    fs::copy_file(kData / "blocks.png", gvfs_img);
+    fs::copy_file(kData / "blocks.png", nfs_img);
+    fs::copy_file(kData / "blocks.png", local_img);
+
+    const fs::path mountinfo = dir.path / "mountinfo";
+    std::ofstream{mountinfo} << "22 1 0:21 / / rw - ext4 /dev/sda1 rw\n"
+                             << "30 22 0:30 / " << (dir.path / "gvfs").string()
+                             << " rw - fuse.gvfsd-fuse gvfsd-fuse rw\n"
+                             << "31 22 0:31 / " << nfs_dir.string()
+                             << " rw - nfs4 server:/export rw\n";
+
+    const auto cache = std::make_shared<nordend::thumbs::Cache>(dir.path / "cache", "nordend-test");
+    const std::int64_t cached_mtime = 1'700'000'000;
+    {
+        nordend::picture::Image img{.width = 64, .height = 48, .rgba = {}};
+        img.rgba.assign(std::size_t{64} * 48 * 4, 180);
+        const nordend::picture::PngText text{{"Thumb::URI", nordend::thumbs::file_uri(gvfs_cached)},
+                                             {"Thumb::MTime", std::to_string(cached_mtime)},
+                                             {"Software", "GNOME::ThumbnailFactory"}};
+        const std::vector<std::uint8_t> png = nordend::picture::encode_png(img, text);
+        const fs::path target = cache->path_for(gvfs_cached, nordend::thumbs::Size::normal);
+        fs::create_directories(target.parent_path());
+        std::ofstream{target, std::ios::binary}.write(
+            reinterpret_cast<const char*>(png.data()),  // NOLINT: bytes to chars
+            static_cast<std::streamsize>(png.size()));
+    }
+
+    const LoaderGuard restore_loader;
+    std::atomic<int> calls{0};
+    nordend::picture::set_loader([&calls](const nordend::picture::LoadRequest& request) {
+        calls.fetch_add(1);
+        return nordend::formats::image::load(request);
+    });
+
+    nordend::core::EventLoop loop;
+    nordend::core::WorkerPool pool{loop, 2};
+    int arrived = 0;
+    nordend::views::Thumbnails thumbnails{pool, cache, [&arrived] { ++arrived; }};
+    thumbnails.set_mountinfo(mountinfo);
+
+    // Uncached file on fuse.gvfsd-fuse: skipped without invoking the decoder.
+    CHECK(thumbnails.get(gvfs_img, cached_mtime * 1'000'000'000, nordend::thumbs::Size::normal) ==
+          nullptr);
+    thumbnails.end_frame();
+    REQUIRE(run_until(loop, [&arrived] { return arrived == 1; }));
+    CHECK(calls.load() == 0);
+    CHECK(thumbnails.usage().pixel_bytes == 0);
+
+    // Already-cached file on fuse.gvfsd-fuse: loaded from local cache without touching the share.
+    CHECK(thumbnails.get(gvfs_cached, cached_mtime * 1'000'000'000,
+                         nordend::thumbs::Size::normal) == nullptr);
+    thumbnails.end_frame();
+    REQUIRE(run_until(loop, [&arrived] { return arrived == 2; }));
+    CHECK(calls.load() == 0);
+    CHECK(thumbnails.usage().pixel_bytes == std::size_t{64} * 48 * 4);
+
+    // NFS and local ext4 mounts still decode normally.
+    CHECK(thumbnails.get(nfs_img, 0, nordend::thumbs::Size::normal) == nullptr);
+    CHECK(thumbnails.get(local_img, 0, nordend::thumbs::Size::normal) == nullptr);
+    thumbnails.end_frame();
+    REQUIRE(run_until(loop, [&arrived] { return arrived == 4; }));
+    CHECK(calls.load() == 2);
+}

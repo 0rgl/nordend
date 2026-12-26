@@ -5,6 +5,8 @@
 #include <utility>
 #include <vector>
 
+#include "nordend/fs/measure.hpp"
+#include "nordend/fs/places.hpp"
 #include "nordend/picture/scale.hpp"
 
 namespace nordend::views {
@@ -18,6 +20,15 @@ std::string slot_key(const std::filesystem::path& file, std::int64_t modified_ns
     key += '\n';
     key += std::to_string(modified_ns);
     return key;
+}
+
+std::int64_t mtime_seconds(std::int64_t modified_ns) noexcept {
+    constexpr std::int64_t kNsPerSec = 1'000'000'000;
+    std::int64_t sec = modified_ns / kNsPerSec;
+    if (modified_ns < 0 && (modified_ns % kNsPerSec) != 0) {
+        --sec;
+    }
+    return sec;
 }
 
 }  // namespace
@@ -39,6 +50,8 @@ Thumbnails::~Thumbnails() {
         }
     }
 }
+
+void Thumbnails::set_mountinfo(std::filesystem::path path) { mountinfo_ = std::move(path); }
 
 const ui::Texture* Thumbnails::get(const std::filesystem::path& file, std::int64_t modified_ns,
                                    thumbs::Size size) {
@@ -80,9 +93,19 @@ const ui::Texture* Thumbnails::fetch(const std::filesystem::path& file, std::int
             core::Priority::visible,
             // A job no longer asked for (end_frame) stops even mid-picture: its helper is let go
             // of, and the visible ones get the workers.
-            [cache = cache_, file, size, cache_only](const core::CancelToken& token) {
+            [cache = cache_, mountinfo = mountinfo_, file, modified_ns, size,
+             cache_only](const core::CancelToken& token) {
+                const bool gvfs_mount =
+                    !mountinfo.empty() &&
+                    fs::mount_type_at(fs::read_proc_file(mountinfo), file) == "fuse.gvfsd-fuse";
                 thumbs::Thumbnail thumbnail;
-                if (cache_only) {
+                if (gvfs_mount) {
+                    // Never touch files on gvfs mounts; reuse an already-cached thumbnail when
+                    // available.
+                    if (!token.cancelled() && modified_ns != 0) {
+                        thumbnail = cache->lookup_cached(file, mtime_seconds(modified_ns), size);
+                    }
+                } else if (cache_only) {
                     if (!token.cancelled()) {
                         thumbnail = cache->lookup(file, size);
                     }

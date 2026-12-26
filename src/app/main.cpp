@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "cli.hpp"
+#include "network_shares.hpp"
 #include "nordend/core/config.hpp"
 #include "nordend/core/event_loop.hpp"
 #include "nordend/core/file.hpp"
@@ -51,6 +52,7 @@
 #include "nordend/platform/application.hpp"
 #include "nordend/platform/desktop_entry.hpp"
 #include "nordend/platform/file_manager_config.hpp"
+#include "nordend/platform/gvfs.hpp"
 #include "nordend/platform/opener.hpp"
 #include "nordend/platform/portal.hpp"
 #include "nordend/platform/portal_config.hpp"
@@ -799,6 +801,8 @@ int main(int argc, char** argv) {
         ui::IconSet icons{fonts};
         ui::Activation activation{display, loop};
         ui::Clipboard clipboard{display, loop};  // before the browser that uses it
+        // Before columns, whose destructor cancels mounts in progress.
+        std::unique_ptr<platform::LazyGvfs> gvfs;
         // The column view and the grid (ROADMAP 4.2, 4.4), unless the renderer test scene was
         // asked for.
         std::unique_ptr<views::Browser> columns;
@@ -1223,11 +1227,17 @@ int main(int argc, char** argv) {
         if (columns) {
             const auto show_places = [&] {
                 if (places && !places->places().empty()) {
-                    columns->set_places(
+                    std::vector<fs::Place> list =
                         udisks ? platform::with_volumes(places->places(), udisks->volumes())
-                               : places->places());
+                               : places->places();
+                    if (gvfs) {
+                        list = gvfs->apply(std::move(list));
+                    }
+                    columns->set_places(std::move(list));
                 }
             };
+            gvfs = std::make_unique<platform::LazyGvfs>(loop, show_places);
+            columns->set_network_shares(nordend::app::make_network_shares(*gvfs));
             places = std::make_unique<fs::PlacesWatcher>(
                 loop, pool, fs::PlaceSources::from_environment(), show_places);
             udisks = std::make_unique<platform::Udisks>(loop, show_places);
