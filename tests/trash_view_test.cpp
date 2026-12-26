@@ -1037,6 +1037,59 @@ TEST_CASE("trash: folder and file from inside it restored together stay separate
     }
 }
 
+TEST_CASE("trash: restoring a hard link with Replace removes only the trash entry") {
+    const auto trashed_from = [](const fs::path& item, const fs::path& original) {
+        std::ofstream{item.parent_path().parent_path() / "info" /
+                      (item.filename().string() + ".trashinfo")}
+            << "[Trash Info]\nPath=" << original.string() << "\nDeletionDate=2026-12-01T10:00:00\n";
+    };
+
+    // Two distinct hard links in different folders: the trash entry is unlinked, target stays.
+    {
+        Trashes t;
+        const fs::path files = t.sources.home / "files";
+        const fs::path info = t.sources.home / "info";
+        fs::create_directories(files);
+        fs::create_directories(info);
+        Trashes::make(t.photos / "shared.txt", "shared data");
+        fs::create_hard_link(t.photos / "shared.txt", files / "shared.txt");
+        trashed_from(files / "shared.txt", t.photos / "shared.txt");
+
+        const TransferResult r = restore({(files / "shared.txt").string()}, Resolution::replace);
+        CHECK(r.errors.empty());
+        CHECK(r.placed == Names{"shared.txt"});
+        CHECK(r.replaced == 1);
+        CHECK(r.files_done == 1);
+        CHECK(read_file(t.photos / "shared.txt") == "shared data");
+        CHECK(listing(files).empty());
+        CHECK(listing(info).empty());
+    }
+
+    // Same directory entry reached through a symlinked folder: refused so the file is never lost.
+    for (const bool extra_link : {false, true}) {
+        CAPTURE(extra_link);
+        Trashes t;
+        const fs::path files = t.sources.home / "files";
+        const fs::path info = t.sources.home / "info";
+        fs::create_directories(files);
+        fs::create_directories(info);
+        Trashes::make(files / "only.txt", "only copy");
+        if (extra_link) {
+            fs::create_hard_link(files / "only.txt", t.photos / "other.txt");
+        }
+        const fs::path alias = t.photos / "trash-files-link";
+        fs::create_directory_symlink(files, alias);
+        trashed_from(files / "only.txt", alias / "only.txt");
+
+        const TransferResult r = restore({(files / "only.txt").string()}, Resolution::replace);
+        CHECK_FALSE(r.errors.empty());
+        CHECK(r.placed.empty());
+        CHECK(r.files_done == 0);
+        CHECK(read_file(files / "only.txt") == "only copy");
+        CHECK(fs::exists(info / "only.txt.trashinfo"));
+    }
+}
+
 TEST_CASE("trash: restoring a link with Replace refuses when it leads to the replaced file") {
     for (const int mode : {0, 1, 2, 3}) {
         CAPTURE(mode);

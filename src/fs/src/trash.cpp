@@ -1044,6 +1044,41 @@ private:
     TransferProgress progress_;
 };
 
+// True when from and to are proven to be two distinct directory entries (hard links) to the same
+// non-directory inode, never one entry seen through a symlinked folder or a second mount.
+bool separate_hard_links(const std::filesystem::path& from, const std::filesystem::path& to) {
+    struct stat from_dir{};
+    struct stat to_dir{};
+    if (stat(from.parent_path().c_str(), &from_dir) != 0 ||
+        stat(to.parent_path().c_str(), &to_dir) != 0) {
+        return false;
+    }
+    if (from_dir.st_dev == to_dir.st_dev && from_dir.st_ino == to_dir.st_ino) {
+        return false;
+    }
+    struct statx from_stx{};
+    struct statx to_stx{};
+    constexpr unsigned kMask = STATX_TYPE | STATX_NLINK | STATX_INO | STATX_MNT_ID;
+    if (statx(AT_FDCWD, from.c_str(), AT_SYMLINK_NOFOLLOW, kMask, &from_stx) != 0 ||
+        statx(AT_FDCWD, to.c_str(), AT_SYMLINK_NOFOLLOW, kMask, &to_stx) != 0) {
+        return false;
+    }
+    if ((from_stx.stx_mask & kMask) != kMask || (to_stx.stx_mask & kMask) != kMask) {
+        return false;
+    }
+    if (S_ISDIR(from_stx.stx_mode) || S_ISDIR(to_stx.stx_mode) || from_stx.stx_nlink < 2 ||
+        from_stx.stx_dev_major != to_stx.stx_dev_major ||
+        from_stx.stx_dev_minor != to_stx.stx_dev_minor || from_stx.stx_ino != to_stx.stx_ino ||
+        from_stx.stx_mnt_id != to_stx.stx_mnt_id) {
+        return false;
+    }
+    const auto mount_root = [](const struct statx& stx) {
+        return (stx.stx_attributes_mask & STATX_ATTR_MOUNT_ROOT) != 0 &&
+               (stx.stx_attributes & STATX_ATTR_MOUNT_ROOT) != 0;
+    };
+    return !mount_root(from_stx) && !mount_root(to_stx);
+}
+
 bool Restorer::put_back(const Found& item, const std::filesystem::path& directory,
                         const std::string& name, bool replace) {
     const std::string where = item.info.original.filename().string();
@@ -1051,13 +1086,32 @@ bool Restorer::put_back(const Found& item, const std::filesystem::path& director
     if (replace) {
         struct stat item_info{};
         struct stat target_info{};
-        struct stat dest_dir{};
-        if (lstat(item.item.c_str(), &item_info) == 0 && S_ISLNK(item_info.st_mode) &&
-            lstat(target.c_str(), &target_info) == 0 && stat(directory.c_str(), &dest_dir) == 0 &&
-            link_leads_to(item.item, directory, dest_dir, name, &target_info)) {
-            result_.errors.push_back(
-                core::trf("{}: the link leads to what it would replace", where));
-            return false;
+        const bool have_both =
+            lstat(item.item.c_str(), &item_info) == 0 && lstat(target.c_str(), &target_info) == 0;
+        if (have_both && S_ISLNK(item_info.st_mode)) {
+            struct stat dest_dir{};
+            if (stat(directory.c_str(), &dest_dir) == 0 &&
+                link_leads_to(item.item, directory, dest_dir, name, &target_info)) {
+                result_.errors.push_back(
+                    core::trf("{}: the link leads to what it would replace", where));
+                return false;
+            }
+        }
+        if (have_both && item_info.st_dev == target_info.st_dev &&
+            item_info.st_ino == target_info.st_ino) {
+            if (!separate_hard_links(item.item, target)) {
+                error(where, std::make_error_code(std::errc::file_exists));
+                return false;
+            }
+            if (unlink(item.item.c_str()) != 0) {
+                error(where, last_error());
+                return false;
+            }
+            unlink(item.info_file.c_str());
+            ++progress_.files_done;
+            ++result_.files_done;
+            report();
+            return true;
         }
     }
     std::error_code moved;
