@@ -61,6 +61,7 @@ struct Place {
         std::filesystem::path mount_point{};  // NOLINT(readability-redundant-member-init)
         bool mounted{false};
         bool connecting{false};
+        bool bookmarked{true};      // false: opened from an address, listed while it is connected
         std::string dbus_id{};      // NOLINT(readability-redundant-member-init)
         std::string object_path{};  // NOLINT(readability-redundant-member-init)
 
@@ -112,6 +113,24 @@ struct UserDir {
 // Network bookmarks (smb, sftp, ssh, ftp, ftps, ftpis, dav, davs) in a GTK bookmarks file.
 // Passwords are stripped from Place::Network::uri; unknown schemes and duplicates are skipped.
 [[nodiscard]] std::vector<Place> parse_network_bookmarks(std::string_view text);
+
+// Whether text starts as a network address does, nextcloud:// included; it may still be malformed.
+[[nodiscard]] bool is_network_address(std::string_view text);
+
+// A typed address as a place that is not bookmarked, any password dropped; nullopt when malformed.
+// nextcloud://user@server becomes the WebDAV address of the user's files.
+[[nodiscard]] std::optional<Place> network_place(std::string_view address);
+
+[[nodiscard]] bool same_network_address(std::string_view a, std::string_view b);
+
+// The address of a folder on a share that gvfs has mounted, from the mount table and the folder's
+// path alone; nullopt for any other folder.
+[[nodiscard]] std::optional<std::string> network_address_of(std::string_view mountinfo,
+                                                            const std::filesystem::path& folder);
+
+// The text with a line for uri at the end; nullopt when it has one.
+[[nodiscard]] std::optional<std::string> add_network_bookmark(std::string_view text,
+                                                              std::string_view uri);
 
 // Removes network bookmark lines matching uri (ignoring any password in the file).
 [[nodiscard]] std::optional<std::string> remove_network_bookmark(std::string_view text,

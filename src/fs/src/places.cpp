@@ -8,8 +8,10 @@
 #include <cstring>
 #include <fcntl.h>
 #include <format>
+#include <functional>
 #include <iterator>
 #include <linux/magic.h>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -313,11 +315,8 @@ std::optional<ParsedNetworkBookmark> parse_network_bookmark_line(std::string_vie
         key += norm_path;
     }
 
-    std::string share;
-    if (!segments.empty()) {
-        share = scheme == "smb" ? segments.front() : segments.back();
-    }
-    const std::string default_label = share.empty() ? host : core::trf("{} on {}", share, host);
+    const std::string default_label =
+        segments.empty() ? host : core::trf("{} on {}", segments.back(), host);
     const std::string_view file_label =
         space == std::string_view::npos ? std::string_view{} : trim(line.substr(space + 1));
 
@@ -334,6 +333,120 @@ std::optional<ParsedNetworkBookmark> parse_network_bookmark_line(std::string_vie
 std::string network_bookmark_key(std::string_view uri) {
     const std::optional<ParsedNetworkBookmark> parsed = parse_network_bookmark_line(uri);
     return parsed ? parsed->key : std::string{};
+}
+
+Place place_of(ParsedNetworkBookmark parsed) {
+    Place place{.section = Place::Section::network,
+                .label = std::move(parsed.label),
+                .path = {},
+                .icon = "server",
+                .disk = {.volume = {}, .mounted = false}};
+    place.network = {.uri = std::move(parsed.clean_uri),
+                     .scheme = std::move(parsed.scheme),
+                     .host = std::move(parsed.host),
+                     .default_label = std::move(parsed.default_label)};
+    return place;
+}
+
+constexpr std::string_view kNextcloud = "nextcloud://";
+
+void escape_byte(std::string& out, char byte) {
+    static constexpr std::string_view kHex = "0123456789ABCDEF";
+    const auto value = static_cast<unsigned char>(byte);
+    out += '%';
+    out += kHex[value >> 4U];
+    out += kHex[value & 0x0FU];
+}
+
+// Spaces, control characters and what is not ASCII; the escapes already there stay.
+std::string escape_typed(std::string_view text) {
+    std::string out;
+    for (const char c : text) {
+        if (const auto byte = static_cast<unsigned char>(c); byte <= 0x20U || byte >= 0x7FU) {
+            escape_byte(out, c);
+        } else {
+            out += c;
+        }
+    }
+    return out;
+}
+
+// One part of an address (a user, a share): everything but the unreserved characters.
+std::string escape_part(std::string_view text) {
+    std::string out;
+    for (const char c : text) {
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+            std::string_view{"-._~"}.contains(c)) {
+            out += c;
+        } else {
+            escape_byte(out, c);
+        }
+    }
+    return out;
+}
+
+std::string escape_path(const std::filesystem::path& path) {
+    std::string out;
+    for (const std::filesystem::path& part : path) {
+        if (part != "/" && part != "." && !part.empty()) {
+            out += '/';
+            out += escape_part(part.native());
+        }
+    }
+    return out;
+}
+
+// The address of the mount called name in gvfs's folder: "<type>:<key>=<value>,...", its values
+// escaped as in an address.
+std::optional<std::string> address_of_mount(std::string_view name) {
+    const std::size_t colon = name.find(':');
+    if (colon == std::string_view::npos) {
+        return std::nullopt;
+    }
+    const std::string_view type = name.substr(0, colon);
+    std::map<std::string, std::string, std::less<>> items;
+    for (std::string_view rest = name.substr(colon + 1); !rest.empty();) {
+        const std::string_view item = rest.substr(0, rest.find(','));
+        rest.remove_prefix(std::min(item.size() + 1, rest.size()));
+        const std::size_t equals = item.find('=');
+        std::string value;
+        if (equals == std::string_view::npos ||
+            !decode_strict(item.substr(equals + 1), false, value)) {
+            return std::nullopt;
+        }
+        items.insert_or_assign(std::string{item.substr(0, equals)}, std::move(value));
+    }
+    const auto item = [&items](std::string_view key) {
+        const auto it = items.find(key);
+        return it == items.end() ? std::string{} : it->second;
+    };
+
+    const bool smb = type == "smb-share" || type == "smb-server";
+    std::string scheme{smb ? "smb" : type};
+    if (type == "dav") {
+        scheme = item("ssl") == "true" ? "davs" : "dav";
+    }
+    std::string host = item(smb ? "server" : "host");
+    if (!is_network_scheme(scheme) || host.empty()) {
+        return std::nullopt;
+    }
+    if (host.contains(':') && !host.starts_with('[')) {
+        host = '[' + host + ']';
+    }
+    std::string address = scheme + "://";
+    if (const std::string user = item("user"); !user.empty()) {
+        const std::string domain = item("domain");
+        address += domain.empty() ? std::string{} : escape_part(domain) + ';';
+        address += escape_part(user) + '@';
+    }
+    address += host.starts_with('[') ? host : escape_part(host);
+    if (const std::string port = item("port"); !port.empty()) {
+        address += ':' + port;
+    }
+    if (const std::string share = item("share"); !share.empty()) {
+        address += '/' + escape_part(share);
+    }
+    return address + escape_path(item("prefix"));
 }
 
 }  // namespace
@@ -421,16 +534,7 @@ std::vector<Place> parse_network_bookmarks(std::string_view text) {
         if (!parsed || !seen.insert(parsed->key).second) {
             return;
         }
-        Place place{.section = Place::Section::network,
-                    .label = std::move(parsed->label),
-                    .path = {},
-                    .icon = "server",
-                    .disk = {.volume = {}, .mounted = false}};
-        place.network = {.uri = std::move(parsed->clean_uri),
-                         .scheme = std::move(parsed->scheme),
-                         .host = std::move(parsed->host),
-                         .default_label = std::move(parsed->default_label)};
-        places.push_back(std::move(place));
+        places.push_back(place_of(std::move(*parsed)));
     });
     return places;
 }
@@ -612,6 +716,85 @@ std::optional<std::string> move_bookmark(std::string_view text, const std::files
     const std::size_t other = step < 0 ? *place - 1 : *place + 1;
     std::swap(file.lines[shown[*place]], file.lines[shown[other]]);
     return file.text();
+}
+
+bool is_network_address(std::string_view text) {
+    text = trim(text);
+    const std::size_t sep = text.find("://");
+    if (sep == std::string_view::npos) {
+        return false;
+    }
+    const std::string scheme = ascii_lower(text.substr(0, sep));
+    return is_network_scheme(scheme) || kNextcloud == scheme + "://";
+}
+
+std::optional<Place> network_place(std::string_view address) {
+    std::string typed = escape_typed(trim(address));
+    if (ascii_lower(typed).starts_with(kNextcloud)) {
+        std::string_view rest = std::string_view{typed}.substr(kNextcloud.size());
+        const std::string_view authority = rest.substr(0, rest.find('/'));
+        std::string_view folder = rest.substr(authority.size());
+        while (folder.ends_with('/')) {
+            folder.remove_suffix(1);
+        }
+        const std::size_t at = authority.rfind('@');
+        const std::string_view user = at == std::string_view::npos
+                                          ? std::string_view{}
+                                          : authority.substr(0, std::min(authority.find(':'), at));
+        if (user.empty()) {
+            return std::nullopt;
+        }
+        typed = std::format("davs://{}@{}{}/remote.php/dav/files/{}/", user,
+                            authority.substr(at + 1), folder, user);
+    }
+    std::optional<ParsedNetworkBookmark> parsed = parse_network_bookmark_line(typed);
+    if (!parsed) {
+        return std::nullopt;
+    }
+    Place place = place_of(std::move(*parsed));
+    place.network.bookmarked = false;
+    return place;
+}
+
+bool same_network_address(std::string_view a, std::string_view b) {
+    const std::string key = network_bookmark_key(a);
+    return !key.empty() && key == network_bookmark_key(b);
+}
+
+std::optional<std::string> network_address_of(std::string_view mountinfo,
+                                              const std::filesystem::path& folder) {
+    const std::filesystem::path normal = folder.lexically_normal();
+    for (const MountEntry& mount : every_mount(mountinfo)) {
+        if (mount.type != "fuse.gvfsd-fuse") {
+            continue;
+        }
+        const std::filesystem::path inside = normal.lexically_relative(mount.point);
+        if (inside.empty() || inside == "." || *inside.begin() == "..") {
+            continue;
+        }
+        std::optional<std::string> address = address_of_mount(inside.begin()->native());
+        if (address) {
+            *address += escape_path(inside.lexically_relative(*inside.begin()));
+        }
+        return address;
+    }
+    return std::nullopt;
+}
+
+std::optional<std::string> add_network_bookmark(std::string_view text, std::string_view uri) {
+    const std::string key = network_bookmark_key(uri);
+    if (key.empty() || std::ranges::any_of(parse_network_bookmarks(text), [&](const Place& place) {
+            return network_bookmark_key(place.network.uri) == key;
+        })) {
+        return std::nullopt;
+    }
+    std::string out{text};
+    if (!out.empty() && out.back() != '\n') {
+        out += '\n';
+    }
+    out += uri;
+    out += '\n';
+    return out;
 }
 
 std::optional<std::string> remove_network_bookmark(std::string_view text, std::string_view uri) {

@@ -914,7 +914,7 @@ bool Sidebar::edit_key(const ui::KeyEvent& event) {
     if (rename) {
         if (place.section == fs::Place::Section::bookmarks) {
             start_rename(place.path);
-        } else if (place.section == fs::Place::Section::network) {
+        } else if (place.section == fs::Place::Section::network && place.network.bookmarked) {
             start_rename_network(place.network.uri);
         }
     } else if (move_) {

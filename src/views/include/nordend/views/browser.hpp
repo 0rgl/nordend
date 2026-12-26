@@ -188,6 +188,8 @@ struct NetworkShares {
     std::function<void(MountId id)> cancel_mount;
     std::function<void(const std::string& dbus_id, const std::string& object_path, Done done)>
         unmount;
+    // Gives the places again, with_typed_shares() among them.
+    std::function<void()> refresh{};  // NOLINT(readability-redundant-member-init): left out
 };
 
 // A file Enter mounts instead of opening: an .iso (its type and the type's older names).
@@ -653,6 +655,7 @@ public:
     // (the sidebar's, and other programs' file choosers), on a worker, one change at a time.
     // Folders already there and anything not a folder are left out, with a message.
     void add_to_sidebar(std::vector<std::filesystem::path> folders);
+    void add_network_to_sidebar(const std::string& uri);
 
     // "Remove from Sidebar" on a bookmark.
     void remove_from_sidebar(const std::filesystem::path& folder);
@@ -707,6 +710,13 @@ public:
 
     // A place chosen in the sidebar: opened, after mounting a disk or connecting a network share.
     void open_place(const fs::Place& place);
+
+    // An address typed in the header: its share is connected and opened. False, with a message,
+    // when it is malformed.
+    bool open_address(std::string_view address);
+
+    // The places with the shares opened from an address, which are not in the bookmarks file.
+    [[nodiscard]] std::vector<fs::Place> with_typed_shares(std::vector<fs::Place> places) const;
 
     // A network share place: connect (optionally opening in current or new tab), cancel an
     // in-flight connect, or disconnect (checking disk_busy() and leaving open tabs first).
@@ -1003,6 +1013,7 @@ private:
         std::optional<std::pair<std::filesystem::path, std::string>> rename;  // folder, label
         std::optional<std::pair<std::filesystem::path, std::filesystem::path>> repoint;  // from, to
         std::optional<std::pair<std::filesystem::path, int>> move;  // folder, step
+        std::optional<std::string> add_network;
         std::optional<std::string> remove_network;
         std::optional<std::pair<std::string, std::string>> rename_network;  // uri, label
         std::optional<std::pair<std::string, int>> move_network;            // uri, step
@@ -1586,6 +1597,7 @@ private:
 
     std::map<std::string, ActiveNetworkConnect> connecting_;  // keyed by sanitized URI
     std::uint64_t network_connect_seq_{0};
+    std::vector<fs::Place> typed_shares_;  // opened from an address, until they are disconnected
 
     // A question gvfs asks while connecting a share. One share has the card until it is connected
     // or given up, so that what is typed for one server never reaches another.
@@ -1604,6 +1616,7 @@ private:
     std::unordered_set<std::string> unmounting_network_;  // mount points being unmounted by us
 
     void network_place_menu(const fs::Place& place, float x, float y);
+    void forget_typed_share(const std::string& uri);
     void ask_auth(AuthPrompt prompt);
     void end_auth(std::uint64_t seq);  // aborts what this connect still asks; the next one asks
     void mark_share_disconnected(const std::filesystem::path& mount_point,

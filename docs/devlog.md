@@ -4,6 +4,18 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-26 — Opening a network share by its address
+
+**Done**
+- Ctrl+L takes network addresses. The share is connected and opened, and listed in NETWORK until it
+  is disconnected, so that connecting can be cancelled there.
+- `nextcloud://user@server` becomes `davs://user@server/remote.php/dav/files/user/`. It is its own
+  scheme because a WebDAV server may also be opened at its root.
+- Bookmarking a folder of a share writes its network address, read from the name gvfs gives the
+  mount. The path under `/run/user` would lead nowhere after disconnecting.
+
+---
+
 ## 2026-12-26 — Network shares in the sidebar
 
 **Done**

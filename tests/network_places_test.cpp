@@ -1400,3 +1400,168 @@ TEST_CASE("network places: a password pasted late never reaches another field or
     deliver("late");
     CHECK(sent == std::vector<std::string>{"aborted", "aborted"});
 }
+
+TEST_CASE("network addresses: typed ones, Nextcloud's, and those of folders on a mounted share") {
+    using nordend::fs::is_network_address;
+    using nordend::fs::network_address_of;
+    using nordend::fs::network_place;
+    const auto uri = [](std::string_view typed) {
+        const auto place = network_place(typed);
+        return place ? place->network.uri : std::string{"-"};
+    };
+
+    CHECK(is_network_address(" SFTP://me@host"));
+    CHECK(is_network_address("nextcloud://"));
+    CHECK_FALSE(is_network_address("https://example.com"));
+    CHECK_FALSE(is_network_address("smb:/nas"));
+    CHECK_FALSE(is_network_address("/home/smb://nas"));
+
+    CHECK(uri(" smb://nas/My Files ") == "smb://nas/My%20Files");
+    CHECK(uri("smb://nas/a%20b") == "smb://nas/a%20b");
+    CHECK(uri("smb://me:secret@nas/x") == "smb://me@nas/x");
+    CHECK(uri("smb://") == "-");
+    CHECK(uri("smb://nas/100%") == "-");
+    CHECK(uri("sftp://nas:port/") == "-");
+
+    CHECK(uri("nextcloud://anna@cloud.example.com") ==
+          "davs://anna@cloud.example.com/remote.php/dav/files/anna/");
+    CHECK(uri("Nextcloud://anna:pw@cloud.example.com:8443/nc/") ==
+          "davs://anna@cloud.example.com:8443/nc/remote.php/dav/files/anna/");
+    CHECK(uri("nextcloud://a b@cloud.example.com") ==
+          "davs://a%20b@cloud.example.com/remote.php/dav/files/a%20b/");
+    CHECK(uri("nextcloud://cloud.example.com") == "-");
+    CHECK(uri("nextcloud://anna@") == "-");
+    CHECK(network_place("smb://nas/photos/2024")->label == "2024 on nas");
+    // A line break in a pasted address cannot add a line of its own to the bookmarks file.
+    if (const auto pasted = network_place("smb://nas/photos\nfile:///etc")) {
+        CHECK_FALSE(pasted->network.uri.contains('\n'));
+    }
+    CHECK(network_place("nextcloud://anna@cloud.example.com")->label ==
+          "anna on cloud.example.com");
+
+    const std::string mounts =
+        "22 1 0:21 / / rw - ext4 /dev/root rw\n"
+        "40 22 0:50 / /run/user/1000/gvfs rw - fuse.gvfsd-fuse gvfsd-fuse rw\n";
+    const auto address = [&](std::string_view inside) {
+        return network_address_of(mounts, fs::path{"/run/user/1000/gvfs"} / inside).value_or("-");
+    };
+    CHECK(address("smb-share:server=nas,share=my%20files,user=me/a b/c") ==
+          "smb://me@nas/my%20files/a%20b/c");
+    CHECK(address("smb-share:domain=WORK,server=nas,share=x,user=me") == "smb://WORK;me@nas/x");
+    CHECK(address("smb-server:server=nas") == "smb://nas");
+    CHECK(address("sftp:host=nas,port=2222,user=me/home/me") == "sftp://me@nas:2222/home/me");
+    CHECK(address("sftp:host=fe80%3A%3A1/srv") == "sftp://[fe80::1]/srv");
+    CHECK(address("dav:host=c.example,ssl=true,user=anna,"
+                  "prefix=%2Fremote.php%2Fdav%2Ffiles%2Fanna/Photos") ==
+          "davs://anna@c.example/remote.php/dav/files/anna/Photos");
+    CHECK(address("dav:host=c.example,ssl=false") == "dav://c.example");
+    CHECK(address("mtp:host=Phone/DCIM") == "-");
+    CHECK(address("smb-share:server=nas,share=%00") == "-");
+    CHECK(address("") == "-");
+    CHECK_FALSE(network_address_of(mounts, "/home/me/smb-share:server=nas,share=x").has_value());
+    // What is built can be read back.
+    CHECK(uri(address("smb-share:server=nas,share=%C5%82%C3%B3d%C5%BA")) ==
+          "smb://nas/%C5%82%C3%B3d%C5%BA");
+
+    using nordend::fs::add_network_bookmark;
+    CHECK(add_network_bookmark("file:///a A", "smb://nas/x") == "file:///a A\nsmb://nas/x\n");
+    CHECK_FALSE(add_network_bookmark("smb://me:pw@NAS/x/ Files\n", "smb://me@nas/x"));
+    CHECK_FALSE(add_network_bookmark("", "https://example.com"));
+}
+
+TEST_CASE("network places: an address typed in the header is connected, listed and bookmarked") {
+    const TempDir root;
+    const fs::path share = root.path / "share";
+    const fs::path bookmarks = root.path / "bookmarks";
+    fs::create_directories(share);
+
+    EventLoop loop;
+    WorkerPool pool{loop, 2};
+    DirectoryWatcher watcher{loop};
+    Browser browser{
+        loop, pool, watcher, MimeDatabase::load(), [] {}, [](nordend::ui::CursorShape) {}};
+    browser.set_bookmarks_file(bookmarks);
+    browser.open(root.path);
+
+    const Place disk{.section = Place::Section::drives, .label = "/", .path = "/", .icon = "disk"};
+    bool mounted = false;
+    // As the app gives the places: the file's, the typed ones, then what gvfs has mounted.
+    const auto refresh = [&] {
+        std::vector<Place> places =
+            nordend::fs::parse_network_bookmarks(nordend::core::read_text_file(bookmarks).text);
+        places.push_back(disk);
+        places = browser.with_typed_shares(std::move(places));
+        for (Place& place : places) {
+            if (place.section == Place::Section::network && mounted) {
+                place.network.mounted = true;
+                place.network.mount_point = share;
+                place.path = share;
+            }
+        }
+        browser.set_places(std::move(places));
+    };
+    std::vector<std::string> asked;
+    std::vector<NetworkShares::Mounted> answers;
+    browser.set_network_shares({
+        .mount = [&](std::string_view uri, const NetworkShares::MountCallbacks&,
+                     NetworkShares::Mounted done) -> NetworkShares::MountId {
+            asked.emplace_back(uri);
+            answers.push_back(std::move(done));
+            return asked.size();
+        },
+        .cancel_mount = [](NetworkShares::MountId) {},
+        .unmount = [](const std::string&, const std::string&, const NetworkShares::Done&) {},
+        .refresh = refresh,
+    });
+    browser.set_places_reload(refresh);
+    refresh();
+    const auto shares = [&] {
+        std::vector<Place> found = browser.sidebar().places();
+        std::erase_if(found, [](const Place& p) { return p.section != Place::Section::network; });
+        return found;
+    };
+
+    CHECK_FALSE(browser.open_address("nextcloud://cloud.example.com"));
+    CHECK(asked.empty());
+    CHECK(shares().empty());
+
+    // A failed or cancelled connection leaves nothing behind.
+    REQUIRE(browser.open_address("smb://me:secret@nas/x"));
+    CHECK(asked == std::vector<std::string>{"smb://me@nas/x"});
+    REQUIRE(shares().size() == 1);
+    CHECK(shares().front().network.connecting);
+    answers.back()({}, {.kind = NetworkShares::ErrorKind::timeout});
+    CHECK(shares().empty());
+    REQUIRE(browser.open_address("smb://me@nas/x"));
+    browser.cancel_network_connect("smb://me@nas/x");
+    CHECK(shares().empty());
+
+    REQUIRE(browser.open_address("smb://me@nas/x"));
+    mounted = true;
+    refresh();
+    answers.back()(share, {});
+    CHECK(browser.columns().column(browser.columns().column_count() - 1).folder().base() == share);
+    REQUIRE(shares().size() == 1);
+    CHECK_FALSE(shares().front().network.bookmarked);
+    CHECK(browser.sidebar().places().back().section == Place::Section::drives);
+    CHECK_FALSE(fs::exists(bookmarks));
+
+    // The share's folder is bookmarked by its address, once.
+    browser.add_to_sidebar({share});
+    REQUIRE(
+        run_until(loop, [&] { return !shares().empty() && shares().front().network.bookmarked; }));
+    CHECK(nordend::core::read_text_file(bookmarks).text == "smb://me@nas/x\n");
+    CHECK(shares().size() == 1);
+    browser.add_to_sidebar({share});
+    CHECK(browser.status_bar().message().contains("Already in the sidebar"));
+
+    // Not bookmarked any more, it stays while connected and goes with the connection.
+    browser.remove_network_from_sidebar("smb://me@nas/x");
+    REQUIRE(
+        run_until(loop, [&] { return !shares().empty() && !shares().front().network.bookmarked; }));
+    mounted = false;
+    refresh();
+    CHECK(shares().empty());
+    refresh();
+    CHECK(shares().empty());
+}

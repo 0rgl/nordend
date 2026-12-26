@@ -116,6 +116,8 @@ struct Fake {
     std::deque<std::function<void(PathEntry::Listing)>> pending;
     std::vector<std::pair<fs::path, std::string>> gone;
     std::vector<std::string> messages;
+    std::vector<std::string> addresses;
+    bool address_ok{true};
     PathEntry entry;
 
     Fake()
@@ -127,6 +129,10 @@ struct Fake {
                 },
                 [this](const fs::path& path, const std::string& file) {
                     gone.emplace_back(path, file);
+                },
+                [this](const std::string& address) {
+                    addresses.push_back(address);
+                    return address_ok;
                 },
                 [this](std::string problem) { messages.push_back(std::move(problem)); },
                 "/home/me"} {}
@@ -998,4 +1004,24 @@ TEST_CASE("path entry: in the integrated header the field's row does not move th
     }
     REQUIRE(field_x);
     CHECK(f.browser.cursor_at(*field_x, kRow) == nordend::ui::CursorShape::text);
+}
+
+TEST_CASE("path entry: a network address is opened, never looked up on the disk") {
+    Fake fake;
+    fake.entry.open("/home/me", false);
+    fake.asked.clear();
+    fake.entry.paste("smb://nas/photos/2026\n");
+    CHECK_FALSE(fake.entry.invalid());
+    CHECK(fake.asked.empty());
+
+    fake.address_ok = false;
+    fake.key(chord(XKB_KEY_Return));
+    CHECK(fake.addresses == std::vector<std::string>{"smb://nas/photos/2026"});
+    CHECK(fake.entry.active());
+    CHECK(fake.entry.invalid());
+
+    fake.address_ok = true;
+    fake.key(chord(XKB_KEY_Return));
+    CHECK_FALSE(fake.entry.active());
+    CHECK(fake.gone.empty());
 }

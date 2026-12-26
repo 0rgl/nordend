@@ -203,6 +203,7 @@ Browser::Browser(core::EventLoop& loop, core::WorkerPool& pool, fs::DirectoryWat
               return list_for_entry(folder, std::move(done));
           },
           [this](const std::filesystem::path& path, const std::string& file) { go_to(path, file); },
+          [this](const std::string& address) { return open_address(address); },
           [this](std::string problem) { show_message(std::move(problem), false); },
           home_directory()},
       tab_bar_{redraw,
@@ -2129,7 +2130,7 @@ void Browser::network_place_menu(const fs::Place& place, float x, float y) {
     menu_loaders_.clear();
     std::vector<std::string> shown;
     for (const fs::Place& other : places_) {
-        if (other.section == fs::Place::Section::network) {
+        if (other.section == fs::Place::Section::network && other.network.bookmarked) {
             shown.push_back(other.network.uri);
         }
     }
@@ -2179,6 +2180,16 @@ void Browser::network_place_menu(const fs::Place& place, float x, float y) {
         copy_text(uri, core::tr("Address copied"));
     };
     items.push_back(std::move(copy_addr));
+    if (!place.network.bookmarked) {
+        MenuItem add;
+        add.id = "add_network_bookmark";
+        add.label = core::tr("Add to Sidebar");
+        add.separator = true;
+        add.action = [this, uri = place.network.uri] { add_network_to_sidebar(uri); };
+        items.push_back(std::move(add));
+        menu_.open(x, y, std::move(items), false);
+        return;
+    }
     MenuItem rename;
     rename.id = "rename_network";
     rename.label = core::tr("Rename…");
@@ -2217,6 +2228,22 @@ void Browser::set_places(std::vector<fs::Place> places) {
             prev_mounted_shares.emplace_back(prev.network.mount_point, prev.label);
         }
     }
+    // A share opened from an address goes from the sidebar once it is disconnected.
+    std::erase_if(typed_shares_, [&](const fs::Place& typed) {
+        const auto mounted_in = [&typed](const std::vector<fs::Place>& list) {
+            return std::ranges::any_of(list, [&typed](const fs::Place& place) {
+                return place.network.mounted &&
+                       fs::same_network_address(place.network.uri, typed.network.uri);
+            });
+        };
+        const bool gone = mounted_in(places_) && !mounted_in(places);
+        if (gone) {
+            std::erase_if(places, [&typed](const fs::Place& place) {
+                return !place.network.bookmarked && place.network.uri == typed.network.uri;
+            });
+        }
+        return gone;
+    });
     const bool changed = places != places_;
     places_ = std::move(places);
     if (passphrase_.is_open() && !passphrase_.is_busy() && !passphrase_.gave_up() &&
@@ -2392,7 +2419,9 @@ void Browser::move_place(const fs::Place& place, int step) {
         return;
     }
     if (place.section == fs::Place::Section::network) {
-        move_network_bookmark(place.network.uri, step);
+        if (place.network.bookmarked) {
+            move_network_bookmark(place.network.uri, step);
+        }
         return;
     }
     const std::string name = sidebar_name(place);
@@ -7468,6 +7497,23 @@ void Browser::add_to_sidebar(std::vector<std::filesystem::path> folders) {
     std::erase_if(folders, [](const std::filesystem::path& path) {
         return fs::is_trash(path) || fs::is_search(path);
     });
+    // The root of a share listed here keeps the address it was opened with.
+    bool queued = false;
+    std::erase_if(folders, [&](const std::filesystem::path& path) {
+        const auto share = std::ranges::find_if(places_, [&path](const fs::Place& place) {
+            return place.section == fs::Place::Section::network && place.network.mounted &&
+                   place.path == path;
+        });
+        if (share == places_.end() || share->network.bookmarked) {
+            return share != places_.end();
+        }
+        add_network_to_sidebar(share->network.uri);
+        queued = true;
+        return true;
+    });
+    if (folders.empty() && queued) {
+        return;
+    }
     if (folders.empty()) {
         show_message(core::tr("Already in the sidebar"), false);
         return;
@@ -7502,6 +7548,13 @@ void Browser::repoint_bookmark(const std::filesystem::path& from, std::filesyste
 void Browser::move_bookmark(const std::filesystem::path& folder, int step) {
     BookmarkChange change;
     change.move = std::pair{folder, step};
+    bookmark_changes_.push_back(std::move(change));
+    next_bookmark_change();
+}
+
+void Browser::add_network_to_sidebar(const std::string& uri) {
+    BookmarkChange change;
+    change.add_network = uri;
     bookmark_changes_.push_back(std::move(change));
     next_bookmark_change();
 }
@@ -7551,6 +7604,7 @@ void Browser::next_bookmark_change() {
     pool_.submit(
         core::Priority::visible,
         [file = bookmarks_file_.value_or(fs::bookmarks_file(place_sources_)),
+         mountinfo = place_sources_.mountinfo,
          change = std::move(change)](const core::CancelToken& /*token*/) {
             Outcome outcome;
             core::TextFile read = core::read_text_file(file);
@@ -7560,9 +7614,26 @@ void Browser::next_bookmark_change() {
             }
             std::string text = std::move(read.text);
             bool changed = false;
+            const auto add_address = [&](const std::string& address) {
+                if (std::optional<std::string> more = fs::add_network_bookmark(text, address)) {
+                    text = std::move(*more);
+                    changed = true;
+                    outcome.added.push_back(fs::parse_network_bookmarks(address).front().label);
+                } else {
+                    ++outcome.present;
+                }
+            };
+            if (change.add_network) {
+                add_address(*change.add_network);
+            }
+            const std::string mounts =
+                change.add.empty() ? std::string{} : fs::read_proc_file(mountinfo);
             for (const std::filesystem::path& folder : change.add) {
                 std::error_code ignored;
-                if (!std::filesystem::is_directory(folder, ignored)) {
+                if (const std::optional<std::string> address =
+                        fs::network_address_of(mounts, folder)) {
+                    add_address(*address);  // its path is gone once the share is disconnected
+                } else if (!std::filesystem::is_directory(folder, ignored)) {
                     ++outcome.not_folders;
                 } else if (std::optional<std::string> more = fs::add_bookmark(text, folder)) {
                     text = std::move(*more);
@@ -7808,6 +7879,54 @@ void Browser::end_auth(std::uint64_t seq) {
     }
 }
 
+bool Browser::open_address(std::string_view address) {
+    const std::optional<fs::Place> typed = fs::network_place(address);
+    if (!typed) {
+        show_message(core::tr("Write an address as smb://server/share, sftp://user@server/folder "
+                              "or nextcloud://user@server"),
+                     true);
+        return false;
+    }
+    const auto listed = [&] {
+        return std::ranges::find_if(places_, [&typed](const fs::Place& place) {
+            return place.section == fs::Place::Section::network &&
+                   fs::same_network_address(place.network.uri, typed->network.uri);
+        });
+    };
+    if (listed() == places_.end()) {
+        typed_shares_.push_back(*typed);
+        if (network_.refresh) {
+            network_.refresh();
+        }
+        if (listed() == places_.end()) {
+            set_places(with_typed_shares(places_));
+        }
+    }
+    open_place(fs::Place{*listed()});
+    return true;
+}
+
+std::vector<fs::Place> Browser::with_typed_shares(std::vector<fs::Place> places) const {
+    for (const fs::Place& typed : typed_shares_) {
+        if (std::ranges::any_of(places, [&typed](const fs::Place& place) {
+                return fs::same_network_address(place.network.uri, typed.network.uri);
+            })) {
+            continue;
+        }
+        places.insert(std::ranges::find(places, fs::Place::Section::drives, &fs::Place::section),
+                      typed);
+    }
+    return places;
+}
+
+void Browser::forget_typed_share(const std::string& uri) {
+    std::erase_if(typed_shares_,
+                  [&uri](const fs::Place& typed) { return typed.network.uri == uri; });
+    std::erase_if(places_, [&uri](const fs::Place& place) {
+        return !place.network.bookmarked && place.network.uri == uri;
+    });
+}
+
 void Browser::connect_network_place(const fs::Place& place, bool open_after, bool new_tab) {
     if (!network_.mount || place.network.uri.empty()) {
         return;
@@ -7897,6 +8016,9 @@ void Browser::connect_network_place(const fs::Place& place, bool open_after, boo
             const ActiveNetworkConnect finished = std::move(it->second);
             connecting_.erase(it);
             end_auth(seq);
+            if (error.kind != NetworkShares::ErrorKind::none) {
+                forget_typed_share(uri);
+            }
             show_places();
 
             if (error.kind != NetworkShares::ErrorKind::none) {
@@ -7931,6 +8053,7 @@ void Browser::cancel_network_connect(const std::string& uri) {
     }
     const ActiveNetworkConnect active = std::move(it->second);
     connecting_.erase(it);
+    forget_typed_share(uri);
     end_auth(active.seq);
     if (network_.cancel_mount && active.mount_id != 0) {
         network_.cancel_mount(active.mount_id);
