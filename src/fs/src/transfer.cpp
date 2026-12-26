@@ -956,8 +956,7 @@ private:
         const std::scoped_lock lock{devices_};
         const auto [it, added] = copies_only_.try_emplace(device, false);
         if (added) {
-            it->second =
-                takes_copies_only(mount_type_of(read_proc_file(request_.mount_table), device));
+            it->second = takes_copies_only(mount_type_of(mounts_, device));
         }
         return it->second;
     }
@@ -1138,6 +1137,7 @@ private:
     // written under their own names at once, never renamed, replaced or removed.
     bool rclone_{false};
     bool onto_copies_only_{false};
+    std::string mounts_;  // mount_table read once at the start of run()
     std::mutex devices_;
     std::map<dev_t, bool> copies_only_;  // devices_: takes_copies_only() of each disk met
     bool windows_names_{false};          // data is copied to FAT, exFAT or NTFS (windows_names)
@@ -1504,8 +1504,7 @@ bool Engine::copy_link(const std::filesystem::path& source, const struct stat& i
 }
 
 void Engine::read_mounts() {
-    mount_points_ =
-        mounts_within(source_dir_, every_mount_point(read_proc_file(request_.mount_table)));
+    mount_points_ = mounts_within(source_dir_, every_mount_point(mounts_));
     std::erase_if(mount_points_, [this](const std::filesystem::path& point) {
         return std::ranges::any_of(item_folders_, [&point](const std::filesystem::path& folder) {
             return std::ranges::mismatch(point, folder).in1 == point.end();
@@ -2394,6 +2393,11 @@ TransferResult Engine::run() {
         result_.refused = unmounted_text(*missing);
         return finished();
     }
+    mounts_ = read_proc_file(r.mount_table);
+    if (is_phone_path(mounts_, r.destination) || (moving_ && is_phone_path(mounts_, r.source))) {
+        result_.refused = phone_read_only_text();
+        return finished();
+    }
     std::optional<struct stat> to = folder_status_of(r.destination);
     if (!to && r.make_destination) {
         std::error_code made;
@@ -2423,6 +2427,24 @@ TransferResult Engine::run() {
         stays = below == "." ? "" : below;
     }
     Picked picked = by_folder(source_dir, r.names, stays);
+    if (moving_) {
+        for (const ItemsIn& items : picked.folders) {
+            const std::filesystem::path folder =
+                items.folder.empty() ? source_dir : source_dir / items.folder;
+            if (!items.folder.empty() && is_phone_path(mounts_, folder)) {
+                result_.refused = phone_read_only_text();
+                return finished();
+            }
+            if (is_phone_mount_root(mounts_, folder)) {
+                for (const std::string& name : items.names) {
+                    if (is_phone_path(mounts_, folder / name, false)) {
+                        result_.refused = phone_read_only_text();
+                        return finished();
+                    }
+                }
+            }
+        }
+    }
     result_.errors = std::move(picked.errors);
     const bool several = std::ranges::any_of(
         picked.folders, [](const ItemsIn& items) { return !items.folder.empty(); });
@@ -2434,9 +2456,8 @@ TransferResult Engine::run() {
     }
     const std::optional<struct stat> from = folder_status_of(
         picked.folders.empty() ? r.source : r.source / picked.folders.front().folder);
-    const std::string mounts = read_proc_file(r.mount_table);
     copying_ = !moving_ || r.force_copy || !from || from->st_dev != to->st_dev;
-    const std::string mount_type = mount_type_of(mounts, to->st_dev);
+    const std::string mount_type = mount_type_of(mounts_, to->st_dev);
     rclone_ = mount_type == "fuse.rclone";
     windows_names_ = copying_ && windows_names(mount_type);
     if (rclone_ && moving_ && copying_) {
@@ -2451,7 +2472,7 @@ TransferResult Engine::run() {
         return finished();
     }
     // Moved off rclone, the items could only go back as a move into it.
-    const bool off_rclone = from && mount_type_of(mounts, from->st_dev) == "fuse.rclone";
+    const bool off_rclone = from && mount_type_of(mounts_, from->st_dev) == "fuse.rclone";
     result_.no_undo = copying_ && (rclone_ || onto_device || (moving_ && off_rclone));
 
     std::vector<Group> groups;

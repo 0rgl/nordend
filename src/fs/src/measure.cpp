@@ -9,6 +9,7 @@
 #include <format>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <string_view>
 #include <sys/stat.h>
@@ -19,6 +20,8 @@
 #include <utility>
 #include <vector>
 
+#include "names.hpp"
+#include "nordend/core/i18n.hpp"
 #include "nordend/fs/parallel_walk.hpp"
 #include "nordend/fs/places.hpp"
 #include "nordend/fs/storage_kind.hpp"
@@ -146,6 +149,219 @@ bool takes_copies_only(std::string_view mount_type) {
 
 bool takes_copies_only(dev_t device) {
     return takes_copies_only(mount_type_of(read_proc_file("/proc/self/mountinfo"), device));
+}
+
+namespace {
+
+constexpr std::array<std::string_view, 6> kStandalonePhoneMounts{
+    "fuse.mtpfs",         "fuse.jmtpfs",   "fuse.simple-mtpfs",
+    "fuse.aft-mtp-mount", "fuse.gphotofs", "fuse.ifuse",
+};
+
+bool is_standalone_phone_mount(std::string_view type) {
+    return std::ranges::find(kStandalonePhoneMounts, type) != kStandalonePhoneMounts.end();
+}
+
+bool is_phone_capable_mount(std::string_view type) {
+    return is_standalone_phone_mount(type) || type == "fuse.gvfsd-fuse" || type == "fuse.kio-fuse";
+}
+
+struct NormalizedMount {
+    std::string point;
+    std::string type;
+};
+
+std::string normalize_path_text(const std::filesystem::path& path) {
+    std::filesystem::path normal = path.lexically_normal();
+    if (normal.has_relative_path() && !normal.has_filename()) {
+        normal = normal.parent_path();
+    }
+    return normal.native();
+}
+
+const NormalizedMount* deepest_mount(std::span<const NormalizedMount> mounts,
+                                     std::string_view target) {
+    const NormalizedMount* best = nullptr;
+    std::size_t best_len = 0;
+    for (const NormalizedMount& entry : mounts) {
+        const std::string& p = entry.point;
+        const bool holds =
+            p == "/" || target == p ||
+            (target.size() > p.size() && target.starts_with(p) && target[p.size()] == '/');
+        if (holds && p.size() >= best_len) {
+            best_len = p.size();
+            best = &entry;
+        }
+    }
+    return best;
+}
+
+std::string_view first_component_under(std::string_view point, std::string_view target) {
+    if (target.size() <= point.size()) {
+        return {};
+    }
+    const std::size_t start = point == "/" ? 1 : point.size() + 1;
+    if (start >= target.size()) {
+        return {};
+    }
+    const std::string_view rest = target.substr(start);
+    return rest.substr(0, rest.find('/'));
+}
+
+bool matches_phone_mount(const NormalizedMount* mount, std::string_view target) {
+    if (mount == nullptr) {
+        return false;
+    }
+    if (is_standalone_phone_mount(mount->type)) {
+        return true;
+    }
+    if (mount->type == "fuse.gvfsd-fuse") {
+        // gvfs mounts are named "<type>:<key>=<val>,..." (g_mount_spec_to_string).
+        const std::string_view first = first_component_under(mount->point, target);
+        return first.starts_with("mtp:") || first.starts_with("gphoto2:") ||
+               first.starts_with("afc:");
+    }
+    if (mount->type == "fuse.kio-fuse") {
+        const std::string_view first = first_component_under(mount->point, target);
+        return first == "camera" || first == "mtp";
+    }
+    return false;
+}
+
+bool has_phone_mount_hint(std::string_view mountinfo) {
+    return mountinfo.contains("fuse.gvfsd-fuse") || mountinfo.contains("fuse.kio-fuse") ||
+           std::ranges::any_of(kStandalonePhoneMounts,
+                               [&](std::string_view type) { return mountinfo.contains(type); });
+}
+
+// Resolves local symlinks in path without lstat'ing across network or FUSE mounts. Returns empty
+// on symlink loop or unreadable link.
+std::string resolve_local_path(std::span<const NormalizedMount> mounts,
+                               const std::filesystem::path& path, bool follow_last) {
+    constexpr int kMaxLinkSteps = 40;
+    constexpr std::size_t kMaxPending = 4096;
+    const auto push_parts = [](std::vector<std::string>& pending, const std::filesystem::path& p) {
+        std::vector<std::string> parts;
+        for (const std::filesystem::path& part : p) {
+            const std::string text = part.string();
+            if (!text.empty() && text != "/" && text != ".") {
+                parts.push_back(text);
+            }
+        }
+        if (pending.size() + parts.size() > kMaxPending) {
+            return false;
+        }
+        for (auto it = parts.rbegin(); it != parts.rend(); ++it) {
+            pending.push_back(std::move(*it));
+        }
+        return true;
+    };
+
+    std::filesystem::path cur{"/"};
+    std::vector<std::string> pending;
+    if (!push_parts(pending, path)) {
+        return {};
+    }
+    int steps = 0;
+    bool missing = false;
+    while (!pending.empty()) {
+        std::string part = std::move(pending.back());
+        pending.pop_back();
+        if (part == "..") {
+            cur = cur.parent_path();
+            missing = false;
+            continue;
+        }
+        const std::filesystem::path parent = cur;
+        cur /= part;
+        if (missing || (!follow_last && pending.empty())) {
+            continue;
+        }
+        const NormalizedMount* const mount = deepest_mount(mounts, cur.native());
+        if (mount != nullptr && is_remote_mount_type(mount->type)) {
+            // Never lstat across a network or FUSE mount.
+            continue;
+        }
+        struct stat info{};
+        if (::lstat(cur.c_str(), &info) != 0) {
+            missing = true;
+            continue;
+        }
+        if (S_ISLNK(info.st_mode)) {
+            if (++steps > kMaxLinkSteps) {
+                return {};
+            }
+            std::error_code error;
+            const std::filesystem::path target = std::filesystem::read_symlink(cur, error);
+            if (error || target.empty()) {
+                return {};
+            }
+            cur = target.is_absolute() ? std::filesystem::path{"/"} : parent;
+            if (!push_parts(pending, target)) {
+                return {};
+            }
+        }
+    }
+    return normalize_path_text(cur);
+}
+
+}  // namespace
+
+bool is_phone_path(std::string_view mountinfo, const std::filesystem::path& path,
+                   bool follow_last) {
+    if (!path.is_absolute() || !has_phone_mount_hint(mountinfo)) {
+        return false;
+    }
+    std::vector<NormalizedMount> mounts;
+    bool any_phone_mount = false;
+    for (MountEntry& entry : every_mount(mountinfo)) {
+        any_phone_mount = any_phone_mount || is_phone_capable_mount(entry.type);
+        mounts.push_back(
+            {.point = normalize_path_text(entry.point), .type = std::move(entry.type)});
+    }
+    if (!any_phone_mount) {
+        return false;
+    }
+
+    const bool has_dotdot =
+        std::ranges::any_of(path, [](const std::filesystem::path& part) { return part == ".."; });
+    if (!has_dotdot) {
+        const std::string direct = normalize_path_text(path);
+        if (matches_phone_mount(deepest_mount(mounts, direct), direct)) {
+            return true;
+        }
+    }
+
+    const std::string resolved = resolve_local_path(mounts, path, follow_last);
+    return !resolved.empty() && matches_phone_mount(deepest_mount(mounts, resolved), resolved);
+}
+
+bool is_phone_mount_root(std::string_view mountinfo, const std::filesystem::path& folder) {
+    if (!folder.is_absolute() ||
+        (!mountinfo.contains("fuse.gvfsd-fuse") && !mountinfo.contains("fuse.kio-fuse"))) {
+        return false;
+    }
+    std::vector<NormalizedMount> mounts;
+    bool any_multi = false;
+    for (MountEntry& entry : every_mount(mountinfo)) {
+        any_multi = any_multi || entry.type == "fuse.gvfsd-fuse" || entry.type == "fuse.kio-fuse";
+        mounts.push_back(
+            {.point = normalize_path_text(entry.point), .type = std::move(entry.type)});
+    }
+    if (!any_multi) {
+        return false;
+    }
+    const std::string resolved = resolve_local_path(mounts, folder, true);
+    if (resolved.empty()) {
+        return false;
+    }
+    const NormalizedMount* const mount = deepest_mount(mounts, resolved);
+    return mount != nullptr && mount->point == resolved &&
+           (mount->type == "fuse.gvfsd-fuse" || mount->type == "fuse.kio-fuse");
+}
+
+std::string phone_read_only_text() {
+    return core::tr("Nordend only copies files from a phone or camera: nothing was changed there");
 }
 
 bool is_removable_fs_type(std::string_view type) {

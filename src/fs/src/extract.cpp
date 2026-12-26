@@ -276,6 +276,11 @@ public:
             result_.refused = core::tr("Nothing inside an archive can be changed");
             return std::move(result_);
         }
+        const std::string mounts = read_proc_file(request_.mount_table);
+        if (is_phone_path(mounts, request_.destination)) {
+            result_.refused = phone_read_only_text();
+            return std::move(result_);
+        }
         if (tree_->failure() != archive::Failure::none) {
             result_.errors.push_back(
                 core::trf("the archive is damaged: {}", core::tr(tree_->detail().c_str())));
@@ -302,10 +307,9 @@ public:
             return std::move(result_);
         }
         struct stat info{};
-        const std::string mount_type =
-            ::fstat(destination_.get(), &info) == 0
-                ? mount_type_of(read_proc_file(request_.mount_table), info.st_dev)
-                : std::string{};
+        const std::string mount_type = ::fstat(destination_.get(), &info) == 0
+                                           ? mount_type_of(mounts, info.st_dev)
+                                           : std::string{};
         windows_names_ = windows_names(mount_type);
         copies_only_ = takes_copies_only(mount_type);
         if (windows_names_) {

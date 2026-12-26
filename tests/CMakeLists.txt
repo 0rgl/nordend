@@ -99,6 +99,7 @@ add_executable(nordend-tests
     measure_test.cpp
     file_manager_test.cpp
     permissions_test.cpp
+    phone_read_only_test.cpp
     program_test.cpp
     file_finder_test.cpp
     transfer_test.cpp

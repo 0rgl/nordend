@@ -25,7 +25,9 @@
 
 #include "names.hpp"
 #include "nordend/core/i18n.hpp"
+#include "nordend/fs/measure.hpp"
 #include "nordend/fs/operations.hpp"
+#include "nordend/fs/places.hpp"
 
 namespace nordend::fs {
 namespace {
@@ -961,7 +963,24 @@ BatchRenamed rename_in(const std::filesystem::path& root, const std::filesystem:
 }  // namespace
 
 BatchRenamed rename_batch(const std::filesystem::path& directory,
-                          std::span<const NameChange> changes) {
+                          std::span<const NameChange> changes,
+                          const std::filesystem::path& mount_table) {
+    const std::string mounts = read_proc_file(mount_table);
+    if (is_phone_path(mounts, directory)) {
+        BatchRenamed result;
+        result.problem = phone_read_only_text();
+        return result;
+    }
+    if (is_phone_mount_root(mounts, directory)) {
+        for (const NameChange& change : changes) {
+            if (is_phone_path(mounts, directory / change.from, false) ||
+                is_phone_path(mounts, directory / change.to, false)) {
+                BatchRenamed result;
+                result.problem = phone_read_only_text();
+                return result;
+            }
+        }
+    }
     std::vector<Unit> moved;
     return rename_in({}, directory, changes, &moved);
 }
@@ -1008,7 +1027,8 @@ void rename_back(const std::filesystem::path& root, const FolderChanges& done,
 
 }  // namespace
 
-PathsRenamed rename_paths(const std::filesystem::path& root, std::span<const PlacedItem> changes) {
+PathsRenamed rename_paths(const std::filesystem::path& root, std::span<const PlacedItem> changes,
+                          const std::filesystem::path& mount_table) {
     PathsRenamed result;
     result.root = root;
     std::vector<FolderChanges> folders;
@@ -1026,6 +1046,22 @@ PathsRenamed rename_paths(const std::filesystem::path& root, std::span<const Pla
         }
         folders[it->second].names.push_back(
             {.from = change.from.filename().string(), .to = change.to.filename().string()});
+    }
+    const std::string mounts = read_proc_file(mount_table);
+    for (const FolderChanges& at : folders) {
+        if (is_phone_path(mounts, at.folder)) {
+            result.problem = phone_read_only_text();
+            return result;
+        }
+        if (is_phone_mount_root(mounts, at.folder)) {
+            for (const NameChange& change : at.names) {
+                if (is_phone_path(mounts, at.folder / change.from, false) ||
+                    is_phone_path(mounts, at.folder / change.to, false)) {
+                    result.problem = phone_read_only_text();
+                    return result;
+                }
+            }
+        }
     }
     for (std::size_t i = 0; i < folders.size(); ++i) {
         FolderChanges& at = folders[i];

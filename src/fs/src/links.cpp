@@ -14,6 +14,7 @@
 #include "dir_pins.hpp"
 #include "names.hpp"
 #include "nordend/core/i18n.hpp"
+#include "nordend/fs/measure.hpp"
 #include "nordend/fs/operations.hpp"
 #include "nordend/fs/places.hpp"
 
@@ -268,6 +269,10 @@ TransferResult run_link(const TransferRequest& request, const core::CancelToken&
     if (const std::optional<FstabMount> missing =
             missing_mount(request.fstab, request.destination)) {
         result.refused = unmounted_text(*missing);
+        return result;
+    }
+    if (is_phone_path(read_proc_file(request.mount_table), request.destination)) {
+        result.refused = phone_read_only_text();
         return result;
     }
     // The folder chosen is followed as a copy follows it (a link to another disk); the links made

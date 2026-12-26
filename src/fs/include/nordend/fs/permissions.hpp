@@ -30,10 +30,14 @@ struct ModeResult {
 // that the user may already run (its chmod would fail). Allowing also removes the file's
 // user.xdg.origin.url (origin.hpp), the mark that asks before it first runs, where it can, and
 // says where it cannot; an undo gives back the bits, not the mark.
-[[nodiscard]] ModeResult set_running(const std::vector<std::filesystem::path>& files, bool allow);
+[[nodiscard]] ModeResult set_running(
+    const std::vector<std::filesystem::path>& files, bool allow,
+    const std::filesystem::path& mount_table = "/proc/self/mountinfo");
 
 // Gives each changed file its bits before (an undo) or after (a redo) again, if they are still
 // what the change left (otherwise the file is left alone and named in errors: "changed since").
-[[nodiscard]] ModeResult restore_modes(const std::vector<ModeChange>& changes, bool before);
+[[nodiscard]] ModeResult restore_modes(
+    const std::vector<ModeChange>& changes, bool before,
+    const std::filesystem::path& mount_table = "/proc/self/mountinfo");
 
 }  // namespace nordend::fs

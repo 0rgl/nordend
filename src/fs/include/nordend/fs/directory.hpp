@@ -28,6 +28,8 @@ struct ReadOptions {
     // The mounts a folder may expect (tests: another file, or none when empty): where one is
     // missing, the folder at it or under it is not listed (missing_mount()).
     std::filesystem::path fstab{"/etc/fstab"};
+    // Mount table used to recognize read-only phone and camera mounts.
+    std::filesystem::path mount_table{"/proc/self/mountinfo"};
 };
 
 struct ReadResult {

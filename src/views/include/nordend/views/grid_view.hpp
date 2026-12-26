@@ -125,6 +125,8 @@ public:
     // The entries cut and not pasted yet, drawn faded (the browser's).
     void set_cut_marks(const CutMarks* cut) { cut_ = cut; }
 
+    void set_mount_table(std::filesystem::path path) { mount_table_ = std::move(path); }
+
     // The folder has loaded and its cursor landed (snapshots, tests).
     [[nodiscard]] bool loading() const;
 
@@ -192,6 +194,7 @@ private:
     float pane_edge_{-1.0F};  // x of the info pane's edge as last drawn; < 0 without a pane
 
     std::shared_ptr<Folder> folder_;
+    std::filesystem::path mount_table_{"/proc/self/mountinfo"};
     bool show_hidden_{false};
     fs::Listing::Only only_;
     fs::SortOrder order_;

@@ -14,6 +14,7 @@
 #include <utility>
 
 #include "nordend/core/i18n.hpp"
+#include "nordend/fs/measure.hpp"
 #include "nordend/fs/places.hpp"
 #include "nordend/fs/sort.hpp"
 
@@ -143,7 +144,8 @@ ReadResult read_directory(const std::filesystem::path& path, const core::CancelT
         return result;
     }
     const bool mount_root = is_mount_root(dir_fd);
-    result.writable = faccessat(dir_fd, ".", W_OK, AT_EACCESS) == 0;
+    result.writable = faccessat(dir_fd, ".", W_OK, AT_EACCESS) == 0 &&
+                      !is_phone_path(read_proc_file(options.mount_table), path);
     std::size_t chunk_size = std::max<std::size_t>(options.first_chunk, 1);
     std::vector<Entry> chunk;
     chunk.reserve(chunk_size);

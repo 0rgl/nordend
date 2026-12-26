@@ -647,8 +647,8 @@ public:
     // The bookmarks file: fs::bookmarks_file() unless set (tests).
     void set_bookmarks_file(std::filesystem::path file) { bookmarks_file_ = std::move(file); }
 
-    // The mount table read when measuring sidebar disk usage (tests).
-    void set_mountinfo(std::filesystem::path path) { place_sources_.mountinfo = std::move(path); }
+    // The mount table read when checking sidebar disk usage and read-only phone mounts (tests).
+    void set_mountinfo(std::filesystem::path path);
 
     // Runs once the bookmarks file was written: the app reads the places again.
     void set_places_reload(std::function<void()> reload) { places_reload_ = std::move(reload); }
