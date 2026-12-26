@@ -890,6 +890,46 @@ TEST_CASE("trash: sidecars pair with the closest photo by DeletionDate and files
     }
 }
 
+TEST_CASE("trash: two versions of a file restored together never replace each other") {
+    const auto trashed_from = [](const fs::path& item, const fs::path& original,
+                                 std::string_view date) {
+        std::ofstream{item.parent_path().parent_path() / "info" /
+                      (item.filename().string() + ".trashinfo")}
+            << "[Trash Info]\nPath=" << original.string() << "\nDeletionDate=" << date << "\n";
+    };
+    // The second time, the same folder is named through a link.
+    for (const bool alias : {false, true}) {
+        CAPTURE(alias);
+        Trashes t;
+        const fs::path files = t.sources.home / "files";
+        fs::create_directories(files);
+        fs::create_directories(t.sources.home / "info");
+        const fs::path other = t.photos.parent_path() / "alias";
+        fs::create_directory_symlink(t.photos, other);
+        Trashes::make(files / "a.jpg", "version 1");
+        Trashes::make(files / "a.jpg.xmp", "edits 1");
+        Trashes::make(files / "a.2.jpg", "version 2");
+        Trashes::make(files / "a.2.jpg.xmp", "edits 2");
+        const fs::path second = alias ? other : t.photos;
+        trashed_from(files / "a.jpg", t.photos / "a.jpg", "2026-12-01T10:00:00");
+        trashed_from(files / "a.jpg.xmp", t.photos / "a.jpg.xmp", "2026-12-01T10:00:00");
+        trashed_from(files / "a.2.jpg", second / "a.jpg", "2026-12-05T10:00:00");
+        trashed_from(files / "a.2.jpg.xmp", second / "a.jpg.xmp", "2026-12-05T10:00:00");
+
+        const TransferResult r = restore({(files / "a.jpg").string(), (files / "a.2.jpg").string()},
+                                         Resolution::replace);
+        CHECK(r.errors.empty());
+        CHECK(r.replaced == 0);
+        CHECK(r.files_done == 4);
+        CHECK(r.placed == Names{"a.jpg", "a 2.jpg"});
+        CHECK(read_file(t.photos / "a.jpg") == "version 1");
+        CHECK(read_file(t.photos / "a.jpg.xmp") == "edits 1");
+        CHECK(read_file(t.photos / "a 2.jpg") == "version 2");
+        CHECK(read_file(t.photos / "a 2.jpg.xmp") == "edits 2");
+        CHECK(listing(files).empty());
+    }
+}
+
 TEST_CASE("trash: restoring a link with Replace refuses when it leads to the replaced file") {
     for (const int mode : {0, 1, 2, 3}) {
         CAPTURE(mode);

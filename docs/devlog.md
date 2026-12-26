@@ -4,6 +4,15 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-26 — One more fix for 0.19.5
+
+**Done**
+- Restoring two trashed versions of the same file at once, and answering Replace, deleted the one
+  put back a moment before. `Restorer` now remembers what it has put back (path and inode) and gives
+  the second version a free name without asking, as copies and moves already do.
+
+---
+
 ## 2026-12-25 — Fixes for 0.19.5 (part B)
 
 **Done**

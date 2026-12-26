@@ -1112,6 +1112,20 @@ TransferResult Restorer::run() {
     }
     report();
 
+    // What this restore has put back: a second version of a file never replaces the first. By
+    // path, and by inode for a folder reached under two paths.
+    std::set<std::filesystem::path> own_paths;
+    std::set<std::pair<dev_t, ino_t>> own_files;
+    const auto keep_own = [&](const std::filesystem::path& path) {
+        own_paths.insert(path);
+        if (const std::optional<struct stat> info = status_of(path)) {
+            own_files.emplace(info->st_dev, info->st_ino);
+        }
+    };
+    const auto is_own = [&](const std::filesystem::path& path, const struct stat& info) {
+        return own_paths.contains(path) || own_files.contains({info.st_dev, info.st_ino});
+    };
+
     for (const Group& group : groups) {
         if (transfer_stopped(token_, callbacks_)) {
             result_.cancelled = true;
@@ -1151,10 +1165,12 @@ TransferResult Restorer::run() {
         bool conflict = main_there.has_value();
         std::string conflict_name = name;
         bool sidecar_folder = false;
+        bool own = main_there && is_own(directory / name, *main_there);
         for (const std::string& sidecar : sidecar_names) {
             const std::string as = sidecar_name(sidecar, original, name);
             if (const std::optional<struct stat> side_there = status_of(directory / as)) {
                 conflict = true;
+                own = own || is_own(directory / as, *side_there);
                 if (!main_there && conflict_name == name) {
                     conflict_name = as;
                 }
@@ -1167,7 +1183,9 @@ TransferResult Restorer::run() {
             }
         }
         bool replace = false;
-        if (conflict) {
+        if (own) {
+            name = free_name(directory, original, group.item.directory, sidecar_names);
+        } else if (conflict) {
             const bool target_directory =
                 (main_there && S_ISDIR(main_there->st_mode)) || sidecar_folder;
             const Resolution resolution =
@@ -1216,6 +1234,7 @@ TransferResult Restorer::run() {
         if (!put_back(group.item, directory, name, replace)) {
             continue;  // the photo stays: its sidecars stay with it
         }
+        keep_own(directory / name);
         result_.placed.push_back(name);
         if (replaced) {
             ++result_.replaced;
@@ -1225,7 +1244,9 @@ TransferResult Restorer::run() {
         for (const Found& sidecar : group.sidecars) {
             const std::string to =
                 sidecar_name(sidecar.info.original.filename().string(), original, name);
-            static_cast<void>(put_back(sidecar, directory, to, replace));
+            if (put_back(sidecar, directory, to, replace)) {
+                keep_own(directory / to);
+            }
         }
     }
     progress_.current.clear();
