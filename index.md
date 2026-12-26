@@ -69,4 +69,4 @@ It suits people with a lot of files: photographers with folders of raw photos, d
 
 ## Get it
 
-Nordend has packages for Fedora (COPR), openSUSE Tumbleweed, Debian 13 and Ubuntu 26.04 (Open Build Service), a template for Void Linux and a flake for Nix. On any other distribution, the `nordend-setup` script builds and installs the latest release and keeps it up to date. All the commands are in the [install guide]({{ site.repo }}#install).
+Nordend has packages for Fedora in COPR, and for Arch, openSUSE Tumbleweed, Debian 13 and Ubuntu 26.04 and 26.10 in the Open Build Service. It is also in nixpkgs (unstable channels), and there is a template for Void Linux and a flake for Nix. On any other distribution, the `nordend-setup` script builds and installs the latest release and keeps it up to date. All the commands are in the [install guide]({{ site.repo }}#install).
