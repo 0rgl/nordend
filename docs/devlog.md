@@ -4,6 +4,24 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-26 — A gvfs client
+
+**Done**
+- `platform::Gvfs` mounts and unmounts network shares through gvfs, over Nordend's own D-Bus
+  client. The window does not use it yet. The way was described by @dMopp in #7.
+- Reading the list of mounts never starts gvfs; mounting does.
+- gvfs asks for passwords and about certificates; the questions go to the caller and are answered
+  once. Only gvfs may ask, and only for a mount in progress. A password in an address is dropped.
+- A mount that finishes after it was cancelled, or after 30 seconds without an answer from the
+  server, is unmounted again. The clock stops while a question is open.
+- Tried with gvfs 1.62.0 against Samba, OpenSSH, vsftpd and Nextcloud 35 in a virtual machine.
+
+**Measured**
+- Uploading 300 MB to Nextcloud through gvfs-fuse took `gvfsd-dav` from 39 to 550 MB of memory. Its
+  `Push` method reads the file from the disk and will be used for WebDAV.
+
+---
+
 ## 2026-12-26 — Phones and cameras are read-only
 
 **Done**
