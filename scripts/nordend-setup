@@ -627,12 +627,17 @@ normalize_prefix() {
     printf '%s' "$np"
 }
 
-# Stops if a prefix is not an absolute path or points to a system prefix owned by the package
-# manager.
+# Stops if a prefix is not an absolute path, has . or .. segments, or points to a system prefix
+# owned by the package manager.
 validate_prefix() {
     case "$1" in
     /*) ;;
     *) die "The prefix must be an absolute path: $1" ;;
+    esac
+    case "$1" in
+    */. | */.. | */./* | */../*)
+        die "The prefix must not contain . or .. segments: $1"
+        ;;
     esac
     case "$1" in
     /usr | /) die "$1 belongs to your package manager: install into /usr/local or ~/.local." ;;
@@ -686,7 +691,7 @@ choose_prefix() {
             "$(pretty_path "$HOME/.local"), for you only (sudo only for the file chooser's file)"
         case "$choice" in
         1) prefix=/usr/local ;;
-        2) prefix=$HOME/.local ;;
+        2) prefix=$(normalize_prefix "$HOME/.local") ;;
         esac
     fi
 }
@@ -828,14 +833,14 @@ finish_same_version_portal() {
 # install and update: mode is "install" or "update".
 command_install() {
     mode=${1:-install}
-    if [ "$mode" != update ] && [ -n "$opt_prefix" ]; then
-        validate_prefix "$opt_prefix"
-    fi
+    [ -z "$opt_prefix" ] || validate_prefix "$opt_prefix"
     detect_system
     if [ "$mode" = update ]; then
         say "${c_bold}nordend-setup update${c_off}: build the newest Nordend and install it in place of the one there."
         pick_setup_prefix ||
             die "No Nordend installed by nordend-setup was found (looked in /usr/local, ~/.local and PATH; --prefix DIR for another place): nordend-setup install."
+        prefix=$(normalize_prefix "$prefix")
+        validate_prefix "$prefix"
         record=$prefix/share/nordend/install-record
         installed=$(record_field "$record" version)
         heading "Installed"
