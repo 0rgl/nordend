@@ -930,6 +930,113 @@ TEST_CASE("trash: two versions of a file restored together never replace each ot
     }
 }
 
+TEST_CASE("trash: folder and file from inside it restored together stay separate") {
+    const auto trashed_from = [](const fs::path& item, const fs::path& original,
+                                 std::string_view date) {
+        std::ofstream{item.parent_path().parent_path() / "info" /
+                      (item.filename().string() + ".trashinfo")}
+            << "[Trash Info]\nPath=" << original.string() << "\nDeletionDate=" << date << "\n";
+    };
+
+    // Folder restored first, then a file (with sidecar) from inside it — directly or via a link.
+    for (const int alias : {0, 1, 2}) {
+        CAPTURE(alias);
+        Trashes t;
+        const fs::path files = t.sources.home / "files";
+        fs::create_directories(files);
+        fs::create_directories(t.sources.home / "info");
+        const fs::path parent_link = t.photos.parent_path() / "photos-link";
+        const fs::path sub_link = t.photos.parent_path() / "sub-link";
+        fs::create_directory_symlink(t.photos, parent_link);
+        fs::create_directory_symlink(t.photos / "a_dir" / "sub", sub_link);
+
+        Trashes::make(files / "a_dir" / "sub" / "z.jpg", "folder version");
+        Trashes::make(files / "a_dir" / "sub" / "z.jpg.xmp", "folder edits");
+        Trashes::make(files / "z.jpg", "file version");
+        Trashes::make(files / "z.jpg.xmp", "file edits");
+        trashed_from(files / "a_dir", t.photos / "a_dir", "2026-12-05T10:00:00");
+        const fs::path file_dir = alias == 0   ? (t.photos / "a_dir" / "sub")
+                                  : alias == 1 ? (parent_link / "a_dir" / "sub")
+                                               : sub_link;
+        trashed_from(files / "z.jpg", file_dir / "z.jpg", "2026-12-01T10:00:00");
+        trashed_from(files / "z.jpg.xmp", file_dir / "z.jpg.xmp", "2026-12-01T10:00:00");
+
+        std::vector<Conflict> asked;
+        const TransferResult r = restore({(files / "a_dir").string(), (files / "z.jpg").string()},
+                                         Resolution::replace, &asked);
+        CHECK(asked.empty());
+        CHECK(r.errors.empty());
+        CHECK(r.replaced == 0);
+        CHECK(r.files_done == 3);
+        CHECK(r.placed == Names{"a_dir", "z 2.jpg"});
+        CHECK(read_file(t.photos / "a_dir" / "sub" / "z.jpg") == "folder version");
+        CHECK(read_file(t.photos / "a_dir" / "sub" / "z.jpg.xmp") == "folder edits");
+        CHECK(read_file(t.photos / "a_dir" / "sub" / "z 2.jpg") == "file version");
+        CHECK(read_file(t.photos / "a_dir" / "sub" / "z 2.jpg.xmp") == "file edits");
+        CHECK(listing(files).empty());
+    }
+
+    // File restored first (make_folders creates the parent), then the folder itself.
+    for (const bool alias : {false, true}) {
+        CAPTURE(alias);
+        Trashes t;
+        const fs::path files = t.sources.home / "files";
+        fs::create_directories(files);
+        fs::create_directories(t.sources.home / "info");
+        const fs::path parent_link = t.photos.parent_path() / "photos-link";
+        fs::create_directory_symlink(t.photos, parent_link);
+
+        Trashes::make(files / "a.jpg", "file version");
+        Trashes::make(files / "a.jpg.xmp", "file edits");
+        Trashes::make(files / "z_dir" / "sub" / "a.jpg", "folder version");
+        trashed_from(files / "a.jpg", t.photos / "z_dir" / "sub" / "a.jpg", "2026-12-01T10:00:00");
+        trashed_from(files / "a.jpg.xmp", t.photos / "z_dir" / "sub" / "a.jpg.xmp",
+                     "2026-12-01T10:00:00");
+        trashed_from(files / "z_dir", (alias ? parent_link : t.photos) / "z_dir",
+                     "2026-12-05T10:00:00");
+
+        std::vector<Conflict> asked;
+        const TransferResult r = restore({(files / "a.jpg").string(), (files / "z_dir").string()},
+                                         Resolution::replace, &asked);
+        CHECK(asked.empty());
+        CHECK(r.errors.empty());
+        CHECK(r.replaced == 0);
+        CHECK(r.files_done == 3);
+        CHECK(r.placed == Names{"a.jpg", "z_dir 2"});
+        CHECK(read_file(t.photos / "z_dir" / "sub" / "a.jpg") == "file version");
+        CHECK(read_file(t.photos / "z_dir" / "sub" / "a.jpg.xmp") == "file edits");
+        CHECK(read_file(t.photos / "z_dir 2" / "sub" / "a.jpg") == "folder version");
+        CHECK(listing(files).empty());
+    }
+
+    // A folder that already existed before the restore is not own: conflict still asks.
+    {
+        Trashes t;
+        const fs::path files = t.sources.home / "files";
+        fs::create_directories(files);
+        fs::create_directories(t.sources.home / "info");
+        Trashes::make(t.photos / "kept" / "old.txt", "pre-existing");
+
+        Trashes::make(files / "fresh.txt", "new file");
+        Trashes::make(files / "kept" / "inside.txt", "trashed folder");
+        trashed_from(files / "fresh.txt", t.photos / "kept" / "fresh.txt", "2026-12-01T10:00:00");
+        trashed_from(files / "kept", t.photos / "kept", "2026-12-05T10:00:00");
+
+        std::vector<Conflict> asked;
+        const TransferResult r = restore(
+            {(files / "fresh.txt").string(), (files / "kept").string()}, Resolution::skip, &asked);
+        REQUIRE(asked.size() == 1);
+        CHECK(asked[0].name == "kept");
+        CHECK(asked[0].directory);
+        CHECK(asked[0].target_directory);
+        CHECK(r.errors.empty());
+        CHECK(r.placed == Names{"fresh.txt"});
+        CHECK(read_file(t.photos / "kept" / "old.txt") == "pre-existing");
+        CHECK(read_file(t.photos / "kept" / "fresh.txt") == "new file");
+        CHECK(fs::exists(files / "kept" / "inside.txt"));
+    }
+}
+
 TEST_CASE("trash: restoring a link with Replace refuses when it leads to the replaced file") {
     for (const int mode : {0, 1, 2, 3}) {
         CAPTURE(mode);

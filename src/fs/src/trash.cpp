@@ -659,18 +659,25 @@ std::filesystem::path relative_base(const std::filesystem::path& trash) {
 }
 
 // mkdir -p with mode for the folders made (a restored item's folder: the usual 0777 less the
-// umask, not the trash's private 0700).
+// umask, not the trash's private 0700). Folders newly made here are appended to created when given.
 // NOLINTNEXTLINE(misc-no-recursion): as deep as the path
-std::error_code make_folders(const std::filesystem::path& path) {
+std::error_code make_folders(const std::filesystem::path& path,
+                             std::vector<std::filesystem::path>* created = nullptr) {
     if (status_of(path)) {
         return {};
     }
     if (path.has_parent_path() && path.parent_path() != path) {
-        if (const std::error_code error = make_folders(path.parent_path())) {
+        if (const std::error_code error = make_folders(path.parent_path(), created)) {
             return error;
         }
     }
-    if (mkdir(path.c_str(), 0777) == 0 || errno == EEXIST) {
+    if (mkdir(path.c_str(), 0777) == 0) {
+        if (created != nullptr) {
+            created->push_back(path);
+        }
+        return {};
+    }
+    if (errno == EEXIST) {
         return {};
     }
     return last_error();
@@ -1113,17 +1120,55 @@ TransferResult Restorer::run() {
     report();
 
     // What this restore has put back: a second version of a file never replaces the first. By
-    // path, and by inode for a folder reached under two paths.
+    // path, and by inode for a folder reached under two paths; restored folders cover everything
+    // inside them too.
     std::set<std::filesystem::path> own_paths;
     std::set<std::pair<dev_t, ino_t>> own_files;
-    const auto keep_own = [&](const std::filesystem::path& path) {
+    std::set<std::filesystem::path> own_dirs;
+    std::set<std::pair<dev_t, ino_t>> own_dir_files;
+    const auto keep_own = [&](const std::filesystem::path& path, bool restored_dir = false) {
         own_paths.insert(path);
+        if (restored_dir) {
+            own_dirs.insert(path);
+        }
         if (const std::optional<struct stat> info = status_of(path)) {
             own_files.emplace(info->st_dev, info->st_ino);
+            if (restored_dir) {
+                own_dir_files.emplace(info->st_dev, info->st_ino);
+            }
         }
     };
     const auto is_own = [&](const std::filesystem::path& path, const struct stat& info) {
         return own_paths.contains(path) || own_files.contains({info.st_dev, info.st_ino});
+    };
+    const auto has_own_ancestor = [&](std::filesystem::path at) {
+        while (!at.empty()) {
+            if (own_dirs.contains(at)) {
+                return true;
+            }
+            struct stat dir_info{};
+            if (stat(at.c_str(), &dir_info) == 0 &&
+                own_dir_files.contains({dir_info.st_dev, dir_info.st_ino})) {
+                return true;
+            }
+            const std::filesystem::path parent = at.parent_path();
+            if (parent == at) {
+                break;
+            }
+            at = parent;
+        }
+        return false;
+    };
+    const auto in_own_dir = [&](const std::filesystem::path& dir) {
+        if (own_dirs.empty()) {
+            return false;
+        }
+        if (has_own_ancestor(dir)) {
+            return true;
+        }
+        std::error_code ignored;
+        const std::filesystem::path real = std::filesystem::canonical(dir, ignored);
+        return !ignored && real != dir && has_own_ancestor(real);
     };
 
     for (const Group& group : groups) {
@@ -1151,7 +1196,12 @@ TransferResult Restorer::run() {
                 core::trf("{}: its folder is on another disk now: not copied back", original));
             continue;
         }
-        if (const std::error_code made = make_folders(directory)) {
+        std::vector<std::filesystem::path> created_dirs;
+        const std::error_code made = make_folders(directory, &created_dirs);
+        for (const std::filesystem::path& created : created_dirs) {
+            keep_own(created);
+        }
+        if (made) {
             error(original, made);
             continue;
         }
@@ -1181,6 +1231,9 @@ TransferResult Restorer::run() {
                     }
                 }
             }
+        }
+        if (conflict && !own && in_own_dir(directory)) {
+            own = true;
         }
         bool replace = false;
         if (own) {
@@ -1234,7 +1287,7 @@ TransferResult Restorer::run() {
         if (!put_back(group.item, directory, name, replace)) {
             continue;  // the photo stays: its sidecars stay with it
         }
-        keep_own(directory / name);
+        keep_own(directory / name, group.item.directory);
         result_.placed.push_back(name);
         if (replaced) {
             ++result_.replaced;
