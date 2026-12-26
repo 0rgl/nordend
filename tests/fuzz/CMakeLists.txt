@@ -80,6 +80,12 @@ target_link_libraries(nordend-fuzz-dbus-clients
     PRIVATE nordend::platform nordend::platform::dbus nordend::warnings)
 target_link_options(nordend-fuzz-dbus-clients PRIVATE -fsanitize=fuzzer)
 
+# gvfs client parsers (0.20.0): URIs, mount lists/signals, and MountOperation prompts.
+add_executable(nordend-fuzz-gvfs fuzz_gvfs.cpp)
+target_link_libraries(nordend-fuzz-gvfs
+    PRIVATE nordend::platform nordend::platform::dbus nordend::warnings)
+target_link_options(nordend-fuzz-gvfs PRIVATE -fsanitize=fuzzer)
+
 # D-Bus object server and portal call parsers (0.17.0): FileChooser, Request, FileManager1.
 add_executable(nordend-fuzz-dbus-export fuzz_dbus_export.cpp)
 target_link_libraries(nordend-fuzz-dbus-export

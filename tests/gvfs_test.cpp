@@ -1,0 +1,1624 @@
+#include "nordend/platform/gvfs.hpp"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <expected>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include <doctest/doctest.h>
+
+#include "nordend/core/event_loop.hpp"
+#include "nordend/core/secret.hpp"
+#include "nordend/platform/dbus/address.hpp"
+#include "nordend/platform/dbus/connection.hpp"
+#include "nordend/platform/dbus/error.hpp"
+#include "nordend/platform/dbus/message.hpp"
+#include "nordend/platform/dbus/object_server.hpp"
+#include "nordend/platform/dbus/reader.hpp"
+#include "nordend/platform/dbus/run_until.hpp"
+#include "nordend/platform/dbus/writer.hpp"
+#include "nordend/platform/dbus_loop.hpp"
+#include "private_bus.hpp"
+#include "temp_dir.hpp"
+
+using namespace std::chrono_literals;
+namespace dbus = nordend::platform::dbus;
+using nordend::core::EventLoop;
+using nordend::core::Secret;
+using nordend::platform::DbusLoop;
+using nordend::platform::Gvfs;
+using nordend::platform::GvfsChoiceReply;
+using nordend::platform::GvfsError;
+using nordend::platform::GvfsErrorKind;
+using nordend::platform::GvfsMount;
+using nordend::platform::GvfsMountResult;
+using nordend::platform::GvfsMountSpec;
+using nordend::platform::GvfsPasswordFlags;
+using nordend::platform::GvfsPasswordPrompt;
+using nordend::platform::GvfsPasswordReply;
+using nordend::platform::GvfsPasswordSave;
+using nordend::platform::GvfsProcessesPrompt;
+using nordend::platform::GvfsQuestionPrompt;
+using nordend::platform::parse_gvfs_ask_password;
+using nordend::platform::parse_gvfs_ask_question;
+using nordend::platform::parse_gvfs_mount_signal;
+using nordend::platform::parse_gvfs_mounts;
+using nordend::platform::parse_gvfs_show_processes;
+using nordend::platform::parse_gvfs_uri;
+using nordend::platform::ParsedGvfsMountSignal;
+using nordend::platform::ParsedGvfsUri;
+using nordend::platform::validate_gvfs_fuse_path;
+using nordend::platform::write_gvfs_mount_spec;
+using nordend::test::PrivateBus;
+using nordend::test::TempDir;
+
+namespace {
+
+constexpr std::string_view kGvfsDaemonName = "org.gtk.vfs.Daemon";
+constexpr std::string_view kMountTrackerPath = "/org/gtk/vfs/mounttracker";
+constexpr std::string_view kMountTrackerIface = "org.gtk.vfs.MountTracker";
+constexpr std::string_view kMountIface = "org.gtk.vfs.Mount";
+constexpr std::string_view kMountOpIface = "org.gtk.vfs.MountOperation";
+
+constexpr std::string_view kGioPermissionDenied =
+    "org.gtk.GDBus.UnmappedGError.Quark._g_2dio_2derror_2dquark.Code14";
+constexpr std::string_view kGioNotMounted =
+    "org.gtk.GDBus.UnmappedGError.Quark._g_2dio_2derror_2dquark.Code16";
+constexpr std::string_view kGioAlreadyMounted =
+    "org.gtk.GDBus.UnmappedGError.Quark._g_2dio_2derror_2dquark.Code17";
+constexpr std::string_view kGioBusy =
+    "org.gtk.GDBus.UnmappedGError.Quark._g_2dio_2derror_2dquark.Code26";
+constexpr std::string_view kGioHostNotFound =
+    "org.gtk.GDBus.UnmappedGError.Quark._g_2dio_2derror_2dquark.Code28";
+constexpr std::string_view kGioFailedHandled =
+    "org.gtk.GDBus.UnmappedGError.Quark._g_2dio_2derror_2dquark.Code30";
+
+bool run_loop_until(EventLoop& loop, const std::function<bool()>& done,
+                    std::chrono::milliseconds limit = 5000ms) {
+    if (done()) {
+        return true;
+    }
+    const auto poll_id = loop.add_timer(5ms, 5ms, [&] {
+        if (done()) {
+            loop.quit();
+        }
+    });
+    const auto stop_id = loop.add_timer(limit, 0ms, [&] { loop.quit(); });
+    loop.run();
+    loop.remove(poll_id);
+    loop.remove(stop_id);
+    return done();
+}
+
+void run_loop_for(EventLoop& loop, std::chrono::milliseconds duration) {
+    const auto stop_id = loop.add_timer(duration, 0ms, [&] { loop.quit(); });
+    loop.run();
+    loop.remove(stop_id);
+}
+
+std::vector<std::byte> nul_bytes(std::string_view text) {
+    std::vector<std::byte> out;
+    out.reserve(text.size() + 1);
+    for (const char ch : text) {
+        out.push_back(static_cast<std::byte>(static_cast<unsigned char>(ch)));
+    }
+    out.push_back(std::byte{0});
+    return out;
+}
+
+void write_spec_raw(dbus::Writer& w, const GvfsMountSpec& spec) {
+    REQUIRE(w.open_struct().has_value());
+    const std::vector<std::byte> prefix =
+        nul_bytes(spec.mount_prefix.empty() ? std::string_view{"/"} : spec.mount_prefix);
+    REQUIRE(w.bytes(prefix).has_value());
+    REQUIRE(w.open_array("{sv}").has_value());
+    for (const auto& [key, val] : spec.items) {
+        REQUIRE(w.open_dict_entry().has_value());
+        REQUIRE(w.string(key).has_value());
+        REQUIRE(w.open_variant("ay").has_value());
+        const std::vector<std::byte> raw = nul_bytes(val);
+        REQUIRE(w.bytes(raw).has_value());
+        REQUIRE(w.close().has_value());
+        REQUIRE(w.close().has_value());
+    }
+    REQUIRE(w.close().has_value());
+    REQUIRE(w.close().has_value());
+}
+
+struct WireMountEntry {
+    std::string dbus_id{":1.99"};
+    std::string object_path{"/org/gtk/vfs/mount/1"};
+    std::string display_name{"share on nas"};
+    std::string stable_name{"smb-share:server=nas,share=media"};
+    std::string x_content_types;
+    std::string icon{"folder-remote"};
+    std::string symbolic_icon{"folder-remote-symbolic"};
+    std::string encoding{"utf-8"};
+    bool user_visible{true};
+    std::string fuse_mountpoint;
+    GvfsMountSpec spec;
+    std::string default_location{"/"};
+};
+
+void write_mount_entry(dbus::Writer& w, const WireMountEntry& entry) {
+    REQUIRE(w.open_struct().has_value());
+    REQUIRE(w.string(entry.dbus_id).has_value());
+    REQUIRE(w.object_path(entry.object_path).has_value());
+    REQUIRE(w.string(entry.display_name).has_value());
+    REQUIRE(w.string(entry.stable_name).has_value());
+    REQUIRE(w.string(entry.x_content_types).has_value());
+    REQUIRE(w.string(entry.icon).has_value());
+    REQUIRE(w.string(entry.symbolic_icon).has_value());
+    REQUIRE(w.string(entry.encoding).has_value());
+    REQUIRE(w.boolean(entry.user_visible).has_value());
+    const std::vector<std::byte> fuse = nul_bytes(entry.fuse_mountpoint);
+    REQUIRE(w.bytes(fuse).has_value());
+    write_spec_raw(w, entry.spec);
+    const std::vector<std::byte> def_loc = nul_bytes(entry.default_location);
+    REQUIRE(w.bytes(def_loc).has_value());
+    REQUIRE(w.close().has_value());
+}
+
+GvfsMountSpec make_smb_spec(std::string_view server, std::string_view share,
+                            std::string_view user = {}) {
+    GvfsMountSpec spec;
+    spec.mount_prefix = "/";
+    spec.items.emplace_back("server", std::string{server});
+    spec.items.emplace_back("share", std::string{share});
+    spec.items.emplace_back("type", "smb-share");
+    if (!user.empty()) {
+        spec.items.emplace_back("user", std::string{user});
+    }
+    std::ranges::sort(spec.items, {}, &std::pair<std::string, std::string>::first);
+    return spec;
+}
+
+GvfsMountSpec make_dav_spec(std::string_view host, bool ssl, std::string_view prefix) {
+    GvfsMountSpec spec;
+    spec.mount_prefix = std::string{prefix};
+    spec.items.emplace_back("host", std::string{host});
+    spec.items.emplace_back("ssl", ssl ? "true" : "false");
+    spec.items.emplace_back("type", "dav");
+    std::ranges::sort(spec.items, {}, &std::pair<std::string, std::string>::first);
+    return spec;
+}
+
+std::string bytes_to_text(std::span<const std::byte> bytes) {
+    const auto nul = std::ranges::find(bytes, std::byte{0});
+    const auto len = static_cast<std::size_t>(nul - bytes.begin());
+    std::string out(len, '\0');
+    if (len > 0) {
+        std::memcpy(out.data(), bytes.data(), len);
+    }
+    return out;
+}
+
+GvfsMountSpec read_spec_raw(dbus::Reader& reader) {
+    GvfsMountSpec spec;
+    REQUIRE(reader.enter_struct().has_value());
+    const auto prefix = reader.bytes();
+    REQUIRE(prefix.has_value());
+    spec.mount_prefix = bytes_to_text(*prefix);
+    REQUIRE(reader.enter_array().has_value());
+    while (!reader.at_end()) {
+        REQUIRE(reader.enter_dict_entry().has_value());
+        const auto key = reader.string();
+        REQUIRE(key.has_value());
+        const auto sig = reader.enter_variant();
+        REQUIRE(sig.has_value());
+        REQUIRE(*sig == "ay");
+        const auto val = reader.bytes();
+        REQUIRE(val.has_value());
+        spec.items.emplace_back(std::string{*key}, bytes_to_text(*val));
+        REQUIRE(reader.leave().has_value());
+        REQUIRE(reader.leave().has_value());
+    }
+    REQUIRE(reader.leave().has_value());
+    REQUIRE(reader.leave().has_value());
+    std::ranges::sort(spec.items, {}, &std::pair<std::string, std::string>::first);
+    return spec;
+}
+
+// Separate D-Bus connection impersonating a gvfs backend (owning org.gtk.vfs.mountpoint_*)
+// that asks MountOperation prompts and handles org.gtk.vfs.Mount.Unmount.
+struct FakeGvfsBackend {
+    std::unique_ptr<dbus::Connection> conn;
+    std::unique_ptr<DbusLoop> bus;
+    std::string mount_object_path{"/org/gtk/vfs/mount/1"};
+
+    int unmount_calls{0};
+    std::string last_unmount_dbus_id;
+    std::string last_unmount_obj_path;
+    std::uint32_t last_unmount_flags{99};
+    std::string unmount_error_name;
+    std::string unmount_error_message;
+
+    FakeGvfsBackend(EventLoop& loop, const dbus::Address& addr,
+                    std::string_view well_known_name = "org.gtk.vfs.mountpoint_4242") {
+        auto c = dbus::Connection::connect(addr);
+        REQUIRE(c.has_value());
+        conn = std::move(*c);
+        const auto deadline = dbus::Connection::Clock::now() + 5s;
+        REQUIRE(dbus::run_until(*conn, [&] { return conn->ready(); }, deadline));
+        if (!well_known_name.empty()) {
+            const auto rep =
+                dbus::request_name(*conn, well_known_name, dbus::kRequestNameDoNotQueue, deadline);
+            REQUIRE(rep.has_value());
+            REQUIRE(dbus::is_name_acquired(*rep));
+        }
+        conn->set_method_call_handler(
+            [this](dbus::ReceivedMessage msg) { on_call(std::move(msg)); });
+        bus = std::make_unique<DbusLoop>(loop, *conn, "fake-gvfs-backend");
+    }
+
+    ~FakeGvfsBackend() {
+        bus.reset();
+        conn.reset();
+    }
+
+    FakeGvfsBackend(const FakeGvfsBackend&) = delete;
+    FakeGvfsBackend& operator=(const FakeGvfsBackend&) = delete;
+
+    [[nodiscard]] std::string unique_name() const { return std::string{conn->unique_name()}; }
+
+    void send_ask_password(std::string_view dest, std::string_view op_path, std::string_view prompt,
+                           std::string_view default_user, std::string_view default_domain,
+                           std::uint32_t flags, dbus::Connection::CallCallback on_reply) const {
+        dbus::Writer body;
+        REQUIRE(body.string(prompt).has_value());
+        REQUIRE(body.string(default_user).has_value());
+        REQUIRE(body.string(default_domain).has_value());
+        REQUIRE(body.uint32(flags).has_value());
+        const dbus::CallParams params{
+            .destination = dest,
+            .path = op_path,
+            .interface = kMountOpIface,
+            .member = "AskPassword",
+        };
+        REQUIRE(conn->call(params, body, std::move(on_reply)).has_value());
+        bus->sync();
+    }
+
+    void send_ask_question(std::string_view dest, std::string_view op_path, std::string_view prompt,
+                           const std::vector<std::string>& choices,
+                           dbus::Connection::CallCallback on_reply) const {
+        dbus::Writer body;
+        REQUIRE(body.string(prompt).has_value());
+        REQUIRE(body.open_array("s").has_value());
+        for (const std::string& choice : choices) {
+            REQUIRE(body.string(choice).has_value());
+        }
+        REQUIRE(body.close().has_value());
+        const dbus::CallParams params{
+            .destination = dest,
+            .path = op_path,
+            .interface = kMountOpIface,
+            .member = "AskQuestion",
+        };
+        REQUIRE(conn->call(params, body, std::move(on_reply)).has_value());
+        bus->sync();
+    }
+
+    void send_show_processes(std::string_view dest, std::string_view op_path,
+                             std::string_view prompt, const std::vector<std::string>& choices,
+                             const std::vector<std::int32_t>& pids,
+                             dbus::Connection::CallCallback on_reply) const {
+        dbus::Writer body;
+        REQUIRE(body.string(prompt).has_value());
+        REQUIRE(body.open_array("s").has_value());
+        for (const std::string& choice : choices) {
+            REQUIRE(body.string(choice).has_value());
+        }
+        REQUIRE(body.close().has_value());
+        REQUIRE(body.open_array("i").has_value());
+        for (const std::int32_t pid : pids) {
+            REQUIRE(body.int32(pid).has_value());
+        }
+        REQUIRE(body.close().has_value());
+        const dbus::CallParams params{
+            .destination = dest,
+            .path = op_path,
+            .interface = kMountOpIface,
+            .member = "ShowProcesses",
+        };
+        REQUIRE(conn->call(params, body, std::move(on_reply)).has_value());
+        bus->sync();
+    }
+
+private:
+    void on_call(dbus::ReceivedMessage msg) {
+        const dbus::Header& h = msg.header();
+        if (h.interface == kMountIface && h.member == "Unmount") {
+            ++unmount_calls;
+            dbus::Reader reader = msg.reader();
+            const auto id = reader.string();
+            const auto obj = reader.object_path();
+            const auto flags = reader.uint32();
+            REQUIRE(id.has_value());
+            REQUIRE(obj.has_value());
+            REQUIRE(flags.has_value());
+            REQUIRE(reader.finish().has_value());
+            last_unmount_dbus_id.assign(*id);
+            last_unmount_obj_path.assign(*obj);
+            last_unmount_flags = *flags;
+
+            if (!unmount_error_name.empty()) {
+                dbus::Writer body;
+                REQUIRE(body.string(unmount_error_message).has_value());
+                dbus::Header hdr{};
+                hdr.type = dbus::MessageType::error;
+                hdr.reply_serial = h.serial;
+                hdr.destination = h.sender;
+                hdr.error_name = unmount_error_name;
+                REQUIRE(conn->send(hdr, body).has_value());
+            } else {
+                dbus::Header hdr{};
+                hdr.type = dbus::MessageType::method_return;
+                hdr.reply_serial = h.serial;
+                hdr.destination = h.sender;
+                REQUIRE(conn->send(hdr).has_value());
+            }
+            bus->sync();
+            return;
+        }
+        dbus::Writer body;
+        REQUIRE(body.string("unexpected backend call").has_value());
+        dbus::Header hdr{};
+        hdr.type = dbus::MessageType::error;
+        hdr.reply_serial = h.serial;
+        hdr.destination = h.sender;
+        hdr.error_name = "org.freedesktop.DBus.Error.UnknownMethod";
+        REQUIRE(conn->send(hdr, body).has_value());
+        bus->sync();
+    }
+};
+
+struct MountLocationCall {
+    std::uint32_t serial{0};
+    std::string sender;
+    std::uint8_t flags{0};
+    GvfsMountSpec spec;
+    std::string source_dbus_id;
+    std::string source_obj_path;
+    std::vector<std::byte> raw_bytes;
+};
+
+// Fake org.gtk.vfs.Daemon on a private dbus-daemon.
+struct FakeGvfsDaemon {
+    std::unique_ptr<dbus::Connection> conn;
+    std::unique_ptr<DbusLoop> bus;
+    std::vector<WireMountEntry> mounts;
+
+    int list_mounts_calls{0};
+    bool last_list_no_auto_start{false};
+    bool last_list_user_visible_only{false};
+    std::function<void(MountLocationCall)> on_mount_location;
+
+    FakeGvfsDaemon(EventLoop& loop, const dbus::Address& addr) {
+        auto c = dbus::Connection::connect(addr);
+        REQUIRE(c.has_value());
+        conn = std::move(*c);
+        const auto deadline = dbus::Connection::Clock::now() + 5s;
+        REQUIRE(dbus::run_until(*conn, [&] { return conn->ready(); }, deadline));
+        const auto rep =
+            dbus::request_name(*conn, kGvfsDaemonName, dbus::kRequestNameDoNotQueue, deadline);
+        REQUIRE(rep.has_value());
+        REQUIRE(dbus::is_name_acquired(*rep));
+        conn->set_method_call_handler(
+            [this](dbus::ReceivedMessage msg) { on_call(std::move(msg)); });
+        bus = std::make_unique<DbusLoop>(loop, *conn, "fake-gvfsd");
+    }
+
+    ~FakeGvfsDaemon() { disconnect(); }
+
+    FakeGvfsDaemon(const FakeGvfsDaemon&) = delete;
+    FakeGvfsDaemon& operator=(const FakeGvfsDaemon&) = delete;
+
+    void disconnect() {
+        bus.reset();
+        if (conn) {
+            conn->close();
+            conn.reset();
+        }
+    }
+
+    void reply_mount_ok(const MountLocationCall& call) const {
+        dbus::Header hdr{};
+        hdr.type = dbus::MessageType::method_return;
+        hdr.reply_serial = call.serial;
+        hdr.destination = call.sender;
+        REQUIRE(conn->send(hdr).has_value());
+        bus->sync();
+    }
+
+    void reply_mount_error(const MountLocationCall& call, std::string_view error_name,
+                           std::string_view message) const {
+        dbus::Writer body;
+        REQUIRE(body.string(message).has_value());
+        dbus::Header hdr{};
+        hdr.type = dbus::MessageType::error;
+        hdr.reply_serial = call.serial;
+        hdr.destination = call.sender;
+        hdr.error_name = error_name;
+        REQUIRE(conn->send(hdr, body).has_value());
+        bus->sync();
+    }
+
+    void emit_mounted(const WireMountEntry& entry) {
+        mounts.push_back(entry);
+        dbus::Writer body;
+        write_mount_entry(body, entry);
+        dbus::Header hdr{};
+        hdr.type = dbus::MessageType::signal;
+        hdr.path = kMountTrackerPath;
+        hdr.interface = kMountTrackerIface;
+        hdr.member = "Mounted";
+        REQUIRE(conn->send(hdr, body).has_value());
+        bus->sync();
+    }
+
+    void emit_unmounted(const WireMountEntry& entry) {
+        std::erase_if(mounts, [&](const WireMountEntry& item) {
+            return item.dbus_id == entry.dbus_id && item.object_path == entry.object_path;
+        });
+        dbus::Writer body;
+        write_mount_entry(body, entry);
+        dbus::Header hdr{};
+        hdr.type = dbus::MessageType::signal;
+        hdr.path = kMountTrackerPath;
+        hdr.interface = kMountTrackerIface;
+        hdr.member = "Unmounted";
+        REQUIRE(conn->send(hdr, body).has_value());
+        bus->sync();
+    }
+
+private:
+    void on_call(dbus::ReceivedMessage msg) {
+        const dbus::Header& h = msg.header();
+        if (h.path == kMountTrackerPath && h.interface == kMountTrackerIface &&
+            h.member == "ListMounts2") {
+            ++list_mounts_calls;
+            last_list_no_auto_start = (h.flags & dbus::kNoAutoStart) != 0;
+            dbus::Reader reader = msg.reader();
+            const auto vis = reader.boolean();
+            REQUIRE(vis.has_value());
+            REQUIRE(reader.finish().has_value());
+            last_list_user_visible_only = *vis;
+
+            dbus::Writer body;
+            REQUIRE(body.open_array("(sossssssbay(aya{sv})ay)").has_value());
+            for (const WireMountEntry& entry : mounts) {
+                if (!*vis || entry.user_visible) {
+                    write_mount_entry(body, entry);
+                }
+            }
+            REQUIRE(body.close().has_value());
+            dbus::Header hdr{};
+            hdr.type = dbus::MessageType::method_return;
+            hdr.reply_serial = h.serial;
+            hdr.destination = h.sender;
+            REQUIRE(conn->send(hdr, body).has_value());
+            bus->sync();
+            return;
+        }
+        if (h.path == kMountTrackerPath && h.interface == kMountTrackerIface &&
+            h.member == "MountLocation") {
+            dbus::Reader reader = msg.reader();
+            MountLocationCall call;
+            call.serial = h.serial;
+            call.sender = std::string{h.sender};
+            call.flags = h.flags;
+            call.spec = read_spec_raw(reader);
+            REQUIRE(reader.enter_struct().has_value());
+            const auto src_id = reader.string();
+            const auto src_path = reader.object_path();
+            REQUIRE(src_id.has_value());
+            REQUIRE(src_path.has_value());
+            call.source_dbus_id.assign(*src_id);
+            call.source_obj_path.assign(*src_path);
+            REQUIRE(reader.leave().has_value());
+            REQUIRE(reader.finish().has_value());
+            call.raw_bytes = msg.bytes;
+            if (on_mount_location) {
+                on_mount_location(std::move(call));
+            } else {
+                reply_mount_error(call, kGioNotMounted, "no handler");
+            }
+            return;
+        }
+        dbus::Writer body;
+        REQUIRE(body.string("unexpected daemon call").has_value());
+        dbus::Header hdr{};
+        hdr.type = dbus::MessageType::error;
+        hdr.reply_serial = h.serial;
+        hdr.destination = h.sender;
+        hdr.error_name = "org.freedesktop.DBus.Error.UnknownMethod";
+        REQUIRE(conn->send(hdr, body).has_value());
+        bus->sync();
+    }
+};
+
+}  // namespace
+
+TEST_CASE("parse_gvfs_uri maps supported schemes according to gvfs") {
+    struct Row {
+        const char* uri;
+        const char* scheme;
+        const char* type;
+        const char* host_key;
+        const char* host_val;
+        const char* share;
+        const char* user;
+        const char* domain;
+        const char* port;
+        const char* ssl;
+        const char* mount_prefix;
+        const char* path;
+        bool had_password;
+    };
+
+    const std::array<Row, 21> rows{{
+        {"smb://NAS.Local/Media/Photos/2026", "smb", "smb-share", "server", "nas.local", "media",
+         "", "", "", "", "/", "/Photos/2026", false},
+        {"smb://NAS.Local:445/Share/", "smb", "smb-share", "server", "nas.local", "share", "", "",
+         "", "", "/", "/", false},
+        {"smb://nas:4445/Share", "smb", "smb-share", "server", "nas", "share", "", "", "4445", "",
+         "/", "/", false},
+        {"smb://WORKGROUP;Alice@NAS/Docs/sub", "smb", "smb-share", "server", "nas", "docs", "Alice",
+         "WORKGROUP", "", "", "/", "/sub", false},
+        {"smb://;Bob@NAS/Docs", "smb", "smb-share", "server", "nas", "docs", "Bob", "", "", "", "/",
+         "/", false},
+        {"smb://NAS/", "smb", "smb-server", "server", "nas", "", "", "", "", "", "/", "/", false},
+        {"smb://[2001:DB8::1]/Share/file", "smb", "smb-share", "server", "[2001:db8::1]", "share",
+         "", "", "", "", "/", "/file", false},
+        {"smb://NAS/ŁÓDŹ/Pliki", "smb", "smb-share", "server", "nas", "łódź", "", "", "", "", "/",
+         "/Pliki", false},
+        {"smb://nas/%C5%81%C3%93D%C5%B9", "smb", "smb-share", "server", "nas", "łódź", "", "", "",
+         "", "/", "/", false},
+        {"smb://ŁÓDŹ-SRV/ŻÓŁĆ", "smb", "smb-share", "server", "łódź-srv", "żółć", "", "", "", "",
+         "/", "/", false},
+        {"smb://nas/A%FFZ", "smb", "smb-share", "server", "nas",
+         "a\xFF"
+         "z",
+         "", "", "", "", "/", "/", false},
+        {"sftp://Alice@Host.Example:22/home/alice", "sftp", "sftp", "host", "host.example", "",
+         "Alice", "", "", "", "/", "/home/alice", false},
+        {"ssh://Host.Example:2222/var/log", "ssh", "sftp", "host", "host.example", "", "", "",
+         "2222", "", "/", "/var/log", false},
+        {"sftp://[FE80::1]:22/srv", "sftp", "sftp", "host", "fe80::1", "", "", "", "", "", "/",
+         "/srv", false},
+        {"ftp://FTP.Example:21/pub/files", "ftp", "ftp", "host", "ftp.example", "", "", "", "", "",
+         "/", "/pub/files", false},
+        {"ftps://ftp.example:2121/dir", "ftps", "ftps", "host", "ftp.example", "", "", "", "2121",
+         "", "/", "/dir", false},
+        {"ftpis://[::1]:990/", "ftpis", "ftpis", "host", "::1", "", "", "", "", "", "/", "/",
+         false},
+        {"dav://Server.Local:80/webdav/docs/", "dav", "dav", "host", "server.local", "", "", "", "",
+         "false", "/webdav/docs", "/", false},
+        {"davs://alice@Cloud.Example:443/remote.php/dav/files/alice/", "davs", "dav", "host",
+         "cloud.example", "", "alice", "", "", "true", "/remote.php/dav/files/alice", "/", false},
+        {"davs://[2001:DB8::2]:8443/dav", "davs", "dav", "host", "[2001:db8::2]", "", "", "",
+         "8443", "true", "/dav", "/", false},
+        {"smb://nas/My%20Share/dir%20one/a%20b", "smb", "smb-share", "server", "nas", "my share",
+         "", "", "", "", "/", "/dir one/a b", false},
+    }};
+
+    for (const Row& row : rows) {
+        CAPTURE(row.uri);
+        const auto parsed = parse_gvfs_uri(row.uri);
+        REQUIRE(parsed.has_value());
+        CHECK(parsed->scheme == row.scheme);
+        CHECK(parsed->spec.type() == row.type);
+        CHECK(parsed->spec.get(row.host_key) == row.host_val);
+        CHECK(parsed->spec.get("share") == row.share);
+        CHECK(parsed->spec.get("user") == row.user);
+        CHECK(parsed->spec.get("domain") == row.domain);
+        CHECK(parsed->spec.get("port") == row.port);
+        CHECK(parsed->spec.get("ssl") == row.ssl);
+        CHECK(parsed->spec.mount_prefix == row.mount_prefix);
+        CHECK(parsed->path == row.path);
+        CHECK(parsed->had_password == row.had_password);
+    }
+}
+
+TEST_CASE("parse_gvfs_uri strips passwords and rejects malformed escapes and URIs") {
+    {
+        const auto parsed = parse_gvfs_uri("smb://CORP;alice:SuperSecret@nas/share/dir");
+        REQUIRE(parsed.has_value());
+        CHECK(parsed->had_password);
+        CHECK(parsed->spec.get("domain") == "CORP");
+        CHECK(parsed->spec.get("user") == "alice");
+        for (const auto& [k, v] : parsed->spec.items) {
+            CHECK(k.find("SuperSecret") == std::string::npos);
+            CHECK(v.find("SuperSecret") == std::string::npos);
+        }
+        CHECK(parsed->path == "/dir");
+    }
+    {
+        const auto parsed = parse_gvfs_uri("sftp://bob:p%40ss@example.com/home");
+        REQUIRE(parsed.has_value());
+        CHECK(parsed->had_password);
+        CHECK(parsed->spec.get("user") == "bob");
+        for (const auto& [k, v] : parsed->spec.items) {
+            CHECK(v.find("p@ss") == std::string::npos);
+            CHECK(v.find("p%40ss") == std::string::npos);
+        }
+    }
+    {
+        const auto parsed = parse_gvfs_uri("davs://user:@cloud.example/dav");
+        REQUIRE(parsed.has_value());
+        CHECK_FALSE(parsed->had_password);
+        CHECK(parsed->spec.get("user") == "user");
+    }
+
+    const std::array<const char*, 18> invalid{
+        "",
+        "http://example.com/",
+        "file:///tmp",
+        "smb:/nas/share",
+        "smb:///share",
+        "sftp:///home",
+        "davs://",
+        "smb://nas/bad%2Fshare",
+        "smb://nas/bad%2fshare",
+        "smb://nas/share/sub%2Ffile",
+        "smb://nas/share%00evil",
+        "sftp://user%00x@host/dir",
+        "smb://nas/share%2",
+        "smb://nas/share%GG",
+        "smb://[::1/share",
+        "smb://[notipv6]/share",
+        "sftp://host:0/dir",
+        "sftp://host:99999/dir",
+    };
+    for (const char* uri : invalid) {
+        CAPTURE(uri);
+        const auto parsed = parse_gvfs_uri(uri);
+        CHECK_FALSE(parsed.has_value());
+        if (!parsed) {
+            CHECK(parsed.error().kind == GvfsErrorKind::invalid_uri);
+        }
+    }
+}
+
+TEST_CASE("write_gvfs_mount_spec encodes prefix and values as NUL-terminated byte arrays") {
+    const auto parsed = parse_gvfs_uri("davs://alice@cloud.example/remote.php/dav/files/alice");
+    REQUIRE(parsed.has_value());
+
+    dbus::Writer w;
+    REQUIRE(write_gvfs_mount_spec(w, parsed->spec).has_value());
+    REQUIRE(w.finish().has_value());
+    CHECK(w.body_signature() == "(aya{sv})");
+
+    dbus::Reader r{w.data(), w.body_signature(), std::endian::little, 0};
+    REQUIRE(r.enter_struct().has_value());
+    const auto prefix = r.bytes();
+    REQUIRE(prefix.has_value());
+    REQUIRE_FALSE(prefix->empty());
+    CHECK(prefix->back() == std::byte{0});
+    CHECK(bytes_to_text(*prefix) == "/remote.php/dav/files/alice");
+
+    REQUIRE(r.enter_array().has_value());
+    std::vector<std::pair<std::string, std::string>> decoded;
+    while (!r.at_end()) {
+        REQUIRE(r.enter_dict_entry().has_value());
+        const auto key = r.string();
+        REQUIRE(key.has_value());
+        const auto sig = r.enter_variant();
+        REQUIRE(sig.has_value());
+        CHECK(*sig == "ay");
+        const auto val = r.bytes();
+        REQUIRE(val.has_value());
+        REQUIRE_FALSE(val->empty());
+        CHECK(val->back() == std::byte{0});
+        decoded.emplace_back(std::string{*key}, bytes_to_text(*val));
+        REQUIRE(r.leave().has_value());
+        REQUIRE(r.leave().has_value());
+    }
+    REQUIRE(r.leave().has_value());
+    REQUIRE(r.leave().has_value());
+    REQUIRE(r.finish().has_value());
+    CHECK(decoded == parsed->spec.items);
+}
+
+TEST_CASE("validate_gvfs_fuse_path and parse_gvfs_mounts reject untrusted paths and bad frames") {
+    const std::filesystem::path root{"/run/user/1000/gvfs"};
+    std::filesystem::path out;
+
+    CHECK(
+        validate_gvfs_fuse_path("/run/user/1000/gvfs/smb-share:server=nas,share=media", root, out));
+    CHECK(out == "/run/user/1000/gvfs/smb-share:server=nas,share=media");
+
+    CHECK_FALSE(validate_gvfs_fuse_path("", root, out));
+    CHECK_FALSE(validate_gvfs_fuse_path("/tmp/outside", root, out));
+    CHECK_FALSE(validate_gvfs_fuse_path("/run/user/1000/gvfs", root, out));
+    CHECK_FALSE(validate_gvfs_fuse_path("/run/user/1000/gvfs/", root, out));
+    CHECK_FALSE(validate_gvfs_fuse_path("/run/user/1000/gvfs/..", root, out));
+    CHECK_FALSE(validate_gvfs_fuse_path("/run/user/1000/gvfs/.", root, out));
+    CHECK_FALSE(validate_gvfs_fuse_path("/run/user/1000/gvfs/../other", root, out));
+    CHECK_FALSE(validate_gvfs_fuse_path("/run/user/1000/gvfs/nested/child", root, out));
+    CHECK_FALSE(validate_gvfs_fuse_path("/run/user/1000/gvfs2/share", root, out));
+    CHECK_FALSE(validate_gvfs_fuse_path("/run/user/1000/gvfs/bad\nname", root, out));
+
+    // A ListMounts2 reply with one good entry, one entry outside gvfs/, and one empty-FUSE entry:
+    // bad entry is skipped, good and empty-FUSE entries are kept.
+    WireMountEntry good;
+    good.dbus_id = ":1.10";
+    good.object_path = "/org/gtk/vfs/mount/1";
+    good.fuse_mountpoint = "/run/user/1000/gvfs/smb-share:server=nas,share=media";
+    good.spec = make_smb_spec("nas", "media");
+
+    WireMountEntry evil = good;
+    evil.dbus_id = ":1.11";
+    evil.object_path = "/org/gtk/vfs/mount/2";
+    evil.fuse_mountpoint = "/tmp/outside";
+
+    WireMountEntry no_fuse = good;
+    no_fuse.dbus_id = ":1.12";
+    no_fuse.object_path = "/org/gtk/vfs/mount/3";
+    no_fuse.fuse_mountpoint = "";
+
+    dbus::Writer body;
+    REQUIRE(body.open_array("(sossssssbay(aya{sv})ay)").has_value());
+    write_mount_entry(body, good);
+    write_mount_entry(body, evil);
+    write_mount_entry(body, no_fuse);
+    REQUIRE(body.close().has_value());
+
+    dbus::MessageView view;
+    view.header.type = dbus::MessageType::method_return;
+    view.header.signature = body.body_signature();
+    view.body = body.data();
+
+    const auto parsed = parse_gvfs_mounts(view, root);
+    REQUIRE(parsed.has_value());
+    REQUIRE(parsed->size() == 2);
+    CHECK((*parsed)[0].dbus_id == ":1.10");
+    CHECK((*parsed)[0].fuse_mountpoint == good.fuse_mountpoint);
+    CHECK((*parsed)[1].dbus_id == ":1.12");
+    CHECK((*parsed)[1].fuse_mountpoint.empty());
+
+    // Wrong signature rejects the whole reply.
+    view.header.signature = "a(s)";
+    CHECK_FALSE(parse_gvfs_mounts(view, root).has_value());
+}
+
+TEST_CASE("Gvfs construction does not auto-start gvfsd; mount() does") {
+    const TempDir dir;
+    const std::filesystem::path sock = dir.path / "bus";
+    const PrivateBus private_bus{sock};
+    if (!private_bus.running()) {
+        return;
+    }
+    const dbus::Address bus_addr{dbus::AddressKind::unix_path, sock.string(), {}};
+
+    // Attach a D-Bus monitor connection to inspect messages sent toward org.gtk.vfs.Daemon.
+    auto mon_res = dbus::Connection::connect(bus_addr);
+    REQUIRE(mon_res.has_value());
+    auto monitor = std::move(*mon_res);
+    const auto deadline = dbus::Connection::Clock::now() + 5s;
+    REQUIRE(dbus::run_until(*monitor, [&] { return monitor->ready(); }, deadline));
+
+    bool monitor_ready = false;
+    {
+        dbus::Writer body;
+        REQUIRE(body.open_array("s").has_value());
+        REQUIRE(body.close().has_value());
+        REQUIRE(body.uint32(0).has_value());
+        const dbus::CallParams params{
+            .destination = "org.freedesktop.DBus",
+            .path = "/org/freedesktop/DBus",
+            .interface = "org.freedesktop.DBus.Monitoring",
+            .member = "BecomeMonitor",
+        };
+        REQUIRE(monitor
+                    ->call(params, body,
+                           [&](std::expected<dbus::ReceivedMessage, dbus::CallError> reply) {
+                               REQUIRE(reply.has_value());
+                               monitor_ready = true;
+                           })
+                    .has_value());
+        REQUIRE(dbus::run_until(*monitor, [&] { return monitor_ready; }, deadline));
+    }
+
+    int calls_to_gvfsd = 0;
+    int autostart_calls_to_gvfsd = 0;
+    EventLoop loop;
+    monitor->set_method_call_handler([&](dbus::ReceivedMessage msg) {
+        if (msg.header().destination == kGvfsDaemonName) {
+            ++calls_to_gvfsd;
+            if ((msg.header().flags & dbus::kNoAutoStart) == 0) {
+                ++autostart_calls_to_gvfsd;
+            }
+        }
+    });
+    DbusLoop monitor_loop{loop, *monitor, "monitor"};
+
+    Gvfs client{loop, {}, bus_addr, dir.path / "gvfs"};
+    run_loop_for(loop, 150ms);
+    CHECK(client.available());
+    CHECK(client.mounts().empty());
+    CHECK(calls_to_gvfsd == 0);
+    CHECK(autostart_calls_to_gvfsd == 0);
+
+    // Calling mount() actually invokes MountLocation without kNoAutoStart (allowing activation),
+    // which fails with no_gvfs on this bus because no daemon is present.
+    bool done = false;
+    GvfsError err;
+    const auto id =
+        client.mount("smb://nas/media", {}, [&](const GvfsMountResult&, const GvfsError& e) {
+            err = e;
+            done = true;
+        });
+    CHECK(id != 0);
+    REQUIRE(run_loop_until(loop, [&] { return done && autostart_calls_to_gvfsd == 1; }));
+    CHECK(err.kind == GvfsErrorKind::no_gvfs);
+    CHECK(autostart_calls_to_gvfsd == 1);
+}
+
+TEST_CASE("Gvfs lists mounts with NO_AUTO_START, tracks signals, and skips outside paths") {
+    const TempDir dir;
+    const std::filesystem::path sock = dir.path / "bus";
+    const PrivateBus private_bus{sock};
+    if (!private_bus.running()) {
+        return;
+    }
+    const dbus::Address bus_addr{dbus::AddressKind::unix_path, sock.string(), {}};
+    const std::filesystem::path gvfs_root = dir.path / "gvfs";
+
+    EventLoop loop;
+    FakeGvfsDaemon daemon{loop, bus_addr};
+
+    WireMountEntry initial;
+    initial.dbus_id = ":1.50";
+    initial.object_path = "/org/gtk/vfs/mount/1";
+    initial.fuse_mountpoint = (gvfs_root / "smb-share:server=nas,share=media").string();
+    initial.spec = make_smb_spec("nas", "media");
+    daemon.mounts.push_back(initial);
+
+    int changes = 0;
+    Gvfs client{loop, [&] { ++changes; }, bus_addr, gvfs_root};
+    REQUIRE(run_loop_until(loop, [&] { return client.mounts().size() == 1; }));
+    CHECK(daemon.list_mounts_calls == 1);
+    CHECK(daemon.last_list_no_auto_start);
+    CHECK(daemon.last_list_user_visible_only);
+    CHECK(changes == 1);
+
+    // Mounted signal with a path outside gvfs_root is ignored.
+    WireMountEntry bad;
+    bad.dbus_id = ":1.51";
+    bad.object_path = "/org/gtk/vfs/mount/2";
+    bad.fuse_mountpoint = "/tmp/escape";
+    bad.spec = make_smb_spec("evil", "share");
+    daemon.emit_mounted(bad);
+    run_loop_for(loop, 80ms);
+    CHECK(client.mounts().size() == 1);
+    CHECK(changes == 1);
+
+    // Mounted signal with a valid path adds to mounts(); Unmounted removes it.
+    WireMountEntry second;
+    second.dbus_id = ":1.52";
+    second.object_path = "/org/gtk/vfs/mount/3";
+    second.fuse_mountpoint = (gvfs_root / "dav:host=box,ssl=true,prefix=%2Fdav").string();
+    second.spec = make_dav_spec("box", true, "/dav");
+    daemon.emit_mounted(second);
+    REQUIRE(run_loop_until(loop, [&] { return client.mounts().size() == 2; }));
+    CHECK(changes == 2);
+
+    daemon.emit_unmounted(initial);
+    REQUIRE(run_loop_until(loop, [&] { return client.mounts().size() == 1; }));
+    CHECK(client.mounts()[0].dbus_id == ":1.52");
+    CHECK(changes == 3);
+}
+
+TEST_CASE("Gvfs mount password retry, default password_save, foreign sender, and second prompt") {
+    const TempDir dir;
+    const std::filesystem::path sock = dir.path / "bus";
+    const PrivateBus private_bus{sock};
+    if (!private_bus.running()) {
+        return;
+    }
+    const dbus::Address bus_addr{dbus::AddressKind::unix_path, sock.string(), {}};
+    const std::filesystem::path gvfs_root = dir.path / "gvfs";
+
+    EventLoop loop;
+    FakeGvfsDaemon daemon{loop, bus_addr};
+    FakeGvfsBackend backend{loop, bus_addr, "org.gtk.vfs.mountpoint_4242"};
+    FakeGvfsBackend stranger{loop, bus_addr, ""};  // no org.gtk.vfs.* name
+
+    Gvfs client{loop, {}, bus_addr, gvfs_root};
+    REQUIRE(run_loop_until(loop, [&] { return daemon.list_mounts_calls == 1; }));
+
+    std::string recorded_op_path;
+    std::string recorded_source_dbus_id;
+    bool stranger_rejected = false;
+    int backend_password_attempts = 0;
+    std::uint32_t received_save_flag = 99;
+    bool mount_finished = false;
+    GvfsMountResult mount_result;
+    GvfsError mount_error;
+
+    daemon.on_mount_location = [&](MountLocationCall call) {
+        // Password from URI must never appear in the MountLocation D-Bus message.
+        const std::string_view wire{reinterpret_cast<const char*>(call.raw_bytes.data()),
+                                    call.raw_bytes.size()};
+        CHECK(wire.find("uri_secret") == std::string_view::npos);
+        CHECK(call.source_obj_path.starts_with("/org/nordend/gvfs/op_"));
+        recorded_op_path = call.source_obj_path;
+        recorded_source_dbus_id = call.source_dbus_id;
+
+        // First, a foreign client tries to call AskPassword on the active MountOperation.
+        // Once rejected, the legitimate backend asks for password (attempt 1: wrong, attempt 2:
+        // right).
+        stranger.send_ask_password(
+            call.source_dbus_id, call.source_obj_path, "Phishing prompt", "", "",
+            static_cast<std::uint32_t>(GvfsPasswordFlags::need_password),
+            [&, call](std::expected<dbus::ReceivedMessage, dbus::CallError> reply) {
+                REQUIRE_FALSE(reply.has_value());
+                CHECK(reply.error().name == "org.freedesktop.DBus.Error.AccessDenied");
+                stranger_rejected = true;
+
+                backend.send_ask_password(
+                    call.source_dbus_id, call.source_obj_path, "Enter password", "alice",
+                    "WORKGROUP",
+                    static_cast<std::uint32_t>(GvfsPasswordFlags::need_password |
+                                               GvfsPasswordFlags::need_username |
+                                               GvfsPasswordFlags::saving_supported),
+                    [&, call](std::expected<dbus::ReceivedMessage, dbus::CallError> pw_reply) {
+                        REQUIRE(pw_reply.has_value());
+                        dbus::Reader r = pw_reply->reader();
+                        const auto handled = r.boolean();
+                        const auto aborted = r.boolean();
+                        const auto password = r.string();
+                        const auto username = r.string();
+                        const auto domain = r.string();
+                        const auto anonymous = r.boolean();
+                        const auto save = r.uint32();
+                        REQUIRE(handled.has_value());
+                        REQUIRE(aborted.has_value());
+                        REQUIRE(password.has_value());
+                        REQUIRE(username.has_value());
+                        REQUIRE(domain.has_value());
+                        REQUIRE(anonymous.has_value());
+                        REQUIRE(save.has_value());
+                        REQUIRE(r.finish().has_value());
+                        CHECK(*handled);
+                        CHECK_FALSE(*aborted);
+                        CHECK_FALSE(*anonymous);
+                        received_save_flag = *save;
+                        ++backend_password_attempts;
+
+                        if (*password == "wrong-pass") {
+                            // Retry with a second AskPassword prompt.
+                            backend.send_ask_password(
+                                call.source_dbus_id, call.source_obj_path, "Try again", "alice",
+                                "WORKGROUP",
+                                static_cast<std::uint32_t>(GvfsPasswordFlags::need_password),
+                                [&, call](
+                                    std::expected<dbus::ReceivedMessage, dbus::CallError> reply2) {
+                                    REQUIRE(reply2.has_value());
+                                    dbus::Reader r2 = reply2->reader();
+                                    const auto h2 = r2.boolean();
+                                    const auto ab2 = r2.boolean();
+                                    const auto pw2 = r2.string();
+                                    REQUIRE(h2.has_value());
+                                    REQUIRE(ab2.has_value());
+                                    REQUIRE(pw2.has_value());
+                                    CHECK(*h2);
+                                    CHECK_FALSE(*ab2);
+                                    CHECK(*pw2 == "good-pass");
+                                    ++backend_password_attempts;
+
+                                    WireMountEntry mounted;
+                                    mounted.dbus_id = backend.unique_name();
+                                    mounted.object_path = "/org/gtk/vfs/mount/1";
+                                    mounted.fuse_mountpoint =
+                                        (gvfs_root / "smb-share:server=nas,share=media").string();
+                                    mounted.spec = call.spec;
+                                    daemon.emit_mounted(mounted);
+                                    daemon.reply_mount_ok(call);
+                                });
+                        }
+                    });
+            });
+    };
+
+    int ui_prompts = 0;
+    Gvfs::MountCallbacks callbacks;
+    callbacks.on_password = [&](const GvfsPasswordPrompt& prompt, Gvfs::AnswerPassword answer) {
+        ++ui_prompts;
+        CHECK(prompt.message != "Phishing prompt");
+        if (ui_prompts == 1) {
+            Secret wrong;
+            REQUIRE(wrong.append("wrong-pass"));
+            GvfsPasswordReply reply;
+            reply.username = "alice";
+            reply.domain = "WORKGROUP";
+            reply.password = &wrong;
+            // password_save defaults to never (0).
+            CHECK(answer(reply));
+            // Answering the same prompt a second time is a no-op returning false.
+            CHECK_FALSE(answer(reply));
+        } else {
+            Secret good;
+            REQUIRE(good.append("good-pass"));
+            GvfsPasswordReply reply;
+            reply.username = "alice";
+            reply.domain = "WORKGROUP";
+            reply.password = &good;
+            CHECK(answer(reply));
+        }
+    };
+
+    const auto id =
+        client.mount("smb://WORKGROUP;alice:uri_secret@nas/media/photos", std::move(callbacks),
+                     [&](const GvfsMountResult& res, const GvfsError& err) {
+                         mount_result = res;
+                         mount_error = err;
+                         mount_finished = true;
+                     });
+    CHECK(id != 0);
+    REQUIRE(run_loop_until(loop, [&] { return mount_finished && stranger_rejected; }));
+
+    CHECK_FALSE(mount_error);
+    CHECK(ui_prompts == 2);
+    CHECK(backend_password_attempts == 2);
+    CHECK(received_save_flag == static_cast<std::uint32_t>(GvfsPasswordSave::never));
+    CHECK(mount_result.mount.fuse_mountpoint == gvfs_root / "smb-share:server=nas,share=media");
+    CHECK(mount_result.folder == gvfs_root / "smb-share:server=nas,share=media" / "photos");
+
+    // After mount finishes, the MountOperation object has been unexported.
+    bool after_done_rejected = false;
+    backend.send_ask_password(
+        recorded_source_dbus_id, recorded_op_path, "Late prompt", "", "", 1,
+        [&](std::expected<dbus::ReceivedMessage, dbus::CallError> reply) {
+            CHECK_FALSE(reply.has_value());
+            CHECK(reply.error().name == "org.freedesktop.DBus.Error.UnknownObject");
+            after_done_rejected = true;
+        });
+    REQUIRE(run_loop_until(loop, [&] { return after_done_rejected; }));
+}
+
+TEST_CASE("Gvfs AskQuestion, ShowProcesses, and second overlapping prompt rejection") {
+    const TempDir dir;
+    const std::filesystem::path sock = dir.path / "bus";
+    const PrivateBus private_bus{sock};
+    if (!private_bus.running()) {
+        return;
+    }
+    const dbus::Address bus_addr{dbus::AddressKind::unix_path, sock.string(), {}};
+    const std::filesystem::path gvfs_root = dir.path / "gvfs";
+
+    EventLoop loop;
+    FakeGvfsDaemon daemon{loop, bus_addr};
+    FakeGvfsBackend backend{loop, bus_addr, "org.gtk.vfs.mountpoint_5151"};
+    Gvfs client{loop, {}, bus_addr, gvfs_root};
+    REQUIRE(run_loop_until(loop, [&] { return daemon.list_mounts_calls == 1; }));
+
+    bool overlap_rejected = false;
+    bool question_ok = false;
+    bool processes_ok = false;
+    bool done = false;
+    GvfsError mount_err;
+    std::string active_dest;
+    std::string active_op_path;
+
+    daemon.on_mount_location = [&](MountLocationCall call) {
+        active_dest = call.source_dbus_id;
+        active_op_path = call.source_obj_path;
+        backend.send_ask_question(
+            call.source_dbus_id, call.source_obj_path, "Trust host key?", {"Cancel", "Trust"},
+            [&, call](std::expected<dbus::ReceivedMessage, dbus::CallError> reply) {
+                REQUIRE(reply.has_value());
+                dbus::Reader r = reply->reader();
+                const auto handled = r.boolean();
+                const auto aborted = r.boolean();
+                const auto choice = r.uint32();
+                REQUIRE(handled.has_value());
+                REQUIRE(aborted.has_value());
+                REQUIRE(choice.has_value());
+                CHECK(*handled);
+                CHECK_FALSE(*aborted);
+                CHECK(*choice == 1);
+                question_ok = true;
+
+                backend.send_show_processes(
+                    call.source_dbus_id, call.source_obj_path, "Processes using mount",
+                    {"Continue", "Cancel"}, {101, 202},
+                    [&, call](std::expected<dbus::ReceivedMessage, dbus::CallError> r2) {
+                        REQUIRE(r2.has_value());
+                        dbus::Reader rd = r2->reader();
+                        const auto h2 = rd.boolean();
+                        const auto ab2 = rd.boolean();
+                        const auto ch2 = rd.uint32();
+                        REQUIRE(h2.has_value());
+                        REQUIRE(ab2.has_value());
+                        REQUIRE(ch2.has_value());
+                        CHECK(*h2);
+                        CHECK_FALSE(*ab2);
+                        CHECK(*ch2 == 0);
+                        processes_ok = true;
+
+                        WireMountEntry m;
+                        m.dbus_id = backend.unique_name();
+                        m.object_path = "/org/gtk/vfs/mount/1";
+                        m.fuse_mountpoint = (gvfs_root / "sftp:host=srv").string();
+                        m.spec = call.spec;
+                        daemon.emit_mounted(m);
+                        daemon.reply_mount_ok(call);
+                    });
+            });
+    };
+
+    Gvfs::MountCallbacks cbs;
+    cbs.on_question = [&](const GvfsQuestionPrompt& p, Gvfs::AnswerChoice answer) {
+        CHECK(p.message == "Trust host key?");
+        REQUIRE(p.choices.size() == 2);
+        // While this prompt is open, a second overlapping prompt must be rejected.
+        auto shared_answer = std::make_shared<Gvfs::AnswerChoice>(std::move(answer));
+        backend.send_ask_question(
+            active_dest, active_op_path, "Duplicate prompt", {"A"},
+            [&, shared_answer](std::expected<dbus::ReceivedMessage, dbus::CallError> reply) {
+                CHECK_FALSE(reply.has_value());
+                overlap_rejected = true;
+                CHECK((*shared_answer)(GvfsChoiceReply{.aborted = false, .choice = 1}));
+                CHECK_FALSE((*shared_answer)(GvfsChoiceReply{.aborted = false, .choice = 0}));
+            });
+    };
+    cbs.on_processes = [&](const GvfsProcessesPrompt& p, Gvfs::AnswerChoice answer) {
+        CHECK(p.message == "Processes using mount");
+        CHECK(p.pids == std::vector<std::int32_t>{101, 202});
+        CHECK(answer(GvfsChoiceReply{.aborted = false, .choice = 0}));
+    };
+
+    client.mount("sftp://srv/", std::move(cbs), [&](const GvfsMountResult&, const GvfsError& e) {
+        mount_err = e;
+        done = true;
+    });
+    REQUIRE(run_loop_until(loop, [&] { return done && overlap_rejected; }));
+    CHECK_FALSE(mount_err);
+    CHECK(question_ok);
+    CHECK(processes_ok);
+
+    // Answering aborted to AskPassword cancels immediately like cancel_mount(): a follow-up prompt
+    // hits UnknownObject, and if the backend still mounts as guest anyway, it is unmounted.
+    int aborted_ui_prompts = 0;
+    int abort_done_calls = 0;
+    bool second_prompt_rejected = false;
+    GvfsError abort_mount_err;
+
+    daemon.on_mount_location = [&](MountLocationCall call) {
+        backend.send_ask_password(
+            call.source_dbus_id, call.source_obj_path, "Password for guest share", "", "", 1,
+            [&, call](std::expected<dbus::ReceivedMessage, dbus::CallError> r1) {
+                REQUIRE(r1.has_value());
+                dbus::Reader rd = r1->reader();
+                const auto h = rd.boolean();
+                const auto ab = rd.boolean();
+                REQUIRE(h.has_value());
+                REQUIRE(ab.has_value());
+                CHECK(*h);
+                CHECK(*ab);
+
+                // MountOperation has already been unexported.
+                backend.send_ask_password(
+                    call.source_dbus_id, call.source_obj_path, "Follow-up prompt", "", "", 1,
+                    [&, call](std::expected<dbus::ReceivedMessage, dbus::CallError> r2) {
+                        CHECK_FALSE(r2.has_value());
+                        CHECK(r2.error().name == "org.freedesktop.DBus.Error.UnknownObject");
+                        second_prompt_rejected = true;
+
+                        // Backend ignores aborted and mounts as guest anyway: must be unmounted.
+                        WireMountEntry guest;
+                        guest.dbus_id = backend.unique_name();
+                        guest.object_path = "/org/gtk/vfs/mount/2";
+                        guest.fuse_mountpoint =
+                            (gvfs_root / "smb-share:server=localhost,share=guest").string();
+                        guest.spec = call.spec;
+                        daemon.emit_mounted(guest);
+                        daemon.reply_mount_ok(call);
+                    });
+            });
+    };
+
+    Gvfs::MountCallbacks abort_cbs;
+    abort_cbs.on_password = [&](const GvfsPasswordPrompt&, Gvfs::AnswerPassword answer) {
+        ++aborted_ui_prompts;
+        CHECK(answer(GvfsPasswordReply{.aborted = true}));
+        CHECK_FALSE(answer(GvfsPasswordReply{.aborted = true}));
+    };
+    client.mount("smb://localhost/guest", std::move(abort_cbs),
+                 [&](const GvfsMountResult&, const GvfsError& e) {
+                     ++abort_done_calls;
+                     abort_mount_err = e;
+                 });
+    REQUIRE(run_loop_until(loop, [&] {
+        return abort_done_calls == 1 && second_prompt_rejected && backend.unmount_calls == 1;
+    }));
+    run_loop_for(loop, 50ms);
+    CHECK(aborted_ui_prompts == 1);
+    CHECK(abort_done_calls == 1);
+    CHECK(abort_mount_err.kind == GvfsErrorKind::cancelled);
+    CHECK(backend.last_unmount_flags == 0);
+}
+
+TEST_CASE("Gvfs cancel during open prompt aborts immediately and ignores late reply") {
+    const TempDir dir;
+    const std::filesystem::path sock = dir.path / "bus";
+    const PrivateBus private_bus{sock};
+    if (!private_bus.running()) {
+        return;
+    }
+    const dbus::Address bus_addr{dbus::AddressKind::unix_path, sock.string(), {}};
+    const std::filesystem::path gvfs_root = dir.path / "gvfs";
+
+    EventLoop loop;
+    FakeGvfsDaemon daemon{loop, bus_addr};
+    FakeGvfsBackend backend{loop, bus_addr, "org.gtk.vfs.mountpoint_6161"};
+    Gvfs client{loop, {}, bus_addr, gvfs_root};
+    REQUIRE(run_loop_until(loop, [&] { return daemon.list_mounts_calls == 1; }));
+
+    bool backend_saw_aborted = false;
+    int done_calls = 0;
+    GvfsError done_error;
+    Gvfs::AnswerPassword saved_answer;
+
+    daemon.on_mount_location = [&](MountLocationCall call) {
+        backend.send_ask_password(
+            call.source_dbus_id, call.source_obj_path, "Password?", "", "", 1,
+            [&, call](std::expected<dbus::ReceivedMessage, dbus::CallError> reply) {
+                REQUIRE(reply.has_value());
+                dbus::Reader r = reply->reader();
+                const auto handled = r.boolean();
+                const auto aborted = r.boolean();
+                REQUIRE(handled.has_value());
+                REQUIRE(aborted.has_value());
+                CHECK(*handled);
+                CHECK(*aborted);
+                backend_saw_aborted = true;
+                // Late error reply from MountLocation after cancellation must be ignored.
+                daemon.reply_mount_error(call, kGioFailedHandled, "Password dialog cancelled");
+            });
+    };
+
+    Gvfs::MountId mount_id = 0;
+    Gvfs::MountCallbacks cbs;
+    cbs.on_password = [&](const GvfsPasswordPrompt&, Gvfs::AnswerPassword answer) {
+        saved_answer = std::move(answer);
+        client.cancel_mount(mount_id);
+        // Answering after cancel must safely return false.
+        CHECK_FALSE(saved_answer(GvfsPasswordReply{}));
+    };
+
+    mount_id = client.mount("smb://nas/media", std::move(cbs),
+                            [&](const GvfsMountResult&, const GvfsError& e) {
+                                ++done_calls;
+                                done_error = e;
+                            });
+    REQUIRE(run_loop_until(loop, [&] { return done_calls == 1 && backend_saw_aborted; }));
+    run_loop_for(loop, 80ms);
+    CHECK(done_calls == 1);
+    CHECK(done_error.kind == GvfsErrorKind::cancelled);
+}
+
+TEST_CASE("Gvfs cancel without prompt unmounts a mount that still completes late") {
+    const TempDir dir;
+    const std::filesystem::path sock = dir.path / "bus";
+    const PrivateBus private_bus{sock};
+    if (!private_bus.running()) {
+        return;
+    }
+    const dbus::Address bus_addr{dbus::AddressKind::unix_path, sock.string(), {}};
+    const std::filesystem::path gvfs_root = dir.path / "gvfs";
+
+    EventLoop loop;
+    FakeGvfsDaemon daemon{loop, bus_addr};
+    FakeGvfsBackend backend{loop, bus_addr, "org.gtk.vfs.mountpoint_7171"};
+    Gvfs client{loop, {}, bus_addr, gvfs_root};
+    REQUIRE(run_loop_until(loop, [&] { return daemon.list_mounts_calls == 1; }));
+
+    MountLocationCall held_call;
+    bool got_call = false;
+    daemon.on_mount_location = [&](MountLocationCall call) {
+        held_call = std::move(call);
+        got_call = true;
+    };
+
+    int done_calls = 0;
+    GvfsError done_error;
+    const auto id =
+        client.mount("smb://nas/slow", {}, [&](const GvfsMountResult&, const GvfsError& e) {
+            ++done_calls;
+            done_error = e;
+        });
+    REQUIRE(run_loop_until(loop, [&] { return got_call; }));
+
+    client.cancel_mount(id);
+    CHECK(done_calls == 1);
+    CHECK(done_error.kind == GvfsErrorKind::cancelled);
+
+    // The server still completes the mount afterwards: client must unmount it automatically.
+    WireMountEntry late_mount;
+    late_mount.dbus_id = backend.unique_name();
+    late_mount.object_path = "/org/gtk/vfs/mount/7";
+    late_mount.fuse_mountpoint = (gvfs_root / "smb-share:server=nas,share=slow").string();
+    late_mount.spec = held_call.spec;
+    daemon.emit_mounted(late_mount);
+    daemon.reply_mount_ok(held_call);
+
+    REQUIRE(run_loop_until(loop, [&] { return backend.unmount_calls == 1; }));
+    CHECK(backend.last_unmount_dbus_id.empty());
+    CHECK(backend.last_unmount_obj_path == "/");
+    CHECK(backend.last_unmount_flags == 0);
+    CHECK(done_calls == 1);
+}
+
+TEST_CASE("Gvfs daemon vanishing clears mounts and fails in-flight mounts") {
+    const TempDir dir;
+    const std::filesystem::path sock = dir.path / "bus";
+    const PrivateBus private_bus{sock};
+    if (!private_bus.running()) {
+        return;
+    }
+    const dbus::Address bus_addr{dbus::AddressKind::unix_path, sock.string(), {}};
+    const std::filesystem::path gvfs_root = dir.path / "gvfs";
+
+    EventLoop loop;
+    auto daemon = std::make_unique<FakeGvfsDaemon>(loop, bus_addr);
+    WireMountEntry existing;
+    existing.dbus_id = ":1.80";
+    existing.object_path = "/org/gtk/vfs/mount/1";
+    existing.fuse_mountpoint = (gvfs_root / "smb-share:server=nas,share=media").string();
+    existing.spec = make_smb_spec("nas", "media");
+    daemon->mounts.push_back(existing);
+
+    bool mount_received = false;
+    daemon->on_mount_location = [&](MountLocationCall) { mount_received = true; };
+
+    int changes = 0;
+    Gvfs client{loop, [&] { ++changes; }, bus_addr, gvfs_root};
+    REQUIRE(run_loop_until(loop, [&] { return client.mounts().size() == 1; }));
+
+    bool done = false;
+    GvfsError err;
+    client.mount("sftp://box/", {}, [&](const GvfsMountResult&, const GvfsError& e) {
+        err = e;
+        done = true;
+    });
+    REQUIRE(run_loop_until(loop, [&] { return mount_received; }));
+
+    daemon->disconnect();
+    REQUIRE(run_loop_until(loop, [&] { return done && client.mounts().empty(); }));
+    CHECK(err.kind == GvfsErrorKind::no_gvfs);
+    CHECK(changes == 2);
+}
+
+TEST_CASE("Gvfs mount timeout pauses while waiting for user input") {
+    const TempDir dir;
+    const std::filesystem::path sock = dir.path / "bus";
+    const PrivateBus private_bus{sock};
+    if (!private_bus.running()) {
+        return;
+    }
+    const dbus::Address bus_addr{dbus::AddressKind::unix_path, sock.string(), {}};
+    const std::filesystem::path gvfs_root = dir.path / "gvfs";
+
+    EventLoop loop;
+    FakeGvfsDaemon daemon{loop, bus_addr};
+    FakeGvfsBackend backend{loop, bus_addr, "org.gtk.vfs.mountpoint_8181"};
+
+    const Gvfs::Timeouts fast{.call = 2000ms, .mount = 250ms};
+    Gvfs client{
+        loop, {}, bus_addr, gvfs_root, Gvfs::kDefaultReconnectInitial, Gvfs::kDefaultReconnectMax,
+        fast};
+    REQUIRE(run_loop_until(loop, [&] { return daemon.list_mounts_calls == 1; }));
+
+    // Case 1: server hangs immediately without prompting -> timeout.
+    daemon.on_mount_location = [](MountLocationCall) {};
+    bool done1 = false;
+    GvfsError err1;
+    client.mount("sftp://hung/", {}, [&](const GvfsMountResult&, const GvfsError& e) {
+        err1 = e;
+        done1 = true;
+    });
+    REQUIRE(run_loop_until(loop, [&] { return done1; }, 2000ms));
+    CHECK(err1.kind == GvfsErrorKind::timeout);
+
+    // Case 2: server prompts quickly, user waits 500 ms (2 * mount timeout) without timing out,
+    // then server hangs after the user's answer -> timeout resumes and fires.
+    daemon.on_mount_location = [&](MountLocationCall call) {
+        backend.send_ask_question(call.source_dbus_id, call.source_obj_path, "Confirm?", {"OK"},
+                                  [](std::expected<dbus::ReceivedMessage, dbus::CallError>) {
+                                      // Intentionally hang MountLocation after receiving the user's
+                                      // answer.
+                                  });
+    };
+
+    bool done2 = false;
+    GvfsError err2;
+    bool answered = false;
+    Gvfs::MountCallbacks cbs;
+    cbs.on_question = [&](const GvfsQuestionPrompt&, Gvfs::AnswerChoice answer) {
+        loop.add_timer(500ms, 0ms, [&, answer = std::move(answer)] {
+            CHECK_FALSE(done2);  // must NOT have timed out while waiting for user
+            answered = true;
+            CHECK(answer(GvfsChoiceReply{.aborted = false, .choice = 0}));
+        });
+    };
+    client.mount("sftp://prompt-then-hang/", std::move(cbs),
+                 [&](const GvfsMountResult&, const GvfsError& e) {
+                     err2 = e;
+                     done2 = true;
+                 });
+    REQUIRE(run_loop_until(loop, [&] { return done2; }, 3000ms));
+    CHECK(answered);
+    CHECK(err2.kind == GvfsErrorKind::timeout);
+}
+
+TEST_CASE("Gvfs handles no_fuse, AlreadyMounted, busy unmount, and gvfs error kinds") {
+    const TempDir dir;
+    const std::filesystem::path sock = dir.path / "bus";
+    const PrivateBus private_bus{sock};
+    if (!private_bus.running()) {
+        return;
+    }
+    const dbus::Address bus_addr{dbus::AddressKind::unix_path, sock.string(), {}};
+    const std::filesystem::path gvfs_root = dir.path / "gvfs";
+
+    EventLoop loop;
+    FakeGvfsDaemon daemon{loop, bus_addr};
+    FakeGvfsBackend backend{loop, bus_addr, "org.gtk.vfs.mountpoint_9191"};
+
+    WireMountEntry existing_dav;
+    existing_dav.dbus_id = backend.unique_name();
+    existing_dav.object_path = "/org/gtk/vfs/mount/1";
+    existing_dav.fuse_mountpoint = (gvfs_root / "dav:host=cloud,ssl=true,prefix=%2Fdav").string();
+    existing_dav.spec = make_dav_spec("cloud", true, "/dav");
+    daemon.mounts.push_back(existing_dav);
+
+    Gvfs client{loop, {}, bus_addr, gvfs_root};
+    REQUIRE(run_loop_until(loop, [&] { return client.mounts().size() == 1; }));
+
+    // 1. AlreadyMounted returns success with the folder from the list (plus subpath).
+    daemon.on_mount_location = [&](MountLocationCall call) {
+        daemon.reply_mount_error(call, kGioAlreadyMounted, "Location is already mounted");
+    };
+    {
+        bool done = false;
+        GvfsMountResult res;
+        GvfsError err;
+        client.mount("davs://cloud/dav/docs", {},
+                     [&](const GvfsMountResult& r, const GvfsError& e) {
+                         res = r;
+                         err = e;
+                         done = true;
+                     });
+        REQUIRE(run_loop_until(loop, [&] { return done; }));
+        CHECK_FALSE(err);
+        CHECK(res.mount.fuse_mountpoint == existing_dav.fuse_mountpoint);
+        CHECK(res.folder == std::filesystem::path{existing_dav.fuse_mountpoint} / "docs");
+    }
+
+    // 2. Empty fuse_mountpoint (missing gvfs-fuse) returns GvfsErrorKind::no_fuse.
+    daemon.on_mount_location = [&](MountLocationCall call) {
+        WireMountEntry m;
+        m.dbus_id = backend.unique_name();
+        m.object_path = "/org/gtk/vfs/mount/2";
+        m.fuse_mountpoint = "";
+        m.spec = call.spec;
+        daemon.emit_mounted(m);
+        daemon.reply_mount_ok(call);
+    };
+    {
+        bool done = false;
+        GvfsError err;
+        client.mount("smb://nas/nofuse", {}, [&](const GvfsMountResult&, const GvfsError& e) {
+            err = e;
+            done = true;
+        });
+        REQUIRE(run_loop_until(loop, [&] { return done; }));
+        CHECK(err.kind == GvfsErrorKind::no_fuse);
+    }
+
+    // 3. Missing backend (G_IO_ERROR_NOT_MOUNTED from MountLocation) -> no_backend.
+    daemon.on_mount_location = [&](MountLocationCall call) {
+        daemon.reply_mount_error(call, kGioNotMounted, "Location is not mountable");
+    };
+    {
+        bool done = false;
+        GvfsError err;
+        client.mount("smb://nas/missing", {}, [&](const GvfsMountResult&, const GvfsError& e) {
+            err = e;
+            done = true;
+        });
+        REQUIRE(run_loop_until(loop, [&] { return done; }));
+        CHECK(err.kind == GvfsErrorKind::no_backend);
+    }
+
+    // 4. Auth refused -> auth_failed; other gvfs error -> other with gvfs text.
+    daemon.on_mount_location = [&](MountLocationCall call) {
+        daemon.reply_mount_error(call, kGioPermissionDenied, "Permission denied");
+    };
+    {
+        bool done = false;
+        GvfsError err;
+        client.mount("sftp://nas/", {}, [&](const GvfsMountResult&, const GvfsError& e) {
+            err = e;
+            done = true;
+        });
+        REQUIRE(run_loop_until(loop, [&] { return done; }));
+        CHECK(err.kind == GvfsErrorKind::auth_failed);
+    }
+
+    daemon.on_mount_location = [&](MountLocationCall call) {
+        daemon.reply_mount_error(call,
+                                 "org.gtk.GDBus.UnmappedGError.Quark._g_2dio_2derror_2dquark.Code0",
+                                 "Failed to mount Windows share: Permission denied");
+    };
+    {
+        bool done = false;
+        GvfsError err;
+        client.mount("smb://nas/private", {}, [&](const GvfsMountResult&, const GvfsError& e) {
+            err = e;
+            done = true;
+        });
+        REQUIRE(run_loop_until(loop, [&] { return done; }));
+        CHECK(err.kind == GvfsErrorKind::auth_failed);
+    }
+
+    daemon.on_mount_location = [&](MountLocationCall call) {
+        daemon.reply_mount_error(call, kGioHostNotFound, "Name or service not known");
+    };
+    {
+        bool done = false;
+        GvfsError err;
+        client.mount("sftp://unknown.invalid/", {},
+                     [&](const GvfsMountResult&, const GvfsError& e) {
+                         err = e;
+                         done = true;
+                     });
+        REQUIRE(run_loop_until(loop, [&] { return done; }));
+        CHECK(err.kind == GvfsErrorKind::other);
+        CHECK(err.message == "Name or service not known");
+    }
+
+    // 5. Unmount busy -> GvfsErrorKind::busy ("in use"), non-busy -> success, flags == 0.
+    backend.unmount_error_name = std::string{kGioBusy};
+    backend.unmount_error_message = "File system is busy";
+    {
+        bool done = false;
+        GvfsError err;
+        client.unmount(existing_dav.fuse_mountpoint, [&](const GvfsError& e) {
+            err = e;
+            done = true;
+        });
+        REQUIRE(run_loop_until(loop, [&] { return done; }));
+        CHECK(err.kind == GvfsErrorKind::busy);
+        CHECK(err.message == "in use");
+        CHECK(backend.last_unmount_flags == 0);
+        CHECK(backend.last_unmount_dbus_id.empty());
+        CHECK(backend.last_unmount_obj_path == "/");
+    }
+
+    backend.unmount_error_name.clear();
+    {
+        bool done = false;
+        GvfsError err;
+        client.unmount(existing_dav.fuse_mountpoint, [&](const GvfsError& e) {
+            err = e;
+            done = true;
+        });
+        REQUIRE(run_loop_until(loop, [&] { return done; }));
+        CHECK_FALSE(err);
+    }
+}
