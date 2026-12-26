@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Nordend\n"
 "Report-Msgid-Bugs-To: https://github.com/0rgl/nordend/issues\n"
-"POT-Creation-Date: 2026-12-26 00:42+0100\n"
+"POT-Creation-Date: 2026-12-26 01:34+0100\n"
 "PO-Revision-Date: 2026-11-30 13:51+0100\n"
 "Last-Translator: Nordend\n"
 "Language-Team: Nordend\n"
@@ -787,8 +787,8 @@ msgstr "Enlace a {}"
 msgid "{}: a folder has its name; a link does not replace a folder"
 msgstr "{}: una carpeta tiene ese nombre; un enlace no reemplaza una carpeta"
 
-#: src/fs/src/links.cpp:374 src/fs/src/transfer.cpp:2344
-#: src/fs/src/trash.cpp:1052
+#: src/fs/src/links.cpp:374 src/fs/src/transfer.cpp:2345
+#: src/fs/src/trash.cpp:1096
 #, c++-format
 msgid "{}: the link leads to what it would replace"
 msgstr "{}: el enlace lleva a lo que reemplazaría"
@@ -866,7 +866,7 @@ msgstr "Sistema de archivos"
 
 #: src/fs/src/transfer.cpp:941 src/fs/src/transfer.cpp:1323
 #: src/fs/src/transfer.cpp:1358 src/fs/src/transfer.cpp:1367
-#: src/fs/src/transfer.cpp:1857
+#: src/fs/src/transfer.cpp:1858
 msgid "changed while being copied"
 msgstr "cambió durante la copia"
 
@@ -893,75 +893,75 @@ msgstr ""
 "más corto de lo que indicó el dispositivo: comprueba la copia antes de "
 "eliminar el original"
 
-#: src/fs/src/transfer.cpp:1552 src/fs/src/transfer.cpp:1761
-#: src/fs/src/transfer.cpp:2231
+#: src/fs/src/transfer.cpp:1553 src/fs/src/transfer.cpp:1762
+#: src/fs/src/transfer.cpp:2232
 msgid "a disk is mounted there: not moved"
 msgstr "hay un disco montado ahí: no se movió"
 
-#: src/fs/src/transfer.cpp:1559
+#: src/fs/src/transfer.cpp:1560
 #, c++-format
 msgid "it is on a disk mounted at {}: not moved"
 msgstr "está en un disco montado en {}: no se movió"
 
-#: src/fs/src/transfer.cpp:1561
+#: src/fs/src/transfer.cpp:1562
 #, c++-format
 msgid "a disk is mounted in {} ({}): not moved"
 msgstr "hay un disco montado en {} ({}): no se movió"
 
-#: src/fs/src/transfer.cpp:1571
+#: src/fs/src/transfer.cpp:1572
 msgid "a folder inside a copy: not expected here"
 msgstr "una carpeta dentro de una copia: no se esperaba aquí"
-
-#: src/fs/src/transfer.cpp:1754 src/fs/src/transfer.cpp:2247
-#: src/fs/src/transfer.cpp:2321 src/fs/src/transfer.cpp:2499
-#, c++-format
-msgid "Cannot move {} into itself"
-msgstr "No se puede mover {} dentro de sí mismo"
 
 #: src/fs/src/transfer.cpp:1755 src/fs/src/transfer.cpp:2248
 #: src/fs/src/transfer.cpp:2322 src/fs/src/transfer.cpp:2500
 #, c++-format
+msgid "Cannot move {} into itself"
+msgstr "No se puede mover {} dentro de sí mismo"
+
+#: src/fs/src/transfer.cpp:1756 src/fs/src/transfer.cpp:2249
+#: src/fs/src/transfer.cpp:2323 src/fs/src/transfer.cpp:2501
+#, c++-format
 msgid "Cannot copy {} into itself"
 msgstr "No se puede copiar {} dentro de sí mismo"
 
-#: src/fs/src/transfer.cpp:1790 src/fs/src/transfer.cpp:2385
+#: src/fs/src/transfer.cpp:1791 src/fs/src/transfer.cpp:2386
 msgid "a special file (device, socket, pipe): not copied"
 msgstr "un archivo especial (dispositivo, socket, tubería): no copiado"
 
-#: src/fs/src/transfer.cpp:2121
+#: src/fs/src/transfer.cpp:2122
 msgid "an rclone mount does not replace files: not copied"
 msgstr "un montaje rclone no reemplaza archivos: no copiado"
 
-#: src/fs/src/transfer.cpp:2124
+#: src/fs/src/transfer.cpp:2125
 msgid "files on a phone or network folder are not replaced: not copied"
 msgstr ""
 "los archivos de un teléfono o de una carpeta de red no se reemplazan: no "
 "copiado"
 
-#: src/fs/src/transfer.cpp:2129 src/fs/src/transfer.cpp:2177
-#: src/fs/src/transfer.cpp:2327
+#: src/fs/src/transfer.cpp:2130 src/fs/src/transfer.cpp:2178
+#: src/fs/src/transfer.cpp:2328
 msgid "a folder has its name; a file does not replace a folder"
 msgstr "una carpeta tiene ese nombre; un archivo no reemplaza una carpeta"
 
-#: src/fs/src/transfer.cpp:2326
+#: src/fs/src/transfer.cpp:2327
 msgid "a file has its name; a folder does not replace a file"
 msgstr "un archivo tiene ese nombre; una carpeta no reemplaza un archivo"
 
-#: src/fs/src/transfer.cpp:2366
+#: src/fs/src/transfer.cpp:2367
 msgid "an rclone mount takes copies only: not moved"
 msgstr "un montaje rclone solo admite copias: no se movió"
 
-#: src/fs/src/transfer.cpp:2403
+#: src/fs/src/transfer.cpp:2404
 #, c++-format
 msgid "{} is not a folder"
 msgstr "{} no es una carpeta"
 
-#: src/fs/src/transfer.cpp:2443
+#: src/fs/src/transfer.cpp:2444
 #, c++-format
 msgid "Cannot move into {}, an rclone mount: copy instead"
 msgstr "No se puede mover a {}, un montaje rclone: cópialo en su lugar"
 
-#: src/fs/src/transfer.cpp:2531
+#: src/fs/src/transfer.cpp:2532
 #, c++-format
 msgid ""
 "“{}” cannot be moved to another disk: a disk is mounted at its sidecar “{}”. "
@@ -970,7 +970,7 @@ msgstr ""
 "No se puede mover «{}» a otro disco: hay un disco montado en su archivo "
 "complementario «{}». Desmóntelo primero."
 
-#: src/fs/src/transfer.cpp:2536
+#: src/fs/src/transfer.cpp:2537
 #, c++-format
 msgid ""
 "“{}” cannot be moved to another disk: a disk is mounted there. Unmount it "
@@ -979,7 +979,7 @@ msgstr ""
 "No se puede mover «{}» a otro disco: hay un disco montado ahí. Desmóntelo "
 "primero."
 
-#: src/fs/src/transfer.cpp:2541
+#: src/fs/src/transfer.cpp:2542
 #, c++-format
 msgid ""
 "“{}” cannot be moved to another disk: a disk is mounted in it ({}). Unmount "
@@ -988,14 +988,14 @@ msgstr ""
 "No se puede mover «{}» a otro disco: tiene un disco montado dentro ({}). "
 "Desmóntelo primero."
 
-#: src/fs/src/transfer.cpp:2803 src/views/src/format.cpp:16
+#: src/fs/src/transfer.cpp:2804 src/views/src/format.cpp:16
 #, c++-format
 msgid "{} byte"
 msgid_plural "{} bytes"
 msgstr[0] "{} byte"
 msgstr[1] "{} bytes"
 
-#: src/fs/src/transfer.cpp:2846
+#: src/fs/src/transfer.cpp:2847
 #, c++-format
 msgid "Not enough space: {} needed, {} free"
 msgstr "Espacio insuficiente: se necesitan {}, hay {} libres"
@@ -1030,22 +1030,22 @@ msgstr "{}: contiene la papelera"
 msgid "{}: in the trash already"
 msgstr "{}: ya está en la papelera"
 
-#: src/fs/src/trash.cpp:862
+#: src/fs/src/trash.cpp:869
 #, c++-format
 msgid "{}: not in the trash any more"
 msgstr "{}: ya no está en la papelera"
 
-#: src/fs/src/trash.cpp:1064 src/fs/src/trash.cpp:1137
+#: src/fs/src/trash.cpp:1125 src/fs/src/trash.cpp:1250
 #, c++-format
 msgid "{}: its folder is on another disk now: not copied back"
 msgstr "{}: su carpeta está ahora en otro disco: no se copió de vuelta"
 
-#: src/fs/src/trash.cpp:1126
+#: src/fs/src/trash.cpp:1239
 #, c++-format
 msgid "{}: its trash entry points outside its disk: not restored"
 msgstr "{}: su entrada de la papelera apunta fuera de su disco: no se restauró"
 
-#: src/fs/src/trash.cpp:1191 src/fs/src/trash.cpp:1205
+#: src/fs/src/trash.cpp:1316 src/fs/src/trash.cpp:1330
 #, c++-format
 msgid "{}: a folder is not replaced; keep both or skip"
 msgstr "{}: una carpeta no se reemplaza; conserve ambas u omita"
