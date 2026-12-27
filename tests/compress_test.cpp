@@ -449,3 +449,82 @@ TEST_CASE("compress: onto a gvfs mount checks the finished archive") {
     CHECK(refused.placed.empty());
     CHECK_FALSE(fs::exists(out / "gone.zip"));
 }
+
+TEST_CASE("compress: files from gvfs WebDAV, Samba and FTP shares lose execute bits in archives") {
+    const TempDir dir;
+    const fs::path gvfs = dir.path / "gvfs";
+    const fs::path smb = gvfs / "smb-share:server=nas,share=docs";
+    const fs::path sftp = gvfs / "sftp:host=box";
+    const fs::path local_lookalike = dir.path / "dav:host=cloud";
+    const fs::path out = dir.path / "out";
+    fs::create_directories(smb / "Folder");
+    fs::create_directories(sftp / "Folder");
+    fs::create_directories(local_lookalike / "Folder");
+    fs::create_directories(out);
+
+    for (const fs::path& base : {smb, sftp, local_lookalike}) {
+        write_file(base / "Folder" / "run.sh", "#!/bin/sh\n");
+        REQUIRE(::chmod((base / "Folder" / "run.sh").c_str(), 0755) == 0);
+        write_file(base / "Folder" / "note.txt", "hello\n");
+        REQUIRE(::chmod((base / "Folder" / "note.txt").c_str(), 0700) == 0);
+        REQUIRE(::chmod((base / "Folder").c_str(), 0755) == 0);
+    }
+
+    struct stat gvfs_info{};
+    REQUIRE(::stat(gvfs.c_str(), &gvfs_info) == 0);
+    const fs::path table = dir.path / "mountinfo";
+    std::ofstream{table} << std::format("1 0 {}:{} / {} rw - fuse.gvfsd-fuse gvfsd-fuse rw\n",
+                                        major(gvfs_info.st_dev), minor(gvfs_info.st_dev),
+                                        fs::canonical(gvfs).string());
+
+    for (const bool tar_gz : {false, true}) {
+        CAPTURE(tar_gz);
+        const std::string ext = tar_gz ? ".tar.gz" : ".zip";
+
+        const TransferResult from_smb = run_compress({.kind = TransferKind::compress,
+                                                      .source = smb,
+                                                      .names = {"Folder"},
+                                                      .destination = out,
+                                                      .mount_table = table,
+                                                      .archive_name = "smb" + ext,
+                                                      .tar_gz = tar_gz},
+                                                     {}, {});
+        REQUIRE(from_smb.refused.empty());
+        CHECK(from_smb.errors.empty());
+        nordend::fs::forget_archive_trees();
+        const nordend::archive::Listing smb_list =
+            nordend::archive::list_archive(out / ("smb" + ext));
+        REQUIRE(smb_list.failure == nordend::archive::Failure::none);
+        const Entry* const smb_run = find(smb_list, "Folder/run.sh");
+        const Entry* const smb_note = find(smb_list, "Folder/note.txt");
+        const Entry* const smb_dir = find(smb_list, "Folder/");
+        REQUIRE(smb_run != nullptr);
+        REQUIRE(smb_note != nullptr);
+        REQUIRE(smb_dir != nullptr);
+        CHECK((smb_run->mode & 0777U) == 0644U);
+        CHECK((smb_note->mode & 0777U) == 0600U);
+        CHECK((smb_dir->mode & 0777U) == 0755U);
+
+        // sftp and a local folder named like a share keep execute bits.
+        for (const auto& [src, prefix] : {std::pair{sftp, std::string{"sftp"}},
+                                          std::pair{local_lookalike, std::string{"loc"}}}) {
+            const TransferResult kept = run_compress({.kind = TransferKind::compress,
+                                                      .source = src,
+                                                      .names = {"Folder"},
+                                                      .destination = out,
+                                                      .mount_table = table,
+                                                      .archive_name = prefix + ext,
+                                                      .tar_gz = tar_gz},
+                                                     {}, {});
+            REQUIRE(kept.refused.empty());
+            CHECK(kept.errors.empty());
+            nordend::fs::forget_archive_trees();
+            const nordend::archive::Listing list =
+                nordend::archive::list_archive(out / (prefix + ext));
+            REQUIRE(list.failure == nordend::archive::Failure::none);
+            const Entry* const kept_run = find(list, "Folder/run.sh");
+            REQUIRE(kept_run != nullptr);
+            CHECK((kept_run->mode & 0777U) == 0755U);
+        }
+    }
+}
