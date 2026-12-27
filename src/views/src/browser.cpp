@@ -310,14 +310,14 @@ Browser::Browser(core::EventLoop& loop, core::WorkerPool& pool, fs::DirectoryWat
         }
     });
     sidebar_.set_eject_handler([this](const fs::Place& place) {
-        if (place.section == fs::Place::Section::network) {
+        if (place.section == fs::Place::Section::network || place.is_gvfs_device()) {
             unmount_network_place(place);
         } else {
             eject_place(place);
         }
     });
     sidebar_.set_cancel_connect_handler([this](const fs::Place& place) {
-        if (place.section == fs::Place::Section::network) {
+        if (!place.network.uri.empty()) {
             cancel_network_connect(place.network.uri);
         }
     });
@@ -1993,6 +1993,51 @@ void Browser::submit_erase() {
 }
 
 void Browser::place_menu(const fs::Place& place, float x, float y) {
+    if (place.is_gvfs_device()) {
+        ++menu_generation_;
+        menu_loaders_.clear();
+        const bool connecting =
+            place.network.connecting ||
+            (!place.network.uri.empty() && connecting_.contains(place.network.uri));
+        std::vector<MenuItem> items;
+        MenuItem open_item;
+        open_item.id = "open_device";
+        open_item.label = core::tr("Open");
+        open_item.enabled = !connecting;
+        open_item.action = [this, place] { open_place(place); };
+        items.push_back(std::move(open_item));
+        if (!pick_ && !place.network.needs_rules) {
+            MenuItem open_new_tab;
+            open_new_tab.id = "open_device_tab";
+            open_new_tab.label = core::trn("Open in New Tab", "Open in New Tabs", 1);
+            open_new_tab.enabled = !connecting;
+            open_new_tab.action = [this, place] {
+                if (place.network.mounted && !place.path.empty()) {
+                    open_tab(place.path, true);
+                } else {
+                    connect_network_place(place, true, true);
+                }
+            };
+            items.push_back(std::move(open_new_tab));
+        }
+        if (connecting) {
+            MenuItem cancel_item;
+            cancel_item.id = "cancel_device";
+            cancel_item.label = core::tr("Cancel");
+            cancel_item.action = [this, uri = place.network.uri] { cancel_network_connect(uri); };
+            items.push_back(std::move(cancel_item));
+        } else if (!place.network.needs_rules) {
+            MenuItem disconnect;
+            disconnect.id = "disconnect_device";
+            disconnect.label = core::tr("Disconnect");
+            disconnect.enabled = place.network.mounted;
+            disconnect.action = [this, place] { unmount_network_place(place); };
+            items.push_back(std::move(disconnect));
+        }
+        std::ranges::move(arrange_items(place), std::back_inserter(items));
+        menu_.open(x, y, std::move(items), false);
+        return;
+    }
     if (place.section == fs::Place::Section::drives && !place.disk.volume.empty() &&
         devices_.mount) {
         ++menu_generation_;
@@ -2237,8 +2282,54 @@ void Browser::set_places(std::vector<fs::Place> places) {
         }
         return gone;
     });
+    // Cancel in-flight mounts and mark open folders disconnected when a USB phone/camera is
+    // unplugged before gvfs finishes or emits Unmounted.
+    std::vector<std::string> unplugged_connecting;
+    for (const auto& [uri, active] : connecting_) {
+        if (active.scheme != "mtp" && active.scheme != "gphoto2") {
+            continue;
+        }
+        const bool still_plugged = std::ranges::any_of(places, [&uri](const fs::Place& place) {
+            return place.is_gvfs_device() && place.network.uri == uri;
+        });
+        if (!still_plugged) {
+            unplugged_connecting.push_back(uri);
+        }
+    }
+    std::vector<std::pair<std::filesystem::path, std::string>> unplugged_mounted;
+    for (const fs::Place& prev : places_) {
+        if (!prev.is_gvfs_device() || !prev.network.mounted || prev.network.mount_point.empty()) {
+            continue;
+        }
+        const bool still_plugged = std::ranges::any_of(places, [&prev](const fs::Place& place) {
+            return place.is_gvfs_device() && place.network.uri == prev.network.uri;
+        });
+        if (!still_plugged && !unmounting_network_.contains(prev.network.mount_point.string())) {
+            unplugged_mounted.emplace_back(prev.network.mount_point, prev.label);
+        }
+    }
     const bool changed = places != places_;
     places_ = std::move(places);
+    const std::shared_ptr<bool> alive = alive_;
+    for (const std::string& uri : unplugged_connecting) {
+        const auto it = connecting_.find(uri);
+        if (it == connecting_.end()) {
+            continue;
+        }
+        const ActiveNetworkConnect active = std::move(it->second);
+        connecting_.erase(it);
+        end_auth(active.seq);
+        if (network_.cancel_mount && active.mount_id != 0) {
+            network_.cancel_mount(active.mount_id);
+        }
+        if (!*alive) {
+            return;
+        }
+        show_message(core::trf("“{}” was disconnected", active.label), true);
+    }
+    for (const auto& [mp, label] : unplugged_mounted) {
+        mark_share_disconnected(mp, label);
+    }
     if (passphrase_.is_open() && !passphrase_.is_busy() && !passphrase_.gave_up() &&
         !is_locked_disk(unlock_.volume)) {
         give_up_unlocking();
@@ -2287,8 +2378,7 @@ void Browser::show_places() {
         if (fs::is_trash(place.path)) {
             place.icon = trash_full_ ? "trash-filled" : "trash";
         }
-        if (place.section == fs::Place::Section::network &&
-            connecting_.contains(place.network.uri)) {
+        if (!place.network.uri.empty() && connecting_.contains(place.network.uri)) {
             place.network.connecting = true;
         }
     }
@@ -2311,7 +2401,7 @@ void Browser::refresh_disk_usage() {
     }
     std::vector<std::filesystem::path> mounts;
     for (const fs::Place& place : sidebar_.places()) {
-        if (place.disk.mounted && !place.path.empty() &&
+        if (place.disk.mounted && !place.path.empty() && !place.is_gvfs_device() &&
             place.section == fs::Place::Section::drives) {
             mounts.push_back(place.path);
         }
@@ -4319,11 +4409,13 @@ std::vector<MenuItem> Browser::entry_menu(const std::shared_ptr<Folder>& folder)
     }
     const std::size_t count = names.size();
     const bool results = folder->is_search();
+    const bool on_phone = folder->is_phone();
     if (results && cursor != nullptr) {
         add("show_in_folder", core::tr("Show in Folder"), "",
             [this, path = folder->path_of(*cursor)] { show_items({path}, false); });
     }
-    if (count == 1 && cursor != nullptr && cursor->name == names.front() && !pick_ && !results) {
+    if (count == 1 && cursor != nullptr && cursor->name == names.front() && !pick_ && !results &&
+        !on_phone) {
         fs::Entry typed = *cursor;
         typed.mime = folder->mime_of(*cursor);
         if (opens_as_folder(typed)) {
@@ -4382,11 +4474,13 @@ std::vector<MenuItem> Browser::entry_menu(const std::shared_ptr<Folder>& folder)
         }
         add_scripts(items, paths, folder->path());
     }
-    if (const RunningTargets running = running_targets(*folder); !running.files.empty()) {
-        const bool stop = running.all_run;
-        add("running",
-            stop ? core::tr("Stop Running as Program") : core::tr("Allow Running as Program"), "",
-            [this, stop] { set_running(!stop); });
+    if (!on_phone) {
+        if (const RunningTargets running = running_targets(*folder); !running.files.empty()) {
+            const bool stop = running.all_run;
+            add("running",
+                stop ? core::tr("Stop Running as Program") : core::tr("Allow Running as Program"),
+                "", [this, stop] { set_running(!stop); });
+        }
     }
     // Not in an archive or a read-only folder. Whether a result is in one, compressing tells.
     if (folder->is_writable() || results) {
@@ -4394,11 +4488,13 @@ std::vector<MenuItem> Browser::entry_menu(const std::shared_ptr<Folder>& folder)
         add("compress_tar", core::tr("Compress to .tar.gz"), "", [this] { compress(true); });
     }
     add("copy", core::tr("Copy"), keys_for(Command::copy), [this] { take_selection(false); }, true);
-    add("cut", core::tr("Cut"), keys_for(Command::cut), [this] { take_selection(true); });
+    if (!on_phone) {
+        add("cut", core::tr("Cut"), keys_for(Command::cut), [this] { take_selection(true); });
+    }
     if (results) {
         add("copy_path", core::tr("Copy Path"), keys_for(Command::copy_path),
             [this] { copy_path(); });
-    } else {
+    } else if (!on_phone) {
         add(
             "paste", core::tr("Paste"), keys_for(Command::paste), [this] { paste(); }, false,
             can_paste());
@@ -4410,87 +4506,100 @@ std::vector<MenuItem> Browser::entry_menu(const std::shared_ptr<Folder>& folder)
         add("go_to_link_target", core::tr("Go to Link Target"), "",
             [this] { go_to_link_target(); });
     }
-    add("rename", core::tr("Rename…"), keys_for(Command::rename), [this] { start_rename(); }, true);
-    add("batch_rename", core::tr("Batch Rename…"), keys_for(Command::batch_rename),
-        [this] { start_batch_rename(); });
-    add("trash", core::tr("Move to Trash"), keys_for(Command::trash), [this] { trash(); });
-    add("erase", core::tr("Delete Permanently…"), keys_for(Command::erase), [this] { erase(); });
+    if (!on_phone) {
+        add(
+            "rename", core::tr("Rename…"), keys_for(Command::rename), [this] { start_rename(); },
+            true);
+        add("batch_rename", core::tr("Batch Rename…"), keys_for(Command::batch_rename),
+            [this] { start_batch_rename(); });
+        add("trash", core::tr("Move to Trash"), keys_for(Command::trash), [this] { trash(); });
+        add("erase", core::tr("Delete Permanently…"), keys_for(Command::erase),
+            [this] { erase(); });
+    }
     items.push_back(sort_menu());
     return items;
 }
 
 std::vector<MenuItem> Browser::folder_menu() {
     std::vector<MenuItem> items;
-    MenuItem make_folder;
-    make_folder.id = "new_folder";
-    make_folder.label = core::tr("New Folder");
-    make_folder.keys = keys_for(Command::new_folder);
-    make_folder.action = [this] { new_folder(); };
-    items.push_back(std::move(make_folder));
+    const std::shared_ptr<Folder> shown = current_folder();
+    const bool on_phone = shown && shown->is_phone();
+    if (!on_phone) {
+        MenuItem make_folder;
+        make_folder.id = "new_folder";
+        make_folder.label = core::tr("New Folder");
+        make_folder.keys = keys_for(Command::new_folder);
+        make_folder.action = [this] { new_folder(); };
+        items.push_back(std::move(make_folder));
 
-    // "New File": an empty one at once, the templates when they have been looked for.
-    const auto empty_file = [this] {
-        MenuItem item;
-        item.id = "empty_file";
-        item.label = core::tr("Empty File");
-        item.keys = keys_for(Command::new_file);
-        item.action = [this] { new_empty_file(); };
-        return item;
-    };
-    MenuItem make_file;
-    make_file.id = "new_file";
-    make_file.label = core::tr("New File");
-    make_file.submenu = true;
-    make_file.children.push_back(empty_file());
-    items.push_back(std::move(make_file));
-    ++menu_loads_;
-    menu_loaders_.emplace_back([this, empty_file] {
-        pool_.submit(
-            core::Priority::visible,
-            [sources = place_sources_, fixed = templates_dir_](const core::CancelToken& /*token*/) {
-                std::filesystem::path directory = fixed ? *fixed : fs::templates_dir(sources);
-                std::vector<std::string> names =
-                    directory.empty() ? std::vector<std::string>{} : fs::templates_in(directory);
-                return std::pair{std::move(directory), std::move(names)};
-            },
-            [this, alive = alive_, generation = menu_generation_,
-             empty_file](const std::pair<std::filesystem::path, std::vector<std::string>>& found) {
-                if (!*alive) {
-                    return;
-                }
-                --menu_loads_;
-                if (generation != menu_generation_ || found.second.empty()) {
-                    return;
-                }
-                std::vector<MenuItem> children{empty_file()};
-                bool first = true;
-                for (const std::string& name : found.second) {
-                    MenuItem item;
-                    item.id = "template:" + name;
-                    item.label = name;
-                    item.separator = std::exchange(first, false);
-                    item.action = [this, name, from = found.first / name] { new_file(name, from); };
-                    children.push_back(std::move(item));
-                }
-                menu_.set_submenu("new_file", std::move(children));
-            });
-    });
+        // "New File": an empty one at once, the templates when they have been looked for.
+        const auto empty_file = [this] {
+            MenuItem item;
+            item.id = "empty_file";
+            item.label = core::tr("Empty File");
+            item.keys = keys_for(Command::new_file);
+            item.action = [this] { new_empty_file(); };
+            return item;
+        };
+        MenuItem make_file;
+        make_file.id = "new_file";
+        make_file.label = core::tr("New File");
+        make_file.submenu = true;
+        make_file.children.push_back(empty_file());
+        items.push_back(std::move(make_file));
+        ++menu_loads_;
+        menu_loaders_.emplace_back([this, empty_file] {
+            pool_.submit(
+                core::Priority::visible,
+                [sources = place_sources_,
+                 fixed = templates_dir_](const core::CancelToken& /*token*/) {
+                    std::filesystem::path directory = fixed ? *fixed : fs::templates_dir(sources);
+                    std::vector<std::string> names = directory.empty()
+                                                         ? std::vector<std::string>{}
+                                                         : fs::templates_in(directory);
+                    return std::pair{std::move(directory), std::move(names)};
+                },
+                [this, alive = alive_, generation = menu_generation_, empty_file](
+                    const std::pair<std::filesystem::path, std::vector<std::string>>& found) {
+                    if (!*alive) {
+                        return;
+                    }
+                    --menu_loads_;
+                    if (generation != menu_generation_ || found.second.empty()) {
+                        return;
+                    }
+                    std::vector<MenuItem> children{empty_file()};
+                    bool first = true;
+                    for (const std::string& name : found.second) {
+                        MenuItem item;
+                        item.id = "template:" + name;
+                        item.label = name;
+                        item.separator = std::exchange(first, false);
+                        item.action = [this, name, from = found.first / name] {
+                            new_file(name, from);
+                        };
+                        children.push_back(std::move(item));
+                    }
+                    menu_.set_submenu("new_file", std::move(children));
+                });
+        });
 
-    MenuItem paste_here;
-    paste_here.id = "paste";
-    paste_here.label = core::tr("Paste");
-    paste_here.keys = keys_for(Command::paste);
-    paste_here.separator = true;
-    paste_here.enabled = can_paste();
-    paste_here.action = [this] { paste(); };
-    items.push_back(std::move(paste_here));
+        MenuItem paste_here;
+        paste_here.id = "paste";
+        paste_here.label = core::tr("Paste");
+        paste_here.keys = keys_for(Command::paste);
+        paste_here.separator = true;
+        paste_here.enabled = can_paste();
+        paste_here.action = [this] { paste(); };
+        items.push_back(std::move(paste_here));
+    }
 
-    if (const std::shared_ptr<Folder> shown = current_folder()) {
+    if (shown) {
         MenuItem bookmark;
         bookmark.id = "add_bookmark";
         bookmark.label = core::tr("Add to Sidebar");
         bookmark.keys = keys_for(Command::add_bookmark);
-        bookmark.separator = true;
+        bookmark.separator = !items.empty();
         bookmark.action = [this, path = shown->path()] { add_to_sidebar({path}); };
         items.push_back(std::move(bookmark));
         if (terminal_) {
@@ -7839,6 +7948,24 @@ void Browser::next_bookmark_change() {
 }
 
 void Browser::open_place(const fs::Place& place) {
+    if (place.is_gvfs_device()) {
+        if (place.network.needs_rules) {
+            show_message(core::trf("Cannot open “{}”: install gvfs-mtp (or gvfs-backends on Debian "
+                                   "and Ubuntu)",
+                                   place.label),
+                         true);
+            return;
+        }
+        if (place.network.connecting || connecting_.contains(place.network.uri)) {
+            return;
+        }
+        if (place.network.mounted && !place.path.empty()) {
+            open(place.path);
+            return;
+        }
+        connect_network_place(place, true, false);
+        return;
+    }
     if (place.section == fs::Place::Section::network) {
         if (place.network.connecting || connecting_.contains(place.network.uri)) {
             return;
@@ -7859,16 +7986,46 @@ void Browser::open_place(const fs::Place& place) {
 
 std::string Browser::network_error_message(const NetworkShares::Error& error,
                                            const std::string& label, const std::string& scheme) {
+    const bool is_mtp = scheme == "mtp";
+    const bool is_camera = scheme == "gphoto2";
+    const bool is_device = is_mtp || is_camera;
     switch (error.kind) {
         case NetworkShares::ErrorKind::none:
             return {};
         case NetworkShares::ErrorKind::no_gvfs:
+            if (is_mtp) {
+                return core::tr(
+                    "gvfs is not available: install gvfs and gvfs-mtp (or "
+                    "gvfs-backends on Debian and Ubuntu)");
+            }
+            if (is_camera) {
+                return core::tr(
+                    "gvfs is not available: install gvfs and gvfs-gphoto2 (or "
+                    "gvfs-backends on Debian and Ubuntu)");
+            }
             return core::tr(
                 "gvfs is not available: install the gvfs package to connect to network shares");
         case NetworkShares::ErrorKind::no_fuse:
+            if (is_device) {
+                return core::tr(
+                    "gvfs-fuse is not available: install gvfs-fuse to open phones and "
+                    "cameras as folders");
+            }
             return core::tr(
                 "gvfs-fuse is not available: install gvfs-fuse to open network shares as folders");
         case NetworkShares::ErrorKind::no_backend: {
+            if (is_mtp) {
+                return core::trf(
+                    "Cannot open “{}”: install gvfs-mtp (or gvfs-backends on Debian "
+                    "and Ubuntu)",
+                    label);
+            }
+            if (is_camera) {
+                return core::trf(
+                    "Cannot open “{}”: install gvfs-gphoto2 (or gvfs-backends on "
+                    "Debian and Ubuntu)",
+                    label);
+            }
             if (scheme == "smb") {
                 return core::trf(
                     "Cannot connect to “{}”: install gvfs-smb (or gvfs-backends) for smb shares",
@@ -7878,6 +8035,9 @@ std::string Browser::network_error_message(const NetworkShares::Error& error,
                              scheme.empty() ? std::string{"network"} : scheme);
         }
         case NetworkShares::ErrorKind::timeout:
+            if (is_device) {
+                return core::trf("“{}” did not respond: unlock it and check the USB cable", label);
+            }
             return core::trf("“{}” did not respond: check the address and network connection",
                              label);
         case NetworkShares::ErrorKind::auth_failed:
@@ -7890,6 +8050,16 @@ std::string Browser::network_error_message(const NetworkShares::Error& error,
                        ? core::trf("“{}” has an invalid network address", label)
                        : core::trf("Cannot connect to “{}”: {}", label, error.message);
         case NetworkShares::ErrorKind::busy:
+            if (is_mtp) {
+                return core::tr(
+                    "The phone is in use by another program: close it or unmount the "
+                    "phone there first");
+            }
+            if (is_camera) {
+                return core::tr(
+                    "The camera is in use by another program: close it or unmount the "
+                    "camera there first");
+            }
             return core::trf("“{}” is in use: close the files open from it", label);
         case NetworkShares::ErrorKind::other:
             return error.message.empty()
@@ -7988,7 +8158,8 @@ void Browser::forget_typed_share(const std::string& uri) {
     std::erase_if(typed_shares_,
                   [&uri](const fs::Place& typed) { return typed.network.uri == uri; });
     std::erase_if(places_, [&uri](const fs::Place& place) {
-        return !place.network.bookmarked && place.network.uri == uri;
+        return place.section == fs::Place::Section::network && !place.network.bookmarked &&
+               place.network.uri == uri;
     });
 }
 
@@ -8159,9 +8330,13 @@ void Browser::unmount_network_place(const fs::Place& place) {
         return;
     }
     if (disk_busy(place, false)) {
-        show_message(core::trf("“{}” cannot be disconnected while a file operation is using it",
-                               place.label),
-                     true);
+        show_message(
+            place.is_gvfs_device()
+                ? core::trf("“{}” cannot be unmounted while a file operation is using it",
+                            place.label)
+                : core::trf("“{}” cannot be disconnected while a file operation is using it",
+                            place.label),
+            true);
         return;
     }
     const std::filesystem::path mp =
@@ -8202,8 +8377,8 @@ void Browser::unmount_network_place(const fs::Place& place) {
                                               return share.mount_point.string() == mp_key;
                                           })
                     : std::ranges::any_of(places_, [&mp_key](const fs::Place& p) {
-                          return p.section == fs::Place::Section::network && p.network.mounted &&
-                                 p.network.mount_point.string() == mp_key;
+                          return (p.section == fs::Place::Section::network || p.is_gvfs_device()) &&
+                                 p.network.mounted && p.network.mount_point.string() == mp_key;
                       });
             if (!still_mounted) {
                 unmounting_network_.erase(mp_key);
@@ -8223,7 +8398,7 @@ void Browser::sync_network_mounts() {
         }
         std::string label;
         for (const fs::Place& place : places_) {
-            if (place.section == fs::Place::Section::network &&
+            if ((place.section == fs::Place::Section::network || place.is_gvfs_device()) &&
                 place.network.mount_point == share.mount_point && !place.label.empty()) {
                 label = place.label;
                 break;
@@ -8670,7 +8845,7 @@ std::vector<std::filesystem::path> Browser::disk_mounts(const fs::Place& place,
         }
     };
     add_mount(place.path);
-    if (place.section == fs::Place::Section::network) {
+    if (place.section == fs::Place::Section::network || place.is_gvfs_device()) {
         add_mount(place.network.mount_point);
         return mounts;
     }
@@ -9114,6 +9289,22 @@ void Browser::run(Command command, Clock::time_point now) {
                 return;
             case Command::open_terminal:
                 show_message(core::tr("A terminal cannot open inside an archive"), false);
+                return;
+            default:
+                break;
+        }
+    }
+    if (const std::shared_ptr<Folder> shown = current_folder(); shown && shown->is_phone()) {
+        switch (command) {
+            case Command::rename:
+            case Command::batch_rename:
+            case Command::new_folder:
+            case Command::new_file:
+            case Command::cut:
+            case Command::paste:
+            case Command::trash:
+            case Command::erase:
+                show_message(fs::phone_read_only_text(), true);
                 return;
             default:
                 break;

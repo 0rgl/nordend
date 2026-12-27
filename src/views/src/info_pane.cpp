@@ -390,7 +390,8 @@ void InfoPane::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme:
     // Inside an archive (0.9.0) nothing is on disk: no size walked, no summary read; what the
     // archive says is below.
     const bool in_archive = folder.is_archive();
-    if (single != nullptr && single->is_directory() && !in_archive) {
+    const bool on_phone = folder.is_phone();
+    if (single != nullptr && single->is_directory() && !in_archive && !on_phone) {
         measure({path}, std::format("{}\n{}", path.string(), single->modified_ns));
     } else {
         measure({}, {});
@@ -434,7 +435,7 @@ void InfoPane::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme:
     };
     const ui::Texture* video_thumbnail = nullptr;
     if (single != nullptr && !single->is_directory() && kind == preview::Kind::info &&
-        thumbnails_ != nullptr && !in_archive && is_video_mime(mime, typed.mime)) {
+        thumbnails_ != nullptr && !in_archive && !on_phone && is_video_mime(mime, typed.mime)) {
         video_thumbnail = thumbnails_->lookup(path, single->modified_ns, preview_size());
     }
     if (single == nullptr) {
@@ -443,7 +444,7 @@ void InfoPane::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme:
         // A square as wide as the pane (at most half its height), always reserved: nothing
         // moves when the thumbnail arrives.
         const ui::Texture* thumbnail = nullptr;
-        if (thumbnails_ != nullptr && !in_archive) {
+        if (thumbnails_ != nullptr && !in_archive && !on_phone) {
             thumbnail = thumbnails_->get(path, single->modified_ns, preview_size());
         }
         if (thumbnail != nullptr) {

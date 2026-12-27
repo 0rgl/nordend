@@ -78,7 +78,8 @@ std::vector<PaletteItem> Browser::palette_items() {
     const fs::Entry* const target_cursor =
         quick_look_.is_open() && names.empty() ? nullptr : cursor;
     const bool results = folder && folder->is_search();
-    const bool editable = folder && !in_trash && !results && !folder->is_archive();
+    const bool on_phone = folder && folder->is_phone();
+    const bool editable = folder && !in_trash && !results && !folder->is_archive() && !on_phone;
     const bool changeable = editable || results;
 
     // Opening and moving.
@@ -147,7 +148,9 @@ std::vector<PaletteItem> Browser::palette_items() {
     }
     if (!names.empty() && !in_trash) {
         command(Command::copy, "copy", core::tr("Copy"));
-        command(Command::cut, "cut", core::tr("Cut"));
+        if (!on_phone) {
+            command(Command::cut, "cut", core::tr("Cut"));
+        }
     }
     if (!names.empty() && editable && folder->is_writable()) {
         add("command:create_link", core::tr("Create Link"), "", [this] { create_links(); });
@@ -163,7 +166,7 @@ std::vector<PaletteItem> Browser::palette_items() {
         command(Command::rename, "rename", core::tr("Rename…"));
         command(Command::batch_rename, "batch_rename", core::tr("Batch Rename…"));
     }
-    if (folder) {
+    if (folder && !on_phone) {
         if (const RunningTargets running = running_targets(*folder); !running.files.empty()) {
             const bool stop = running.all_run;
             add("command:running",
@@ -171,10 +174,10 @@ std::vector<PaletteItem> Browser::palette_items() {
                 "", [this, stop] { set_running(!stop); });
         }
     }
-    if (!names.empty() && !in_trash) {
+    if (!names.empty() && !in_trash && !on_phone) {
         command(Command::trash, "trash", core::tr("Move to Trash"));
     }
-    if (!names.empty()) {
+    if (!names.empty() && !on_phone) {
         command(Command::erase, "erase", core::tr("Delete Permanently…"));
     }
     if (!names.empty() && in_trash) {
@@ -317,10 +320,13 @@ std::vector<PaletteItem> Browser::palette_items() {
         const std::string where =
             place.section == fs::Place::Section::network
                 ? place.network.uri
-                : (place.path.empty() ? place.disk.volume : place.path.string());
+                : (place.is_gvfs_device()
+                       ? (!place.network.uri.empty() ? place.network.uri : place.disk.uuid)
+                       : (place.path.empty() ? place.disk.volume : place.path.string()));
         add("go:" + where, core::trf("Go to {}", place_label(place)), "",
             [this, place] { open_place(place); });
-        if (place.section == fs::Place::Section::network && place.network.mounted) {
+        if ((place.section == fs::Place::Section::network || place.is_gvfs_device()) &&
+            place.network.mounted) {
             add("disconnect:" + place.network.uri, core::trf("Disconnect {}", place_label(place)),
                 "", [this, place] { unmount_network_place(place); });
         }

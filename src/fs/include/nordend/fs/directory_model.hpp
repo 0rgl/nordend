@@ -118,7 +118,7 @@ public:
         return is_search() && (loading_ || refresh_running_);
     }
 
-    // Search results only: searches again, what is listed staying until it is done.
+    // Reloads the folder (or re-runs search results while keeping current entries until done).
     void reload();
     // Search results only: looks again at these paths and at what is inside them.
     void recheck(const std::vector<std::filesystem::path>& changed,
@@ -141,6 +141,10 @@ public:
     // The user can create or rename entries in the directory (checked on a worker, never on the
     // loop thread; false in the trash, in archives and in a folder not shown for an error).
     [[nodiscard]] bool is_writable() const noexcept { return writable_ && !error_; }
+
+    [[nodiscard]] bool is_phone() const noexcept { return phone_; }
+
+    [[nodiscard]] bool is_phone_root() const noexcept { return phone_root_; }
 
     [[nodiscard]] const ArchiveLocation& archive_location() const noexcept { return archive_at_; }
 
@@ -201,6 +205,8 @@ private:
     std::error_code error_;
     bool loading_{false};
     bool writable_{true};
+    bool phone_{false};
+    bool phone_root_{false};
     bool check_writable_{false};
     std::uint64_t revision_{0};
 

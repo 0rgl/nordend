@@ -24,7 +24,13 @@ void draw_right_aligned(ui::Renderer& renderer, std::string_view text, float rig
 }
 
 std::string_view empty_text(const Folder& folder) {
-    return folder.is_search() ? core::tr("No matches") : core::tr("Empty folder");
+    if (folder.is_search()) {
+        return core::tr("No matches");
+    }
+    if (folder.is_phone_root()) {
+        return core::tr("Unlock the phone and allow file transfer, then press F5");
+    }
+    return core::tr("Empty folder");
 }
 
 std::vector<ui::ColorRun> colour_runs(std::span<const text::Span> spans,

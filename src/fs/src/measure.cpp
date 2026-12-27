@@ -229,6 +229,35 @@ bool matches_phone_mount(const NormalizedMount* mount, std::string_view target) 
     return false;
 }
 
+bool matches_phone_root(const NormalizedMount* mount, std::string_view target) {
+    if (mount == nullptr) {
+        return false;
+    }
+    if (is_standalone_phone_mount(mount->type)) {
+        return target == mount->point;
+    }
+    if (mount->type == "fuse.gvfsd-fuse") {
+        const std::string_view first = first_component_under(mount->point, target);
+        if (!first.starts_with("mtp:") && !first.starts_with("gphoto2:") &&
+            !first.starts_with("afc:")) {
+            return false;
+        }
+        const std::size_t expected =
+            (mount->point == "/" ? 1U : mount->point.size() + 1U) + first.size();
+        return target.size() == expected;
+    }
+    if (mount->type == "fuse.kio-fuse") {
+        const std::string_view first = first_component_under(mount->point, target);
+        if (first != "camera" && first != "mtp") {
+            return false;
+        }
+        const std::size_t expected =
+            (mount->point == "/" ? 1U : mount->point.size() + 1U) + first.size();
+        return target.size() == expected;
+    }
+    return false;
+}
+
 bool has_phone_mount_hint(std::string_view mountinfo) {
     return mountinfo.contains("fuse.gvfsd-fuse") || mountinfo.contains("fuse.kio-fuse") ||
            std::ranges::any_of(kStandalonePhoneMounts,
@@ -335,6 +364,24 @@ bool is_phone_path(std::string_view mountinfo, const std::filesystem::path& path
 
     const std::string resolved = resolve_local_path(mounts, path, follow_last);
     return !resolved.empty() && matches_phone_mount(deepest_mount(mounts, resolved), resolved);
+}
+
+bool is_phone_root(std::string_view mountinfo, const std::filesystem::path& path) {
+    if (!path.is_absolute() || !has_phone_mount_hint(mountinfo)) {
+        return false;
+    }
+    std::vector<NormalizedMount> mounts;
+    bool any_phone_mount = false;
+    for (MountEntry& entry : every_mount(mountinfo)) {
+        any_phone_mount = any_phone_mount || is_phone_capable_mount(entry.type);
+        mounts.push_back(
+            {.point = normalize_path_text(entry.point), .type = std::move(entry.type)});
+    }
+    if (!any_phone_mount) {
+        return false;
+    }
+    const std::string resolved = resolve_local_path(mounts, path, true);
+    return !resolved.empty() && matches_phone_root(deepest_mount(mounts, resolved), resolved);
 }
 
 bool is_phone_mount_root(std::string_view mountinfo, const std::filesystem::path& folder) {
@@ -461,9 +508,18 @@ void Measurer::add(const std::filesystem::path& path) {
         tally_.cancelled = true;
         return;
     }
-    if (options_.skip_remote && is_remote(path)) {
-        tally_.remote = true;
-        return;
+    if (options_.skip_remote) {
+        if (!options_.mount_table.empty()) {
+            const std::string table = read_proc_file(options_.mount_table);
+            if (is_phone_path(table, path) || is_remote_mount_type(mount_type_at(table, path))) {
+                tally_.remote = true;
+                return;
+            }
+        }
+        if (is_remote(path)) {
+            tally_.remote = true;
+            return;
+        }
     }
     struct stat root_info{};
     if (::fstatat(AT_FDCWD, path.c_str(), &root_info,

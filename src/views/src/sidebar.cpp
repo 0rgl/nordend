@@ -120,8 +120,8 @@ void Sidebar::set_places(std::vector<fs::Place> places) {
             if (place.section != at_section) {
                 return false;
             }
-            if (at_section == fs::Place::Section::network && !at_uri.empty()) {
-                return place.network.uri == at_uri;
+            if (!at_uri.empty() && place.network.uri == at_uri) {
+                return true;
             }
             if (!at_volume.empty() && place.disk.volume == at_volume) {
                 return true;
@@ -133,13 +133,12 @@ void Sidebar::set_places(std::vector<fs::Place> places) {
                    place.path.empty() && place.disk.volume.empty() &&
                    place.disk.encrypted.empty() && place.label == at_label;
         };
-        // Network places match by sanitized URI (their path changes on connect/disconnect).
-        auto it = at_section == fs::Place::Section::network && !at_uri.empty()
-                      ? std::ranges::find_if(places_, same)
-                      : std::ranges::find_if(places_, [&](const fs::Place& place) {
-                            return !at_path.empty() && place.section == at_section &&
-                                   place.path == at_path;
-                        });
+        // Network places and gvfs devices match by sanitized URI (their path changes on mount).
+        auto it = !at_uri.empty() ? std::ranges::find_if(places_, same)
+                                  : std::ranges::find_if(places_, [&](const fs::Place& place) {
+                                        return !at_path.empty() && place.section == at_section &&
+                                               place.path == at_path;
+                                    });
         if (it == places_.end()) {
             it = std::ranges::find_if(places_, same);
         }
@@ -403,8 +402,7 @@ void Sidebar::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme::
         const bool drop = own && !place.path.empty() && drop_target_ == place.path;
         // A disk or share not mounted is quieter until a click mounts it; so is a folder that
         // could not be read.
-        const bool connecting =
-            own && place.section == fs::Place::Section::network && place.network.connecting;
+        const bool connecting = own && place.network.connecting;
         const bool quiet = !place_mounted(place) || (!own && fold == FolderTree::Fold::failed);
         std::optional<ui::Color> fill;
         ui::Color icon = quiet ? palette.on_surface_variant : palette.primary;
@@ -439,8 +437,9 @@ void Sidebar::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme::
         icons.draw(renderer, own ? place.icon : "folder", bounds.x + kIconLeft + left,
                    y + ((kRowHeight - kIconSize) / 2.0F), kIconSize, icon);
         float text_room = bounds.width - kTextLeft - left - kInset - 4.0F;
-        const bool show_network_disconnect = own && place.section == fs::Place::Section::network &&
-                                             place.network.mounted && !connecting;
+        const bool show_network_disconnect =
+            own && (place.section == fs::Place::Section::network || place.is_gvfs_device()) &&
+            place.network.mounted && !connecting;
         if (own && (place.disk.ejectable || show_network_disconnect || connecting)) {
             const ui::Rect action{bounds.right() - kInset - 6.0F - kEjectSize,
                                   y + ((kRowHeight - kEjectSize) / 2.0F), kEjectSize, kEjectSize};
@@ -672,7 +671,7 @@ std::optional<ui::Rect> Sidebar::eject_icon(const std::filesystem::path& path) c
 
 std::optional<ui::Rect> Sidebar::network_action_icon(std::string_view uri) const {
     for (std::size_t i = 0; i < places_.size() && i < eject_rects_.size(); ++i) {
-        if (places_[i].section == fs::Place::Section::network && places_[i].network.uri == uri &&
+        if (!places_[i].network.uri.empty() && places_[i].network.uri == uri &&
             !eject_rects_[i].empty()) {
             return eject_rects_[i];
         }
@@ -748,8 +747,7 @@ void Sidebar::pointer(const ui::PointerEvent& event, Clock::time_point now) {
                                        event.x < eject_rects_[*place].right() + 4.0F;
                 if (on_action) {
                     const fs::Place chosen = places_[*place];  // callback may replace places
-                    if (chosen.section == fs::Place::Section::network &&
-                        chosen.network.connecting) {
+                    if (chosen.network.connecting) {
                         if (cancel_connect_) {
                             cancel_connect_(chosen);
                         }

@@ -59,6 +59,7 @@
 #include "nordend/platform/program_output.hpp"
 #include "nordend/platform/systemd_mounts.hpp"
 #include "nordend/platform/udisks.hpp"
+#include "nordend/platform/usb_devices.hpp"
 #include "nordend/theme/app_icon.hpp"
 #include "nordend/theme/syntax.hpp"
 #include "nordend/theme/theme.hpp"
@@ -1223,6 +1224,7 @@ int main(int argc, char** argv) {
         // with the disks udisks2 knows, mounted or not (ROADMAP 7.3).
         std::unique_ptr<fs::PlacesWatcher> places;
         std::unique_ptr<platform::Udisks> udisks;
+        std::unique_ptr<platform::UsbDevices> usb_devices;
         std::unique_ptr<platform::SystemdMounts> systemd_mounts;
         if (columns) {
             const auto show_places = [&] {
@@ -1230,6 +1232,9 @@ int main(int argc, char** argv) {
                     std::vector<fs::Place> list =
                         udisks ? platform::with_volumes(places->places(), udisks->volumes())
                                : places->places();
+                    if (usb_devices) {
+                        list = platform::with_usb_devices(std::move(list), usb_devices->devices());
+                    }
                     list = columns->with_typed_shares(std::move(list));
                     if (gvfs) {
                         list = gvfs->apply(std::move(list));
@@ -1244,6 +1249,7 @@ int main(int argc, char** argv) {
             places = std::make_unique<fs::PlacesWatcher>(
                 loop, pool, fs::PlaceSources::from_environment(), show_places);
             udisks = std::make_unique<platform::Udisks>(loop, show_places);
+            usb_devices = std::make_unique<platform::UsbDevices>(loop, pool, show_places);
             systemd_mounts = std::make_unique<platform::SystemdMounts>(
                 loop,
                 [](const std::vector<fs::FstabMount>& mounts) { fs::set_systemd_mounts(mounts); });

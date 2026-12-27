@@ -1227,10 +1227,11 @@ TEST_CASE("results as a folder: a transfer of very many files searches again") {
     CHECK(run_until(f.loop, [&] { return results->entries().size() == 3; }));
 }
 
-TEST_CASE("results as a folder: F5 does nothing in a real folder") {
+TEST_CASE("results as a folder: F5 reads a real folder again") {
     Fixture f;
     f.press(key(XKB_KEY_F5));
-    CHECK_FALSE(f.browser.loading());
+    CHECK(f.browser.loading());
+    REQUIRE(f.settle());
     CHECK(f.folder()->entries().size() == 3);
 }
 

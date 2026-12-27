@@ -33,9 +33,11 @@ struct ReadOptions {
 };
 
 struct ReadResult {
-    std::error_code error;  // opening or reading the directory failed (EACCES, ENOENT, ...)
-    std::size_t count{0};   // entries delivered
-    bool writable{true};    // the user can create or rename entries in the directory
+    std::error_code error;   // opening or reading the directory failed (EACCES, ENOENT, ...)
+    std::size_t count{0};    // entries delivered
+    bool writable{true};     // the user can create or rename entries in the directory
+    bool phone{false};       // on a read-only phone or camera mount (fs::is_phone_path)
+    bool phone_root{false};  // root directory of a mounted phone or camera
     // Why it is not listed, in words, when error alone would not say: a share or a disk fstab
     // mounts there or above is not mounted (ENODEV), so what shows would be the disk beneath.
     std::string problem;
