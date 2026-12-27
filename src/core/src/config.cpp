@@ -646,7 +646,7 @@ void take_old_drive_names(Reader& reader, const toml::node& sidebar,
 void read_document(const toml::table& root, Reader& reader, Config& config,
                    std::array<bool, Config::Syntax::kKeys.size()>& syntax_touched,
                    bool& background_touched) {
-    static_assert(config_section_count() == 12);
+    static_assert(config_section_count() == 13);
 
     for (const auto& [key, node] : root) {
         const std::string_view section = key.str();
@@ -875,6 +875,13 @@ void read_document(const toml::table& root, Reader& reader, Config& config,
                                 {{config_key(ConfigKeyId::icon_follow_accent).name,
                                   [&](const toml::node& value, const std::string& path) {
                                       reader.read_bool(value, path, config.icon.follow_accent);
+                                  }}});
+        } else if (section == config_key(ConfigKeyId::network_disconnect_on_quit).section) {
+            reader.read_section(node, section,
+                                {{config_key(ConfigKeyId::network_disconnect_on_quit).name,
+                                  [&](const toml::node& value, const std::string& path) {
+                                      reader.read_bool(value, path,
+                                                       config.network.disconnect_on_quit);
                                   }}});
         } else if (section == config_key(ConfigKeyId::render_software).section) {
             reader.read_section(node, section,

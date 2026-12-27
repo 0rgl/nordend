@@ -855,7 +855,7 @@ TEST_CASE("config keys table matches config.example.toml and Config defaults") {
     }
     CHECK(example_keys.size() == table.size());
     CHECK(table.size() == static_cast<std::size_t>(ConfigKeyId::count));
-    CHECK(config_section_count() == 12);
+    CHECK(config_section_count() == 13);
 
     // Entries belonging to the same section form one contiguous block.
     std::set<std::string_view> finished_sections;
@@ -1091,6 +1091,12 @@ TEST_CASE("config keys table matches config.example.toml and Config defaults") {
             case ConfigKeyId::thumbnails_skip_removable:
                 CHECK(defaults.thumbnails.skip_removable == key.default_bool);
                 CHECK(example.thumbnails.skip_removable == key.default_bool);
+                CHECK_FALSE(key.optional);
+                CHECK(key.live);
+                break;
+            case ConfigKeyId::network_disconnect_on_quit:
+                CHECK(defaults.network.disconnect_on_quit == key.default_bool);
+                CHECK(example.network.disconnect_on_quit == key.default_bool);
                 CHECK_FALSE(key.optional);
                 CHECK(key.live);
                 break;
@@ -1940,4 +1946,24 @@ background = "#282c34"
     CHECK(syn_res.syntax_colour_from_overlay.at(4));        // comment: from settings.toml
     CHECK_FALSE(syn_res.syntax_colour_from_overlay.at(2));  // string: invalid in overlay
     CHECK(syn_res.syntax_background_from_overlay);          // background: from settings.toml
+}
+
+TEST_CASE("config: [network] disconnect_on_quit defaults true and overrides live") {
+    const Config defaults;
+    CHECK(defaults.network.disconnect_on_quit);
+
+    const ConfigResult parsed =
+        parse_config("[network]\ndisconnect_on_quit = false\n", "config.toml");
+    CHECK(parsed.problems.empty());
+    CHECK_FALSE(parsed.config.network.disconnect_on_quit);
+
+    SettingsOverlay overlay;
+    REQUIRE(overlay.set(ConfigKeyId::network_disconnect_on_quit, SettingValue::from_bool(false)));
+    Config applied;
+    apply_settings_overlay(overlay, applied);
+    CHECK_FALSE(applied.network.disconnect_on_quit);
+
+    SettingValue current;
+    REQUIRE(current_setting(applied, ConfigKeyId::network_disconnect_on_quit, current));
+    CHECK(current == SettingValue::from_bool(false));
 }

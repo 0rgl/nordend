@@ -126,6 +126,12 @@ tree = false
 # disks, VeraCrypt volumes. false: their thumbnails go to the cache like the others. Read live.
 skip_removable = true
 
+[network]
+# Disconnect network shares that Nordend itself connected when the last Nordend window closes.
+# Shares connected by other programs, phones and cameras, shares with files opened in or dragged
+# to another program, and shares with files on the clipboard stay connected. Read live.
+disconnect_on_quit = true
+
 [render]
 # Draw on the CPU through Mesa (llvmpipe) instead of the GPU. Slower; for machines without a
 # working GPU or when a GPU driver misbehaves. Read at start (`nordend --software` overrides it).

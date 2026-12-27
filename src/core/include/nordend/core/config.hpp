@@ -141,6 +141,12 @@ struct Config {
         bool skip_removable{config_key(ConfigKeyId::thumbnails_skip_removable).default_bool};
     };
 
+    struct Network {
+        // Disconnect network shares mounted by Nordend when the last window closes; shares
+        // mounted elsewhere or with files open in other programs stay connected. Followed live.
+        bool disconnect_on_quit{config_key(ConfigKeyId::network_disconnect_on_quit).default_bool};
+    };
+
     struct Render {
         // Draw on the CPU through Mesa (llvmpipe) instead of the GPU; slower, for machines
         // without a working GPU or when a GPU driver misbehaves. Read at start.
@@ -179,6 +185,7 @@ struct Config {
     Syntax syntax;
     Sidebar sidebar;
     Thumbnails thumbnails;
+    Network network;
     Render render;
     std::vector<Action> actions;  // in the file's order; a broken one is left out
 };

@@ -55,6 +55,7 @@ enum class ConfigKeyId : std::uint8_t {
     sidebar_drives_hidden,
     thumbnails_skip,
     thumbnails_skip_removable,
+    network_disconnect_on_quit,
     render_software,
     action,
     count,  // sentinel: keep last
@@ -361,6 +362,10 @@ inline constexpr std::array<ConfigKey, kConfigKeyCount> kConfigKeys{
     ConfigKey::make_bool(ConfigKeyId::thumbnails_skip_removable, "thumbnails", "skip_removable",
                          true, true,
                          core::translatable("Keep thumbnails for removable media in memory only")),
+    ConfigKey::make_bool(
+        ConfigKeyId::network_disconnect_on_quit, "network", "disconnect_on_quit", true, true,
+        core::translatable(
+            "Disconnect network shares mounted by Nordend when the last window closes")),
     ConfigKey::make_bool(ConfigKeyId::render_software, "render", "software", false, false,
                          core::translatable("Draw on the CPU through Mesa instead of the GPU")),
     ConfigKey::make_table_array(ConfigKeyId::action, "action", true, "Custom context-menu actions"),
