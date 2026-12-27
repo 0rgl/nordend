@@ -712,6 +712,11 @@ README's [What's next](../README.md#whats-next).
   **Go to …**, **Disconnect …** and **Remove … from Sidebar** (bookmark only), with the protocol
   and server shown and searchable. Delete ("Delete from Server…" in the menu) asks first,
   because the share has no trash Nordend can use.
+  Closing the last Nordend window disconnects shares that Nordend connected (`[network]
+  disconnect_on_quit = true`, read live and in Settings as "Disconnect shares on quit"). Shares
+  mounted elsewhere, phones and cameras, shares used from the file chooser, shares with unfinished
+  upload cleanups, shares with files opened in or dragged to another program, and shares with files
+  on the clipboard stay connected; busy shares are left connected silently.
 - **Phones and cameras:** a phone (MTP) or camera (PTP) plugged in over USB appears in **DRIVES**,
   dimmed until you click it. The click connects it through gvfs and opens it; the icon on its row
   cancels or disconnects. You can open files there and copy them to the computer, but not write,
