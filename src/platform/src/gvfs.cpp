@@ -2409,10 +2409,17 @@ struct Gvfs::Impl {
         PendingMount& op = *it->second;
         if (const GvfsMount* const found = find_matching_mount(op.spec); found != nullptr) {
             if (!found->fuse_mountpoint.empty()) {
+                const bool in_baseline =
+                    op.baseline_known &&
+                    std::ranges::any_of(op.baseline_mounts, [&](const MountKey& key) {
+                        return key.dbus_id == found->dbus_id &&
+                               key.object_path == found->object_path;
+                    });
                 finish_mount(
                     id,
                     GvfsMountResult{.mount = *found,
-                                    .folder = resolve_mount_folder(*found, op.spec, op.path)},
+                                    .folder = resolve_mount_folder(*found, op.spec, op.path),
+                                    .created = op.mount_location_created && !in_baseline},
                     {});
                 return;
             }
@@ -2679,6 +2686,20 @@ struct Gvfs::Impl {
             }
         }
         return count;
+    }
+
+    [[nodiscard]] std::vector<std::pair<std::string, std::string>> pending_push_mounts() const {
+        std::vector<std::pair<std::string, std::string>> out;
+        for (const auto& [id, op] : pending_pushes) {
+            if (op->dbus_id.empty() || op->object_path.empty()) {
+                continue;
+            }
+            const std::pair<std::string, std::string> key{op->dbus_id, op->object_path};
+            if (std::ranges::find(out, key) == out.end()) {
+                out.push_back(key);
+            }
+        }
+        return out;
     }
 
     void stop_push_timer(PendingPush& op) const {
@@ -3276,6 +3297,10 @@ void Gvfs::cancel_push(PushId id) {
 
 std::size_t Gvfs::pending_cleanups() const noexcept { return impl_->pending_cleanups(); }
 
+std::vector<std::pair<std::string, std::string>> Gvfs::pending_push_mounts() const {
+    return impl_->pending_push_mounts();
+}
+
 void Gvfs::abandon_cleanups() { impl_->abandon_cleanups(); }
 
 std::vector<fs::Place> with_gvfs_mounts(std::vector<fs::Place> places,
@@ -3402,6 +3427,11 @@ void LazyGvfs::set_cleanup_hooks(Gvfs::CleanupRunner runner, std::function<void(
 
 std::size_t LazyGvfs::pending_cleanups() const noexcept {
     return client_ ? client_->pending_cleanups() : 0;
+}
+
+std::vector<std::pair<std::string, std::string>> LazyGvfs::pending_push_mounts() const {
+    return client_ ? client_->pending_push_mounts()
+                   : std::vector<std::pair<std::string, std::string>>{};
 }
 
 void LazyGvfs::abandon_cleanups() {

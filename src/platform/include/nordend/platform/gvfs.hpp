@@ -101,6 +101,8 @@ struct GvfsMount {
 struct GvfsMountResult {
     GvfsMount mount;
     std::filesystem::path folder;
+    // True when this mount() call created the mount rather than finding it already mounted.
+    bool created{false};
 
     bool operator==(const GvfsMountResult&) const = default;
 };
@@ -312,6 +314,7 @@ public:
     void cancel_push(PushId id);
 
     [[nodiscard]] std::size_t pending_cleanups() const noexcept;
+    [[nodiscard]] std::vector<std::pair<std::string, std::string>> pending_push_mounts() const;
     void abandon_cleanups();
 
 private:
@@ -362,6 +365,7 @@ public:
 
     void set_cleanup_hooks(Gvfs::CleanupRunner runner, std::function<void()> changed = {});
     [[nodiscard]] std::size_t pending_cleanups() const noexcept;
+    [[nodiscard]] std::vector<std::pair<std::string, std::string>> pending_push_mounts() const;
     void abandon_cleanups();
 
 private:

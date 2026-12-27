@@ -105,6 +105,12 @@ private:
 [[nodiscard]] bool is_phone_path(std::string_view mountinfo, const std::filesystem::path& path,
                                  bool follow_last = true);
 
+// Resolves local symlinks in path using mountinfo without stat'ing across remote or FUSE mounts.
+// Returns empty on relative path, symlink loop, or unreadable link.
+[[nodiscard]] std::filesystem::path resolve_local_path(std::string_view mountinfo,
+                                                       const std::filesystem::path& path,
+                                                       bool follow_last = true);
+
 // True when path is the root directory of a mounted phone or camera (e.g. a gvfs mtp: or gphoto2:
 // mount root, where an empty folder means the device is locked or in charging-only mode).
 [[nodiscard]] bool is_phone_root(std::string_view mountinfo, const std::filesystem::path& path);
