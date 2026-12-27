@@ -7869,8 +7869,12 @@ std::string Browser::network_error_message(const NetworkShares::Error& error,
             return core::tr(
                 "gvfs-fuse is not available: install gvfs-fuse to open network shares as folders");
         case NetworkShares::ErrorKind::no_backend: {
-            const std::string_view pkg = scheme == "smb" ? "gvfs-smb" : "gvfs-backends";
-            return core::trf("Cannot connect to “{}”: install {} for {} shares", label, pkg,
+            if (scheme == "smb") {
+                return core::trf(
+                    "Cannot connect to “{}”: install gvfs-smb (or gvfs-backends) for smb shares",
+                    label);
+            }
+            return core::trf("Cannot connect to “{}”: install gvfs-backends for {} shares", label,
                              scheme.empty() ? std::string{"network"} : scheme);
         }
         case NetworkShares::ErrorKind::timeout:
