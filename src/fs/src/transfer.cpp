@@ -984,6 +984,18 @@ private:
         return it->second;
     }
 
+    bool on_gvfs(dev_t device) {
+        if (!has_gvfs_) {
+            return false;
+        }
+        const std::scoped_lock lock{devices_};
+        const auto [it, added] = on_gvfs_.try_emplace(device, false);
+        if (added) {
+            it->second = mount_type_of(mounts_, device) == "fuse.gvfsd-fuse";
+        }
+        return it->second;
+    }
+
     static std::string copy_instead(const std::filesystem::path& folder) {
         return core::trf("Cannot move to or from {}, a phone or network folder: copy instead",
                          folder.string());
@@ -1169,8 +1181,10 @@ private:
     bool onto_copies_only_{false};
     bool from_phone_{false};
     std::string mounts_;  // mount_table read once at the start of run()
+    bool has_gvfs_{false};
     std::mutex devices_;
     std::map<dev_t, bool> copies_only_;  // devices_: takes_copies_only() of each disk met
+    std::map<dev_t, bool> on_gvfs_;      // devices_: fuse.gvfsd-fuse of each disk met
     bool windows_names_{false};          // data is copied to FAT, exFAT or NTFS (windows_names)
     std::filesystem::path source_dir_;   // the request's folder, links resolved
     std::vector<struct stat> around_;  // destination, its ancestors, and active part/merge targets
@@ -1566,6 +1580,10 @@ bool Engine::copy_file(const std::filesystem::path& source, const struct stat& i
     // A program that asks before it first runs (an extracted one, a download) still asks as a
     // copy; where its mark cannot go, it loses its execute bits instead.
     if (!copy_origin(from.get(), to.get())) {
+        mode &= ~static_cast<mode_t>(S_IXUSR | S_IXGRP | S_IXOTH);
+    }
+    if ((mode & (S_IXUSR | S_IXGRP | S_IXOTH)) != 0 && on_gvfs(opened.st_dev) &&
+        gvfs_invents_execute(from.get(), mounts_)) {
         mode &= ~static_cast<mode_t>(S_IXUSR | S_IXGRP | S_IXOTH);
     }
     fchmod(to.get(), mode);
@@ -2576,6 +2594,7 @@ TransferResult Engine::run() {
         return finished();
     }
     mounts_ = read_proc_file(r.mount_table);
+    has_gvfs_ = mounts_.contains("fuse.gvfsd-fuse");
     if (is_phone_path(mounts_, r.destination) || (moving_ && is_phone_path(mounts_, r.source))) {
         result_.refused = phone_read_only_text();
         return finished();

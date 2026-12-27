@@ -3159,3 +3159,240 @@ TEST_CASE("transfer: copying a symlink that reports st_size 0 keeps its full tar
     CHECK(fs::is_symlink(to / "exe"));
     CHECK(fs::read_symlink(to / "exe") == expected);
 }
+
+TEST_CASE("transfer: gvfs WebDAV, Samba and FTP shares lose invented execute bits") {
+    for (const std::string_view share_name : {
+             "dav:host=cloud.example,ssl=false",
+             "dav:host=cloud.example,ssl=true,prefix=%2Fdav",
+             "davs:host=cloud.example",
+             "dav+sd:host=Cloud._webdav._tcp.local",
+             "davs+sd:host=Cloud._webdavs._tcp.local",
+             "smb-share:server=nas,share=photos",
+             "ftp:host=ftp.example",
+             "ftps:host=ftp.example,port=2121",
+             "ftpis:host=ftp.example",
+         }) {
+        CAPTURE(share_name);
+        const TempDir dir;
+        const fs::path gvfs = dir.path / "gvfs";
+        const fs::path share = gvfs / share_name;
+        const fs::path to = dir.path / "to";
+        fs::create_directories(share / "Album" / "Sub");
+        fs::create_directories(to);
+
+        const auto write_mode = [](const fs::path& file, std::string_view text, mode_t mode) {
+            std::ofstream{file} << text;
+            REQUIRE(::chmod(file.c_str(), mode) == 0);
+        };
+        write_mode(share / "loose.txt", "loose", 0750);
+        write_mode(share / "readonly.txt", "ro", 0500);
+        write_mode(share / "P1.ORF", "raw", 0700);
+        write_mode(share / "P1.ORF.xmp", "sidecar", 0755);
+        write_mode(share / "Album" / "Sub" / "pic.jpg", "pic", 0755);
+        REQUIRE(::chmod((share / "Album").c_str(), 0755) == 0);
+        REQUIRE(::chmod((share / "Album" / "Sub").c_str(), 0700) == 0);
+
+        const timespec when{.tv_sec = 1794744000, .tv_nsec = 0};
+        const std::array<timespec, 2> times{when, when};
+        REQUIRE(::utimensat(AT_FDCWD, (share / "loose.txt").c_str(), times.data(), 0) == 0);
+
+        const fs::path table = table_of(dir.path, gvfs, "fuse.gvfsd-fuse");
+        const TransferResult result =
+            nordend::fs::run_transfer({.kind = TransferKind::copy,
+                                       .source = share,
+                                       .names = {"loose.txt", "readonly.txt", "P1.ORF", "Album"},
+                                       .destination = to,
+                                       .mount_table = table},
+                                      {}, {});
+        CHECK(result.refused.empty());
+        CHECK(result.errors.empty());
+
+        const struct stat loose = stat_of(to / "loose.txt");
+        CHECK((loose.st_mode & 0777U) == 0640U);
+        CHECK(loose.st_mtim.tv_sec == when.tv_sec);
+        CHECK((stat_of(to / "readonly.txt").st_mode & 0777U) == 0400U);
+        CHECK((stat_of(to / "P1.ORF").st_mode & 0777U) == 0600U);
+        CHECK((stat_of(to / "P1.ORF.xmp").st_mode & 0777U) == 0644U);
+        CHECK((stat_of(to / "Album" / "Sub" / "pic.jpg").st_mode & 0777U) == 0644U);
+        // Folder enter bits stay untouched.
+        CHECK((stat_of(to / "Album").st_mode & 0777U) == 0755U);
+        CHECK((stat_of(to / "Album" / "Sub").st_mode & 0777U) == 0700U);
+    }
+}
+
+TEST_CASE("transfer: Merge and Keep both from a gvfs share strip execute bits too") {
+    const TempDir dir;
+    const fs::path gvfs = dir.path / "gvfs";
+    const fs::path share = gvfs / "smb-share:server=nas,share=work";
+    const fs::path to = dir.path / "to";
+    fs::create_directories(share / "Album" / "Inner");
+    fs::create_directories(to / "Album");
+
+    std::ofstream{share / "notes.txt"} << "fresh";
+    REQUIRE(::chmod((share / "notes.txt").c_str(), 0700) == 0);
+    std::ofstream{share / "Album" / "new.jpg"} << "img";
+    REQUIRE(::chmod((share / "Album" / "new.jpg").c_str(), 0755) == 0);
+    std::ofstream{share / "Album" / "new.jpg.xmp"} << "xmp";
+    REQUIRE(::chmod((share / "Album" / "new.jpg.xmp").c_str(), 0700) == 0);
+    std::ofstream{share / "Album" / "Inner" / "deep.txt"} << "deep";
+    REQUIRE(::chmod((share / "Album" / "Inner" / "deep.txt").c_str(), 0750) == 0);
+    REQUIRE(::chmod((share / "Album" / "Inner").c_str(), 0755) == 0);
+
+    std::ofstream{to / "notes.txt"} << "old";
+    std::ofstream{to / "Album" / "old.txt"} << "keep";
+
+    const fs::path table = table_of(dir.path, gvfs, "fuse.gvfsd-fuse");
+
+    Answer keep{.resolution = Resolution::keep_both};
+    const TransferResult kept = nordend::fs::run_transfer({.kind = TransferKind::copy,
+                                                           .source = share,
+                                                           .names = {"notes.txt"},
+                                                           .destination = to,
+                                                           .mount_table = table},
+                                                          {}, keep.callbacks());
+    CHECK(kept.errors.empty());
+    CHECK((stat_of(to / "notes 2.txt").st_mode & 0777U) == 0600U);
+
+    Answer merge{.resolution = Resolution::replace};
+    const TransferResult merged = nordend::fs::run_transfer({.kind = TransferKind::copy,
+                                                             .source = share,
+                                                             .names = {"Album"},
+                                                             .destination = to,
+                                                             .mount_table = table},
+                                                            {}, merge.callbacks());
+    CHECK(merged.errors.empty());
+    CHECK(read_file(to / "Album" / "old.txt") == "keep");
+    CHECK((stat_of(to / "Album" / "new.jpg").st_mode & 0777U) == 0644U);
+    CHECK((stat_of(to / "Album" / "new.jpg.xmp").st_mode & 0777U) == 0600U);
+    CHECK((stat_of(to / "Album" / "Inner").st_mode & 0777U) == 0755U);
+    CHECK((stat_of(to / "Album" / "Inner" / "deep.txt").st_mode & 0777U) == 0640U);
+}
+
+TEST_CASE("transfer: sftp, phones, kio-fuse, local disks, cifs and NFS keep execute bits") {
+    const auto check_kept = [](std::string_view fs_type, std::string_view sub_path) {
+        CAPTURE(fs_type);
+        CAPTURE(sub_path);
+        const TempDir dir;
+        const fs::path mount_root = dir.path / "mnt";
+        const fs::path src = sub_path.empty() ? mount_root : mount_root / sub_path;
+        const fs::path to = dir.path / "to";
+        fs::create_directories(src);
+        fs::create_directories(to);
+        std::ofstream{src / "run.sh"} << "#!/bin/sh\n";
+        REQUIRE(::chmod((src / "run.sh").c_str(), 0755) == 0);
+
+        const fs::path table = table_of(dir.path, mount_root, fs_type);
+        const TransferResult result = nordend::fs::run_transfer({.kind = TransferKind::copy,
+                                                                 .source = src,
+                                                                 .names = {"run.sh"},
+                                                                 .destination = to,
+                                                                 .mount_table = table},
+                                                                {}, {});
+        CHECK(result.refused.empty());
+        CHECK(result.errors.empty());
+        CHECK((stat_of(to / "run.sh").st_mode & 0777U) == 0755U);
+    };
+
+    check_kept("fuse.gvfsd-fuse", "sftp:host=box,user=me");
+    check_kept("fuse.gvfsd-fuse", "mtp:host=Google_Pixel_8");
+    check_kept("fuse.gvfsd-fuse", "gphoto2:host=usb%3A001%2C004");
+    check_kept("fuse.gvfsd-fuse", "afc:host=iphone");
+    check_kept("fuse.kio-fuse", "webdav/cloud");
+    check_kept("fuse.kio-fuse", "smb/nas/share");
+    check_kept("fuse.mtpfs", "");
+    check_kept("fuse.gphotofs", "");
+    check_kept("fuse.ifuse", "");
+    check_kept("vfat", "");
+    check_kept("exfat", "");
+    check_kept("ntfs3", "");
+    check_kept("fuseblk", "");
+    check_kept("ext4", "");
+    check_kept("btrfs", "");
+    check_kept("cifs", "");
+    check_kept("smb3", "");
+    check_kept("nfs", "");
+    check_kept("nfs4", "");
+}
+
+TEST_CASE("transfer: malformed share names, local lookalikes, symlinks and gvfs root") {
+    const TempDir dir;
+    const fs::path gvfs = dir.path / "gvfs";
+    fs::create_directories(gvfs);
+    const fs::path table = table_of(dir.path, gvfs, "fuse.gvfsd-fuse");
+
+    // Malformed share names without a known type before ':' keep execute bits.
+    int bad_index = 0;
+    for (const std::string_view bad : {"dav", "dav:", ":host=cloud", "DAV:host=cloud",
+                                       "smb:server=nas,share=x", "ftp2:host=x"}) {
+        CAPTURE(bad);
+        const fs::path src = gvfs / bad;
+        const fs::path out = dir.path / std::format("out-bad-{}", ++bad_index);
+        fs::create_directories(src);
+        fs::create_directories(out);
+        std::ofstream{src / "tool"} << "bin";
+        REQUIRE(::chmod((src / "tool").c_str(), 0755) == 0);
+        const TransferResult result = nordend::fs::run_transfer({.kind = TransferKind::copy,
+                                                                 .source = src,
+                                                                 .names = {"tool"},
+                                                                 .destination = out,
+                                                                 .mount_table = table},
+                                                                {}, {});
+        CHECK(result.errors.empty());
+        CHECK((stat_of(out / "tool").st_mode & 0777U) == 0755U);
+    }
+
+    // A local folder named like a share keeps execute bits untouched.
+    const fs::path lookalike = dir.path / "smb-share:server=nas,share=x";
+    const fs::path out_local = dir.path / "out-local";
+    fs::create_directories(lookalike);
+    fs::create_directories(out_local);
+    std::ofstream{lookalike / "tool"} << "bin";
+    REQUIRE(::chmod((lookalike / "tool").c_str(), 0755) == 0);
+    const TransferResult local_res = nordend::fs::run_transfer({.kind = TransferKind::copy,
+                                                                .source = lookalike,
+                                                                .names = {"tool"},
+                                                                .destination = out_local,
+                                                                .mount_table = table},
+                                                               {}, {});
+    CHECK(local_res.errors.empty());
+    CHECK((stat_of(out_local / "tool").st_mode & 0777U) == 0755U);
+
+    // Copying via a local symlink to a gvfs share still strips execute bits.
+    const fs::path smb = gvfs / "smb-share:server=nas,share=x";
+    const fs::path sftp = gvfs / "sftp:host=box";
+    fs::create_directories(smb);
+    fs::create_directories(sftp);
+    std::ofstream{smb / "doc.txt"} << "smb";
+    REQUIRE(::chmod((smb / "doc.txt").c_str(), 0755) == 0);
+    std::ofstream{sftp / "run.sh"} << "sftp";
+    REQUIRE(::chmod((sftp / "run.sh").c_str(), 0755) == 0);
+    const fs::path link = dir.path / "nas-link";
+    fs::create_directory_symlink(smb, link);
+
+    const fs::path out_link = dir.path / "out-link";
+    fs::create_directories(out_link);
+    const TransferResult link_res = nordend::fs::run_transfer({.kind = TransferKind::copy,
+                                                               .source = link,
+                                                               .names = {"doc.txt"},
+                                                               .destination = out_link,
+                                                               .mount_table = table},
+                                                              {}, {});
+    CHECK(link_res.errors.empty());
+    CHECK((stat_of(out_link / "doc.txt").st_mode & 0777U) == 0644U);
+
+    // Copying both an smb-share and an sftp share from the gvfs root separates their types.
+    const fs::path out_root = dir.path / "out-root";
+    fs::create_directories(out_root);
+    const TransferResult root_res =
+        nordend::fs::run_transfer({.kind = TransferKind::copy,
+                                   .source = gvfs,
+                                   .names = {"smb-share:server=nas,share=x", "sftp:host=box"},
+                                   .destination = out_root,
+                                   .mount_table = table},
+                                  {}, {});
+    CHECK(root_res.errors.empty());
+    CHECK((stat_of(out_root / "smb-share:server=nas,share=x" / "doc.txt").st_mode & 0777U) ==
+          0644U);
+    CHECK((stat_of(out_root / "smb-share:server=nas,share=x").st_mode & S_IXUSR) != 0);
+    CHECK((stat_of(out_root / "sftp:host=box" / "run.sh").st_mode & 0777U) == 0755U);
+}

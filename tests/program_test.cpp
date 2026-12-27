@@ -5,10 +5,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <format>
+#include <fstream>
 #include <functional>
 #include <span>
 #include <string>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/xattr.h>
 #include <unistd.h>
 #include <utility>
@@ -21,6 +24,7 @@
 #include "nordend/fs/entry.hpp"
 #include "nordend/fs/mime.hpp"
 #include "nordend/fs/origin.hpp"
+#include "nordend/fs/transfer.hpp"
 #include "nordend/platform/opener.hpp"
 #include "temp_dir.hpp"
 
@@ -350,4 +354,70 @@ TEST_CASE("opener: a program with its bit that came from an archive or a downloa
     }));
     CHECK(reports == std::vector<std::pair<std::string, bool>>{{"Starting tool…", false}});
     CHECK(nordend::platform::check_program(tool).asks);
+}
+
+TEST_CASE("opener: a program copied from a gvfs share asks before running and then runs") {
+    const fs::path real = harmless_program();
+    if (real.empty()) {
+        MESSAGE("no ELF true(1) to try");
+        return;
+    }
+    const TempDir dir;
+    const fs::path gvfs = dir.path / "gvfs";
+    const fs::path share = gvfs / "smb-share:server=nas,share=apps";
+    const fs::path apps = dir.path / "apps";
+    fs::create_directories(share);
+    fs::create_directories(apps);
+    fs::copy_file(real, share / "tool");
+    REQUIRE(::chmod((share / "tool").c_str(), 0700) == 0);
+
+    struct stat gvfs_stat{};
+    REQUIRE(::stat(gvfs.c_str(), &gvfs_stat) == 0);
+    const fs::path table = dir.path / "mountinfo";
+    std::ofstream{table} << std::format("1 0 {}:{} / {} rw - fuse.gvfsd-fuse gvfsd-fuse rw\n",
+                                        major(gvfs_stat.st_dev), minor(gvfs_stat.st_dev),
+                                        fs::canonical(gvfs).string());
+
+    const nordend::fs::TransferResult copied =
+        nordend::fs::run_transfer({.kind = nordend::fs::TransferKind::copy,
+                                   .source = share,
+                                   .names = {"tool"},
+                                   .destination = apps,
+                                   .mount_table = table},
+                                  {}, {});
+    REQUIRE(copied.refused.empty());
+    REQUIRE(copied.errors.empty());
+    const fs::path tool = apps / "tool";
+    struct stat copied_stat{};
+    REQUIRE(::stat(tool.c_str(), &copied_stat) == 0);
+    CHECK((copied_stat.st_mode & 0777U) == 0600U);
+
+    Environment environment;
+    environment.data_dirs = {dir.path / "share"};
+    environment.config_dirs = {dir.path / "config"};
+    environment.path = (dir.path / "bin").string();
+
+    EventLoop loop;
+    WorkerPool pool{loop, 2};
+    std::vector<std::pair<std::string, bool>> reports;
+    std::vector<fs::path> asked;
+    std::function<void()> yes;
+    Opener opener{
+        loop, pool, MimeDatabase::load(), environment,
+        [&](const std::string& message, bool error) { reports.emplace_back(message, error); }};
+    opener.set_ask_to_run([&](fs::path program, std::function<void()> allow_and_run) {
+        asked.push_back(std::move(program));
+        yes = std::move(allow_and_run);
+    });
+    opener.open(apps, {{.name = "tool", .kind = EntryKind::file, .size = fs::file_size(tool)}});
+    REQUIRE(run_until(loop, [&] { return !opener.planning() && !asked.empty(); }));
+    CHECK(reports.empty());
+    CHECK(asked == std::vector<fs::path>{tool});
+
+    yes();
+    REQUIRE(run_until(loop, [&] {
+        return !reports.empty() && !opener.planning() && opener.launcher().running() == 0;
+    }));
+    CHECK(reports == std::vector<std::pair<std::string, bool>>{{"Starting tool…", false}});
+    CHECK((fs::status(tool).permissions() & fs::perms::owner_exec) != fs::perms::none);
 }

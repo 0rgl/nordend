@@ -123,6 +123,10 @@ struct GvfsDavTarget {
 [[nodiscard]] GvfsDavTarget gvfs_dav_target(std::string_view mountinfo,
                                             const std::filesystem::path& path);
 
+// True when fd is on a gvfs share whose backend omits Unix permissions (WebDAV, Samba, FTP),
+// causing gvfsd-fuse to add S_IXUSR to regular files.
+[[nodiscard]] bool gvfs_invents_execute(int fd, std::string_view mountinfo);
+
 // For tests: the decision is_remote makes from statfs's f_type and the mount's type in mountinfo.
 [[nodiscard]] bool is_remote_type(std::int64_t magic, std::string_view mount_type);
 
