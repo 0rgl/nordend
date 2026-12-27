@@ -384,6 +384,18 @@ struct FakeGvfsBackend {
         bus->sync();
     }
 
+    void send_aborted(std::string_view dest, std::string_view op_path,
+                      dbus::Connection::CallCallback on_reply) const {
+        const dbus::CallParams params{
+            .destination = dest,
+            .path = op_path,
+            .interface = kMountOpIface,
+            .member = "Aborted",
+        };
+        REQUIRE(conn->call(params, std::move(on_reply)).has_value());
+        bus->sync();
+    }
+
     void send_progress(std::string_view dest, std::string_view progress_path, std::uint64_t current,
                        std::uint64_t total, dbus::Connection::CallCallback on_reply = {}) const {
         dbus::Writer body;
@@ -2086,6 +2098,31 @@ TEST_CASE("Gvfs mount timeout pauses while waiting for user input") {
     REQUIRE(run_loop_until(loop, [&] { return done2; }, 3000ms));
     CHECK(answered);
     CHECK(err2.kind == GvfsErrorKind::timeout);
+
+    // Case 3: gvfs aborts an open prompt via Aborted and then goes silent -> timeout restarts.
+    bool aborted_ack = false;
+    daemon.on_mount_location = [&](MountLocationCall call) {
+        backend.send_ask_question(call.source_dbus_id, call.source_obj_path, "Confirm?", {"OK"},
+                                  [](std::expected<dbus::ReceivedMessage, dbus::CallError>) {});
+        loop.add_timer(50ms, 0ms, [&, dest = call.source_dbus_id, op_path = call.source_obj_path] {
+            backend.send_aborted(dest, op_path,
+                                 [&](std::expected<dbus::ReceivedMessage, dbus::CallError> rep) {
+                                     aborted_ack = rep.has_value();
+                                 });
+        });
+    };
+    bool done3 = false;
+    GvfsError err3;
+    Gvfs::MountCallbacks cbs3;
+    cbs3.on_question = [](const GvfsQuestionPrompt&, Gvfs::AnswerChoice) {};
+    client.mount("sftp://aborted-then-hang/", std::move(cbs3),
+                 [&](const GvfsMountResult&, const GvfsError& e) {
+                     err3 = e;
+                     done3 = true;
+                 });
+    REQUIRE(run_loop_until(loop, [&] { return done3; }, 3000ms));
+    CHECK(aborted_ack);
+    CHECK(err3.kind == GvfsErrorKind::timeout);
 }
 
 TEST_CASE("Gvfs handles no_fuse, AlreadyMounted, busy unmount, and gvfs error kinds") {
