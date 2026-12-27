@@ -4,6 +4,28 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-27 — Phones and cameras in the sidebar
+
+**Done**
+- Phones (MTP) and cameras (PTP) get a row in **DRIVES**. They are read from
+  `/run/udev/data/c189:*` on a worker, and a netlink socket (udev's group, only messages from root)
+  tells when to read again. `drives_order` and `drives_hidden` work for them.
+- A click mounts `mtp://<ID_SERIAL>` or `gphoto2://<ID_SERIAL>` through gvfs. A device that another
+  program mounted shows as connected.
+- Messages for a missing package, a device in use and an empty phone. F5 reloads ordinary folders
+  too.
+- Menus, the palette and shortcuts refuse writing on a phone.
+- Copies from a device run on one thread. A size of 0 B or 4 294 967 295 B gives a warning with the
+  file's name, and a copy longer than announced is reported like a shorter one.
+
+**Decisions**
+- No `gvfs-mtp-volume-monitor` and no libudev: udev's files already have the serial number that
+  gvfs uses as the address.
+- Read-only in 0.20.0.
+- The `usb` and `aperture` icons are used until the set gets a phone and a camera.
+
+---
+
 ## 2026-12-27 — Uploading to WebDAV shares through gvfs `Push`
 
 **Done**
