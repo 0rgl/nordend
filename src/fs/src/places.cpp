@@ -187,6 +187,7 @@ struct ParsedNetworkBookmark {
     std::string host;
     std::string default_label;
     std::string label;
+    bool has_path_segment{false};
 };
 
 std::optional<ParsedNetworkBookmark> parse_network_bookmark_line(std::string_view line) {
@@ -327,6 +328,7 @@ std::optional<ParsedNetworkBookmark> parse_network_bookmark_line(std::string_vie
         .host = host,
         .default_label = default_label,
         .label = file_label.empty() ? default_label : std::string{file_label},
+        .has_path_segment = !segments.empty(),
     };
 }
 
@@ -748,7 +750,7 @@ std::optional<Place> network_place(std::string_view address) {
                             authority.substr(at + 1), folder, user);
     }
     std::optional<ParsedNetworkBookmark> parsed = parse_network_bookmark_line(typed);
-    if (!parsed) {
+    if (!parsed || (parsed->scheme == "smb" && !parsed->has_path_segment)) {
         return std::nullopt;
     }
     Place place = place_of(std::move(*parsed));

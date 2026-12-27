@@ -741,7 +741,7 @@ TEST_CASE("parse_gvfs_uri maps supported schemes according to gvfs") {
         bool had_password;
     };
 
-    const std::array<Row, 21> rows{{
+    const std::array<Row, 20> rows{{
         {"smb://NAS.Local/Media/Photos/2026", "smb", "smb-share", "server", "nas.local", "media",
          "", "", "", "", "/", "/Photos/2026", false},
         {"smb://NAS.Local:445/Share/", "smb", "smb-share", "server", "nas.local", "share", "", "",
@@ -752,7 +752,6 @@ TEST_CASE("parse_gvfs_uri maps supported schemes according to gvfs") {
          "WORKGROUP", "", "", "/", "/sub", false},
         {"smb://;Bob@NAS/Docs", "smb", "smb-share", "server", "nas", "docs", "Bob", "", "", "", "/",
          "/", false},
-        {"smb://NAS/", "smb", "smb-server", "server", "nas", "", "", "", "", "", "/", "/", false},
         {"smb://[2001:DB8::1]/Share/file", "smb", "smb-share", "server", "[2001:db8::1]", "share",
          "", "", "", "", "/", "/file", false},
         {"smb://NAS/ŁÓDŹ/Pliki", "smb", "smb-share", "server", "nas", "łódź", "", "", "", "", "/",
@@ -802,6 +801,15 @@ TEST_CASE("parse_gvfs_uri maps supported schemes according to gvfs") {
         CHECK(parsed->spec.mount_prefix == row.mount_prefix);
         CHECK(parsed->path == row.path);
         CHECK(parsed->had_password == row.had_password);
+    }
+
+    for (const std::string_view bare :
+         {"smb://NAS", "smb://NAS/", "smb://alice@nas:445/", "smb://[2001:db8::1]"}) {
+        CAPTURE(bare);
+        const auto parsed = parse_gvfs_uri(bare);
+        REQUIRE_FALSE(parsed.has_value());
+        CHECK(parsed.error().kind == GvfsErrorKind::invalid_uri);
+        CHECK(parsed.error().message.find("smb://server/share") != std::string::npos);
     }
 }
 

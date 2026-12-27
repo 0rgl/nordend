@@ -7882,7 +7882,9 @@ std::string Browser::network_error_message(const NetworkShares::Error& error,
         case NetworkShares::ErrorKind::cancelled:
             return core::trf("Connection to “{}” cancelled", label);
         case NetworkShares::ErrorKind::invalid_uri:
-            return core::trf("“{}” has an invalid network address", label);
+            return error.message.empty()
+                       ? core::trf("“{}” has an invalid network address", label)
+                       : core::trf("Cannot connect to “{}”: {}", label, error.message);
         case NetworkShares::ErrorKind::busy:
             return core::trf("“{}” is in use: close the files open from it", label);
         case NetworkShares::ErrorKind::other:

@@ -1421,6 +1421,8 @@ TEST_CASE("network addresses: typed ones, Nextcloud's, and those of folders on a
     CHECK(uri("smb://nas/a%20b") == "smb://nas/a%20b");
     CHECK(uri("smb://me:secret@nas/x") == "smb://me@nas/x");
     CHECK(uri("smb://") == "-");
+    CHECK(uri("smb://nas") == "-");
+    CHECK(uri("smb://nas/") == "-");
     CHECK(uri("smb://nas/100%") == "-");
     CHECK(uri("sftp://nas:port/") == "-");
 
@@ -1523,6 +1525,8 @@ TEST_CASE("network places: an address typed in the header is connected, listed a
     };
 
     CHECK_FALSE(browser.open_address("nextcloud://cloud.example.com"));
+    CHECK_FALSE(browser.open_address("smb://nas"));
+    CHECK(browser.status_bar().message().find("smb://server/share") != std::string::npos);
     CHECK(asked.empty());
     CHECK(shares().empty());
 
@@ -1826,4 +1830,35 @@ TEST_CASE("network places: removing a mounted bookmark keeps its folder open unt
     REQUIRE(run_until(
         loop, [&] { return static_cast<bool>(browser->grid().folder()->model().error()); }));
     CHECK(browser->grid().folder()->model().problem().find("Photos") != std::string::npos);
+}
+
+TEST_CASE("network places: smb://server bookmark without share is refused immediately") {
+    const TempDir root;
+    const fs::path sock = root.path / "bus";
+    const PrivateBus bus{sock};
+    if (!bus.running()) {
+        MESSAGE("no dbus-daemon: skipped");
+        return;
+    }
+    const dbus::Address bus_addr{dbus::AddressKind::unix_path, sock.string(), {}};
+    const fs::path gvfs_root = root.path / "gvfs";
+    fs::create_directories(gvfs_root);
+
+    EventLoop loop;
+    WorkerPool pool{loop, 2};
+    DirectoryWatcher watcher{loop};
+    MiniGvfsd daemon{loop, bus_addr};
+    LazyGvfs lazy{loop, [] {}, bus_addr, gvfs_root};
+    Browser browser{
+        loop, pool, watcher, MimeDatabase::load(), [] {}, [](nordend::ui::CursorShape) {}};
+    browser.set_network_shares(make_network_shares(lazy));
+    browser.open(root.path);
+
+    const std::vector<Place> bookmarks = nordend::fs::parse_network_bookmarks("smb://nas NAS\n");
+    REQUIRE(bookmarks.size() == 1);
+    browser.set_places(bookmarks);
+
+    browser.open_place(bookmarks.front());
+    CHECK(daemon.mount_calls == 0);
+    CHECK(browser.status_bar().message().find("smb://server/share") != std::string::npos);
 }
