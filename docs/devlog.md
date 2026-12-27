@@ -4,6 +4,31 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-27 — Uploading to WebDAV shares through gvfs `Push`
+
+**Done**
+- Copies to gvfs WebDAV shares (`dav`, `davs`, Nextcloud) go through `org.gtk.vfs.Mount.Push`.
+  Written through FUSE, a 300 MB file took `gvfsd-dav` to 550 MB of memory. With `Push` it peaked
+  at 19 MB for a 700 MB file.
+- The engine in `fs` gets the upload as a callback, `TransferCallbacks::upload`, which
+  `network_shares.cpp` connects to `platform::Gvfs`. The source is passed as
+  `/proc/<pid>/fd/<n>`, so gvfs reads the file that was already opened and checked.
+- Progress is accepted only from the share's own process, on a random object path, and never goes
+  back or past the file's size.
+- An upload fails after 2 minutes without progress, or when there is no answer 10 minutes after
+  the last byte.
+
+**Decisions**
+- gvfs 1.62 ignores `Cancel` for `Push`: the whole file arrives even when the caller is gone. A
+  cancelled transfer ends at once, and its `.nordend-part-…` file is removed when gvfs answers.
+  Closing the window before that asks.
+- Pause works between files. During an upload the status bar says "Pausing after current file".
+
+**Open**
+- Compressing and extracting straight onto a WebDAV share still write through FUSE.
+
+---
+
 ## 2026-12-26 — Opening a network share by its address
 
 **Done**

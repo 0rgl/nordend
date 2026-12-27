@@ -1238,7 +1238,7 @@ int main(int argc, char** argv) {
                 }
             };
             gvfs = std::make_unique<platform::LazyGvfs>(loop, show_places);
-            views::NetworkShares shares = nordend::app::make_network_shares(*gvfs);
+            views::NetworkShares shares = nordend::app::make_network_shares(*gvfs, &pool);
             shares.refresh = show_places;
             columns->set_network_shares(std::move(shares));
             places = std::make_unique<fs::PlacesWatcher>(

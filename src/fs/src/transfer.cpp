@@ -6,7 +6,9 @@
 #include <cerrno>
 #include <charconv>
 #include <condition_variable>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <deque>
 #include <fcntl.h>
 #include <filesystem>
@@ -22,6 +24,7 @@
 #include <set>
 #include <sstream>
 #include <string_view>
+#include <sys/random.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
 #include <sys/statvfs.h>
@@ -922,6 +925,26 @@ private:
         report_locked();
     }
 
+    void begin_upload() {
+        const std::scoped_lock lock{state_};
+        ++active_uploads_;
+        if (active_uploads_ == 1) {
+            progress_.uploading = true;
+            report_locked();
+        }
+    }
+
+    void end_upload() {
+        const std::scoped_lock lock{state_};
+        if (active_uploads_ > 0) {
+            --active_uploads_;
+            if (active_uploads_ == 0) {
+                progress_.uploading = false;
+                report_locked();
+            }
+        }
+    }
+
     // A move's source is no longer as info has it, and the error is written. One that is gone
     // has not changed: the copy is all there is of it.
     bool changed(const std::filesystem::path& source, const struct stat& info,
@@ -1096,8 +1119,9 @@ private:
                        const Arrivals& placed);
     bool copy_data(int from, int to, std::uint64_t size, const std::string& where, bool replace,
                    std::uint64_t& bytes_written);
-    // A free hidden name next to target for a temporary.
-    std::filesystem::path temporary(const std::filesystem::path& target);
+    // A free hidden name next to target for a temporary; empty with failed set if getrandom fails.
+    static std::filesystem::path temporary(const std::filesystem::path& target,
+                                           std::error_code& failed);
 
     // Where to take group's items from: its folder, or fd's path when that is below source, so a
     // link put in its place is not followed. Empty, the error written, when it cannot be opened.
@@ -1130,6 +1154,7 @@ private:
     TransferResult result_;
     std::vector<PlacedItem> also_placed_;  // for give_back: sidecars, and folders not complete
     TransferProgress progress_;
+    std::size_t active_uploads_{0};  // state_
     std::atomic<bool> cancelled_{false};
     bool copying_{false};  // data is copied (a copy, or a move between file systems)
     bool moving_{false};
@@ -1146,7 +1171,6 @@ private:
     std::vector<std::filesystem::path> item_folders_;  // the items', in it or below
     std::optional<OpenFolders> folders_;               // the same, opened when needed
     std::vector<std::filesystem::path> mount_points_;  // under it, once a move copies
-    std::atomic<unsigned> temporaries_{0};             // copiers ask for temporaries too
     PacedWriter paced_{
         request_.destination.string(), request_.mount_table,
         [this](const std::string& where, const std::error_code& code) { error(where, code); },
@@ -1254,11 +1278,30 @@ void Engine::count_in(const std::filesystem::path& path, std::vector<struct stat
     }
 }
 
-std::filesystem::path Engine::temporary(const std::filesystem::path& target) {
+std::filesystem::path Engine::temporary(const std::filesystem::path& target,
+                                        std::error_code& failed) {
+    failed.clear();
     const std::filesystem::path parent = target.parent_path();
     for (;;) {
-        std::filesystem::path candidate =
-            parent / std::format("{}{}-{}", kTemporary, getpid(), ++temporaries_);
+        std::array<unsigned char, sizeof(std::uint64_t)> bytes{};
+        for (std::size_t filled = 0; filled < bytes.size();) {
+            const ssize_t got = ::getrandom(bytes.data() + filled, bytes.size() - filled, 0);
+            if (got < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                failed = last_error();
+                return {};
+            }
+            if (got == 0) {
+                failed = std::make_error_code(std::errc::io_error);
+                return {};
+            }
+            filled += static_cast<std::size_t>(got);
+        }
+        std::uint64_t bits = 0;
+        std::memcpy(&bits, bytes.data(), bytes.size());
+        std::filesystem::path candidate = parent / std::format("{}{:016x}", kTemporary, bits);
         if (!taken(candidate)) {
             return candidate;
         }
@@ -1370,7 +1413,96 @@ bool Engine::copy_file(const std::filesystem::path& source, const struct stat& i
     // On gvfs/MTP, files inside a new folder still go through a temporary name and rename, because
     // close() returns before the upload finishes and rename forces the stream to flush or fail.
     const bool direct = rclone_ || (fresh && !onto_device);
-    const std::filesystem::path part = direct ? target : temporary(target);
+    std::filesystem::path part = target;
+    if (!direct) {
+        std::error_code random_error;
+        part = temporary(target, random_error);
+        if (part.empty()) {
+            error(where, random_error);
+            return false;
+        }
+    }
+    const auto size = static_cast<std::uint64_t>(std::max<off_t>(opened.st_size, 0));
+
+    if (onto_device && !direct && !replace && !moving_ && callbacks_.upload) {
+        const GvfsDavTarget dav = gvfs_dav_target(mounts_, part);
+        if (!dav.mount_point.empty()) {
+            if (cancelled()) {
+                return false;
+            }
+
+            const std::filesystem::path resolved_part =
+                dav.mount_point / std::string_view{dav.remote_path}.substr(1);
+            std::uint64_t reported = 0;
+            begin_upload();
+            const UploadResult uploaded = callbacks_.upload(
+                UploadRequest{
+                    .source_fd = from.get(),
+                    .mount_point = dav.mount_point,
+                    .remote_path = dav.remote_path,
+                    .part_path = resolved_part,
+                    .size = size,
+                },
+                token_, [&](std::uint64_t current) {
+                    const std::uint64_t clamped = std::min(current, size);
+                    if (clamped > reported) {
+                        add_bytes(clamped - reported);
+                        reported = clamped;
+                    }
+                });
+            end_upload();
+            if (uploaded.status == UploadStatus::cancelled) {
+                cancelled_ = true;
+                if (uploaded.background_cleanup) {
+                    const std::scoped_lock lock{state_};
+                    result_.background_cleanup = true;
+                }
+                return false;
+            }
+            if (uploaded.status == UploadStatus::failed) {
+                error(where, uploaded.error.empty() ? std::string{core::tr("Upload failed")}
+                                                    : uploaded.error);
+                if (uploaded.background_cleanup) {
+                    const std::scoped_lock lock{state_};
+                    result_.background_cleanup = true;
+                } else if (uploaded.may_have_created) {
+                    unlink(resolved_part.c_str());
+                }
+                return false;
+            }
+            if (uploaded.status == UploadStatus::done) {
+                struct stat after{};
+                if (fstat(from.get(), &after) != 0 || after.st_size != opened.st_size ||
+                    after.st_mtim.tv_sec != opened.st_mtim.tv_sec ||
+                    after.st_mtim.tv_nsec != opened.st_mtim.tv_nsec) {
+                    error(where, core::tr("changed while being copied"));
+                    unlink(resolved_part.c_str());
+                    return false;
+                }
+                if (token_.cancelled()) {
+                    cancelled_ = true;
+                    unlink(resolved_part.c_str());
+                    return false;
+                }
+                if (const std::error_code placed = publish(part, target)) {
+                    error(where, placed);
+                    unlink(resolved_part.c_str());
+                    return false;
+                }
+                if (const VerifiedWrite check = verify_written_file(AT_FDCWD, target.c_str(), size);
+                    check.error) {
+                    error(where, check.problem);
+                    return false;
+                }
+                if (reported < size) {
+                    add_bytes(size - reported);
+                }
+                add_file();
+                return true;
+            }
+        }
+    }
+
     Fd to{open(part.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600)};
     if (to.get() < 0) {
         error(where, last_error());
@@ -1385,7 +1517,6 @@ bool Engine::copy_file(const std::filesystem::path& source, const struct stat& i
         }
     };
     // A copy's file waits for its disk (PacedWriter); its room is taken before it is written.
-    const auto size = static_cast<std::uint64_t>(opened.st_size);
     std::optional<PacedWriter::Room> room;
     if (!moving_ && !replace && !onto_device && size < kDropCacheFrom) {
         room.emplace(paced_, size);
@@ -1481,7 +1612,15 @@ bool Engine::copy_link(const std::filesystem::path& source, const struct stat& i
         capacity = std::min(capacity * 2, kMaxLinkLength);
     }
     const bool direct = fresh || rclone_;
-    const std::filesystem::path part = direct ? target : temporary(target);
+    std::filesystem::path part = target;
+    if (!direct) {
+        std::error_code random_error;
+        part = temporary(target, random_error);
+        if (part.empty()) {
+            error(where, random_error);
+            return false;
+        }
+    }
     if (symlink(link.c_str(), part.c_str()) != 0) {
         error(where, last_error());
         return false;
@@ -1575,7 +1714,15 @@ bool Engine::copy_folder(const std::filesystem::path& source, const struct stat&
     // What is inside goes under its own names at once (nobody sees it before the rename), its
     // files copied by several threads; the folders are finished once every file has arrived.
     // On an rclone mount it is made under its own name at once.
-    const std::filesystem::path part = rclone_ ? target : temporary(target);
+    std::filesystem::path part = target;
+    if (!rclone_) {
+        std::error_code random_error;
+        part = temporary(target, random_error);
+        if (part.empty()) {
+            error(where, random_error);
+            return false;
+        }
+    }
     if (mkdir(part.c_str(), 0700) != 0) {
         error(where, last_error());
         return false;

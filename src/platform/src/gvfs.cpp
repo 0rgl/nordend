@@ -8,10 +8,12 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <format>
 #include <map>
 #include <span>
 #include <string_view>
 #include <sys/random.h>
+#include <unistd.h>
 #include <utility>
 
 #include "nordend/core/i18n.hpp"
@@ -32,12 +34,15 @@ namespace {
 constexpr std::string_view kBusService = "org.freedesktop.DBus";
 constexpr std::string_view kBusPath = "/org/freedesktop/DBus";
 constexpr std::string_view kGvfsDaemon = "org.gtk.vfs.Daemon";
+constexpr std::string_view kGvfsDaemonPath = "/org/gtk/vfs/Daemon";
 constexpr std::string_view kMountTrackerPath = "/org/gtk/vfs/mounttracker";
 constexpr std::string_view kMountTracker = "org.gtk.vfs.MountTracker";
 constexpr std::string_view kMountIface = "org.gtk.vfs.Mount";
 constexpr std::string_view kMountOperation = "org.gtk.vfs.MountOperation";
+constexpr std::string_view kProgressIface = "org.gtk.vfs.Progress";
 constexpr std::string_view kMountpointPrefix = "org.gtk.vfs.mountpoint_";
 constexpr std::string_view kOpPathPrefix = "/org/nordend/gvfs/op_";
+constexpr std::string_view kPushPathPrefix = "/org/nordend/gvfs/push_";
 
 constexpr std::string_view kErrorAccessDenied = "org.freedesktop.DBus.Error.AccessDenied";
 constexpr std::string_view kErrorInvalidArgs = "org.freedesktop.DBus.Error.InvalidArgs";
@@ -46,6 +51,10 @@ constexpr std::string_view kErrorFailed = "org.freedesktop.DBus.Error.Failed";
 // Matches gvfs G_VFS_DBUS_MOUNT_TIMEOUT_MSECS (30 minutes) so our mount timer (which pauses
 // during user prompts) controls expiration instead of Connection's shorter default call timeout.
 constexpr std::chrono::milliseconds kDbusMountCallTimeout{std::chrono::minutes{30}};
+// Long wire timeout so our stall and post-send finalize timers control Push expiration.
+constexpr std::chrono::milliseconds kDbusPushCallTimeout{std::chrono::hours{24}};
+constexpr std::size_t kMaxPushErrorBytes = 256;
+constexpr std::uint8_t kMaxPushRestarts = 4;
 
 constexpr std::size_t kMaxPendingVerifications = 8;
 constexpr std::size_t kMaxGvfsNamesToCheck = 64;
@@ -306,6 +315,63 @@ std::string sanitize_remote_text(std::string_view text) {
     return out;
 }
 
+bool is_forbidden_error_codepoint(char32_t cp) noexcept {
+    return (cp < 0x20U) || (cp >= 0x7FU && cp <= 0x9FU) || cp == 0x200EU || cp == 0x200FU ||
+           (cp >= 0x202AU && cp <= 0x202EU) || (cp >= 0x2066U && cp <= 0x2069U);
+}
+
+// Single-line, bounded plain text from an untrusted server error.
+std::string sanitize_push_error_text(std::string_view text) {
+    std::string out;
+    out.reserve(std::min(text.size(), kMaxPushErrorBytes));
+    bool last_space = true;
+    for (std::size_t at = 0; at < text.size();) {
+        const std::size_t start = at;
+        const char32_t cp = core::next_utf8_codepoint(text, at);
+        if (cp > 0x10FFFFU) {
+            continue;
+        }
+        if (cp == '\n' || cp == '\r' || cp == '\t' || cp == ' ') {
+            if (!last_space && out.size() + 1 <= kMaxPushErrorBytes) {
+                out.push_back(' ');
+                last_space = true;
+            }
+            continue;
+        }
+        if (is_forbidden_error_codepoint(cp)) {
+            continue;
+        }
+        const std::size_t len = at - start;
+        if (out.size() + len > kMaxPushErrorBytes) {
+            break;
+        }
+        out.append(text.data() + start, len);
+        last_space = false;
+    }
+    while (!out.empty() && out.back() == ' ') {
+        out.pop_back();
+    }
+    return out;
+}
+
+bool is_safe_temp_part(const std::filesystem::path& part_path,
+                       const std::filesystem::path& mount_point) {
+    if (part_path.empty() || mount_point.empty() || !part_path.is_absolute() ||
+        !mount_point.is_absolute()) {
+        return false;
+    }
+    const std::string filename = part_path.filename().string();
+    if (!filename.starts_with(".nordend-part-")) {
+        return false;
+    }
+    const std::filesystem::path rel = part_path.lexically_relative(mount_point);
+    if (rel.empty() || rel == ".") {
+        return false;
+    }
+    return std::ranges::none_of(rel,
+                                [](const std::filesystem::path& comp) { return comp == ".."; });
+}
+
 bool has_prefixed_code(std::string_view error_name, std::string_view prefix,
                        std::string_view code) noexcept {
     return error_name.starts_with(prefix) && error_name.substr(prefix.size()) == code;
@@ -399,7 +465,47 @@ GvfsError classify_unmount_error(const dbus::CallError& error) {
     return {GvfsErrorKind::other, text.empty() ? error.name : text};
 }
 
-std::expected<std::string, dbus::Error> make_random_op_path() {
+GvfsError classify_push_error(const dbus::CallError& error) {
+    if (error.kind == dbus::CallErrorKind::timeout) {
+        return {GvfsErrorKind::timeout, core::tr("Server did not respond")};
+    }
+    if (error.kind == dbus::CallErrorKind::disconnected || is_service_unavailable(error) ||
+        error.name.ends_with(".NoReply") || has_gio_code(error.name, "16") ||
+        has_gio_code(error.name, "44") || has_gio_code(error.name, "45")) {
+        return {GvfsErrorKind::no_gvfs, core::tr("Lost connection to the server")};
+    }
+    if (error.kind != dbus::CallErrorKind::remote) {
+        const std::string text = sanitize_push_error_text(error.message);
+        return {GvfsErrorKind::other, text.empty() ? std::string{core::tr("Upload failed")} : text};
+    }
+    if (has_gio_code(error.name, "15") || error.name.ends_with(".NotSupported") ||
+        error.name.ends_with(".UnknownMethod")) {
+        return {GvfsErrorKind::not_supported, core::tr("Operation not supported")};
+    }
+    if (has_gio_code(error.name, "12") || error.name.ends_with(".NoSpace")) {
+        return {GvfsErrorKind::other, core::tr("No space left on the server")};
+    }
+    if (has_gio_code(error.name, "14") || has_gio_code(error.name, "21") ||
+        error.name.ends_with(".PermissionDenied") || error.name.ends_with(".AccessDenied")) {
+        return {GvfsErrorKind::auth_failed, core::tr("Permission denied")};
+    }
+    if (has_gio_code(error.name, "2") || error.name.ends_with(".Exists")) {
+        return {GvfsErrorKind::exists, core::tr("Target file already exists")};
+    }
+    if (has_gio_code(error.name, "1") || error.name.ends_with(".NotFound")) {
+        return {GvfsErrorKind::other, core::tr("Destination folder not found")};
+    }
+    if (has_gio_code(error.name, "24") || error.name.ends_with(".TimedOut")) {
+        return {GvfsErrorKind::timeout, core::tr("Server did not respond")};
+    }
+    if (has_gio_code(error.name, "19") || error.name.ends_with(".Cancelled")) {
+        return {GvfsErrorKind::cancelled, core::tr("Cancelled")};
+    }
+    const std::string text = sanitize_push_error_text(error.message);
+    return {GvfsErrorKind::other, text.empty() ? std::string{core::tr("Upload failed")} : text};
+}
+
+std::expected<std::string, dbus::Error> make_random_path(std::string_view prefix) {
     std::array<unsigned char, 16> bytes{};
     for (std::size_t filled = 0; filled < bytes.size();) {
         const ssize_t got = ::getrandom(bytes.data() + filled, bytes.size() - filled, 0);
@@ -413,13 +519,17 @@ std::expected<std::string, dbus::Error> make_random_op_path() {
     }
     constexpr std::string_view kHex = "0123456789abcdef";
     std::string path;
-    path.reserve(kOpPathPrefix.size() + bytes.size() * 2);
-    path.append(kOpPathPrefix);
+    path.reserve(prefix.size() + (bytes.size() * 2));
+    path.append(prefix);
     for (const unsigned char byte : bytes) {
-        path.push_back(kHex[(byte >> 4U) & 0x0FU]);
-        path.push_back(kHex[byte & 0x0FU]);
+        path.push_back(kHex.at((byte >> 4U) & 0x0FU));
+        path.push_back(kHex.at(byte & 0x0FU));
     }
     return path;
+}
+
+std::expected<std::string, dbus::Error> make_random_op_path() {
+    return make_random_path(kOpPathPrefix);
 }
 
 template <class T>
@@ -1058,6 +1168,34 @@ struct Gvfs::Impl {
         bool unmounted{false};
     };
 
+    struct PendingPush {
+        PushId id{0};
+        std::filesystem::path mount_point;
+        std::string remote_path;
+        std::filesystem::path part_path;
+        dbus::UniqueFd source_fd;
+        std::uint64_t size{0};
+
+        std::string dbus_id;
+        std::string object_path;
+        std::string progress_path;
+        dbus::Connection::CallId call_serial{0};
+
+        PushProgress on_progress;
+        PushDone on_done;
+        core::EventLoop::SourceId timer{0};
+
+        bool waiting_for_bus{false};
+        bool sent{false};
+        bool abandoned{false};
+        bool cleaning{false};
+        bool saw_progress{false};
+        bool all_sent{false};
+        std::uint64_t max_reported{0};
+        std::uint64_t last_raw_current{0};
+        std::uint8_t restarts{0};
+    };
+
     struct IncomingPrompt {
         MountId mount_id{0};
         PromptKind kind{PromptKind::none};
@@ -1098,6 +1236,11 @@ struct Gvfs::Impl {
     std::map<MountId, std::unique_ptr<PendingMount>> pending_mounts;
     std::vector<CancelledMount> cancelled_mounts;
 
+    PushId next_push_id{1};
+    std::map<PushId, std::unique_ptr<PendingPush>> pending_pushes;
+    CleanupRunner cleanup_runner;
+    std::function<void()> cleanups_changed;
+
     Impl(core::EventLoop& event_loop, std::function<void()> on_change, std::filesystem::path root,
          std::chrono::milliseconds reconnect_initial, std::chrono::milliseconds reconnect_max,
          Timeouts limits)
@@ -1113,13 +1256,25 @@ struct Gvfs::Impl {
         for (const auto& [id, op] : pending_mounts) {
             loop.remove(op->timer);
         }
+        for (const auto& [id, op] : pending_pushes) {
+            loop.remove(op->timer);
+        }
         // Destroy ObjectServer before MethodReply handles so unanswered prompts never write to a
         // closing connection.
         server.reset();
         pending_mounts.clear();
         cancelled_mounts.clear();
+        auto pushes = std::move(pending_pushes);
+        pending_pushes.clear();
         bus.reset();
         connection.reset();
+        const GvfsError lost{GvfsErrorKind::no_gvfs, core::tr("Lost connection to the server")};
+        for (auto& [id, op] : pushes) {
+            if (!op->abandoned && op->on_done) {
+                const PushDone done = std::move(op->on_done);
+                done(lost, false);
+            }
+        }
     }
 
     Impl(const Impl&) = delete;
@@ -1359,6 +1514,8 @@ struct Gvfs::Impl {
             log_unavailable(reason);
             fail_all_pending_mounts(
                 GvfsError{GvfsErrorKind::no_gvfs, core::tr("gvfs is not available")});
+            fail_all_pending_pushes(
+                GvfsError{GvfsErrorKind::not_supported, core::tr("Operation not supported")});
             return;
         }
         backoff.note_attempt_failed(reason);
@@ -1379,6 +1536,11 @@ struct Gvfs::Impl {
         server.reset();
         fail_all_pending_mounts(
             GvfsError{GvfsErrorKind::no_gvfs, core::tr("gvfs is not available")});
+        if (!*guard) {
+            return;
+        }
+        fail_all_pending_pushes(
+            GvfsError{GvfsErrorKind::no_gvfs, core::tr("Lost connection to the server")});
         if (!*guard) {
             return;
         }
@@ -1431,6 +1593,10 @@ struct Gvfs::Impl {
             if (*guard) {
                 fail_all_pending_mounts(
                     GvfsError{GvfsErrorKind::no_gvfs, core::tr("gvfs is not available")});
+            }
+            if (*guard) {
+                fail_all_pending_pushes(
+                    GvfsError{GvfsErrorKind::no_gvfs, core::tr("Lost connection to the server")});
             }
             return;
         }
@@ -1499,10 +1665,12 @@ struct Gvfs::Impl {
             return;
         }
         const GvfsMount& gone = parsed->mount;
+        const std::shared_ptr<bool> guard = alive;
         const std::size_t removed = std::erase_if(mounts, [&](const GvfsMount& m) {
             return m.dbus_id == gone.dbus_id && m.object_path == gone.object_path;
         });
-        if (removed > 0) {
+        fail_pushes_for_mount(gone.dbus_id, gone.object_path, gone.fuse_mountpoint);
+        if (*guard && removed > 0) {
             notify_changed();
         }
     }
@@ -1568,6 +1736,9 @@ struct Gvfs::Impl {
                 it != pending_mounts.end() && it->second->waiting_for_bus) {
                 send_mount_location(*it->second);
             }
+        }
+        if (*guard) {
+            flush_waiting_pushes();
         }
     }
 
@@ -1688,6 +1859,10 @@ struct Gvfs::Impl {
                 }
                 if (*parsed != mounts) {
                     mounts = std::move(*parsed);
+                    prune_pushes_missing_from_mounts();
+                    if (!*guard) {
+                        return;
+                    }
                     notify_changed();
                     if (!*guard) {
                         return;
@@ -2324,6 +2499,531 @@ struct Gvfs::Impl {
         }
         sync();
     }
+
+    void notify_cleanups_changed() const {
+        if (cleanups_changed) {
+            const std::function<void()> cb = cleanups_changed;
+            cb();
+        }
+    }
+
+    [[nodiscard]] std::size_t pending_cleanups() const noexcept {
+        std::size_t count = 0;
+        for (const auto& [id, op] : pending_pushes) {
+            if (op->abandoned) {
+                ++count;
+            }
+        }
+        return count;
+    }
+
+    void stop_push_timer(PendingPush& op) const {
+        if (op.timer != 0) {
+            loop.remove(op.timer);
+            op.timer = 0;
+        }
+    }
+
+    void remove_push_progress(PendingPush& op) const {
+        if (server && !op.progress_path.empty()) {
+            server->remove_object(op.progress_path);
+            op.progress_path.clear();
+        }
+    }
+
+    void start_push_timer(PendingPush& op, std::chrono::milliseconds limit) {
+        stop_push_timer(op);
+        const PushId id = op.id;
+        op.timer = loop.add_timer(limit, std::chrono::milliseconds{0}, [this, guard = alive, id] {
+            if (*guard) {
+                abandon_push(id,
+                             GvfsError{GvfsErrorKind::timeout, core::tr("Server did not respond")});
+            }
+        });
+    }
+
+    void send_daemon_cancel(std::string_view dbus_id, std::uint32_t serial) const {
+        if (!available() || dbus_id.empty() || serial == 0) {
+            return;
+        }
+        dbus::Writer body;
+        if (!body.uint32(serial)) {
+            return;
+        }
+        dbus::Header hdr{};
+        hdr.type = dbus::MessageType::method_call;
+        hdr.flags = dbus::kNoReplyExpected | dbus::kNoAutoStart;
+        hdr.destination = dbus_id;
+        hdr.path = kGvfsDaemonPath;
+        hdr.interface = kGvfsDaemon;
+        hdr.member = "Cancel";
+        [[maybe_unused]] const auto sent = connection->send(hdr, body);
+        sync();
+    }
+
+    void finish_push(PushId id, const GvfsError& error, bool background_cleanup) {
+        const auto it = pending_pushes.find(id);
+        if (it == pending_pushes.end()) {
+            return;
+        }
+        std::unique_ptr<PendingPush> op = std::move(it->second);
+        pending_pushes.erase(it);
+        stop_push_timer(*op);
+        remove_push_progress(*op);
+        op->source_fd.reset();
+        if (op->on_done) {
+            const PushDone done = std::move(op->on_done);
+            done(error, background_cleanup);
+        }
+    }
+
+    void abandon_push(PushId id, const GvfsError& error) {
+        const auto it = pending_pushes.find(id);
+        if (it == pending_pushes.end()) {
+            return;
+        }
+        PendingPush& op = *it->second;
+        if (op.abandoned || op.cleaning) {
+            return;
+        }
+        stop_push_timer(op);
+        remove_push_progress(op);
+        if (!op.sent) {
+            finish_push(id, error, false);
+            return;
+        }
+        send_daemon_cancel(op.dbus_id, op.call_serial);
+        op.abandoned = true;
+        op.on_progress = nullptr;
+        const PushDone done = std::move(op.on_done);
+        const std::shared_ptr<bool> guard = alive;
+        notify_cleanups_changed();
+        if (*guard && done) {
+            done(error, true);
+        }
+    }
+
+    void fail_all_pending_pushes(const GvfsError& error) {
+        if (pending_pushes.empty()) {
+            return;
+        }
+        const std::shared_ptr<bool> guard = alive;
+        std::vector<PushDone> to_notify;
+        bool cleanups_dropped = false;
+        for (auto it = pending_pushes.begin(); it != pending_pushes.end();) {
+            PendingPush& op = *it->second;
+            stop_push_timer(op);
+            remove_push_progress(op);
+            op.source_fd.reset();
+            if (op.abandoned) {
+                if (op.cleaning) {
+                    ++it;
+                    continue;
+                }
+                cleanups_dropped = true;
+                it = pending_pushes.erase(it);
+                continue;
+            }
+            if (op.on_done) {
+                to_notify.push_back(std::move(op.on_done));
+            }
+            it = pending_pushes.erase(it);
+        }
+        if (cleanups_dropped) {
+            notify_cleanups_changed();
+            if (!*guard) {
+                return;
+            }
+        }
+        for (const PushDone& done : to_notify) {
+            done(error, false);
+            if (!*guard) {
+                return;
+            }
+        }
+    }
+
+    void fail_pushes_for_mount(std::string_view dbus_id, std::string_view object_path,
+                               const std::filesystem::path& mount_point) {
+        if (pending_pushes.empty()) {
+            return;
+        }
+        const std::shared_ptr<bool> guard = alive;
+        std::vector<PushDone> to_notify;
+        bool cleanups_dropped = false;
+        for (auto it = pending_pushes.begin(); it != pending_pushes.end();) {
+            PendingPush& op = *it->second;
+            const bool matches =
+                (op.sent && op.dbus_id == dbus_id && op.object_path == object_path) ||
+                (!mount_point.empty() && op.mount_point == mount_point);
+            if (!matches) {
+                ++it;
+                continue;
+            }
+            if (op.cleaning) {
+                ++it;
+                continue;
+            }
+            stop_push_timer(op);
+            remove_push_progress(op);
+            if (connection && op.call_serial != 0) {
+                connection->cancel_call(op.call_serial);
+            }
+            op.source_fd.reset();
+            if (op.abandoned) {
+                cleanups_dropped = true;
+            } else if (op.on_done) {
+                to_notify.push_back(std::move(op.on_done));
+            }
+            it = pending_pushes.erase(it);
+        }
+        if (cleanups_dropped) {
+            notify_cleanups_changed();
+            if (!*guard) {
+                return;
+            }
+        }
+        const GvfsError err{GvfsErrorKind::no_gvfs, core::tr("Share was disconnected")};
+        for (const PushDone& done : to_notify) {
+            done(err, false);
+            if (!*guard) {
+                return;
+            }
+        }
+    }
+
+    void prune_pushes_missing_from_mounts() {
+        if (pending_pushes.empty()) {
+            return;
+        }
+        const std::shared_ptr<bool> guard = alive;
+        std::vector<PushDone> to_notify;
+        bool cleanups_dropped = false;
+        for (auto it = pending_pushes.begin(); it != pending_pushes.end();) {
+            PendingPush& op = *it->second;
+            if (!op.sent || op.cleaning) {
+                ++it;
+                continue;
+            }
+            const bool still_present = std::ranges::any_of(mounts, [&](const GvfsMount& m) {
+                return m.dbus_id == op.dbus_id && m.object_path == op.object_path;
+            });
+            if (still_present) {
+                ++it;
+                continue;
+            }
+            stop_push_timer(op);
+            remove_push_progress(op);
+            if (connection && op.call_serial != 0) {
+                connection->cancel_call(op.call_serial);
+            }
+            op.source_fd.reset();
+            if (op.abandoned) {
+                cleanups_dropped = true;
+            } else if (op.on_done) {
+                to_notify.push_back(std::move(op.on_done));
+            }
+            it = pending_pushes.erase(it);
+        }
+        if (cleanups_dropped) {
+            notify_cleanups_changed();
+            if (!*guard) {
+                return;
+            }
+        }
+        const GvfsError err{GvfsErrorKind::no_gvfs, core::tr("Share was disconnected")};
+        for (const PushDone& done : to_notify) {
+            done(err, false);
+            if (!*guard) {
+                return;
+            }
+        }
+    }
+
+    void abandon_cleanups() {
+        bool dropped = false;
+        for (auto it = pending_pushes.begin(); it != pending_pushes.end();) {
+            PendingPush& op = *it->second;
+            if (!op.abandoned) {
+                ++it;
+                continue;
+            }
+            stop_push_timer(op);
+            remove_push_progress(op);
+            if (connection && op.call_serial != 0) {
+                connection->cancel_call(op.call_serial);
+            }
+            op.source_fd.reset();
+            it = pending_pushes.erase(it);
+            dropped = true;
+        }
+        if (dropped) {
+            notify_cleanups_changed();
+        }
+    }
+
+    void on_push_progress(PushId id, std::uint64_t current) {
+        const auto it = pending_pushes.find(id);
+        if (it == pending_pushes.end()) {
+            return;
+        }
+        PendingPush& op = *it->second;
+        if (op.abandoned || op.cleaning) {
+            return;
+        }
+        op.saw_progress = true;
+        if (!op.all_sent) {
+            if (op.size == 0 || current >= op.size) {
+                op.all_sent = true;
+                op.last_raw_current = current;
+                start_push_timer(op, timeouts.push_finish);
+            } else if (current > op.last_raw_current) {
+                op.last_raw_current = current;
+                start_push_timer(op, timeouts.push_stall);
+            } else if (current < op.last_raw_current && op.restarts < kMaxPushRestarts) {
+                ++op.restarts;
+                op.last_raw_current = current;
+                start_push_timer(op, timeouts.push_stall);
+            }
+        } else if (current < op.size && current < op.last_raw_current &&
+                   op.restarts < kMaxPushRestarts) {
+            ++op.restarts;
+            op.all_sent = false;
+            op.last_raw_current = current;
+            start_push_timer(op, timeouts.push_stall);
+        }
+        const std::uint64_t clamped = std::min(current, op.size);
+        if (clamped > op.max_reported) {
+            op.max_reported = clamped;
+            if (op.on_progress) {
+                const PushProgress cb = op.on_progress;
+                cb(clamped, op.size);
+            }
+        }
+    }
+
+    std::expected<void, dbus::Error> export_push_progress(PendingPush& op) {
+        const PushId id = op.id;
+        dbus::InterfaceSpec iface{
+            .name = std::string{kProgressIface},
+            .methods =
+                {
+                    dbus::MethodSpec{
+                        .name = "Progress",
+                        .in_args = {{"current", "t"}, {"total", "t"}},
+                        .out_args = {},
+                        .handler =
+                            [this, guard = alive, id](const dbus::ReceivedMessage& msg,
+                                                      dbus::MethodReply reply) {
+                                if (!*guard) {
+                                    return;
+                                }
+                                const auto it = pending_pushes.find(id);
+                                if (it == pending_pushes.end() || it->second->abandoned ||
+                                    it->second->cleaning) {
+                                    [[maybe_unused]] const auto ok = reply.reply();
+                                    return;
+                                }
+                                const PendingPush& push = *it->second;
+                                if (msg.header().sender != push.dbus_id) {
+                                    [[maybe_unused]] const auto err = reply.error(
+                                        kErrorAccessDenied, "caller is not the mount owner");
+                                    return;
+                                }
+                                dbus::Reader reader = msg.reader();
+                                const auto current = reader.uint64();
+                                const auto total = reader.uint64();
+                                if (!current || !total || !reader.finish()) {
+                                    [[maybe_unused]] const auto err = reply.error(
+                                        kErrorInvalidArgs, "invalid Progress arguments");
+                                    return;
+                                }
+                                [[maybe_unused]] const auto ok = reply.reply();
+                                on_push_progress(id, *current);
+                            },
+                    },
+                },
+        };
+        return server->add_interface(op.progress_path, std::move(iface));
+    }
+
+    void handle_late_push_reply(PushId id, bool skip_unlink) {
+        const auto it = pending_pushes.find(id);
+        if (it == pending_pushes.end()) {
+            return;
+        }
+        PendingPush& op = *it->second;
+        op.source_fd.reset();
+        if (skip_unlink || !cleanup_runner || !is_safe_temp_part(op.part_path, op.mount_point)) {
+            pending_pushes.erase(it);
+            notify_cleanups_changed();
+            return;
+        }
+        op.cleaning = true;
+        const std::filesystem::path to_remove = op.part_path;
+        cleanup_runner(to_remove, [this, guard = alive, id] {
+            if (!*guard) {
+                return;
+            }
+            if (pending_pushes.erase(id) > 0) {
+                notify_cleanups_changed();
+            }
+        });
+    }
+
+    void send_push(PendingPush& op) {
+        op.waiting_for_bus = false;
+        const PushId id = op.id;
+        auto fallback = [&] {
+            finish_push(
+                id, GvfsError{GvfsErrorKind::not_supported, core::tr("Operation not supported")},
+                false);
+        };
+        if (!available() || !server) {
+            fallback();
+            return;
+        }
+        const auto found = std::ranges::find_if(mounts, [&](const GvfsMount& m) {
+            const std::string_view type = m.spec.type();
+            return !m.fuse_mountpoint.empty() && m.fuse_mountpoint == op.mount_point &&
+                   (type == "dav" || type == "davs");
+        });
+        if (found == mounts.end()) {
+            fallback();
+            return;
+        }
+        op.dbus_id = found->dbus_id;
+        op.object_path = found->object_path;
+
+        const auto rand_path = make_random_path(kPushPathPrefix);
+        if (!rand_path) {
+            finish_push(id, GvfsError{GvfsErrorKind::other, std::string{rand_path.error().reason}},
+                        false);
+            return;
+        }
+        op.progress_path = *rand_path;
+        if (const auto exported = export_push_progress(op); !exported) {
+            op.progress_path.clear();
+            finish_push(id, GvfsError{GvfsErrorKind::other, std::string{exported.error().reason}},
+                        false);
+            return;
+        }
+
+        const std::string local_path =
+            std::format("/proc/{}/fd/{}", ::getpid(), op.source_fd.get());
+        dbus::Writer body;
+        static_cast<void>(write_nul_bytes(body, op.remote_path));
+        static_cast<void>(write_nul_bytes(body, local_path));
+        static_cast<void>(body.boolean(true));
+        static_cast<void>(body.uint32(0U));
+        static_cast<void>(body.object_path(op.progress_path));
+        if (const auto ok = body.boolean(false); !ok) {
+            finish_push(id, GvfsError{GvfsErrorKind::other, std::string{ok.error().reason}}, false);
+            return;
+        }
+
+        const dbus::CallParams params{
+            .destination = op.dbus_id,
+            .path = op.object_path,
+            .interface = kMountIface,
+            .member = "Push",
+            .flags = dbus::kNoAutoStart,
+            .timeout = kDbusPushCallTimeout,
+        };
+        const auto sent = connection->call(
+            params, body,
+            [this, guard = alive, id](std::expected<dbus::ReceivedMessage, dbus::CallError> reply) {
+                if (!*guard) {
+                    return;
+                }
+                const auto it = pending_pushes.find(id);
+                if (it == pending_pushes.end()) {
+                    return;
+                }
+                if (it->second->abandoned) {
+                    const bool skip_unlink =
+                        !reply && classify_push_error(reply.error()).kind == GvfsErrorKind::exists;
+                    handle_late_push_reply(id, skip_unlink);
+                    return;
+                }
+                if (reply) {
+                    finish_push(id, {}, false);
+                    return;
+                }
+                GvfsError err = classify_push_error(reply.error());
+                if (err.kind == GvfsErrorKind::not_supported && it->second->saw_progress) {
+                    err.kind = GvfsErrorKind::other;
+                }
+                finish_push(id, err, false);
+            });
+        if (!sent) {
+            finish_push(id, GvfsError{GvfsErrorKind::other, std::string{sent.error().reason}},
+                        false);
+            return;
+        }
+        op.call_serial = *sent;
+        op.sent = true;
+        start_push_timer(op, timeouts.push_stall);
+        sync();
+    }
+
+    void flush_waiting_pushes() {
+        if (!available() || !connection->ready() || initial_query_pending) {
+            return;
+        }
+        std::vector<PushId> ready_ids;
+        for (const auto& [id, op] : pending_pushes) {
+            if (op->waiting_for_bus && !op->abandoned) {
+                ready_ids.push_back(id);
+            }
+        }
+        const std::shared_ptr<bool> guard = alive;
+        for (const PushId id : ready_ids) {
+            if (!*guard) {
+                return;
+            }
+            if (const auto it = pending_pushes.find(id);
+                it != pending_pushes.end() && it->second->waiting_for_bus) {
+                send_push(*it->second);
+            }
+        }
+    }
+
+    PushId start_push(PushRequest request, PushProgress progress, PushDone done) {
+        auto fallback = [&] -> PushId {
+            if (done) {
+                done(GvfsError{GvfsErrorKind::not_supported, core::tr("Operation not supported")},
+                     false);
+            }
+            return 0;
+        };
+        if (!available() || !request.source_fd || request.mount_point.empty() ||
+            request.remote_path.empty() || !request.remote_path.starts_with('/') ||
+            request.remote_path.size() > kMaxGvfsTextBytes || request.remote_path.contains('\0')) {
+            return fallback();
+        }
+        auto op = std::make_unique<PendingPush>();
+        op->id = next_push_id++;
+        op->mount_point = std::move(request.mount_point);
+        op->remote_path = std::move(request.remote_path);
+        op->part_path = std::move(request.part_path);
+        op->source_fd = std::move(request.source_fd);
+        op->size = request.size;
+        op->on_progress = std::move(progress);
+        op->on_done = std::move(done);
+
+        const PushId id = op->id;
+        PendingPush* const raw = op.get();
+        pending_pushes.emplace(id, std::move(op));
+
+        if (!connection->ready() || initial_query_pending) {
+            raw->waiting_for_bus = true;
+            start_push_timer(*raw, timeouts.call);
+            return id;
+        }
+        send_push(*raw);
+        return pending_pushes.contains(id) ? id : 0;
+    }
 };
 
 Gvfs::Gvfs(core::EventLoop& loop, std::function<void()> changed)
@@ -2397,6 +3097,23 @@ void Gvfs::unmount(const std::filesystem::path& fuse_mountpoint, Done done) {
     impl_->send_unmount_raw(it->dbus_id, it->object_path, std::move(done));
 }
 
+void Gvfs::set_cleanup_hooks(CleanupRunner runner, std::function<void()> changed) {
+    impl_->cleanup_runner = std::move(runner);
+    impl_->cleanups_changed = std::move(changed);
+}
+
+Gvfs::PushId Gvfs::push(PushRequest request, PushProgress progress, PushDone done) {
+    return impl_->start_push(std::move(request), std::move(progress), std::move(done));
+}
+
+void Gvfs::cancel_push(PushId id) {
+    impl_->abandon_push(id, GvfsError{GvfsErrorKind::cancelled, core::tr("Cancelled")});
+}
+
+std::size_t Gvfs::pending_cleanups() const noexcept { return impl_->pending_cleanups(); }
+
+void Gvfs::abandon_cleanups() { impl_->abandon_cleanups(); }
+
 std::vector<fs::Place> with_gvfs_mounts(std::vector<fs::Place> places,
                                         std::span<const GvfsMount> mounts) {
     for (fs::Place& place : places) {
@@ -2458,7 +3175,7 @@ LazyGvfs::LazyGvfs(core::EventLoop& loop, std::function<void()> changed,
       reconnect_max_{reconnect_max},
       timeouts_{timeouts} {}
 
-LazyGvfs::~LazyGvfs() = default;
+LazyGvfs::~LazyGvfs() { *alive_ = false; }
 
 Gvfs& LazyGvfs::ensure() {
     if (!client_) {
@@ -2467,6 +3184,9 @@ Gvfs& LazyGvfs::ensure() {
                                              reconnect_initial_, reconnect_max_, timeouts_);
         } else {
             client_ = std::make_unique<Gvfs>(loop_, changed_);
+        }
+        if (cleanup_runner_ || cleanups_changed_) {
+            client_->set_cleanup_hooks(cleanup_runner_, cleanups_changed_);
         }
     }
     return *client_;
@@ -2501,6 +3221,24 @@ void LazyGvfs::unmount(std::string_view dbus_id, std::string_view object_path, G
         return;
     }
     client_->unmount(dbus_id, object_path, std::move(done));
+}
+
+void LazyGvfs::set_cleanup_hooks(Gvfs::CleanupRunner runner, std::function<void()> changed) {
+    cleanup_runner_ = std::move(runner);
+    cleanups_changed_ = std::move(changed);
+    if (client_) {
+        client_->set_cleanup_hooks(cleanup_runner_, cleanups_changed_);
+    }
+}
+
+std::size_t LazyGvfs::pending_cleanups() const noexcept {
+    return client_ ? client_->pending_cleanups() : 0;
+}
+
+void LazyGvfs::abandon_cleanups() {
+    if (client_) {
+        client_->abandon_cleanups();
+    }
 }
 
 }  // namespace nordend::platform

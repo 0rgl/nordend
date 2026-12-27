@@ -190,6 +190,13 @@ struct NetworkShares {
         unmount;
     // Gives the places again, with_typed_shares() among them.
     std::function<void()> refresh{};  // NOLINT(readability-redundant-member-init): left out
+    // Direct upload for WebDAV shares (gvfs Push), wired to TransferQueue.
+    fs::TransferCallbacks::Upload upload{};  // NOLINT(readability-redundant-member-init)
+    // Cancelled or timed-out remote uploads still being removed in the background.
+    std::function<std::size_t()> pending_cleanups{};  // NOLINT(readability-redundant-member-init)
+    std::function<void()> abandon_cleanups{};         // NOLINT(readability-redundant-member-init)
+    std::function<void(std::function<void()>)>
+        set_cleanups_changed{};  // NOLINT(readability-redundant-member-init)
 };
 
 // A file Enter mounts instead of opening: an .iso (its type and the type's older names).
@@ -706,7 +713,7 @@ public:
 
     void set_devices(Devices devices) { devices_ = std::move(devices); }
 
-    void set_network_shares(NetworkShares shares) { network_ = std::move(shares); }
+    void set_network_shares(NetworkShares shares);
 
     // A place chosen in the sidebar: opened, after mounting a disk or connecting a network share.
     void open_place(const fs::Place& place);
@@ -1338,7 +1345,9 @@ private:
     void set_initial_transfer_detail(std::string text);
     void update_transfer_bar();
     void confirm_exit(std::function<void()> action);
+    [[nodiscard]] std::size_t pending_cleanups() const;
     [[nodiscard]] std::string quit_title() const;
+    [[nodiscard]] std::string quit_detail() const;
     void sync_quit_confirm();
     void ask(const fs::Conflict& conflict, std::function<void(fs::Resolution)> answer);
     [[nodiscard]] bool overlay_open() const;
@@ -1723,6 +1732,7 @@ private:
     std::optional<fs::TransferId> active_transfer_;
     std::string active_detail_;
     float active_fraction_{-1.0F};
+    bool active_uploading_{false};
     static constexpr std::size_t kMaxRecentOperations = 10;
     std::deque<FinishedOperation> recent_operations_;
 

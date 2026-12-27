@@ -41,6 +41,7 @@ struct TransferQueue::Shared {
     bool asking{false};
     bool ask_posted{false};
     std::optional<Resolution> answer;
+    TransferCallbacks::Upload upload;
 };
 
 TransferQueue::TransferQueue(core::EventLoop& loop, Progress progress, Ask ask, Done done)
@@ -76,6 +77,11 @@ TransferId TransferQueue::submit(TransferRequest request) {
     }
     shared_->wake.notify_all();
     return id;
+}
+
+void TransferQueue::set_upload_handler(TransferCallbacks::Upload upload) {
+    const std::scoped_lock lock{shared_->mutex};
+    shared_->upload = std::move(upload);
 }
 
 void TransferQueue::cancel() {
@@ -198,6 +204,7 @@ void TransferQueue::work() {
         core::CancelToken token;
         TransferId id = 0;
         std::shared_ptr<const TransferRequest> request;
+        TransferCallbacks::Upload upload;
         {
             std::unique_lock lock{shared->mutex};
             shared->wake.wait(lock, [&] {
@@ -213,16 +220,20 @@ void TransferQueue::work() {
             shared->jobs.pop_front();
             shared->running_id = id;
             shared->current = token;
+            upload = shared->upload;
         }
 
         auto last = std::chrono::steady_clock::now() - kProgressInterval;
+        bool last_uploading = false;
         TransferCallbacks callbacks;
+        callbacks.upload = std::move(upload);
         callbacks.progress = [&](const TransferProgress& progress) {
             const auto now = std::chrono::steady_clock::now();
-            if (now - last < kProgressInterval) {
+            if (progress.uploading == last_uploading && now - last < kProgressInterval) {
                 return;  // the loop thread redraws at most this often
             }
             last = now;
+            last_uploading = progress.uploading;
             loop_.post([this, alive = alive_, id, request, progress] {
                 if (*alive && progress_) {
                     progress_(id, *request, progress);

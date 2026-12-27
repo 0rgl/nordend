@@ -7,18 +7,33 @@
 #include <cstdint>
 #include <cstring>
 #include <expected>
+#include <fcntl.h>
 #include <filesystem>
+#include <format>
+#include <fstream>
 #include <functional>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <string_view>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
+#include <unistd.h>
 #include <utility>
 #include <vector>
+#include <xkbcommon/xkbcommon-keysyms.h>
 
 #include <doctest/doctest.h>
 
+#include "network_shares.hpp"
 #include "nordend/core/event_loop.hpp"
 #include "nordend/core/secret.hpp"
+#include "nordend/core/worker_pool.hpp"
+#include "nordend/fs/directory_watcher.hpp"
+#include "nordend/fs/measure.hpp"
+#include "nordend/fs/mime.hpp"
+#include "nordend/fs/transfer.hpp"
+#include "nordend/fs/transfer_queue.hpp"
 #include "nordend/platform/dbus/address.hpp"
 #include "nordend/platform/dbus/connection.hpp"
 #include "nordend/platform/dbus/error.hpp"
@@ -26,8 +41,10 @@
 #include "nordend/platform/dbus/object_server.hpp"
 #include "nordend/platform/dbus/reader.hpp"
 #include "nordend/platform/dbus/run_until.hpp"
+#include "nordend/platform/dbus/unique_fd.hpp"
 #include "nordend/platform/dbus/writer.hpp"
 #include "nordend/platform/dbus_loop.hpp"
+#include "nordend/views/browser.hpp"
 #include "private_bus.hpp"
 #include "temp_dir.hpp"
 
@@ -64,14 +81,30 @@ using nordend::test::TempDir;
 
 namespace {
 
+std::string read_file_bytes(const std::filesystem::path& path) {
+    std::ifstream in{path, std::ios::binary};
+    REQUIRE(in.good());
+    std::ostringstream text;
+    text << in.rdbuf();
+    return text.str();
+}
+
 constexpr std::string_view kGvfsDaemonName = "org.gtk.vfs.Daemon";
+constexpr std::string_view kGvfsDaemonPath = "/org/gtk/vfs/Daemon";
 constexpr std::string_view kMountTrackerPath = "/org/gtk/vfs/mounttracker";
 constexpr std::string_view kMountTrackerIface = "org.gtk.vfs.MountTracker";
 constexpr std::string_view kMountIface = "org.gtk.vfs.Mount";
 constexpr std::string_view kMountOpIface = "org.gtk.vfs.MountOperation";
+constexpr std::string_view kProgressIface = "org.gtk.vfs.Progress";
 
+constexpr std::string_view kGioExists =
+    "org.gtk.GDBus.UnmappedGError.Quark._g_2dio_2derror_2dquark.Code2";
+constexpr std::string_view kGioNoSpace =
+    "org.gtk.GDBus.UnmappedGError.Quark._g_2dio_2derror_2dquark.Code12";
 constexpr std::string_view kGioPermissionDenied =
     "org.gtk.GDBus.UnmappedGError.Quark._g_2dio_2derror_2dquark.Code14";
+constexpr std::string_view kGioNotSupported =
+    "org.gtk.GDBus.UnmappedGError.Quark._g_2dio_2derror_2dquark.Code15";
 constexpr std::string_view kGioNotMounted =
     "org.gtk.GDBus.UnmappedGError.Quark._g_2dio_2derror_2dquark.Code16";
 constexpr std::string_view kGioAlreadyMounted =
@@ -229,8 +262,22 @@ GvfsMountSpec read_spec_raw(dbus::Reader& reader) {
     return spec;
 }
 
+struct PushCall {
+    std::uint32_t serial{0};
+    std::string sender;
+    std::string object_path;
+    std::string remote_path;
+    std::string local_path;
+    bool remote_nul_terminated{false};
+    bool local_nul_terminated{false};
+    bool send_progress{false};
+    std::uint32_t flags{0};
+    std::string progress_obj_path;
+    bool remove_source{false};
+};
+
 // Separate D-Bus connection impersonating a gvfs backend (owning org.gtk.vfs.mountpoint_*)
-// that asks MountOperation prompts and handles org.gtk.vfs.Mount.Unmount.
+// that asks MountOperation prompts and handles org.gtk.vfs.Mount.Unmount, Push, and Daemon.Cancel.
 struct FakeGvfsBackend {
     std::unique_ptr<dbus::Connection> conn;
     std::unique_ptr<DbusLoop> bus;
@@ -242,6 +289,8 @@ struct FakeGvfsBackend {
     std::uint32_t last_unmount_flags{99};
     std::string unmount_error_name;
     std::string unmount_error_message;
+    std::function<void(PushCall)> on_push;
+    std::vector<std::uint32_t> cancelled_serials;
 
     FakeGvfsBackend(EventLoop& loop, const dbus::Address& addr,
                     std::string_view well_known_name = "org.gtk.vfs.mountpoint_4242") {
@@ -335,9 +384,120 @@ struct FakeGvfsBackend {
         bus->sync();
     }
 
+    void send_progress(std::string_view dest, std::string_view progress_path, std::uint64_t current,
+                       std::uint64_t total, dbus::Connection::CallCallback on_reply = {}) const {
+        dbus::Writer body;
+        REQUIRE(body.uint64(current).has_value());
+        REQUIRE(body.uint64(total).has_value());
+        const dbus::CallParams params{
+            .destination = dest,
+            .path = progress_path,
+            .interface = kProgressIface,
+            .member = "Progress",
+        };
+        REQUIRE(conn->call(params, body, std::move(on_reply)).has_value());
+        bus->sync();
+    }
+
+    void reply_push_ok(const PushCall& call) const {
+        dbus::Header hdr{};
+        hdr.type = dbus::MessageType::method_return;
+        hdr.reply_serial = call.serial;
+        hdr.destination = call.sender;
+        REQUIRE(conn->send(hdr).has_value());
+        bus->sync();
+    }
+
+    void reply_push_error(const PushCall& call, std::string_view error_name,
+                          std::string_view message) const {
+        dbus::Writer body;
+        REQUIRE(body.string(message).has_value());
+        dbus::Header hdr{};
+        hdr.type = dbus::MessageType::error;
+        hdr.reply_serial = call.serial;
+        hdr.destination = call.sender;
+        hdr.error_name = error_name;
+        REQUIRE(conn->send(hdr, body).has_value());
+        bus->sync();
+    }
+
+    static std::filesystem::path write_pushed_file(const PushCall& call,
+                                                   const std::filesystem::path& mount_root,
+                                                   std::string_view override_content = {},
+                                                   bool use_override = false) {
+        std::string_view rel{call.remote_path};
+        while (rel.starts_with('/')) {
+            rel.remove_prefix(1);
+        }
+        const std::filesystem::path dest = mount_root / rel;
+        std::filesystem::create_directories(dest.parent_path());
+        std::string data;
+        if (use_override) {
+            data.assign(override_content);
+        } else {
+            data = read_file_bytes(call.local_path);
+        }
+        std::ofstream out{dest, std::ios::binary | std::ios::trunc};
+        REQUIRE(out.good());
+        out.write(data.data(), static_cast<std::streamsize>(data.size()));
+        REQUIRE(out.good());
+        return dest;
+    }
+
 private:
     void on_call(dbus::ReceivedMessage msg) {
         const dbus::Header& h = msg.header();
+        if (h.interface == kGvfsDaemonName && h.path == kGvfsDaemonPath && h.member == "Cancel") {
+            dbus::Reader reader = msg.reader();
+            const auto serial = reader.uint32();
+            REQUIRE(serial.has_value());
+            REQUIRE(reader.finish().has_value());
+            cancelled_serials.push_back(*serial);
+            if ((h.flags & dbus::kNoReplyExpected) == 0U) {
+                dbus::Header hdr{};
+                hdr.type = dbus::MessageType::method_return;
+                hdr.reply_serial = h.serial;
+                hdr.destination = h.sender;
+                REQUIRE(conn->send(hdr).has_value());
+                bus->sync();
+            }
+            return;
+        }
+        if (h.interface == kMountIface && h.member == "Push") {
+            dbus::Reader reader = msg.reader();
+            const auto remote = reader.bytes();
+            const auto local = reader.bytes();
+            const auto send_prog = reader.boolean();
+            const auto flags = reader.uint32();
+            const auto prog_path = reader.object_path();
+            const auto remove_src = reader.boolean();
+            REQUIRE(remote.has_value());
+            REQUIRE(local.has_value());
+            REQUIRE(send_prog.has_value());
+            REQUIRE(flags.has_value());
+            REQUIRE(prog_path.has_value());
+            REQUIRE(remove_src.has_value());
+            REQUIRE(reader.finish().has_value());
+
+            PushCall call;
+            call.serial = h.serial;
+            call.sender = std::string{h.sender};
+            call.object_path = std::string{h.path};
+            call.remote_nul_terminated = !remote->empty() && remote->back() == std::byte{0};
+            call.local_nul_terminated = !local->empty() && local->back() == std::byte{0};
+            call.remote_path = bytes_to_text(*remote);
+            call.local_path = bytes_to_text(*local);
+            call.send_progress = *send_prog;
+            call.flags = *flags;
+            call.progress_obj_path = std::string{*prog_path};
+            call.remove_source = *remove_src;
+            if (on_push) {
+                on_push(std::move(call));
+            } else {
+                reply_push_error(call, kGioNotSupported, "Operation not supported");
+            }
+            return;
+        }
         if (h.interface == kMountIface && h.member == "Unmount") {
             ++unmount_calls;
             dbus::Reader reader = msg.reader();
@@ -1756,4 +1916,1110 @@ TEST_CASE("Gvfs handles no_fuse, AlreadyMounted, busy unmount, and gvfs error ki
         REQUIRE(run_loop_until(loop, [&] { return done; }));
         CHECK_FALSE(err);
     }
+}
+
+namespace {
+
+std::filesystem::path write_fake_mountinfo(const std::filesystem::path& file,
+                                           const std::filesystem::path& mount_point,
+                                           std::string_view fs_type) {
+    struct stat info{};
+    REQUIRE(::stat(mount_point.c_str(), &info) == 0);
+    std::ofstream out{file, std::ios::trunc};
+    REQUIRE(out.good());
+    out << std::format("42 1 {}:{} / {} rw - {} {} rw\n", major(info.st_dev), minor(info.st_dev),
+                       mount_point.string(), fs_type, fs_type);
+    REQUIRE(out.good());
+    return file;
+}
+
+void write_file_bytes(const std::filesystem::path& path, std::string_view content) {
+    std::filesystem::create_directories(path.parent_path());
+    std::ofstream out{path, std::ios::binary | std::ios::trunc};
+    REQUIRE(out.good());
+    out.write(content.data(), static_cast<std::streamsize>(content.size()));
+    REQUIRE(out.good());
+}
+
+bool has_temp_part(const std::filesystem::path& dir) {
+    std::error_code ec;
+    for (const auto& entry : std::filesystem::directory_iterator{dir, ec}) {
+        if (entry.path().filename().string().starts_with(".nordend-part-")) {
+            return true;
+        }
+    }
+    return false;
+}
+
+struct DavPushFixture {
+    TempDir dir;
+    std::filesystem::path sock{dir.path / "bus"};
+    PrivateBus private_bus{sock};
+    dbus::Address bus_addr{dbus::AddressKind::unix_path, sock.string(), {}};
+    std::filesystem::path gvfs_root{dir.path / "gvfs"};
+    std::filesystem::path dav_mount{gvfs_root / "dav:host=cloud.example,ssl=true,prefix=%2Fdav"};
+    std::filesystem::path smb_mount{gvfs_root / "smb-share:server=nas,share=media"};
+    std::filesystem::path src_dir{dir.path / "src"};
+    std::filesystem::path mountinfo_file{dir.path / "mountinfo"};
+    EventLoop loop;
+    nordend::core::WorkerPool pool{loop, 2};
+    std::unique_ptr<FakeGvfsDaemon> daemon;
+    std::unique_ptr<FakeGvfsBackend> backend;
+    std::unique_ptr<nordend::platform::LazyGvfs> lazy_gvfs;
+    WireMountEntry dav_entry;
+
+    explicit DavPushFixture(Gvfs::Timeouts timeouts = {}) {
+        std::filesystem::create_directories(dav_mount);
+        std::filesystem::create_directories(smb_mount);
+        std::filesystem::create_directories(src_dir);
+        write_fake_mountinfo(mountinfo_file, gvfs_root, "fuse.gvfsd-fuse");
+        if (!private_bus.running()) {
+            return;
+        }
+        daemon = std::make_unique<FakeGvfsDaemon>(loop, bus_addr);
+        backend = std::make_unique<FakeGvfsBackend>(loop, bus_addr, "org.gtk.vfs.mountpoint_5151");
+        dav_entry.dbus_id = backend->unique_name();
+        dav_entry.object_path = "/org/gtk/vfs/mount/1";
+        dav_entry.display_name = "dav on cloud.example";
+        dav_entry.stable_name = "dav:host=cloud.example,ssl=true,prefix=%2Fdav";
+        dav_entry.fuse_mountpoint = dav_mount.string();
+        dav_entry.spec = make_dav_spec("cloud.example", true, "/dav");
+        daemon->mounts.push_back(dav_entry);
+
+        lazy_gvfs = std::make_unique<nordend::platform::LazyGvfs>(
+            loop, [] {}, bus_addr, gvfs_root, Gvfs::kDefaultReconnectInitial,
+            Gvfs::kDefaultReconnectMax, timeouts);
+    }
+
+    [[nodiscard]] bool ready() const { return private_bus.running(); }
+
+    void ensure_connected() {
+        (void)lazy_gvfs->ensure();
+        REQUIRE(run_loop_until(loop, [&] { return lazy_gvfs->client()->mounts().size() == 1; }));
+    }
+};
+
+}  // namespace
+
+TEST_CASE("gvfs_dav_target recognizes dav and davs shares under fuse.gvfsd-fuse only") {
+    const std::string table =
+        "35 22 0:35 / /run/user/1000/gvfs rw - fuse.gvfsd-fuse gvfsd-fuse rw\n"
+        "36 22 0:36 / /run/user/1000/kio-fuse-abc rw - fuse.kio-fuse kio-fuse rw\n"
+        "37 22 8:1 / / rw - ext4 /dev/sda1 rw\n";
+
+    {
+        const auto hit = nordend::fs::gvfs_dav_target(
+            table, "/run/user/1000/gvfs/dav:host=cloud,ssl=true,prefix=%2Fdav/sub/.nordend-part-1");
+        CHECK(hit.mount_point == "/run/user/1000/gvfs/dav:host=cloud,ssl=true,prefix=%2Fdav");
+        CHECK(hit.remote_path == "/sub/.nordend-part-1");
+    }
+    {
+        const auto hit = nordend::fs::gvfs_dav_target(
+            table, "/run/user/1000/gvfs/davs:host=cloud/.nordend-part-2");
+        CHECK(hit.mount_point == "/run/user/1000/gvfs/davs:host=cloud");
+        CHECK(hit.remote_path == "/.nordend-part-2");
+    }
+    // Share root without a file inside is not a push target.
+    CHECK(nordend::fs::gvfs_dav_target(table, "/run/user/1000/gvfs/dav:host=cloud")
+              .mount_point.empty());
+    // Other gvfs protocols, kio-fuse, phones and local folders are untouched.
+    CHECK(nordend::fs::gvfs_dav_target(table, "/run/user/1000/gvfs/smb-share:server=nas,share=x/a")
+              .mount_point.empty());
+    CHECK(nordend::fs::gvfs_dav_target(table, "/run/user/1000/gvfs/sftp:host=box/a")
+              .mount_point.empty());
+    CHECK(nordend::fs::gvfs_dav_target(table, "/run/user/1000/gvfs/ftp:host=box/a")
+              .mount_point.empty());
+    CHECK(nordend::fs::gvfs_dav_target(table, "/run/user/1000/gvfs/mtp:host=phone/a")
+              .mount_point.empty());
+    CHECK(nordend::fs::gvfs_dav_target(table, "/run/user/1000/kio-fuse-abc/webdav/cloud/a")
+              .mount_point.empty());
+    CHECK(nordend::fs::gvfs_dav_target(table, "/home/user/dav:host=fake/a").mount_point.empty());
+}
+
+TEST_CASE("WebDAV Push: regular file, 0-byte file, folder with sidecars, and non-DAV untouched") {
+    DavPushFixture fix;
+    if (!fix.ready()) {
+        MESSAGE("no dbus-daemon: skipped");
+        return;
+    }
+
+    // 1. Copy onto SMB mount does not touch LazyGvfs at all (zero connections).
+    write_file_bytes(fix.src_dir / "local.txt", "hello-smb");
+    {
+        auto shares = nordend::app::make_network_shares(*fix.lazy_gvfs, &fix.pool);
+        bool done = false;
+        nordend::fs::TransferResult res;
+        nordend::fs::TransferQueue smb_queue{
+            fix.loop,
+            [](nordend::fs::TransferId, const nordend::fs::TransferRequest&,
+               const nordend::fs::TransferProgress&) {},
+            [](const nordend::fs::Conflict&, std::function<void(nordend::fs::Resolution)> ans) {
+                ans(nordend::fs::Resolution::cancel);
+            },
+            [&](nordend::fs::TransferId, const nordend::fs::TransferRequest&,
+                const nordend::fs::TransferResult& r) {
+                res = r;
+                done = true;
+            },
+        };
+        smb_queue.set_upload_handler(shares.upload);
+        smb_queue.submit({
+            .kind = nordend::fs::TransferKind::copy,
+            .source = fix.src_dir,
+            .names = {"local.txt"},
+            .destination = fix.smb_mount,
+            .mount_table = fix.mountinfo_file,
+            .fstab = {},
+        });
+        REQUIRE(run_loop_until(fix.loop, [&] { return done; }));
+        CHECK(res.errors.empty());
+        CHECK(read_file_bytes(fix.smb_mount / "local.txt") == "hello-smb");
+        CHECK_FALSE(fix.lazy_gvfs->has_client());
+    }
+
+    // 2. Connect gvfs and test regular file, 0-byte file, and folder with photo + sidecar.
+    fix.ensure_connected();
+    std::vector<PushCall> calls;
+    fix.backend->on_push = [&](PushCall call) {
+        CHECK(call.remote_nul_terminated);
+        CHECK(call.local_nul_terminated);
+        CHECK(call.local_path.starts_with(std::format("/proc/{}/fd/", ::getpid())));
+        CHECK(call.send_progress);
+        CHECK(call.flags == 0);
+        CHECK_FALSE(call.remove_source);
+        CHECK(call.progress_obj_path.starts_with("/org/nordend/gvfs/push_"));
+        FakeGvfsBackend::write_pushed_file(call, fix.dav_mount);
+        const std::uint64_t size = std::filesystem::file_size(call.local_path);
+        fix.backend->send_progress(call.sender, call.progress_obj_path, size, size);
+        fix.backend->reply_push_ok(call);
+        calls.push_back(std::move(call));
+    };
+
+    write_file_bytes(fix.src_dir / "photo.orf", "RAWDATA1234567890");
+    write_file_bytes(fix.src_dir / "photo.orf.xmp", "<xmp>edit</xmp>");
+    write_file_bytes(fix.src_dir / "empty.bin", "");
+    write_file_bytes(fix.src_dir / "Album" / "a.txt", "alpha-file");
+    write_file_bytes(fix.src_dir / "Album" / "sub" / "b.txt", "beta-file");
+
+    auto shares = nordend::app::make_network_shares(*fix.lazy_gvfs, &fix.pool);
+    bool done = false;
+    nordend::fs::TransferResult result;
+    nordend::fs::TransferQueue queue{
+        fix.loop,
+        [](nordend::fs::TransferId, const nordend::fs::TransferRequest&,
+           const nordend::fs::TransferProgress&) {},
+        [](const nordend::fs::Conflict&, std::function<void(nordend::fs::Resolution)> ans) {
+            ans(nordend::fs::Resolution::cancel);
+        },
+        [&](nordend::fs::TransferId, const nordend::fs::TransferRequest&,
+            const nordend::fs::TransferResult& r) {
+            result = r;
+            done = true;
+        },
+    };
+    queue.set_upload_handler(shares.upload);
+    queue.submit({
+        .kind = nordend::fs::TransferKind::copy,
+        .source = fix.src_dir,
+        .names = {"photo.orf", "empty.bin", "Album"},
+        .destination = fix.dav_mount,
+        .mount_table = fix.mountinfo_file,
+        .fstab = {},
+        .threads = 2,
+    });
+    REQUIRE(run_loop_until(fix.loop, [&] { return done; }));
+    CHECK(result.errors.empty());
+    CHECK_FALSE(result.cancelled);
+    CHECK(calls.size() == 5);  // photo.orf, photo.orf.xmp, empty.bin, Album/a.txt, Album/sub/b.txt
+    CHECK(read_file_bytes(fix.dav_mount / "photo.orf") == "RAWDATA1234567890");
+    CHECK(read_file_bytes(fix.dav_mount / "photo.orf.xmp") == "<xmp>edit</xmp>");
+    CHECK(std::filesystem::exists(fix.dav_mount / "empty.bin"));
+    CHECK(std::filesystem::file_size(fix.dav_mount / "empty.bin") == 0);
+    CHECK(read_file_bytes(fix.dav_mount / "Album" / "a.txt") == "alpha-file");
+    CHECK(read_file_bytes(fix.dav_mount / "Album" / "sub" / "b.txt") == "beta-file");
+    CHECK_FALSE(has_temp_part(fix.dav_mount));
+    CHECK_FALSE(has_temp_part(fix.dav_mount / "Album"));
+}
+
+TEST_CASE(
+    "WebDAV Push: backwards/oversized progress clamped, foreign sender rejected, object "
+    "unexported") {
+    DavPushFixture fix;
+    if (!fix.ready()) {
+        MESSAGE("no dbus-daemon: skipped");
+        return;
+    }
+    fix.ensure_connected();
+
+    // A separate connection that does NOT own the mount tries to spoof Progress.
+    auto rogue_c = dbus::Connection::connect(fix.bus_addr);
+    REQUIRE(rogue_c.has_value());
+    std::unique_ptr<dbus::Connection> rogue = std::move(*rogue_c);
+    REQUIRE(dbus::run_until(
+        *rogue, [&] { return rogue->ready(); }, dbus::Connection::Clock::now() + 5s));
+    DbusLoop rogue_bus{fix.loop, *rogue, "rogue"};
+
+    const std::string payload(1000, 'X');
+    write_file_bytes(fix.src_dir / "data.bin", payload);
+
+    std::string recorded_progress_path;
+    std::string recorded_sender;
+    bool rogue_denied = false;
+    bool after_done_rejected = false;
+
+    fix.backend->on_push = [&](PushCall call) {
+        recorded_progress_path = call.progress_obj_path;
+        recorded_sender = call.sender;
+        FakeGvfsBackend::write_pushed_file(call, fix.dav_mount);
+
+        // Rogue sender tries to inject progress -> must be rejected with AccessDenied.
+        dbus::Writer rogue_body;
+        REQUIRE(rogue_body.uint64(999).has_value());
+        REQUIRE(rogue_body.uint64(1000).has_value());
+        REQUIRE(rogue
+                    ->call({.destination = call.sender,
+                            .path = call.progress_obj_path,
+                            .interface = kProgressIface,
+                            .member = "Progress"},
+                           rogue_body,
+                           [&](std::expected<dbus::ReceivedMessage, dbus::CallError> rep) {
+                               CHECK_FALSE(rep.has_value());
+                               if (!rep) {
+                                   CHECK(rep.error().name ==
+                                         "org.freedesktop.DBus.Error.AccessDenied");
+                               }
+                               rogue_denied = true;
+                           })
+                    .has_value());
+        rogue_bus.sync();
+
+        // Owner sends: 600 -> 200 (HTTP restart backwards!) -> 5000 (above size!) -> UINT64_MAX.
+        fix.backend->send_progress(call.sender, call.progress_obj_path, 600, 1000);
+        fix.backend->send_progress(call.sender, call.progress_obj_path, 200, 1000);
+        fix.backend->send_progress(call.sender, call.progress_obj_path, 5000, 1000);
+        fix.backend->send_progress(
+            call.sender, call.progress_obj_path, UINT64_MAX, UINT64_MAX,
+            [&, call](std::expected<dbus::ReceivedMessage, dbus::CallError>) {
+                fix.backend->reply_push_ok(call);
+            });
+    };
+
+    const int raw_fd = ::open((fix.src_dir / "data.bin").c_str(), O_RDONLY | O_CLOEXEC);
+    REQUIRE(raw_fd >= 0);
+    std::vector<std::uint64_t> seen_bytes;
+    bool done = false;
+    GvfsError done_err;
+    const Gvfs::PushId id = fix.lazy_gvfs->client()->push(
+        Gvfs::PushRequest{
+            .mount_point = fix.dav_mount,
+            .remote_path = "/.nordend-part-progress-test",
+            .part_path = fix.dav_mount / ".nordend-part-progress-test",
+            .source_fd = dbus::UniqueFd{raw_fd},
+            .size = payload.size(),
+        },
+        [&](std::uint64_t current, std::uint64_t total) {
+            CHECK(total == payload.size());
+            CHECK(current <= payload.size());
+            if (!seen_bytes.empty()) {
+                CHECK(current >= seen_bytes.back());
+            }
+            seen_bytes.push_back(current);
+        },
+        [&](const GvfsError& err, bool cleanup) {
+            done_err = err;
+            CHECK_FALSE(cleanup);
+            done = true;
+        });
+    REQUIRE(id != 0);
+    REQUIRE(run_loop_until(fix.loop, [&] { return done && rogue_denied; }));
+    CHECK_FALSE(done_err);
+    REQUIRE(seen_bytes.size() == 2);
+    CHECK(seen_bytes[0] == 600);
+    CHECK(seen_bytes[1] == 1000);
+
+    // After completion, progress object path must be unexported.
+    fix.backend->send_progress(recorded_sender, recorded_progress_path, 100, 1000,
+                               [&](std::expected<dbus::ReceivedMessage, dbus::CallError> rep) {
+                                   CHECK_FALSE(rep.has_value());
+                                   after_done_rejected = true;
+                               });
+    REQUIRE(run_loop_until(fix.loop, [&] { return after_done_rejected; }));
+}
+
+TEST_CASE("WebDAV Push: mid-transfer server error, size mismatch, and source modified") {
+    DavPushFixture fix;
+    if (!fix.ready()) {
+        MESSAGE("no dbus-daemon: skipped");
+        return;
+    }
+    fix.ensure_connected();
+    auto shares = nordend::app::make_network_shares(*fix.lazy_gvfs, &fix.pool);
+
+    auto run_copy = [&](const std::string& name) {
+        bool done = false;
+        nordend::fs::TransferResult res;
+        nordend::fs::TransferQueue queue{
+            fix.loop,
+            [](nordend::fs::TransferId, const nordend::fs::TransferRequest&,
+               const nordend::fs::TransferProgress&) {},
+            [](const nordend::fs::Conflict&, std::function<void(nordend::fs::Resolution)> ans) {
+                ans(nordend::fs::Resolution::cancel);
+            },
+            [&](nordend::fs::TransferId, const nordend::fs::TransferRequest&,
+                const nordend::fs::TransferResult& r) {
+                res = r;
+                done = true;
+            },
+        };
+        queue.set_upload_handler(shares.upload);
+        queue.submit({
+            .kind = nordend::fs::TransferKind::copy,
+            .source = fix.src_dir,
+            .names = {name},
+            .destination = fix.dav_mount,
+            .mount_table = fix.mountinfo_file,
+            .fstab = {},
+        });
+        REQUIRE(run_loop_until(fix.loop, [&] { return done; }));
+        return res;
+    };
+
+    // 1. Mid-transfer server errors: no space, permission denied, exists, and sanitized raw text.
+    write_file_bytes(fix.src_dir / "err.bin", "0123456789");
+    fix.backend->on_push = [&](PushCall call) {
+        fix.backend->send_progress(call.sender, call.progress_obj_path, 4, 10);
+        fix.backend->reply_push_error(call, kGioNoSpace, "Insufficient storage");
+    };
+    {
+        const auto res = run_copy("err.bin");
+        REQUIRE(res.errors.size() == 1);
+        CHECK(res.errors[0].contains("err.bin"));
+        CHECK(res.errors[0].contains("No space left on the server"));
+        CHECK_FALSE(std::filesystem::exists(fix.dav_mount / "err.bin"));
+        CHECK_FALSE(has_temp_part(fix.dav_mount));
+    }
+
+    fix.backend->on_push = [&](PushCall call) {
+        fix.backend->reply_push_error(call, kGioPermissionDenied, "Forbidden");
+    };
+    {
+        const auto res = run_copy("err.bin");
+        REQUIRE(res.errors.size() == 1);
+        CHECK(res.errors[0].contains("err.bin"));
+        CHECK(res.errors[0].contains("Permission denied"));
+    }
+
+    std::filesystem::path preexisting_part;
+    fix.backend->on_push = [&](PushCall call) {
+        preexisting_part = FakeGvfsBackend::write_pushed_file(call, fix.dav_mount, "not-ours",
+                                                              /*use_override=*/true);
+        fix.backend->reply_push_error(call, kGioExists, "Target file already exists");
+    };
+    {
+        const auto res = run_copy("err.bin");
+        REQUIRE(res.errors.size() == 1);
+        CHECK(res.errors[0].contains("err.bin"));
+        CHECK(res.errors[0].contains("Target file already exists"));
+        // Exists error must never unlink a pre-existing file we did not create.
+        CHECK(read_file_bytes(preexisting_part) == "not-ours");
+        std::filesystem::remove(preexisting_part);
+    }
+
+    fix.backend->on_push = [&](PushCall call) {
+        std::string ugly = "HTTP\x07\n\r\t\xE2\x80\xAE" + std::string(400, 'A');
+        fix.backend->reply_push_error(call, "org.gtk.vfs.Error.Server", ugly);
+    };
+    {
+        const auto res = run_copy("err.bin");
+        REQUIRE(res.errors.size() == 1);
+        CHECK(res.errors[0].contains("err.bin"));
+        CHECK(res.errors[0].size() <= 280);
+        CHECK(res.errors[0].find('\n') == std::string::npos);
+        CHECK(res.errors[0].find('\x07') == std::string::npos);
+        CHECK(res.errors[0].find("\xE2\x80\xAE") == std::string::npos);
+    }
+
+    // 2. Post-upload size mismatch: server wrote truncated file, verify_written_file rejects it.
+    write_file_bytes(fix.src_dir / "trunc.bin", "0123456789");
+    fix.backend->on_push = [&](PushCall call) {
+        FakeGvfsBackend::write_pushed_file(call, fix.dav_mount, "0123", /*use_override=*/true);
+        fix.backend->reply_push_ok(call);
+    };
+    {
+        const auto res = run_copy("trunc.bin");
+        REQUIRE(res.errors.size() == 1);
+        CHECK(res.errors[0].contains("trunc.bin"));
+        CHECK(res.errors[0].contains("not the size written"));
+        CHECK_FALSE(std::filesystem::exists(fix.dav_mount / "trunc.bin"));
+        CHECK_FALSE(has_temp_part(fix.dav_mount));
+    }
+
+    // 3. Source modified while being uploaded -> "changed while being copied" and temp cleaned up.
+    write_file_bytes(fix.src_dir / "mut.bin", "original-10");
+    fix.backend->on_push = [&](PushCall call) {
+        FakeGvfsBackend::write_pushed_file(call, fix.dav_mount);
+        // Append to source file in place so fd fstat sees new size/mtime.
+        std::ofstream mutate{fix.src_dir / "mut.bin", std::ios::binary | std::ios::app};
+        mutate << "-edited";
+        mutate.flush();
+        fix.backend->reply_push_ok(call);
+    };
+    {
+        const auto res = run_copy("mut.bin");
+        REQUIRE(res.errors.size() == 1);
+        CHECK(res.errors[0].contains("mut.bin"));
+        CHECK(res.errors[0].contains("changed while being copied"));
+        CHECK_FALSE(std::filesystem::exists(fix.dav_mount / "mut.bin"));
+        CHECK_FALSE(has_temp_part(fix.dav_mount));
+    }
+}
+
+TEST_CASE("WebDAV Push: cancel finishes immediately, cleans up late reply, and quit confirms") {
+    DavPushFixture fix;
+    if (!fix.ready()) {
+        MESSAGE("no dbus-daemon: skipped");
+        return;
+    }
+    fix.ensure_connected();
+    write_file_bytes(fix.src_dir / "big.bin", "payload-for-cancel-test");
+    // Unrelated file in destination must never be touched by cleanup.
+    write_file_bytes(fix.dav_mount / "keep.txt", "do-not-delete");
+
+    std::optional<PushCall> held_call;
+    fix.backend->on_push = [&](PushCall call) { held_call = std::move(call); };
+
+    nordend::fs::DirectoryWatcher watcher{fix.loop};
+    nordend::views::Browser browser{
+        fix.loop, fix.pool,
+        watcher,  nordend::fs::MimeDatabase::load(),
+        [] {},    [](nordend::ui::CursorShape) {},
+    };
+    browser.set_mountinfo(fix.mountinfo_file);
+    browser.set_network_shares(nordend::app::make_network_shares(*fix.lazy_gvfs, &fix.pool));
+    int quit_calls = 0;
+    browser.set_quit_handler([&] { ++quit_calls; });
+
+    browser.open(fix.src_dir);
+    browser.set_mode(nordend::views::Browser::Mode::details);
+    REQUIRE(run_loop_until(fix.loop, [&] { return !browser.loading(); }));
+    browser.details().folder()->select_name("big.bin");
+    browser.take_selection(false);
+    browser.open(fix.dav_mount);
+    REQUIRE(run_loop_until(fix.loop, [&] {
+        return browser.details().folder() && browser.details().folder()->path() == fix.dav_mount &&
+               !browser.details().folder()->model().loading();
+    }));
+    browser.paste();
+
+    REQUIRE(run_loop_until(fix.loop, [&] { return held_call.has_value(); }));
+
+    // Requesting quit during an active WebDAV upload warns that a temporary file may stay.
+    browser.request_quit();
+    REQUIRE(browser.quit_dialog().is_open());
+    CHECK(browser.quit_dialog().action() == "Stop and Quit");
+    CHECK(browser.quit_dialog().note() ==
+          "Files already done stay where they went; an unfinished temporary file may stay on the "
+          "server.");
+    {
+        nordend::ui::KeyEvent enter{};
+        enter.keysym = XKB_KEY_Return;
+        CHECK(browser.key(enter, nordend::views::Browser::Clock::now()));
+        CHECK_FALSE(browser.quit_dialog().is_open());
+        CHECK(quit_calls == 0);
+    }
+
+    // Cancel transfer: finishes right away, message mentions server receiving & later removal.
+    browser.cancel_transfer();
+    REQUIRE(run_loop_until(fix.loop, [&] { return browser.transfers_pending() == 0; }));
+    REQUIRE(run_loop_until(fix.loop, [&] { return !fix.backend->cancelled_serials.empty(); }));
+    CHECK(fix.backend->cancelled_serials.front() == held_call->serial);
+    CHECK(fix.lazy_gvfs->pending_cleanups() == 1);
+    CHECK(browser.status_bar().message().contains("still receiving"));
+    CHECK(browser.status_bar().message().contains("removed"));
+
+    // Requesting quit while background cleanup is pending opens confirmation dialog.
+    browser.request_quit();
+    REQUIRE(browser.quit_dialog().is_open());
+    CHECK(quit_calls == 0);
+    // Enter cancels quit confirmation.
+    nordend::ui::KeyEvent enter{};
+    enter.keysym = XKB_KEY_Return;
+    CHECK(browser.key(enter, nordend::views::Browser::Clock::now()));
+    CHECK_FALSE(browser.quit_dialog().is_open());
+    CHECK(quit_calls == 0);
+
+    // Re-open quit dialog, then simulate late gvfs reply after server finished writing temp file.
+    browser.request_quit();
+    REQUIRE(browser.quit_dialog().is_open());
+    const std::filesystem::path written_temp =
+        FakeGvfsBackend::write_pushed_file(*held_call, fix.dav_mount);
+    REQUIRE(std::filesystem::exists(written_temp));
+    fix.backend->reply_push_ok(*held_call);
+
+    // Background cleanup removes ONLY the temp file and auto-quits the open dialog.
+    REQUIRE(run_loop_until(fix.loop, [&] { return quit_calls == 1; }));
+    CHECK_FALSE(browser.quit_dialog().is_open());
+    CHECK(fix.lazy_gvfs->pending_cleanups() == 0);
+    CHECK_FALSE(std::filesystem::exists(written_temp));
+    CHECK_FALSE(std::filesystem::exists(fix.dav_mount / "big.bin"));
+    CHECK(read_file_bytes(fix.dav_mount / "keep.txt") == "do-not-delete");
+
+    // Second cancel: confirming "Quit" in quit_dialog exits immediately without waiting.
+    held_call.reset();
+    browser.open(fix.src_dir);
+    REQUIRE(run_loop_until(fix.loop, [&] {
+        return browser.details().folder() && browser.details().folder()->path() == fix.src_dir &&
+               !browser.details().folder()->model().loading();
+    }));
+    browser.details().folder()->select_name("big.bin");
+    browser.take_selection(false);
+    browser.open(fix.dav_mount);
+    REQUIRE(run_loop_until(fix.loop, [&] {
+        return browser.details().folder() && browser.details().folder()->path() == fix.dav_mount &&
+               !browser.details().folder()->model().loading();
+    }));
+    browser.paste();
+    REQUIRE(run_loop_until(fix.loop, [&] { return held_call.has_value(); }));
+    browser.cancel_transfer();
+    REQUIRE(run_loop_until(fix.loop, [&] { return browser.transfers_pending() == 0; }));
+    REQUIRE(run_loop_until(fix.loop, [&] { return fix.lazy_gvfs->pending_cleanups() == 1; }));
+    browser.request_quit();
+    REQUIRE(browser.quit_dialog().is_open());
+    browser.quit_dialog().confirm();
+    CHECK(quit_calls == 2);
+    CHECK_FALSE(browser.quit_dialog().is_open());
+}
+
+TEST_CASE("WebDAV Push: stall timeout and post-send finalize timeout trigger error and cleanup") {
+    const Gvfs::Timeouts fast{
+        .call = 2000ms,
+        .mount = 2000ms,
+        .push_stall = 120ms,
+        .push_finish = 280ms,
+    };
+    DavPushFixture fix{fast};
+    if (!fix.ready()) {
+        MESSAGE("no dbus-daemon: skipped");
+        return;
+    }
+    fix.ensure_connected();
+    auto shares = nordend::app::make_network_shares(*fix.lazy_gvfs, &fix.pool);
+    write_file_bytes(fix.src_dir / "hung.bin", "0123456789");
+
+    // 1. Stall timeout: no progress at all -> fails after push_stall, cleans up late reply.
+    std::optional<PushCall> held;
+    fix.backend->on_push = [&](PushCall call) { held = std::move(call); };
+    {
+        bool done = false;
+        nordend::fs::TransferResult res;
+        nordend::fs::TransferQueue queue{
+            fix.loop,
+            [](nordend::fs::TransferId, const nordend::fs::TransferRequest&,
+               const nordend::fs::TransferProgress&) {},
+            [](const nordend::fs::Conflict&, std::function<void(nordend::fs::Resolution)> ans) {
+                ans(nordend::fs::Resolution::cancel);
+            },
+            [&](nordend::fs::TransferId, const nordend::fs::TransferRequest&,
+                const nordend::fs::TransferResult& r) {
+                res = r;
+                done = true;
+            },
+        };
+        queue.set_upload_handler(shares.upload);
+        queue.submit({
+            .kind = nordend::fs::TransferKind::copy,
+            .source = fix.src_dir,
+            .names = {"hung.bin"},
+            .destination = fix.dav_mount,
+            .mount_table = fix.mountinfo_file,
+            .fstab = {},
+        });
+        REQUIRE(run_loop_until(fix.loop, [&] { return done; }, 2000ms));
+        REQUIRE(res.errors.size() == 1);
+        CHECK(res.errors[0].contains("hung.bin"));
+        CHECK(res.errors[0].contains("Server did not respond"));
+        CHECK(fix.lazy_gvfs->pending_cleanups() == 1);
+        REQUIRE(held.has_value());
+        const std::filesystem::path temp = FakeGvfsBackend::write_pushed_file(*held, fix.dav_mount);
+        fix.backend->reply_push_ok(*held);
+        REQUIRE(run_loop_until(fix.loop, [&] { return fix.lazy_gvfs->pending_cleanups() == 0; }));
+        CHECK_FALSE(std::filesystem::exists(temp));
+    }
+
+    // 2. Post-send finalize timeout: all bytes sent -> switches to push_finish (280ms), survives
+    // past push_stall (120ms), then times out at ~280ms.
+    held.reset();
+    fix.backend->on_push = [&](PushCall call) {
+        fix.backend->send_progress(call.sender, call.progress_obj_path, 10, 10);
+        held = std::move(call);
+    };
+    {
+        bool done = false;
+        nordend::fs::TransferResult res;
+        const auto start = std::chrono::steady_clock::now();
+        nordend::fs::TransferQueue queue{
+            fix.loop,
+            [](nordend::fs::TransferId, const nordend::fs::TransferRequest&,
+               const nordend::fs::TransferProgress&) {},
+            [](const nordend::fs::Conflict&, std::function<void(nordend::fs::Resolution)> ans) {
+                ans(nordend::fs::Resolution::cancel);
+            },
+            [&](nordend::fs::TransferId, const nordend::fs::TransferRequest&,
+                const nordend::fs::TransferResult& r) {
+                res = r;
+                done = true;
+            },
+        };
+        queue.set_upload_handler(shares.upload);
+        queue.submit({
+            .kind = nordend::fs::TransferKind::copy,
+            .source = fix.src_dir,
+            .names = {"hung.bin"},
+            .destination = fix.dav_mount,
+            .mount_table = fix.mountinfo_file,
+            .fstab = {},
+        });
+        REQUIRE(run_loop_until(fix.loop, [&] { return done; }, 2000ms));
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        CHECK(elapsed >= 220ms);
+        REQUIRE(res.errors.size() == 1);
+        CHECK(res.errors[0].contains("hung.bin"));
+        CHECK(res.errors[0].contains("Server did not respond"));
+        fix.lazy_gvfs->abandon_cleanups();
+    }
+}
+
+TEST_CASE("WebDAV Push: share unmount and bus loss finish with error") {
+    DavPushFixture fix;
+    if (!fix.ready()) {
+        MESSAGE("no dbus-daemon: skipped");
+        return;
+    }
+    fix.ensure_connected();
+    auto shares = nordend::app::make_network_shares(*fix.lazy_gvfs, &fix.pool);
+    write_file_bytes(fix.src_dir / "drop.bin", "payload");
+
+    // 1. Unmount signal while Push is in flight ends with error.
+    fix.backend->on_push = [&](PushCall) { fix.daemon->emit_unmounted(fix.dav_entry); };
+    {
+        bool done = false;
+        nordend::fs::TransferResult res;
+        nordend::fs::TransferQueue queue{
+            fix.loop,
+            [](nordend::fs::TransferId, const nordend::fs::TransferRequest&,
+               const nordend::fs::TransferProgress&) {},
+            [](const nordend::fs::Conflict&, std::function<void(nordend::fs::Resolution)> ans) {
+                ans(nordend::fs::Resolution::cancel);
+            },
+            [&](nordend::fs::TransferId, const nordend::fs::TransferRequest&,
+                const nordend::fs::TransferResult& r) {
+                res = r;
+                done = true;
+            },
+        };
+        queue.set_upload_handler(shares.upload);
+        queue.submit({
+            .kind = nordend::fs::TransferKind::copy,
+            .source = fix.src_dir,
+            .names = {"drop.bin"},
+            .destination = fix.dav_mount,
+            .mount_table = fix.mountinfo_file,
+            .fstab = {},
+        });
+        REQUIRE(run_loop_until(fix.loop, [&] { return done; }));
+        REQUIRE(res.errors.size() == 1);
+        CHECK(res.errors[0].contains("drop.bin"));
+    }
+
+    // 2. Re-mount, start Push, then kill dbus-daemon -> ends immediately with error.
+    fix.daemon->emit_mounted(fix.dav_entry);
+    REQUIRE(
+        run_loop_until(fix.loop, [&] { return fix.lazy_gvfs->client()->mounts().size() == 1; }));
+    fix.backend->on_push = [&](PushCall) { fix.private_bus.kill(); };
+    {
+        bool done = false;
+        nordend::fs::TransferResult res;
+        nordend::fs::TransferQueue queue{
+            fix.loop,
+            [](nordend::fs::TransferId, const nordend::fs::TransferRequest&,
+               const nordend::fs::TransferProgress&) {},
+            [](const nordend::fs::Conflict&, std::function<void(nordend::fs::Resolution)> ans) {
+                ans(nordend::fs::Resolution::cancel);
+            },
+            [&](nordend::fs::TransferId, const nordend::fs::TransferRequest&,
+                const nordend::fs::TransferResult& r) {
+                res = r;
+                done = true;
+            },
+        };
+        queue.set_upload_handler(shares.upload);
+        queue.submit({
+            .kind = nordend::fs::TransferKind::copy,
+            .source = fix.src_dir,
+            .names = {"drop.bin"},
+            .destination = fix.dav_mount,
+            .mount_table = fix.mountinfo_file,
+            .fstab = {},
+        });
+        REQUIRE(run_loop_until(fix.loop, [&] { return done; }));
+        REQUIRE(res.errors.size() == 1);
+        CHECK(res.errors[0].contains("drop.bin"));
+    }
+}
+
+TEST_CASE("WebDAV Push: NotSupported before progress falls back to FUSE copy") {
+    DavPushFixture fix;
+    if (!fix.ready()) {
+        MESSAGE("no dbus-daemon: skipped");
+        return;
+    }
+    fix.ensure_connected();
+    auto shares = nordend::app::make_network_shares(*fix.lazy_gvfs, &fix.pool);
+    write_file_bytes(fix.src_dir / "fallback.txt", "via-fuse");
+
+    int push_attempts = 0;
+    fix.backend->on_push = [&](PushCall call) {
+        ++push_attempts;
+        fix.backend->reply_push_error(call, kGioNotSupported, "Operation not supported");
+    };
+
+    bool done = false;
+    nordend::fs::TransferResult res;
+    nordend::fs::TransferQueue queue{
+        fix.loop,
+        [](nordend::fs::TransferId, const nordend::fs::TransferRequest&,
+           const nordend::fs::TransferProgress&) {},
+        [](const nordend::fs::Conflict&, std::function<void(nordend::fs::Resolution)> ans) {
+            ans(nordend::fs::Resolution::cancel);
+        },
+        [&](nordend::fs::TransferId, const nordend::fs::TransferRequest&,
+            const nordend::fs::TransferResult& r) {
+            res = r;
+            done = true;
+        },
+    };
+    queue.set_upload_handler(shares.upload);
+    queue.submit({
+        .kind = nordend::fs::TransferKind::copy,
+        .source = fix.src_dir,
+        .names = {"fallback.txt"},
+        .destination = fix.dav_mount,
+        .mount_table = fix.mountinfo_file,
+        .fstab = {},
+    });
+    REQUIRE(run_loop_until(fix.loop, [&] { return done; }));
+    CHECK(push_attempts == 1);
+    CHECK(res.errors.empty());
+    CHECK(read_file_bytes(fix.dav_mount / "fallback.txt") == "via-fuse");
+}
+
+TEST_CASE("WebDAV Push: destroying Gvfs client in flight completes with error without UAF") {
+    DavPushFixture fix;
+    if (!fix.ready()) {
+        MESSAGE("no dbus-daemon: skipped");
+        return;
+    }
+    fix.ensure_connected();
+    write_file_bytes(fix.src_dir / "vanish.bin", "payload");
+
+    bool push_arrived = false;
+    fix.backend->on_push = [&](PushCall) { push_arrived = true; };
+
+    const int raw_fd = ::open((fix.src_dir / "vanish.bin").c_str(), O_RDONLY | O_CLOEXEC);
+    REQUIRE(raw_fd >= 0);
+
+    bool done = false;
+    GvfsError err;
+    const Gvfs::PushId id = fix.lazy_gvfs->client()->push(
+        Gvfs::PushRequest{
+            .mount_point = fix.dav_mount,
+            .remote_path = "/.nordend-part-destroy",
+            .part_path = fix.dav_mount / ".nordend-part-destroy",
+            .source_fd = dbus::UniqueFd{raw_fd},
+            .size = 7,
+        },
+        {}, [&](const GvfsError& e, bool cleanup) {
+            err = e;
+            CHECK_FALSE(cleanup);
+            done = true;
+        });
+    REQUIRE(id != 0);
+    REQUIRE(run_loop_until(fix.loop, [&] { return push_arrived; }));
+
+    // Destroy LazyGvfs (and Gvfs) while Push is still pending.
+    fix.lazy_gvfs.reset();
+    CHECK(done);
+    CHECK(err.kind == GvfsErrorKind::no_gvfs);
+}
+
+TEST_CASE("WebDAV Push: pause shows pausing after current file and pauses before next file") {
+    DavPushFixture fix;
+    if (!fix.ready()) {
+        MESSAGE("no dbus-daemon: skipped");
+        return;
+    }
+    fix.ensure_connected();
+    write_file_bytes(fix.src_dir / "one.bin", "first-file");
+    write_file_bytes(fix.src_dir / "two.bin", "second-file");
+
+    std::vector<PushCall> calls;
+    fix.backend->on_push = [&](PushCall call) { calls.push_back(std::move(call)); };
+
+    nordend::fs::DirectoryWatcher watcher{fix.loop};
+    nordend::views::Browser browser{
+        fix.loop, fix.pool,
+        watcher,  nordend::fs::MimeDatabase::load(),
+        [] {},    [](nordend::ui::CursorShape) {},
+    };
+    browser.set_mountinfo(fix.mountinfo_file);
+    browser.set_network_shares(nordend::app::make_network_shares(*fix.lazy_gvfs, &fix.pool));
+
+    // Use single copier thread via TransferQueue directly? Browser uses default threads, so copy
+    // two separate transfers queued one after another (or verify pausing text during active Push).
+    browser.open(fix.src_dir);
+    browser.set_mode(nordend::views::Browser::Mode::details);
+    REQUIRE(run_loop_until(fix.loop, [&] { return !browser.loading(); }));
+    browser.details().folder()->select_name("one.bin");
+    browser.take_selection(false);
+    browser.open(fix.dav_mount);
+    REQUIRE(run_loop_until(fix.loop, [&] {
+        return browser.details().folder() && browser.details().folder()->path() == fix.dav_mount &&
+               !browser.details().folder()->model().loading();
+    }));
+    browser.paste();
+    REQUIRE(run_loop_until(fix.loop, [&] { return calls.size() == 1; }));
+
+    // Queue a second copy while the first is uploading.
+    browser.open(fix.src_dir);
+    REQUIRE(run_loop_until(fix.loop, [&] {
+        return browser.details().folder() && browser.details().folder()->path() == fix.src_dir &&
+               !browser.details().folder()->model().loading();
+    }));
+    browser.details().folder()->select_name("two.bin");
+    browser.take_selection(false);
+    browser.open(fix.dav_mount);
+    REQUIRE(run_loop_until(fix.loop, [&] {
+        return browser.details().folder() && browser.details().folder()->path() == fix.dav_mount &&
+               !browser.details().folder()->model().loading();
+    }));
+    browser.paste();
+
+    // Wait for uploading flag to reach Browser, then pause: must NOT pretend it is already paused.
+    REQUIRE(run_loop_until(fix.loop, [&] {
+        browser.toggle_pause_transfer();
+        const auto st = browser.status_bar().transfer();
+        const bool ok = st.has_value() && st->text.contains("Pausing after current file");
+        if (!ok) {
+            browser.toggle_pause_transfer();
+        }
+        return ok;
+    }));
+    const auto status = browser.status_bar().transfer();
+    REQUIRE(status.has_value());
+    if (status) {
+        CHECK(status->text.contains("Pausing after current file"));
+    }
+
+    // Finish the first file: the second transfer stays paused until resumed.
+    FakeGvfsBackend::write_pushed_file(calls.front(), fix.dav_mount);
+    fix.backend->reply_push_ok(calls.front());
+    REQUIRE(run_loop_until(fix.loop, [&] { return browser.transfers_pending() == 1; }));
+    run_loop_for(fix.loop, 100ms);
+    CHECK(calls.size() == 1);
+    const auto paused_status = browser.status_bar().transfer();
+    REQUIRE(paused_status.has_value());
+    if (paused_status) {
+        CHECK(paused_status->text.starts_with("Paused"));
+    }
+
+    // Resume: second file uploads and finishes.
+    browser.toggle_pause_transfer();
+    REQUIRE(run_loop_until(fix.loop, [&] { return calls.size() == 2; }));
+    FakeGvfsBackend::write_pushed_file(calls.back(), fix.dav_mount);
+    fix.backend->reply_push_ok(calls.back());
+    REQUIRE(run_loop_until(fix.loop, [&] { return browser.transfers_pending() == 0; }));
+    CHECK(read_file_bytes(fix.dav_mount / "one.bin") == "first-file");
+    CHECK(read_file_bytes(fix.dav_mount / "two.bin") == "second-file");
+}
+
+namespace {
+
+struct ReviewCopy {
+    bool done{false};
+    nordend::fs::TransferResult result;
+    nordend::fs::TransferQueue queue;
+
+    ReviewCopy(DavPushFixture& fix, const nordend::fs::TransferCallbacks::Upload& upload,
+               const std::string& name)
+        : queue{fix.loop,
+                [](nordend::fs::TransferId, const nordend::fs::TransferRequest&,
+                   const nordend::fs::TransferProgress&) {},
+                [](const nordend::fs::Conflict&, std::function<void(nordend::fs::Resolution)> ans) {
+                    ans(nordend::fs::Resolution::cancel);
+                },
+                [this](nordend::fs::TransferId, const nordend::fs::TransferRequest&,
+                       const nordend::fs::TransferResult& r) {
+                    result = r;
+                    done = true;
+                }} {
+        queue.set_upload_handler(upload);
+        queue.submit({.kind = nordend::fs::TransferKind::copy,
+                      .source = fix.src_dir,
+                      .names = {name},
+                      .destination = fix.dav_mount,
+                      .mount_table = fix.mountinfo_file,
+                      .fstab = {}});
+    }
+};
+
+}  // namespace
+
+TEST_CASE("WebDAV Push: a cancelled upload still arriving does not touch the next copy") {
+    DavPushFixture fix;
+    if (!fix.ready()) {
+        MESSAGE("no dbus-daemon: skipped");
+        return;
+    }
+    fix.ensure_connected();
+    auto shares = nordend::app::make_network_shares(*fix.lazy_gvfs, &fix.pool);
+    write_file_bytes(fix.src_dir / "first.bin", "AAAAAAAAAA");
+    write_file_bytes(fix.src_dir / "second.bin", "BBBBBBBBBB");
+    std::vector<PushCall> calls;
+    fix.backend->on_push = [&](PushCall call) { calls.push_back(std::move(call)); };
+
+    ReviewCopy first{fix, shares.upload, "first.bin"};
+    REQUIRE(run_loop_until(fix.loop, [&] { return calls.size() == 1; }));
+    first.queue.cancel();
+    REQUIRE(run_loop_until(fix.loop,
+                           [&] { return first.done && fix.lazy_gvfs->pending_cleanups() == 1; }));
+
+    ReviewCopy second{fix, shares.upload, "second.bin"};
+    REQUIRE(run_loop_until(fix.loop, [&] { return calls.size() == 2; }));
+    CHECK(calls[0].remote_path != calls[1].remote_path);
+    // Random 64-bit hex suffix: "/.nordend-part-" + 16 hex characters.
+    for (const PushCall& call : calls) {
+        REQUIRE(call.remote_path.starts_with("/.nordend-part-"));
+        const std::string_view suffix = std::string_view{call.remote_path}.substr(15);
+        CHECK(suffix.size() == 16);
+        CHECK(std::ranges::all_of(
+            suffix, [](char ch) { return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'); }));
+    }
+
+    SUBCASE("the late file lands over the new one") {
+        FakeGvfsBackend::write_pushed_file(calls[1], fix.dav_mount);
+        FakeGvfsBackend::write_pushed_file(calls[0], fix.dav_mount);
+        fix.backend->reply_push_ok(calls[1]);
+        REQUIRE(run_loop_until(fix.loop, [&] { return second.done; }));
+    }
+    SUBCASE("the late cleanup runs once the new one has landed") {
+        FakeGvfsBackend::write_pushed_file(calls[0], fix.dav_mount);
+        FakeGvfsBackend::write_pushed_file(calls[1], fix.dav_mount);
+        fix.backend->reply_push_ok(calls[0]);
+        REQUIRE(run_loop_until(fix.loop, [&] { return fix.lazy_gvfs->pending_cleanups() == 0; }));
+        fix.backend->reply_push_ok(calls[1]);
+        REQUIRE(run_loop_until(fix.loop, [&] { return second.done; }));
+    }
+    CAPTURE(second.result.errors.size());
+    CHECK(second.result.errors.empty());
+    REQUIRE(std::filesystem::exists(fix.dav_mount / "second.bin"));
+    CHECK(read_file_bytes(fix.dav_mount / "second.bin") == "BBBBBBBBBB");
+}
+
+TEST_CASE("WebDAV Push: an upload sent again after 100% is not timed out while it moves") {
+    DavPushFixture fix{
+        {.call = 2000ms, .mount = 2000ms, .push_stall = 400ms, .push_finish = 500ms}};
+    if (!fix.ready()) {
+        MESSAGE("no dbus-daemon: skipped");
+        return;
+    }
+    fix.ensure_connected();
+    auto shares = nordend::app::make_network_shares(*fix.lazy_gvfs, &fix.pool);
+    write_file_bytes(fix.src_dir / "again.bin", "0123456789");
+    std::optional<PushCall> held;
+    std::uint64_t sent = 0;
+    fix.backend->on_push = [&](PushCall call) {
+        fix.backend->send_progress(call.sender, call.progress_obj_path, 10, 10);
+        held = std::move(call);
+    };
+    ReviewCopy copy{fix, shares.upload, "again.bin"};
+    REQUIRE(run_loop_until(fix.loop, [&] { return held.has_value(); }));
+    // A 401 after the whole body: libsoup sends it again from zero.
+    const auto tick = fix.loop.add_timer(100ms, 100ms, [&] {
+        if (sent < 9) {
+            fix.backend->send_progress(held->sender, held->progress_obj_path, ++sent, 10);
+        } else if (sent == 9) {
+            ++sent;
+            FakeGvfsBackend::write_pushed_file(*held, fix.dav_mount);
+            fix.backend->reply_push_ok(*held);
+        }
+    });
+    REQUIRE(run_loop_until(fix.loop, [&] { return copy.done; }, 4000ms));
+    fix.loop.remove(tick);
+    CAPTURE(sent);
+    CHECK(copy.result.errors.empty());
+}
+
+TEST_CASE("WebDAV Push: pending cleanup after timeout does not block disconnecting the share") {
+    const Gvfs::Timeouts fast{
+        .call = 2000ms,
+        .mount = 2000ms,
+        .push_stall = 120ms,
+        .push_finish = 280ms,
+    };
+    DavPushFixture fix{fast};
+    if (!fix.ready()) {
+        MESSAGE("no dbus-daemon: skipped");
+        return;
+    }
+    fix.ensure_connected();
+    write_file_bytes(fix.src_dir / "stalled.bin", "payload-for-stall");
+
+    std::optional<PushCall> held;
+    fix.backend->on_push = [&](PushCall call) { held = std::move(call); };
+
+    nordend::fs::DirectoryWatcher watcher{fix.loop};
+    nordend::views::Browser browser{
+        fix.loop, fix.pool,
+        watcher,  nordend::fs::MimeDatabase::load(),
+        [] {},    [](nordend::ui::CursorShape) {},
+    };
+    browser.set_mountinfo(fix.mountinfo_file);
+    browser.set_network_shares(nordend::app::make_network_shares(*fix.lazy_gvfs, &fix.pool));
+
+    nordend::fs::Place dav_place;
+    dav_place.section = nordend::fs::Place::Section::network;
+    dav_place.label = "Cloud";
+    dav_place.path = fix.dav_mount;
+    dav_place.disk.mounted = true;
+    dav_place.network.uri = "davs://cloud.example/dav";
+    dav_place.network.mounted = true;
+    dav_place.network.mount_point = fix.dav_mount;
+    dav_place.network.dbus_id = fix.dav_entry.dbus_id;
+    dav_place.network.object_path = fix.dav_entry.object_path;
+    browser.set_places({dav_place});
+
+    browser.open(fix.src_dir);
+    browser.set_mode(nordend::views::Browser::Mode::details);
+    REQUIRE(run_loop_until(fix.loop, [&] { return !browser.loading(); }));
+    browser.details().folder()->select_name("stalled.bin");
+    browser.take_selection(false);
+    browser.open(fix.dav_mount);
+    REQUIRE(run_loop_until(fix.loop, [&] {
+        return browser.details().folder() && browser.details().folder()->path() == fix.dav_mount &&
+               !browser.details().folder()->model().loading();
+    }));
+    browser.paste();
+
+    REQUIRE(run_loop_until(fix.loop, [&] { return held.has_value(); }));
+    REQUIRE(run_loop_until(fix.loop, [&] { return browser.transfers_pending() == 0; }, 2000ms));
+    CHECK(fix.lazy_gvfs->pending_cleanups() == 1);
+
+    // Background cleanup alone must not block disconnecting the share.
+    browser.unmount_network_place(dav_place);
+    CHECK_FALSE(browser.status_bar().message().contains("cannot be disconnected"));
+    REQUIRE(run_loop_until(fix.loop, [&] { return fix.backend->unmount_calls == 1; }));
+
+    // Once the share disappears, the waiting cleanup ends too.
+    fix.daemon->emit_unmounted(fix.dav_entry);
+    REQUIRE(run_loop_until(fix.loop, [&] { return fix.lazy_gvfs->pending_cleanups() == 0; }));
 }
