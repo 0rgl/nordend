@@ -366,6 +366,20 @@ bool is_phone_path(std::string_view mountinfo, const std::filesystem::path& path
     return !resolved.empty() && matches_phone_mount(deepest_mount(mounts, resolved), resolved);
 }
 
+std::filesystem::path resolve_local_path(std::string_view mountinfo,
+                                         const std::filesystem::path& path, bool follow_last) {
+    if (!path.is_absolute()) {
+        return {};
+    }
+    std::vector<NormalizedMount> mounts;
+    for (MountEntry& entry : every_mount(mountinfo)) {
+        mounts.push_back(
+            {.point = normalize_path_text(entry.point), .type = std::move(entry.type)});
+    }
+    const std::string resolved = resolve_local_path(mounts, path, follow_last);
+    return resolved.empty() ? std::filesystem::path{} : std::filesystem::path{resolved};
+}
+
 bool is_phone_root(std::string_view mountinfo, const std::filesystem::path& path) {
     if (!path.is_absolute() || !has_phone_mount_hint(mountinfo)) {
         return false;
