@@ -30,6 +30,8 @@ struct PaletteItem {
     bool path{false};
     std::function<void()> quick_look;
     std::function<void()> open;
+    // Dim secondary text shown at the right in place of a shortcut (searched too); may be empty.
+    std::string detail{};  // NOLINT(readability-redundant-member-init): designated initializers
 };
 
 // The command palette (Ctrl+K, ROADMAP 8a): a card at the top of the window with a field and the
@@ -203,5 +205,17 @@ struct LabelRun {
                                               std::span<const std::size_t> positions, bool path,
                                               float room,
                                               const std::function<float(std::string_view)>& width);
+
+// Horizontal space given to a row's label and right-hand detail so a long detail shortens
+// instead of covering the label.
+struct RowRoom {
+    float label{0.0F};
+    float detail{0.0F};
+
+    bool operator==(const RowRoom&) const = default;
+};
+
+[[nodiscard]] RowRoom split_palette_row(float avail, float label_width, float detail_width,
+                                        float gap) noexcept;
 
 }  // namespace nordend::views
