@@ -1154,6 +1154,7 @@ struct Gvfs::Impl {
         std::vector<MountKey> baseline_mounts;
         bool mount_location_done{false};
         bool mount_location_created{false};
+        bool list_refresh_in_flight{false};
         bool prompted{false};
         bool allow_cancel_retry{false};
         bool retried_after_cancel{false};
@@ -1504,8 +1505,8 @@ struct Gvfs::Impl {
         if (op.cancelled || op.finished) {
             return;
         }
-        const bool cleanup_now =
-            op.mount_location_done && op.mount_location_created && op.prompted && op.baseline_known;
+        const bool cleanup_now = op.mount_location_done && op.mount_location_created &&
+                                 !op.list_refresh_in_flight && op.prompted && op.baseline_known;
         const GvfsMountSpec cleanup_spec = cleanup_now ? op.spec : GvfsMountSpec{};
         const std::vector<MountKey> cleanup_baseline =
             cleanup_now ? op.baseline_mounts : std::vector<MountKey>{};
@@ -2321,7 +2322,8 @@ struct Gvfs::Impl {
         return server->add_interface(op.op_path, std::move(iface));
     }
 
-    void refresh_mount_list_for(MountId id, const PendingMount& op) {
+    void refresh_mount_list_for(MountId id, PendingMount& op) {
+        op.list_refresh_in_flight = true;
         const GvfsMountSpec spec = op.spec;
         const bool created = op.mount_location_created;
         const bool prompted = op.prompted;
@@ -2332,7 +2334,8 @@ struct Gvfs::Impl {
                 if (!*guard) {
                     return;
                 }
-                if (!pending_mounts.contains(id)) {
+                const auto found_op = pending_mounts.find(id);
+                if (found_op == pending_mounts.end()) {
                     if (ok && created && prompted) {
                         if (const GvfsMount* const stale =
                                 find_cleanup_mount(spec, baseline_known, baseline);
@@ -2342,6 +2345,7 @@ struct Gvfs::Impl {
                     }
                     return;
                 }
+                found_op->second->list_refresh_in_flight = false;
                 complete_mount_from_list(id, /*allow_refresh=*/false);
             });
     }
