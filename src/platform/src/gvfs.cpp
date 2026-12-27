@@ -872,24 +872,23 @@ std::expected<ParsedGvfsUri, GvfsError> parse_gvfs_uri(std::string_view uri) {
     out.had_password = had_password;
 
     if (is_smb) {
+        if (segments.empty()) {
+            return std::unexpected(
+                GvfsError{GvfsErrorKind::invalid_uri,
+                          core::tr("SMB address needs a share name, e.g. smb://server/share")});
+        }
         // smb keeps IPv6 brackets and folds UTF-8 names (gvfs client/smburi.c).
         const std::string server =
             is_ipv6 ? ("[" + decoded_host + "]") : normalize_smb_name(decoded_host);
-        if (segments.empty()) {
-            out.spec.set("type", "smb-server");
-            out.spec.set("server", server);
-            out.path = "/";
-        } else {
-            const std::string& share = segments.front();
-            if (share == "." || share == "..") {
-                return fail();
-            }
-            out.spec.set("type", "smb-share");
-            out.spec.set("server", server);
-            out.spec.set("share", normalize_smb_name(share));
-            out.path = canonicalize_segments(
-                std::span<const std::string>{segments.data() + 1, segments.size() - 1});
+        const std::string& share = segments.front();
+        if (share == "." || share == "..") {
+            return fail();
         }
+        out.spec.set("type", "smb-share");
+        out.spec.set("server", server);
+        out.spec.set("share", normalize_smb_name(share));
+        out.path = canonicalize_segments(
+            std::span<const std::string>{segments.data() + 1, segments.size() - 1});
         if (has_port && port != 445U) {
             out.spec.set("port", std::to_string(port));
         }
@@ -2520,6 +2519,14 @@ struct Gvfs::Impl {
 
     MountId start_mount(const GvfsMountSpec& spec, std::string_view path, MountCallbacks callbacks,
                         MountDone done) {
+        if (spec.type() == "smb-server") {
+            if (done) {
+                done({}, GvfsError{
+                             GvfsErrorKind::invalid_uri,
+                             core::tr("SMB address needs a share name, e.g. smb://server/share")});
+            }
+            return 0;
+        }
         if (!available()) {
             if (done) {
                 done({}, GvfsError{GvfsErrorKind::no_gvfs, core::tr("gvfs is not available")});
@@ -3304,6 +3311,12 @@ std::vector<fs::Place> LazyGvfs::apply(std::vector<fs::Place> places) {
 
 Gvfs::MountId LazyGvfs::mount(std::string_view uri, Gvfs::MountCallbacks callbacks,
                               Gvfs::MountDone done) {
+    if (const auto parsed = parse_gvfs_uri(uri); !parsed) {
+        if (done) {
+            done({}, parsed.error());
+        }
+        return 0;
+    }
     return ensure().mount(uri, std::move(callbacks), std::move(done));
 }
 
