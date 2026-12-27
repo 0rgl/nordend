@@ -254,7 +254,7 @@ fs::TransferCallbacks::Upload make_uploader(platform::LazyGvfs& gvfs, core::Work
                     .background_cleanup = started,
                 };
             }
-            wait->cv.wait_for(lock, std::chrono::milliseconds{10});
+            wait->cv.wait_for(lock, std::chrono::milliseconds{100});
         }
     };
 }
