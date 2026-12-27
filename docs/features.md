@@ -705,11 +705,13 @@ README's [What's next](../README.md#whats-next).
   window and can be pasted; "Remember password" is off until you tick it. An unencrypted connection
   says so first, and Enter never accepts an unknown certificate or SSH key. Thumbnails already made
   are shown there, but no file is read to make one. Without such bookmarks gvfs is not contacted.
-  A share is also opened by typing its address in the header (Ctrl+L): `smb://server/share`,
-  `sftp://user@server/folder`, `davs://…`. For Nextcloud, `nextcloud://user@server` is enough, with
-  the folder it is installed in after the server if it has one. The share is listed in NETWORK while
-  it is connected; "Add to Sidebar" or Ctrl+D in one of its folders bookmarks the address. Delete
-  ("Delete from Server…" in the menu) asks first, because the share has no trash Nordend can use.
+  A share is also opened by typing its address in Ctrl+L or through **Connect to Server…** in
+  Ctrl+K (`smb://server/share`, `sftp://user@server/folder`, `davs://…`, or
+  `nextcloud://user@server`, with its install folder after the server if it has one). The share is
+  listed in NETWORK while connected; "Add to Sidebar" or Ctrl+D bookmarks it. Ctrl+K offers
+  **Go to …**, **Disconnect …** and **Remove … from Sidebar** (bookmark only), with the protocol
+  and server shown and searchable. Delete ("Delete from Server…" in the menu) asks first,
+  because the share has no trash Nordend can use.
 - **Phones and cameras:** a phone (MTP) or camera (PTP) plugged in over USB appears in **DRIVES**,
   dimmed until you click it. The click connects it through gvfs and opens it; the icon on its row
   cancels or disconnects. You can open files there and copy them to the computer, but not write,
