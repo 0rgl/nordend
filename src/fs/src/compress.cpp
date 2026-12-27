@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <format>
 #include <functional>
+#include <map>
 #include <optional>
 #include <random>
 #include <span>
@@ -306,6 +307,7 @@ public:
             return std::move(result_);
         }
         mounts_ = read_proc_file(request_.mount_table);
+        has_gvfs_ = mounts_.contains("fuse.gvfsd-fuse");
         if (is_phone_path(mounts_, request_.destination)) {
             result_.refused = phone_read_only_text();
             return std::move(result_);
@@ -399,6 +401,17 @@ private:
         result_.errors.push_back(std::format("{}: {}", name, why));
     }
 
+    bool on_gvfs(dev_t device) {
+        if (!has_gvfs_) {
+            return false;
+        }
+        const auto [it, added] = on_gvfs_.try_emplace(device, false);
+        if (added) {
+            it->second = mount_type_of(mounts_, device) == "fuse.gvfsd-fuse";
+        }
+        return it->second;
+    }
+
     // Everything at top, in name order, without following links (a stack, not recursion: a
     // tree may be deeper than the stack would allow).
     void walk(const std::string& top) {
@@ -430,6 +443,10 @@ private:
                 continue;
             }
             if (S_ISREG(item.info.st_mode)) {
+                if ((item.info.st_mode & (S_IXUSR | S_IXGRP | S_IXOTH)) != 0 &&
+                    on_gvfs(item.info.st_dev) && gvfs_invents_execute(at, mounts_)) {
+                    item.info.st_mode &= ~static_cast<mode_t>(S_IXUSR | S_IXGRP | S_IXOTH);
+                }
                 progress_.bytes_total += static_cast<std::uint64_t>(item.info.st_size);
                 ++progress_.files_total;
                 items_.push_back(std::move(item));
@@ -829,6 +846,8 @@ private:
     TransferProgress progress_;
     TransferResult result_;
     std::string mounts_;
+    bool has_gvfs_{false};
+    std::map<dev_t, bool> on_gvfs_;
     std::filesystem::path temporary_;
     int fd_{-1};
 };
