@@ -312,3 +312,116 @@ TEST_CASE("probes: removable media and autofs programs move off fixed local dire
     REQUIRE(run_until(
         loop, [&] { return usb_prog_done && autofs_from_root_done && autofs_from_home_done; }));
 }
+
+TEST_CASE("a dead gvfs share does not hold looks at another share") {
+    const TempDir dir;
+    EventLoop loop;
+    ProbeLanes lanes{
+        loop, dir.write("mountinfo",
+                        "22 1 0:21 / / rw,relatime - ext4 /dev/a rw\n"
+                        "40 22 0:40 / /run/user/1000/gvfs rw - fuse.gvfsd-fuse gvfsd-fuse rw\n")};
+    std::promise<void> gate;
+    const std::shared_future<void> ready = gate.get_future().share();
+    bool healthy = false;
+    lanes.submit(
+        "/run/user/1000/gvfs/sftp:host=dead/a",
+        [ready](const CancelToken& /*token*/) {
+            ready.wait();
+            return 0;
+        },
+        [](int /*value*/) {});
+    lanes.submit(
+        "/run/user/1000/gvfs/sftp:host=alive/a", [](const CancelToken& /*token*/) { return 1; },
+        [&](int /*value*/) { healthy = true; });
+    CHECK(run_until(loop, [&] { return healthy; }));
+    gate.set_value();
+    run_until(loop, [&] { return healthy; });
+}
+
+TEST_CASE("probes: kio-fuse shares isolate, cross-share symlinks forward, and idle lanes expire") {
+    const TempDir dir;
+    const std::filesystem::path gvfs = dir.path / "gvfs";
+    const std::filesystem::path share_a = gvfs / "sftp:host=a";
+    const std::filesystem::path share_b = gvfs / "sftp:host=b";
+    const std::filesystem::path kio = dir.path / "kio";
+    std::filesystem::create_directories(share_a);
+    std::filesystem::create_directories(share_b / "target");
+    std::filesystem::create_directories(kio / "smb");
+    std::filesystem::create_directories(kio / "sftp");
+    std::filesystem::create_directory_symlink("../sftp:host=b/target", share_a / "to_b");
+    std::filesystem::create_directory_symlink(share_b / "target", share_a / "to_b_abs");
+
+    const std::filesystem::path mountinfo =
+        dir.write("mountinfo",
+                  "22 1 0:21 / / rw,relatime - ext4 /dev/a rw\n"
+                  "40 22 0:40 / " +
+                      gvfs.string() +
+                      " rw - fuse.gvfsd-fuse gvfsd-fuse rw\n"
+                      "41 22 0:41 / " +
+                      kio.string() + " rw - fuse.kio-fuse kio-fuse rw\n");
+    EventLoop loop;
+    ProbeLanes lanes{loop, mountinfo, std::chrono::milliseconds{40}};
+
+    // Separate kio-fuse top-level entries do not block each other.
+    std::promise<void> kio_gate;
+    const std::shared_future<void> kio_ready = kio_gate.get_future().share();
+    bool kio_other_done = false;
+    lanes.submit(
+        kio / "smb" / "dead",
+        [kio_ready](const CancelToken& /*token*/) {
+            kio_ready.wait();
+            return 0;
+        },
+        [](int /*value*/) {});
+    lanes.submit(
+        kio / "sftp" / "alive", [](const CancelToken& /*token*/) { return 1; },
+        [&](int /*value*/) { kio_other_done = true; });
+    REQUIRE(run_until(loop, [&] { return kio_other_done; }));
+    kio_gate.set_value();
+
+    // Symlinks from share A to share B (relative and absolute) run on share B's lane, not share
+    // A's.
+    std::promise<void> b_gate;
+    const std::shared_future<void> b_ready = b_gate.get_future().share();
+    std::thread::id b_tid{};
+    std::thread::id rel_tid{};
+    std::thread::id abs_tid{};
+    bool a_done = false;
+    bool rel_done = false;
+    bool abs_done = false;
+
+    lanes.submit(
+        share_b / "target",
+        [b_ready](const CancelToken& /*token*/) {
+            b_ready.wait();
+            return std::this_thread::get_id();
+        },
+        [&](std::thread::id tid) { b_tid = tid; });
+    lanes.submit(
+        share_a / "to_b", [](const CancelToken& /*token*/) { return std::this_thread::get_id(); },
+        [&](std::thread::id tid) {
+            rel_tid = tid;
+            rel_done = true;
+        });
+    lanes.submit(
+        share_a / "to_b_abs",
+        [](const CancelToken& /*token*/) { return std::this_thread::get_id(); },
+        [&](std::thread::id tid) {
+            abs_tid = tid;
+            abs_done = true;
+        });
+    lanes.submit(
+        share_a, [](const CancelToken& /*token*/) { return 1; }, [&](int /*v*/) { a_done = true; });
+
+    REQUIRE(run_until(loop, [&] { return a_done; }));
+    CHECK_FALSE(rel_done);
+    CHECK_FALSE(abs_done);
+
+    b_gate.set_value();
+    REQUIRE(run_until(loop, [&] { return rel_done && abs_done; }));
+    CHECK(rel_tid == b_tid);
+    CHECK(abs_tid == b_tid);
+
+    // Idle per-share threads exit and drop their lanes.
+    REQUIRE(run_until(loop, [&] { return lanes.lane_count() == 0; }));
+}

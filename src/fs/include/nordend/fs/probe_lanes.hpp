@@ -36,8 +36,11 @@ public:
 
     // mountinfo: the mount table, read again when the kernel says it changed.
     explicit ProbeLanes(core::EventLoop& loop,
-                        std::filesystem::path mountinfo = "/proc/self/mountinfo");
+                        std::filesystem::path mountinfo = "/proc/self/mountinfo",
+                        std::chrono::milliseconds idle = kIdle);
     ~ProbeLanes();
+
+    [[nodiscard]] std::size_t lane_count() const noexcept { return lanes_.size(); }
 
     ProbeLanes(const ProbeLanes&) = delete;
     ProbeLanes& operator=(const ProbeLanes&) = delete;
@@ -110,9 +113,16 @@ private:
     struct MountTable {
         std::vector<std::filesystem::path> points;  // longest first
         std::vector<bool> risky;                    // parallel to points
+        std::vector<bool> per_share;                // fuse.gvfsd-fuse, fuse.kio-fuse
     };
 
     using Mounts = std::shared_ptr<const MountTable>;
+
+    [[nodiscard]] static std::filesystem::path lane_root_for(const MountTable& table,
+                                                             const std::filesystem::path& path);
+    [[nodiscard]] static std::optional<Resume> leaves_lane(const Resume& at,
+                                                           const std::filesystem::path& lane_root,
+                                                           const MountTable& table);
 
     struct Job {
         std::filesystem::path path;
@@ -128,7 +138,9 @@ private:
 
     struct Lane {
         std::filesystem::path point;
+        std::chrono::milliseconds idle{kIdle};
         std::function<void(Job)> forward;  // to another mount's lane, on the loop thread
+        std::function<void()> on_idle;     // removes an idle lane on the loop thread
         std::mutex mutex;
         std::condition_variable wake;
         std::deque<Job> jobs;
@@ -142,6 +154,7 @@ private:
 
     core::EventLoop& loop_;
     std::filesystem::path mountinfo_;
+    std::chrono::milliseconds idle_{kIdle};
     int mountinfo_fd_{-1};
     core::EventLoop::SourceId mountinfo_source_{0};
     bool mounts_read_{false};
