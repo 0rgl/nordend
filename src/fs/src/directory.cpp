@@ -144,8 +144,10 @@ ReadResult read_directory(const std::filesystem::path& path, const core::CancelT
         return result;
     }
     const bool mount_root = is_mount_root(dir_fd);
-    result.writable = faccessat(dir_fd, ".", W_OK, AT_EACCESS) == 0 &&
-                      !is_phone_path(read_proc_file(options.mount_table), path);
+    const std::string mounts = read_proc_file(options.mount_table);
+    result.phone = is_phone_path(mounts, path);
+    result.phone_root = result.phone && is_phone_root(mounts, path);
+    result.writable = !result.phone && faccessat(dir_fd, ".", W_OK, AT_EACCESS) == 0;
     std::size_t chunk_size = std::max<std::size_t>(options.first_chunk, 1);
     std::vector<Entry> chunk;
     chunk.reserve(chunk_size);

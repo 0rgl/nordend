@@ -105,7 +105,7 @@ public:
     // In search results, the folder a result is in, from the searched one: "Photos/Trip".
     [[nodiscard]] std::string place_of(const fs::Entry& entry) const;
 
-    // Search results only (DirectoryModel).
+    // Reloads the directory listing (or re-runs search results).
     void reload() { model_.reload(); }
 
     void mark_disconnected(std::string problem) { model_.mark_disconnected(std::move(problem)); }
@@ -120,6 +120,10 @@ public:
 
     // The user can create or rename entries in this folder (checked on a worker).
     [[nodiscard]] bool is_writable() const noexcept { return model_.is_writable(); }
+
+    [[nodiscard]] bool is_phone() const noexcept { return model_.is_phone(); }
+
+    [[nodiscard]] bool is_phone_root() const noexcept { return model_.is_phone_root(); }
 
     [[nodiscard]] const std::vector<fs::Entry>& entries() const noexcept {
         return model_.listing().entries();

@@ -32,6 +32,8 @@ struct MeasureOptions {
     bool follow_root{true};
     // How often progress is told, at most.
     std::chrono::milliseconds progress_interval{150};
+    // Optional mountinfo path for tests (empty: rely on statfs and /proc/self/mountinfo).
+    std::filesystem::path mount_table{};  // NOLINT(readability-redundant-member-init)
 };
 
 struct Tally {
@@ -102,6 +104,10 @@ private:
 // follow_last false judges a link itself and not where it leads.
 [[nodiscard]] bool is_phone_path(std::string_view mountinfo, const std::filesystem::path& path,
                                  bool follow_last = true);
+
+// True when path is the root directory of a mounted phone or camera (e.g. a gvfs mtp: or gphoto2:
+// mount root, where an empty folder means the device is locked or in charging-only mode).
+[[nodiscard]] bool is_phone_root(std::string_view mountinfo, const std::filesystem::path& path);
 
 // The refusal message shown whenever a write or deletion on a phone or camera is turned away.
 [[nodiscard]] std::string phone_read_only_text();

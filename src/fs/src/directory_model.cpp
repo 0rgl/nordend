@@ -98,6 +98,8 @@ void DirectoryModel::open(std::filesystem::path path) {
     listing_.clear();
     names_.clear();
     error_.clear();
+    phone_ = false;
+    phone_root_ = false;
     notify(reset_change());
 
     if (fs::is_trash(path_)) {
@@ -172,6 +174,8 @@ void DirectoryModel::start_load() {
                 return;
             }
             writable_ = result.writable;
+            phone_ = result.phone;
+            phone_root_ = result.phone_root;
             loaded();
         },
         options_);
@@ -236,10 +240,13 @@ void DirectoryModel::start_search() {
 
 void DirectoryModel::reload() {
     if (!is_search()) {
+        if (!path_.empty()) {
+            open(std::filesystem::path{path_});
+        }
         return;
     }
     if (loading_ || error_) {
-        open(path_);
+        open(std::filesystem::path{path_});
         return;
     }
 
