@@ -44,6 +44,9 @@ public:
 
     TransferId submit(TransferRequest request);
 
+    // Optional upload handler forwarded to TransferCallbacks::upload for subsequent transfers.
+    void set_upload_handler(TransferCallbacks::Upload upload);
+
     // Stops the transfer running (what is done stays done); the queued ones go on.
     void cancel();
 

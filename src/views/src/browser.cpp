@@ -2640,12 +2640,32 @@ std::string Browser::transfer_summary() const {
         text = submitted_.front().title;
     }
     if (paused) {
-        text = text.empty() ? std::string{core::tr("Paused")} : core::trf("Paused · {}", text);
+        if (active_uploading_) {
+            text = text.empty() ? std::string{core::tr("Pausing after current file")}
+                                : core::trf("Pausing after current file · {}", text);
+        } else {
+            text = text.empty() ? std::string{core::tr("Paused")} : core::trf("Paused · {}", text);
+        }
     }
     if (transfers_.pending() > 1) {
         text += core::trf(" · {} more waiting", transfers_.pending() - 1);
     }
     return text;
+}
+
+void Browser::set_network_shares(NetworkShares shares) {
+    if (network_.set_cleanups_changed) {
+        network_.set_cleanups_changed({});
+    }
+    network_ = std::move(shares);
+    transfers_.set_upload_handler(network_.upload);
+    if (network_.set_cleanups_changed) {
+        network_.set_cleanups_changed([this, alive = alive_] {
+            if (*alive) {
+                sync_quit_confirm();
+            }
+        });
+    }
 }
 
 void Browser::set_initial_transfer_detail(std::string text) {
@@ -2673,9 +2693,14 @@ void Browser::update_transfer_bar() {
 
 void Browser::request_quit() { confirm_exit(quit_); }
 
+std::size_t Browser::pending_cleanups() const {
+    return network_.pending_cleanups ? network_.pending_cleanups() : 0;
+}
+
 void Browser::confirm_exit(std::function<void()> action) {
     const std::size_t count = transfers_.pending();
-    if (count == 0 && lock_pending_.empty()) {
+    const std::size_t cleanups = pending_cleanups();
+    if (count == 0 && cleanups == 0 && lock_pending_.empty()) {
         pending_exit_ = nullptr;
         quit_confirm_.close();
         cancel_all_network_connects();
@@ -2688,8 +2713,23 @@ void Browser::confirm_exit(std::function<void()> action) {
         return;
     }
     pending_exit_ = std::move(action);
+    std::string note;
+    if (!lock_pending_.empty()) {
+        note = core::tr("If you quit now, the disk may stay unlocked.");
+    } else if (count == 0 && cleanups > 0) {
+        note = core::trn("If you quit now, the unfinished temporary file may stay on the server.",
+                         "If you quit now, unfinished temporary files may stay on the server.",
+                         cleanups);
+    } else if (active_uploading_ || cleanups > 0) {
+        note = core::tr(
+            "Files already done stay where they went; an unfinished temporary file may stay on "
+            "the server.");
+    } else {
+        note =
+            core::tr("Files already done stay where they went; the one in progress is not kept.");
+    }
     quit_confirm_.open(
-        quit_title(), transfer_summary(),
+        quit_title(), quit_detail(),
         std::string{count > 0 ? core::tr("Stop and Quit") : core::tr("Quit")},
         [this](bool confirmed) {
             std::function<void()> exit = std::exchange(pending_exit_, nullptr);
@@ -2701,30 +2741,52 @@ void Browser::confirm_exit(std::function<void()> action) {
             confirm_.close();
             cancel_all_network_connects();
             transfers_.cancel_all();
+            if (network_.abandon_cleanups) {
+                network_.abandon_cleanups();
+            }
             if (exit) {
                 exit();
             }
         },
-        std::string{
-            lock_pending_.empty()
-                ? core::tr(
-                      "Files already done stay where they went; the one in progress is not kept.")
-                : core::tr("If you quit now, the disk may stay unlocked.")},
-        ConfirmDialog::Default::cancel);
+        std::move(note), ConfirmDialog::Default::cancel);
 }
 
 std::string Browser::quit_title() const {
     const std::size_t count = transfers_.pending();
-    return count > 0 ? core::trnf("Stop the transfer and quit?", "Stop {} transfers and quit?",
-                                  count, count)
-                     : std::string{core::tr("Quit while a disk is being unlocked or locked?")};
+    if (count > 0) {
+        return core::trnf("Stop the transfer and quit?", "Stop {} transfers and quit?", count,
+                          count);
+    }
+    const std::size_t cleanups = pending_cleanups();
+    if (cleanups > 0) {
+        return core::trnf("Quit while a cancelled upload is being cleaned up?",
+                          "Quit while {} cancelled uploads are being cleaned up?", cleanups,
+                          cleanups);
+    }
+    return std::string{core::tr("Quit while a disk is being unlocked or locked?")};
+}
+
+std::string Browser::quit_detail() const {
+    if (transfers_.pending() > 0) {
+        return transfer_summary();
+    }
+    const std::size_t cleanups = pending_cleanups();
+    if (cleanups > 0) {
+        return core::trnf(
+            "The server is still receiving {} cancelled file, which will be removed when it "
+            "finishes.",
+            "The server is still receiving {} cancelled files, which will be removed when they "
+            "finish.",
+            cleanups, cleanups);
+    }
+    return {};
 }
 
 void Browser::sync_quit_confirm() {
     if (!quit_confirm_.is_open()) {
         return;
     }
-    if (transfers_.pending() == 0 && lock_pending_.empty()) {
+    if (transfers_.pending() == 0 && pending_cleanups() == 0 && lock_pending_.empty()) {
         std::function<void()> exit = std::exchange(pending_exit_, nullptr);
         quit_confirm_.close();
         if (exit) {
@@ -2733,7 +2795,7 @@ void Browser::sync_quit_confirm() {
         return;
     }
     quit_confirm_.set_title(quit_title());
-    quit_confirm_.set_detail(transfer_summary());
+    quit_confirm_.set_detail(quit_detail());
 }
 
 void Browser::sync_operations() {
@@ -2743,8 +2805,13 @@ void Browser::sync_operations() {
         if (active_transfer_ && entry.id == *active_transfer_) {
             std::string detail = active_detail_;
             if (paused) {
-                detail = detail.empty() ? std::string{core::tr("Paused")}
-                                        : core::trf("Paused · {}", detail);
+                if (active_uploading_) {
+                    detail = detail.empty() ? std::string{core::tr("Pausing after current file")}
+                                            : core::trf("Pausing after current file · {}", detail);
+                } else {
+                    detail = detail.empty() ? std::string{core::tr("Paused")}
+                                            : core::trf("Paused · {}", detail);
+                }
             }
             snapshot.active = ActiveOperation{.id = entry.id,
                                               .title = entry.title,
@@ -2887,6 +2954,7 @@ void Browser::transfer_progress(fs::TransferId id, const fs::TransferRequest& re
     }
     active_detail_ = status.text;
     active_fraction_ = status.fraction;
+    active_uploading_ = progress.uploading;
     update_transfer_bar();
     if (operations_panel_.is_open()) {
         sync_operations();
@@ -2907,7 +2975,10 @@ void Browser::transfer_done(fs::TransferId id, const fs::TransferRequest& reques
         finished.status = result.refused;
         finished.error = true;
     } else if (result.cancelled) {
-        finished.status = core::tr("Cancelled");
+        finished.status =
+            result.background_cleanup
+                ? core::tr("Cancelled; server still receiving file, will remove when finished")
+                : core::tr("Cancelled");
     } else if (!result.errors.empty()) {
         finished.status = result.errors.front();
         finished.error = true;
@@ -2923,6 +2994,7 @@ void Browser::transfer_done(fs::TransferId id, const fs::TransferRequest& reques
         active_transfer_.reset();
         active_detail_.clear();
         active_fraction_ = -1.0F;
+        active_uploading_ = false;
         if (!submitted_.empty()) {
             active_transfer_ = submitted_.front().id;
         }
@@ -3101,6 +3173,17 @@ void Browser::report_done(const fs::TransferRequest& request, const fs::Transfer
         problem = true;
     } else if (result.cancelled && extract) {
         message = core::tr("Stopped: nothing extracted");
+    } else if (result.cancelled && result.background_cleanup) {
+        message =
+            files == 0
+                ? std::string{core::tr("Stopped; the server is still receiving the file, which "
+                                       "will be removed when it finishes")}
+                : core::trnf(
+                      "Stopped: {} file copied so far; the server is still receiving the "
+                      "current file, which will be removed when it finishes",
+                      "Stopped: {} files copied so far; the server is still receiving the "
+                      "current file, which will be removed when it finishes",
+                      files, files);
     } else if (result.cancelled) {
         message = copy ? core::trnf("Stopped: {} file copied so far",
                                     "Stopped: {} files copied so far", files, files)
@@ -3902,6 +3985,9 @@ void Browser::start_inverse(const FileOperation& operation, Purpose purpose) {
 
 Browser::~Browser() {
     *alive_ = false;
+    if (network_.set_cleanups_changed) {
+        network_.set_cleanups_changed({});
+    }
     cancel_all_network_connects();
     pick_ask_job_.cancel();
     erase_.reset();

@@ -106,6 +106,17 @@ private:
 // The refusal message shown whenever a write or deletion on a phone or camera is turned away.
 [[nodiscard]] std::string phone_read_only_text();
 
+// A destination path inside a gvfs WebDAV share (dav: or davs: under fuse.gvfsd-fuse).
+// Empty mount_point when the path is not on such a share.
+struct GvfsDavTarget {
+    std::filesystem::path mount_point{};  // NOLINT(readability-redundant-member-init)
+    std::string remote_path{};            // NOLINT(readability-redundant-member-init)
+};
+
+// Recognizes a file path on a gvfs dav/davs share from mountinfo alone, without touching the share.
+[[nodiscard]] GvfsDavTarget gvfs_dav_target(std::string_view mountinfo,
+                                            const std::filesystem::path& path);
+
 // For tests: the decision is_remote makes from statfs's f_type and the mount's type in mountinfo.
 [[nodiscard]] bool is_remote_type(std::int64_t magic, std::string_view mount_type);
 

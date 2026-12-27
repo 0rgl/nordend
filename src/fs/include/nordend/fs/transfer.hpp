@@ -102,7 +102,8 @@ struct TransferProgress {
     std::uint64_t bytes_total{0};  // 0 for a move on one disk: nothing is copied
     std::size_t files_done{0};
     std::size_t files_total{0};
-    std::string current;  // the item being transferred
+    std::string current;    // the item being transferred
+    bool uploading{false};  // an active upload that pauses only between files
 };
 
 // An item a transfer placed: where it was and where it is now (undo needs both).
@@ -143,12 +144,42 @@ struct TransferResult {
     // moved off one between disks (an undo would have to move them into it); or copied onto a
     // gvfs or MTP mount, which has no trash.
     bool no_undo{false};
+    // Cancelled or timed-out remote upload still finishing on the server, to be removed later.
+    bool background_cleanup{false};
     // trash: top directory of the trash used when it is not a mount point (e.g. a nested btrfs
     // subvolume), so it can be remembered in state.toml.
     std::filesystem::path trash_top{};  // NOLINT(readability-redundant-member-init)
 };
 
+enum class UploadStatus : std::uint8_t {
+    not_applicable,  // fall back to the regular copy path
+    done,            // uploaded to part_path
+    cancelled,       // cancelled via CancelToken
+    failed,          // failed; error says why (without filename)
+};
+
+struct UploadRequest {
+    int source_fd{-1};                    // already opened O_NOFOLLOW regular file descriptor
+    std::filesystem::path mount_point{};  // NOLINT(readability-redundant-member-init)
+    std::string remote_path{};            // NOLINT(readability-redundant-member-init)
+    std::filesystem::path part_path{};    // NOLINT(readability-redundant-member-init)
+    std::uint64_t size{0};
+};
+
+struct UploadResult {
+    UploadStatus status{UploadStatus::not_applicable};
+    std::string error{};  // NOLINT(readability-redundant-member-init)
+    bool background_cleanup{false};
+    // False when the failure proves this upload never created part_path (e.g. target already
+    // existed), so the caller must not unlink part_path.
+    bool may_have_created{true};
+};
+
 struct TransferCallbacks {
+    using Upload =
+        std::function<UploadResult(const UploadRequest& request, const core::CancelToken& token,
+                                   const std::function<void(std::uint64_t)>& progress)>;
+
     std::function<void(const TransferProgress&)> progress;  // often: throttle it
     // Asked for every taken name, on the transfer's thread; it may block until the user answers.
     std::function<Resolution(const Conflict&)> resolve;
@@ -156,6 +187,8 @@ struct TransferCallbacks {
     // worker thread of the transfer.
     std::function<void()> wait_if_paused{};  // NOLINT(readability-redundant-member-init):
                                              // designated initializers leave it out
+    // Optional direct upload for destinations that bypass FUSE writes (WebDAV via gvfs Push).
+    Upload upload{};  // NOLINT(readability-redundant-member-init)
 };
 
 // Waits while the transfer is paused, then reports whether it has been cancelled.

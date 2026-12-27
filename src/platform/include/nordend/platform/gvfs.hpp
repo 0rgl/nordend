@@ -21,6 +21,7 @@
 #include "nordend/platform/dbus/error.hpp"
 #include "nordend/platform/dbus/limits.hpp"
 #include "nordend/platform/dbus/message.hpp"
+#include "nordend/platform/dbus/unique_fd.hpp"
 #include "nordend/platform/dbus/writer.hpp"
 
 namespace nordend::platform {
@@ -39,6 +40,8 @@ enum class GvfsErrorKind : std::uint8_t {
     no_gvfs,
     no_backend,
     no_fuse,
+    not_supported,
+    exists,
     timeout,
     auth_failed,
     cancelled,
@@ -223,13 +226,30 @@ public:
         std::chrono::milliseconds call{std::chrono::seconds{25}};
         // Server response limit during mount(); paused while waiting for the user to reply.
         std::chrono::milliseconds mount{std::chrono::seconds{30}};
+        // Limit without progress while Push is sending bytes.
+        std::chrono::milliseconds push_stall{std::chrono::minutes{2}};
+        // Limit waiting for the server to finish after all bytes of Push were sent.
+        std::chrono::milliseconds push_finish{std::chrono::minutes{10}};
     };
 
     using MountId = std::uint64_t;
+    using PushId = std::uint64_t;
     using AnswerPassword = std::function<bool(const GvfsPasswordReply&)>;
     using AnswerChoice = std::function<bool(const GvfsChoiceReply&)>;
     using MountDone = std::function<void(const GvfsMountResult& result, const GvfsError& error)>;
     using Done = std::function<void(const GvfsError& error)>;
+    using PushProgress = std::function<void(std::uint64_t current, std::uint64_t total)>;
+    using PushDone = std::function<void(const GvfsError& error, bool background_cleanup)>;
+    using CleanupRunner =
+        std::function<void(std::filesystem::path path, std::function<void()> done)>;
+
+    struct PushRequest {
+        std::filesystem::path mount_point{};  // NOLINT(readability-redundant-member-init)
+        std::string remote_path{};            // NOLINT(readability-redundant-member-init)
+        std::filesystem::path part_path{};    // NOLINT(readability-redundant-member-init)
+        dbus::UniqueFd source_fd;
+        std::uint64_t size{0};
+    };
 
     struct MountCallbacks {
         std::function<void(const GvfsPasswordPrompt&, AnswerPassword)> on_password;
@@ -277,6 +297,19 @@ public:
     void unmount(std::string_view dbus_id, std::string_view object_path, Done done);
     void unmount(const std::filesystem::path& fuse_mountpoint, Done done);
 
+    // Off-loop runner for unlinking temporary files after cancelled or timed-out pushes finish.
+    void set_cleanup_hooks(CleanupRunner runner, std::function<void()> changed = {});
+
+    // Uploads a file via org.gtk.vfs.Mount.Push for a WebDAV share on mounts().
+    // Returns 0 if done ran synchronously (not available, share missing, or invalid path).
+    PushId push(PushRequest request, PushProgress progress, PushDone done);
+
+    // Cancels an in-flight push immediately, sends Daemon.Cancel, and cleans up on late reply.
+    void cancel_push(PushId id);
+
+    [[nodiscard]] std::size_t pending_cleanups() const noexcept;
+    void abandon_cleanups();
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
@@ -310,6 +343,10 @@ public:
 
     [[nodiscard]] Gvfs* client() const noexcept { return client_.get(); }
 
+    [[nodiscard]] core::EventLoop& loop() const noexcept { return loop_; }
+
+    [[nodiscard]] std::shared_ptr<bool> alive_token() const noexcept { return alive_; }
+
     Gvfs& ensure();
 
     // with_gvfs_mounts() for the mounts there are; makes no client without network places.
@@ -318,6 +355,10 @@ public:
     Gvfs::MountId mount(std::string_view uri, Gvfs::MountCallbacks callbacks, Gvfs::MountDone done);
     void cancel_mount(Gvfs::MountId id);
     void unmount(std::string_view dbus_id, std::string_view object_path, Gvfs::Done done);
+
+    void set_cleanup_hooks(Gvfs::CleanupRunner runner, std::function<void()> changed = {});
+    [[nodiscard]] std::size_t pending_cleanups() const noexcept;
+    void abandon_cleanups();
 
 private:
     core::EventLoop& loop_;
@@ -328,6 +369,9 @@ private:
     std::chrono::milliseconds reconnect_initial_{Gvfs::kDefaultReconnectInitial};
     std::chrono::milliseconds reconnect_max_{Gvfs::kDefaultReconnectMax};
     Gvfs::Timeouts timeouts_{};
+    Gvfs::CleanupRunner cleanup_runner_;
+    std::function<void()> cleanups_changed_;
+    std::shared_ptr<bool> alive_{std::make_shared<bool>(true)};
     std::unique_ptr<Gvfs> client_;
 };
 

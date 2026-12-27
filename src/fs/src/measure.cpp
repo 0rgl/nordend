@@ -365,6 +365,47 @@ std::string phone_read_only_text() {
     return core::tr("Nordend only copies files from a phone or camera: nothing was changed there");
 }
 
+GvfsDavTarget gvfs_dav_target(std::string_view mountinfo, const std::filesystem::path& path) {
+    if (!path.is_absolute() || !mountinfo.contains("fuse.gvfsd-fuse")) {
+        return {};
+    }
+    std::vector<NormalizedMount> mounts;
+    bool has_gvfs = false;
+    for (MountEntry& entry : every_mount(mountinfo)) {
+        has_gvfs = has_gvfs || entry.type == "fuse.gvfsd-fuse";
+        mounts.push_back(
+            {.point = normalize_path_text(entry.point), .type = std::move(entry.type)});
+    }
+    if (!has_gvfs) {
+        return {};
+    }
+    const std::string resolved = resolve_local_path(mounts, path, false);
+    if (resolved.empty()) {
+        return {};
+    }
+    const NormalizedMount* const mount = deepest_mount(mounts, resolved);
+    if (mount == nullptr || mount->type != "fuse.gvfsd-fuse") {
+        return {};
+    }
+    const std::string_view first = first_component_under(mount->point, resolved);
+    if (!first.starts_with("dav:") && !first.starts_with("davs:")) {
+        return {};
+    }
+    const std::size_t share_start = mount->point == "/" ? 1 : mount->point.size() + 1;
+    const std::size_t rel_start = share_start + first.size();
+    if (resolved.size() <= rel_start) {
+        return {};
+    }
+    const std::string_view rel = std::string_view{resolved}.substr(rel_start);
+    if (!rel.starts_with('/')) {
+        return {};
+    }
+    return {
+        .mount_point = std::filesystem::path{mount->point} / first,
+        .remote_path = std::string{rel},
+    };
+}
+
 bool is_removable_fs_type(std::string_view type) {
     static constexpr std::array<std::string_view, 6> kRemovableTypes{
         "fuse.gphotofs", "fuse.ifuse",  "fuse.jmtpfs",

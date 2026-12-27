@@ -559,8 +559,6 @@ TEST_CASE(
     DirectoryWatcher watcher{loop};
     MiniGvfsd daemon{loop, bus_addr};
 
-    // LazyGvfs declared before Browser so Browser's destructor cancels safely.
-    std::unique_ptr<Browser> browser;
     std::vector<Place> base_places = {
         {.section = Place::Section::places,
          .label = "Home",
@@ -584,6 +582,8 @@ TEST_CASE(
                       }
                   },
                   bus_addr, gvfs_root};
+    // Destroyed before lazy, which the shares it holds refer to.
+    std::unique_ptr<Browser> browser;
     browser = std::make_unique<Browser>(
         loop, pool, watcher, MimeDatabase::load(), [] {}, [](nordend::ui::CursorShape) {});
     browser->set_home_trash(root.path / "Trash");
@@ -1011,7 +1011,6 @@ TEST_CASE(
                       .fuse_mountpoint = share_dir.string(),
                       .spec = smb_spec("nas", "photos", "alice")}};
 
-    std::unique_ptr<Browser> browser;
     std::function<void()> reload_places;
     LazyGvfs lazy{loop,
                   [&] {
@@ -1020,6 +1019,8 @@ TEST_CASE(
                       }
                   },
                   bus_addr, gvfs_root};
+    // Destroyed before lazy, which the shares it holds refer to.
+    std::unique_ptr<Browser> browser;
     browser = std::make_unique<Browser>(
         loop, pool, watcher, MimeDatabase::load(), [] {}, [](nordend::ui::CursorShape) {});
     browser->set_home_trash(root.path / "Trash");

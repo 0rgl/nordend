@@ -381,7 +381,9 @@ README's [What's next](../README.md#whats-next).
     progress line, a pause/resume button and an × to stop (or Shift+Escape, in Quick Look too);
     pausing dims the progress bar and puts transfer threads to sleep without using CPU (when
     extracting an archive, the sandboxed helper finishes the current entry and pauses between
-    entries), and is also in Ctrl+K ("Pause/Resume the Transfer"); clicking the transfer text in
+    entries; when copying to a WebDAV share, the current file is sent to the end first and the bar
+    says "Pausing after current file"), and is also in Ctrl+K ("Pause/Resume the Transfer");
+    clicking the transfer text in
     the status bar or choosing "Operations Queue" in Ctrl+K opens the operations card with the
     running transfer (progress bar, Pause/Resume, Cancel), queued transfers (each with its own
     Cancel button, leaving the running one and later jobs alone) and up to 10 recent operations
@@ -413,7 +415,10 @@ README's [What's next](../README.md#whats-next).
   - on network shares opened through gvfs or kio-fuse (`smb-share`, `sftp`, `ftp`, `dav`), files
     are only copied: moving to or from there and Replace are refused, since a failed write may
     look like a finished one and a file's size may be wrong. Dragging copies there too. Skip, Keep
-    both, Merge and renaming in place work, and Ctrl+Z does not undo a copy made there;
+    both, Merge and renaming in place work, and Ctrl+Z does not undo a copy made there. Files
+    copied to a WebDAV share (`dav`, `davs`, Nextcloud) are read from the disk as they are sent
+    and are not held in memory. Cancelling ends the transfer at once, but the server still
+    receives the current file; Nordend then removes it, and quitting before that asks first;
   - copying to FAT, exFAT or NTFS, or moving there from another disk, replaces each
     `\ : * ? " < > |` and control character in a name with `_`, and does the same with a dot or
     space at the end ("02:11" becomes "02_11"), for files inside folders too. If another file in
