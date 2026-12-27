@@ -711,8 +711,17 @@ README's [What's next](../README.md#whats-next).
   cancels or disconnects. You can open files there and copy them to the computer, but not write,
   rename or delete. If a phone looks empty, unlock it, allow file transfer and press F5. A file
   whose size the device does not know is named after copying, so that you can check the copy.
-  Thumbnails and folder sizes are off there. It needs `gvfs-mtp` for phones and `gvfs-gphoto2` for
-  cameras, or `gvfs-backends` on Debian and Ubuntu.
+  Thumbnails and folder sizes are off there. The gvfs packages are below.
+
+  | | Fedora | Arch | Debian, Ubuntu | openSUSE |
+  |---|---|---|---|---|
+  | opening as folders | `gvfs-fuse` | `gvfs` | `gvfs-fuse` | `gvfs-fuse` |
+  | SFTP, FTP | `gvfs` | `gvfs` | `gvfs-backends` | `gvfs-backends` |
+  | WebDAV, Nextcloud | `gvfs` | `gvfs-dnssd` | `gvfs-backends` | `gvfs-backends` |
+  | Samba | `gvfs-smb` | `gvfs-smb` | `gvfs-backends` | `gvfs-backend-samba` |
+  | phones | `gvfs-mtp` | `gvfs-mtp` | `gvfs-backends` | `gvfs-backends` |
+  | cameras | `gvfs-gphoto2` | `gvfs-gphoto2` | `gvfs-backends` | `gvfs-backend-gphoto` |
+
 - **Disks:** through udisks2, a disk plugged in appears among the drives, quieter, without
   mounting itself; a click mounts it and opens it, and a disk that
   mounts read-only says why (an NTFS disk not closed properly) and what fixes it. Mounted local

@@ -43,6 +43,11 @@ checkdepends=(
 optdepends=(
   'udisks2: disks in the sidebar, mounted and ejected'
   'xdg-desktop-portal: the desktop colours, and Nordend as the file chooser'
+  'gvfs: SFTP and FTP shares'
+  'gvfs-smb: Windows and Samba shares'
+  'gvfs-dnssd: WebDAV shares and Nextcloud'
+  'gvfs-mtp: phones'
+  'gvfs-gphoto2: cameras'
 )
 source=("$pkgname-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz")
 b2sums=('c0f863c187960dea20dc4ae609c75e35771e07c15187b980c6a32c5f00a5603d4ac82b938ce7ff37963ac811d003235f51c70a7e1a4321df8458632b4f5d23c2')

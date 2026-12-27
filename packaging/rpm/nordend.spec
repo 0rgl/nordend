@@ -88,6 +88,17 @@ Requires:       shared-mime-info
 Requires:       hicolor-icon-theme
 Recommends:     udisks2
 Recommends:     xdg-desktop-portal
+# Network shares, phones and cameras
+Suggests:       gvfs-fuse
+%if 0%{?suse_version}
+Suggests:       gvfs-backends
+Suggests:       gvfs-backend-samba
+Suggests:       gvfs-backend-gphoto
+%else
+Suggests:       gvfs-smb
+Suggests:       gvfs-mtp
+Suggests:       gvfs-gphoto2
+%endif
 
 %description
 Nordend is a native file manager for Wayland, written in C++23 on Wayland and

@@ -33,6 +33,11 @@ pkgbase = nordend
 	depends = zlib
 	optdepends = udisks2: disks in the sidebar, mounted and ejected
 	optdepends = xdg-desktop-portal: the desktop colours, and Nordend as the file chooser
+	optdepends = gvfs: SFTP and FTP shares
+	optdepends = gvfs-smb: Windows and Samba shares
+	optdepends = gvfs-dnssd: WebDAV shares and Nextcloud
+	optdepends = gvfs-mtp: phones
+	optdepends = gvfs-gphoto2: cameras
 	source = nordend-0.19.5.tar.gz::https://github.com/0rgl/nordend/archive/v0.19.5.tar.gz
 	b2sums = c0f863c187960dea20dc4ae609c75e35771e07c15187b980c6a32c5f00a5603d4ac82b938ce7ff37963ac811d003235f51c70a7e1a4321df8458632b4f5d23c2
 
