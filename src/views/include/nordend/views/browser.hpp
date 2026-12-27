@@ -599,6 +599,7 @@ public:
     // over (Enter goes to the path typed, Escape gives the breadcrumb back). A click on the
     // folder shown opens it with the caret at the end instead.
     void open_path_entry(PathEntry::Opening opening = PathEntry::Opening::selected);
+    void open_connect_entry();
 
     // F2: edits the name of the selected entry, or the cursor's when none is. With several
     // selected, one name for all of them, each keeping its extension and those sharing one

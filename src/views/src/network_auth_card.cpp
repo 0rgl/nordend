@@ -43,31 +43,12 @@ constexpr float kMinQuestionBox = 96.0F;
 constexpr std::size_t kMaxPromptMessageBytes = 512;
 constexpr std::size_t kMaxPromptMessageLines = 6;
 
-// Control characters, and those that change the direction of text: they could disguise a
-// fingerprint.
-bool is_forbidden_control(char32_t cp) noexcept {
-    return (cp < 0x20U) || (cp >= 0x7FU && cp <= 0x9FU) || cp == 0x200EU || cp == 0x200FU ||
-           (cp >= 0x202AU && cp <= 0x202EU) || (cp >= 0x2066U && cp <= 0x2069U);
-}
-
+// Strips newlines when single-line (first line only), plus control and bidi characters.
 std::string sanitize_text(std::string_view text, bool multiline) {
     if (!multiline) {
         text = text.substr(0, text.find_first_of("\r\n"));
     }
-    std::string out;
-    out.reserve(text.size());
-    for (std::size_t at = 0; at < text.size();) {
-        const std::size_t start = at;
-        const char32_t cp = core::next_utf8_codepoint(text, at);
-        if (multiline && cp == '\n') {
-            out.push_back('\n');
-        } else if (multiline && cp == '\t') {
-            out.append("    ");
-        } else if (cp <= 0x10FFFFU && !is_forbidden_control(cp)) {
-            out.append(text.substr(start, at - start));
-        }
-    }
-    return out;
+    return sanitize_untrusted_text(text, multiline);
 }
 
 std::string sanitize_prompt_message(std::string_view text) {

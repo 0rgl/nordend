@@ -58,4 +58,10 @@ std::string_view empty_text(const Folder& folder);
 std::vector<ui::ColorRun> colour_runs(std::span<const text::Span> spans,
                                       const theme::SyntaxColors& colours, float alpha);
 
+// True for control bytes and bidirectional overrides/isolates that can spoof remote text.
+[[nodiscard]] bool is_forbidden_control(char32_t cp) noexcept;
+
+// Strips invalid UTF-8, control characters, and bidi overrides from untrusted remote text.
+[[nodiscard]] std::string sanitize_untrusted_text(std::string_view text, bool multiline = false);
+
 }  // namespace nordend::views

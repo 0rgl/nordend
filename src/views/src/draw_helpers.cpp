@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cstddef>
 
+#include "nordend/core/utf8.hpp"
+
 namespace nordend::views {
 
 float text_width(ui::Renderer& renderer, std::string_view text, float size) {
@@ -64,6 +66,28 @@ void draw_run_mark(ui::Renderer& renderer, float x, float y, float size, ui::Col
                        .radius = ui::Corners::all(outer / 2.0F),
                        .border_width = ring,
                        .border = behind});
+}
+
+bool is_forbidden_control(char32_t cp) noexcept {
+    return (cp < 0x20U) || (cp >= 0x7FU && cp <= 0x9FU) || cp == 0x061CU || cp == 0x200EU ||
+           cp == 0x200FU || (cp >= 0x202AU && cp <= 0x202EU) || (cp >= 0x2066U && cp <= 0x2069U);
+}
+
+std::string sanitize_untrusted_text(std::string_view text, bool multiline) {
+    std::string out;
+    out.reserve(text.size());
+    for (std::size_t at = 0; at < text.size();) {
+        const std::size_t start = at;
+        const char32_t cp = core::next_utf8_codepoint(text, at);
+        if (multiline && cp == '\n') {
+            out.push_back('\n');
+        } else if (multiline && cp == '\t') {
+            out.append("    ");
+        } else if (cp <= 0x10FFFFU && !is_forbidden_control(cp)) {
+            out.append(text.substr(start, at - start));
+        }
+    }
+    return out;
 }
 
 }  // namespace nordend::views

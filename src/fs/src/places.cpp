@@ -758,6 +758,95 @@ std::optional<Place> network_place(std::string_view address) {
     return place;
 }
 
+NetworkShareInfo network_share_info(std::string_view uri, std::string_view fallback_scheme,
+                                    std::string_view fallback_host) {
+    NetworkShareInfo info;
+    std::string scheme = ascii_lower(fallback_scheme);
+    std::string_view rest;
+    if (const std::size_t sep = uri.find("://"); sep != std::string_view::npos) {
+        if (scheme.empty()) {
+            scheme = ascii_lower(uri.substr(0, sep));
+        }
+        rest = uri.substr(sep + 3);
+    }
+    if (const std::size_t q = rest.find_first_of("?#"); q != std::string_view::npos) {
+        rest = rest.substr(0, q);
+    }
+    const std::size_t slash = rest.find('/');
+    const std::string_view authority =
+        slash == std::string_view::npos ? rest : rest.substr(0, slash);
+    const std::string_view raw_path =
+        slash == std::string_view::npos ? std::string_view{} : rest.substr(slash);
+
+    std::string_view hostport = authority;
+    if (const std::size_t at = authority.rfind('@'); at != std::string_view::npos) {
+        const std::string_view userinfo = authority.substr(0, at);
+        hostport = authority.substr(at + 1);
+        const std::size_t colon = userinfo.find(':');
+        const std::string_view raw_user =
+            colon == std::string_view::npos ? userinfo : userinfo.substr(0, colon);
+        info.user = percent_decode(raw_user);
+    }
+
+    if (!hostport.empty() && hostport.front() == '[') {
+        const std::size_t close = hostport.find(']');
+        info.host =
+            std::string{close == std::string_view::npos ? hostport : hostport.substr(0, close + 1)};
+    } else {
+        const std::size_t colon = hostport.find(':');
+        const std::string_view raw_host =
+            colon == std::string_view::npos ? hostport : hostport.substr(0, colon);
+        info.host = percent_decode(raw_host);
+    }
+    if (info.host.empty() && !fallback_host.empty()) {
+        info.host = percent_decode(fallback_host);
+    }
+
+    const std::string decoded_path = percent_decode(raw_path);
+    constexpr std::string_view kNextcloudMarker = "/remote.php/dav/files/";
+    const std::size_t nc_pos = decoded_path.find(kNextcloudMarker);
+    const bool is_nextcloud = (scheme == "dav" || scheme == "davs" || scheme == "nextcloud") &&
+                              nc_pos != std::string::npos;
+
+    if (is_nextcloud) {
+        info.kind = "Nextcloud";
+        const std::string_view after =
+            std::string_view{decoded_path}.substr(nc_pos + kNextcloudMarker.size());
+        const std::size_t user_end = after.find('/');
+        const std::string_view nc_user =
+            user_end == std::string_view::npos ? after : after.substr(0, user_end);
+        if (info.user.empty() && !nc_user.empty()) {
+            info.user = std::string{nc_user};
+        }
+        if (user_end != std::string_view::npos) {
+            std::string_view sub = after.substr(user_end + 1);
+            while (sub.ends_with('/')) {
+                sub.remove_suffix(1);
+            }
+            info.folder = std::string{sub};
+        }
+    } else {
+        if (scheme == "dav" || scheme == "davs") {
+            info.kind = "WebDAV";
+        } else if (scheme == "smb") {
+            info.kind = "Samba";
+        } else if (scheme == "sftp" || scheme == "ssh") {
+            info.kind = "SFTP";
+        } else if (scheme == "ftp" || scheme == "ftps" || scheme == "ftpis") {
+            info.kind = "FTP";
+        }
+        std::string_view sub = decoded_path;
+        while (sub.starts_with('/')) {
+            sub.remove_prefix(1);
+        }
+        while (sub.ends_with('/')) {
+            sub.remove_suffix(1);
+        }
+        info.folder = std::string{sub};
+    }
+    return info;
+}
+
 bool same_network_address(std::string_view a, std::string_view b) {
     const std::string key = network_bookmark_key(a);
     return !key.empty() && key == network_bookmark_key(b);

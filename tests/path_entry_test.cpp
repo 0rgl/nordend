@@ -1025,3 +1025,17 @@ TEST_CASE("path entry: a network address is opened, never looked up on the disk"
     CHECK_FALSE(fake.entry.active());
     CHECK(fake.gone.empty());
 }
+
+TEST_CASE("path entry: open_empty starts without listing and Tab lazily lists the shown folder") {
+    Fake fake;
+    fake.entry.open_empty("/home/me", false, "smb://server/share");
+    CHECK(fake.entry.active());
+    CHECK(fake.entry.field().text().empty());
+    CHECK(fake.entry.placeholder() == "smb://server/share");
+    CHECK(fake.asked.empty());
+
+    fake.key(chord(XKB_KEY_Tab));
+    REQUIRE(fake.asked == std::vector<std::filesystem::path>{"/home/me"});
+    fake.arrives({.folder = "/home/me", .folders = {"Pictures"}});
+    CHECK(fake.entry.field().text() == "Pictures/");
+}

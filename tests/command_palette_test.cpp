@@ -12,6 +12,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -1031,4 +1032,253 @@ TEST_CASE("find files: a click on Show All Results opens them") {
     }
     CHECK_FALSE(palette.is_open());
     CHECK(f.browser.tab_titles().front() == "Results for “a”");
+}
+
+namespace {
+
+nordend::fs::Place network_share(std::string uri, std::string scheme, std::string host,
+                                 std::string label, bool bookmarked = true, bool mounted = false,
+                                 std::filesystem::path mount_point = {}) {
+    nordend::fs::Place place;
+    place.section = nordend::fs::Place::Section::network;
+    place.label = std::move(label);
+    place.path = mount_point;
+    place.icon = "server";
+    place.disk.mounted = false;
+    place.network.uri = std::move(uri);
+    place.network.scheme = std::move(scheme);
+    place.network.host = std::move(host);
+    place.network.mount_point = std::move(mount_point);
+    place.network.mounted = mounted;
+    place.network.bookmarked = bookmarked;
+    if (mounted) {
+        place.network.dbus_id = ":1.99";
+        place.network.object_path = "/org/gtk/vfs/mount/1";
+    }
+    return place;
+}
+
+const PaletteItem* find_item(const std::vector<PaletteItem>& items, std::string_view id) {
+    const auto it = std::ranges::find(items, id, &PaletteItem::id);
+    return it == items.end() ? nullptr : &*it;
+}
+
+}  // namespace
+
+TEST_CASE("palette: network share commands, Connect to Server, and Remove from Sidebar") {
+    Fixture f;
+    const fs::path bookmarks = f.dir.path / "bookmarks";
+    const std::string nc_uri = "davs://alice@cloud.example/remote.php/dav/files/alice/";
+    const std::string smb_uri = "smb://nas.local/Photos";
+    std::ofstream{bookmarks} << nc_uri << " Cloud\n";
+    f.browser.set_bookmarks_file(bookmarks);
+
+    using nordend::views::NetworkShares;
+    int unmounts = 0;
+    f.browser.set_network_shares({
+        .mount = [](std::string_view /*uri*/, const NetworkShares::MountCallbacks& /*cb*/,
+                    NetworkShares::Mounted /*done*/) -> NetworkShares::MountId { return 1; },
+        .cancel_mount = [](NetworkShares::MountId /*id*/) {},
+        .unmount =
+            [&](const std::string& /*dbus_id*/, const std::string& /*obj_path*/,
+                NetworkShares::Done done) {
+                ++unmounts;
+                done({});
+            },
+    });
+
+    const fs::path mount_dir = f.dir.path / "mounted-nc";
+    fs::create_directories(mount_dir);
+    f.browser.set_places({
+        {.section = nordend::fs::Place::Section::places,
+         .label = "Bee",
+         .path = f.b,
+         .icon = "folder",
+         .disk = {}},
+        network_share(nc_uri, "davs", "cloud.example", "Cloud", true, true, mount_dir),
+        network_share(smb_uri, "smb", "nas.local", "Photos", false, true, f.b),
+    });
+
+    const std::vector<PaletteItem> items = f.browser.palette_items();
+    const PaletteItem* const connect = find_item(items, "command:connect_server");
+    REQUIRE(connect != nullptr);
+    CHECK(connect->label == "Connect to Server…");
+
+    const PaletteItem* const go_nc = find_item(items, "go:" + nc_uri);
+    const PaletteItem* const disc_nc = find_item(items, "disconnect:" + nc_uri);
+    const PaletteItem* const rem_nc = find_item(items, "remove_network:" + nc_uri);
+    REQUIRE(go_nc != nullptr);
+    REQUIRE(disc_nc != nullptr);
+    REQUIRE(rem_nc != nullptr);
+    CHECK(go_nc->label == "Go to Cloud");
+    CHECK(disc_nc->label == "Disconnect Cloud");
+    CHECK(rem_nc->label == "Remove Cloud from Sidebar");
+    CHECK(go_nc->detail == "Nextcloud, cloud.example");
+    CHECK(disc_nc->detail == "Nextcloud, cloud.example");
+    CHECK(rem_nc->detail == "Nextcloud, cloud.example");
+
+    // Unbookmarked share gets Go to and Disconnect, never Remove from Sidebar.
+    CHECK(find_item(items, "go:" + smb_uri) != nullptr);
+    CHECK(find_item(items, "disconnect:" + smb_uri) != nullptr);
+    CHECK(find_item(items, "remove_network:" + smb_uri) == nullptr);
+
+    // Local folder has no detail.
+    const PaletteItem* const go_bee = find_item(items, "go:" + f.b.string());
+    REQUIRE(go_bee != nullptr);
+    CHECK(go_bee->detail.empty());
+
+    // Connect to Server… opens the address bar empty with format hints; Ctrl+L stays pre-filled.
+    f.run("connect to server");
+    CHECK(f.browser.path_entry().active());
+    CHECK(f.browser.path_entry().field().text().empty());
+    CHECK(f.browser.path_entry().placeholder().find("smb://server/share") != std::string::npos);
+    CHECK(f.browser.path_entry().placeholder().find("nextcloud://user@server") !=
+          std::string::npos);
+    f.press(key(XKB_KEY_Escape));
+    CHECK_FALSE(f.browser.path_entry().active());
+
+    f.press(key(XKB_KEY_l, kCtrl));
+    CHECK(f.browser.path_entry().active());
+    CHECK_FALSE(f.browser.path_entry().field().text().empty());
+    CHECK(f.browser.path_entry().placeholder().empty());
+    f.press(key(XKB_KEY_Escape));
+
+    // Remove Cloud from Sidebar removes only the bookmark without disconnecting.
+    f.run("remove cloud from sidebar");
+    REQUIRE(run_until(f.loop, [&] {
+        std::ifstream in{bookmarks};
+        std::ostringstream text;
+        text << in.rdbuf();
+        return !text.str().contains(nc_uri);
+    }));
+    CHECK(unmounts == 0);
+}
+
+TEST_CASE("palette: share detail kinds, disambiguation, search ranking, and row split") {
+    Fixture f;
+    const fs::path work_local = f.dir.path / "Work";
+    const fs::path nextcloud_local = f.dir.path / "Nextcloud";
+    fs::create_directories(work_local);
+    fs::create_directories(nextcloud_local);
+
+    const std::string nc_alice = "davs://alice@cloud.example/remote.php/dav/files/alice/";
+    const std::string nc_bob = "davs://bob@cloud.example/remote.php/dav/files/bob/";
+    const std::string dav_uri = "davs://dav.example/files";
+    const std::string smb_a = "smb://nas.local/team/docs";
+    const std::string smb_b = "smb://nas.local/archive/docs";
+    const std::string sftp_uri = "sftp://dev@ssh.example/srv";
+    const std::string ftp_uri = "ftp://ftp.example/pub";
+
+    f.browser.set_places({
+        {.section = nordend::fs::Place::Section::bookmarks,
+         .label = "Work",
+         .path = work_local,
+         .icon = "bookmark",
+         .disk = {}},
+        {.section = nordend::fs::Place::Section::bookmarks,
+         .label = "Nextcloud",
+         .path = nextcloud_local,
+         .icon = "bookmark",
+         .disk = {}},
+        network_share(nc_alice, "davs", "cloud.example", "Work", true, false),
+        network_share(nc_bob, "davs", "cloud.example", "Work", true, false),
+        network_share(dav_uri, "davs", "dav.example", "Files", true, false),
+        network_share(smb_a, "smb", "nas.local", "Docs", true, false),
+        network_share(smb_b, "smb", "nas.local", "Docs", true, false),
+        network_share(sftp_uri, "sftp", "ssh.example", "Server", true, false),
+        network_share(ftp_uri, "ftp", "ftp.example", "Pub", true, false),
+    });
+
+    const std::vector<PaletteItem> items = f.browser.palette_items();
+    const auto detail_of = [&items](std::string_view id) -> std::string {
+        const PaletteItem* const item = find_item(items, id);
+        REQUIRE(item != nullptr);
+        return item->detail;
+    };
+    CHECK(detail_of("go:" + work_local.string()).empty());
+    CHECK(detail_of("go:" + nc_alice) == "Nextcloud, alice@cloud.example");
+    CHECK(detail_of("go:" + nc_bob) == "Nextcloud, bob@cloud.example");
+    CHECK(detail_of("go:" + dav_uri) == "WebDAV, dav.example");
+    CHECK(detail_of("go:" + smb_a) == "Samba, nas.local/team/docs");
+    CHECK(detail_of("go:" + smb_b) == "Samba, nas.local/archive/docs");
+    CHECK(detail_of("go:" + sftp_uri) == "SFTP, ssh.example");
+    CHECK(detail_of("go:" + ftp_uri) == "FTP, ftp.example");
+
+    // Searching "nextcloud" finds all Nextcloud items via detail, with label match ranked above.
+    f.browser.open_palette();
+    auto& palette = f.browser.command_palette();
+    palette.set_query("nextcloud");
+    REQUIRE(palette.shown().size() >= 5);
+    CHECK(palette.items()[palette.shown().front()].id == "go:" + nextcloud_local.string());
+    std::set<std::string> matched_ids;
+    for (const std::size_t idx : palette.shown()) {
+        matched_ids.insert(palette.items()[idx].id);
+    }
+    CHECK(matched_ids.contains("go:" + nc_alice));
+    CHECK(matched_ids.contains("remove_network:" + nc_alice));
+    CHECK(matched_ids.contains("go:" + nc_bob));
+
+    // Folder and share with the same name: multi-term query narrows to the share.
+    palette.set_query("work nextcloud");
+    matched_ids.clear();
+    for (const std::size_t idx : palette.shown()) {
+        matched_ids.insert(palette.items()[idx].id);
+    }
+    CHECK_FALSE(matched_ids.contains("go:" + work_local.string()));
+    CHECK(matched_ids.contains("go:" + nc_alice));
+    CHECK(matched_ids.contains("go:" + nc_bob));
+    palette.close();
+
+    // Long detail truncates without covering the label.
+    const auto room = nordend::views::split_palette_row(500.0F, 120.0F, 600.0F, 32.0F);
+    CHECK(room.label >= 120.0F);
+    CHECK(room.detail > 0.0F);
+    CHECK(room.label + room.detail + 32.0F <= 500.01F);
+    const auto both_long = nordend::views::split_palette_row(500.0F, 400.0F, 400.0F, 32.0F);
+    CHECK(both_long.label >= 275.0F);
+    CHECK(both_long.detail > 0.0F);
+    CHECK(both_long.label + both_long.detail + 32.0F <= 500.01F);
+    const auto tiny = nordend::views::split_palette_row(100.0F, 80.0F, 200.0F, 32.0F);
+    CHECK(tiny.detail == 0.0F);
+    CHECK(tiny.label == 100.0F);
+}
+
+TEST_CASE("palette: malicious server name strips controls, bidi overrides, and passwords") {
+    Fixture f;
+    const std::string bad_uri =
+        "smb://alice:SuperSecretPass@evil%E2%80%AE%0Ahost.example/sh%E2%80%AEare";
+    auto bad_place = network_share(bad_uri, "smb", "evil\xE2\x80\xAE\r\nhost.example",
+                                   "Bad\xE2\x80\xAE\x1BShare", true, true, f.b);
+    f.browser.set_places({bad_place});
+
+    const std::vector<PaletteItem> items = f.browser.palette_items();
+    const PaletteItem* const go = find_item(items, "go:" + bad_uri);
+    REQUIRE(go != nullptr);
+    CHECK(go->detail == "Samba, evilhost.example");
+    CHECK(go->detail.find("SuperSecretPass") == std::string::npos);
+    CHECK(go->detail.find("\xE2\x80\xAE") == std::string::npos);
+    CHECK(go->detail.find('\n') == std::string::npos);
+    CHECK(go->detail.find('\r') == std::string::npos);
+    CHECK(go->label == "Go to BadShare");
+    CHECK(go->label.find("\xE2\x80\xAE") == std::string::npos);
+    CHECK(go->label.find('\x1B') == std::string::npos);
+}
+
+TEST_CASE("palette: file picker keeps only allowed network sidebar actions") {
+    Fixture f;
+    f.browser.set_pick(Browser::Pick{}, [](const Browser::Picked&) {}, [] {});
+    const std::string bookmarked_uri = "sftp://dev@ssh.example/srv";
+    const std::string typed_uri = "smb://nas.local/temp";
+    f.browser.set_places({
+        network_share(bookmarked_uri, "sftp", "ssh.example", "Server", true, true, f.b),
+        network_share(typed_uri, "smb", "nas.local", "Temp", false, true, f.b),
+    });
+    const std::set<std::string> ids = f.ids();
+    CHECK(ids.contains("command:connect_server"));
+    CHECK(ids.contains("go:" + bookmarked_uri));
+    CHECK(ids.contains("disconnect:" + bookmarked_uri));
+    CHECK(ids.contains("remove_network:" + bookmarked_uri));
+    CHECK(ids.contains("go:" + typed_uri));
+    CHECK(ids.contains("disconnect:" + typed_uri));
+    CHECK_FALSE(ids.contains("remove_network:" + typed_uri));
 }

@@ -168,6 +168,7 @@ void PathEntry::open(const std::filesystem::path& shown, bool show_hidden, Openi
         return;
     }
     shown_ = shown;
+    placeholder_.clear();
     show_hidden_ = show_hidden;
     invalid_ = false;
     cycle_.clear();
@@ -192,11 +193,33 @@ void PathEntry::open(const std::filesystem::path& shown, bool show_hidden, Openi
     redraw_();
 }
 
+void PathEntry::open_empty(const std::filesystem::path& shown, bool show_hidden,
+                           std::string placeholder) {
+    job_.cancel();
+    job_ = {};
+    shown_ = shown;
+    placeholder_ = std::move(placeholder);
+    show_hidden_ = show_hidden;
+    invalid_ = false;
+    cycle_.clear();
+    cycle_common_.clear();
+    cycle_at_ = 0;
+    tab_text_.clear();
+    listing_.reset();
+    listing_for_.clear();
+    tab_waiting_ = false;
+    enter_waiting_ = false;
+    waiting_text_.clear();
+    field_.set_text({});
+    redraw_();
+}
+
 void PathEntry::close() {
     if (!active()) {
         return;
     }
     shown_.clear();
+    placeholder_.clear();
     job_.cancel();
     job_ = {};
     if (listing_) {
@@ -415,6 +438,13 @@ void PathEntry::draw(ui::Renderer& renderer, const ui::Rect& bounds,
                  .text = invalid_ ? palette.error : palette.on_surface,
                  .selection = palette.secondary_container,
                  .caret = palette.on_surface});
+    if (field_.text().empty() && !placeholder_.empty()) {
+        const float text_y = box.y + ((kBoxHeight - kTextSize) / 2.0F) - 2.0F;
+        const float text_x = box.x + ui::TextField::kPadding + 6.0F;
+        const float room = std::max(1.0F, box.width - (2.0F * ui::TextField::kPadding) - 6.0F);
+        renderer.draw_text(placeholder_, text_x, text_y, kTextSize, palette.on_surface_variant,
+                           room);
+    }
     // The line under the row, which the breadcrumb drew and now does not.
     renderer.fill_rect(
         {bounds.x, bounds.y + kTitleHeight - 1.0F, bounds.width, 1.0F / renderer.scale()},
@@ -468,6 +498,11 @@ void PathEntry::tab(bool backwards) {
         return;  // the trash, or a part that names no folder: nothing to complete
     }
     if (!listing_) {
+        if (listing_for_ != *folder) {
+            job_.cancel();
+            listing_for_ = *folder;
+            job_ = list_(*folder, [this](Listing listing) { listed(std::move(listing)); });
+        }
         tab_waiting_ = true;  // the folder is still being listed: Tab is applied when it lands
         waiting_text_ = field_.text();
         return;

@@ -7183,6 +7183,20 @@ void Browser::open_path_entry(PathEntry::Opening opening) {
     path_entry_.open(folder->base(), show_hidden_, opening);
 }
 
+void Browser::open_connect_entry() {
+    const std::shared_ptr<Folder> folder = current_folder();
+    if (!folder) {
+        return;
+    }
+    quick_look_.close();
+    shortcuts_.close();
+    settings_.close();
+    sidebar_.set_focused(false);
+    pick_bar_.set_name_focused(false);
+    path_entry_.open_empty(folder->base(), show_hidden_,
+                           core::tr("smb://server/share, sftp://…, nextcloud://user@server"));
+}
+
 core::CancelToken Browser::list_for_entry(const std::filesystem::path& folder,
                                           std::function<void(PathEntry::Listing)> done) {
     // What a worker finds in folder: the entries, or the error. The split into folders and
