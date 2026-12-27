@@ -62,6 +62,7 @@ struct Place {
         bool mounted{false};
         bool connecting{false};
         bool bookmarked{true};      // false: opened from an address, listed while it is connected
+        bool needs_rules{false};    // true: USB phone lacking libmtp udev rules (:060101:)
         std::string dbus_id{};      // NOLINT(readability-redundant-member-init)
         std::string object_path{};  // NOLINT(readability-redundant-member-init)
 
@@ -69,6 +70,11 @@ struct Place {
     };
 
     Network network{};
+
+    // A phone or camera in Section::drives mounted through gvfs (or awaiting libmtp rules).
+    [[nodiscard]] bool is_gvfs_device() const noexcept {
+        return section == Section::drives && (!network.uri.empty() || network.needs_rules);
+    }
 
     bool operator==(const Place&) const = default;
 };

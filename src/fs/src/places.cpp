@@ -1698,6 +1698,10 @@ std::vector<std::string> sidebar_rule_notes(const SidebarRules& rules, const Pla
                 continue;  // "filesystem"
             }
             if (!name.starts_with('/')) {
+                if (name.starts_with("mtp://") || name.starts_with("gphoto2://") ||
+                    name.starts_with("usb-mtp:")) {
+                    continue;
+                }
                 if (std::ranges::none_of(uuids, [&name](const std::string& uuid) {
                         return same_ignoring_case(uuid, name);
                     })) {

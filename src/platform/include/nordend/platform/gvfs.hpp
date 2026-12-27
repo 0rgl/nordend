@@ -172,8 +172,9 @@ struct GvfsChoiceReply {
     std::uint32_t choice{0};
 };
 
-// Parses smb, sftp, ssh, ftp, ftps, ftpis, dav, and davs URIs into a gvfs mount spec and path.
-// Strips any password in userinfo (setting had_password) and rejects invalid escapes, %00, and %2F.
+// Parses smb, sftp, ssh, ftp, ftps, ftpis, dav, davs, mtp, and gphoto2 URIs into a gvfs mount
+// spec and path. Strips any password in userinfo (setting had_password) and rejects invalid
+// escapes, %00, and %2F in paths.
 [[nodiscard]] std::expected<ParsedGvfsUri, GvfsError> parse_gvfs_uri(std::string_view uri);
 
 // Writes a GvfsMountSpec as `(aya{sv})` with NUL-terminated `ay` values.
