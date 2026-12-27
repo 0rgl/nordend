@@ -1148,6 +1148,8 @@ struct Gvfs::Impl {
         MountCallbacks callbacks;
         MountDone done;
         core::EventLoop::SourceId timer{0};
+        core::EventLoop::SourceId fuse_timer{0};
+        std::uint8_t fuse_retries{0};
         bool waiting_for_bus{false};
         bool baseline_known{false};
         std::vector<MountKey> baseline_mounts;
@@ -1256,6 +1258,7 @@ struct Gvfs::Impl {
         backoff.cancel(loop);
         for (const auto& [id, op] : pending_mounts) {
             loop.remove(op->timer);
+            loop.remove(op->fuse_timer);
         }
         for (const auto& [id, op] : pending_pushes) {
             loop.remove(op->timer);
@@ -1394,6 +1397,13 @@ struct Gvfs::Impl {
         }
     }
 
+    void stop_fuse_timer(PendingMount& op) {
+        if (op.fuse_timer != 0) {
+            loop.remove(op.fuse_timer);
+            op.fuse_timer = 0;
+        }
+    }
+
     void start_mount_timer(PendingMount& op) {
         stop_mount_timer(op);
         const MountId id = op.id;
@@ -1440,6 +1450,7 @@ struct Gvfs::Impl {
         verified_senders.clear();
         for (auto& [id, op] : ops) {
             stop_mount_timer(*op);
+            stop_fuse_timer(*op);
             abort_open_prompt(*op);
             remove_op_object(*op);
             op->finished = true;
@@ -1463,6 +1474,7 @@ struct Gvfs::Impl {
         std::unique_ptr<PendingMount> op = std::move(it->second);
         pending_mounts.erase(it);
         stop_mount_timer(*op);
+        stop_fuse_timer(*op);
         abort_open_prompt(*op);
         remove_op_object(*op);
         op->finished = true;
@@ -1484,6 +1496,11 @@ struct Gvfs::Impl {
         if (op.cancelled || op.finished) {
             return;
         }
+        const bool cleanup_now =
+            op.mount_location_done && op.mount_location_created && op.prompted && op.baseline_known;
+        const GvfsMountSpec cleanup_spec = cleanup_now ? op.spec : GvfsMountSpec{};
+        const std::vector<MountKey> cleanup_baseline =
+            cleanup_now ? op.baseline_mounts : std::vector<MountKey>{};
         if (!op.waiting_for_bus && !op.mount_location_done) {
             cancelled_mounts.push_back(CancelledMount{.id = op.id,
                                                       .spec = op.spec,
@@ -1491,8 +1508,16 @@ struct Gvfs::Impl {
                                                       .baseline_mounts = op.baseline_mounts,
                                                       .prompted = op.prompted});
         }
+        const std::shared_ptr<bool> guard = alive;
         op.cancelled = true;
         finish_mount(id, {}, error);
+        if (*guard && cleanup_now) {
+            if (const GvfsMount* const stale =
+                    find_cleanup_mount(cleanup_spec, true, cleanup_baseline);
+                stale != nullptr && !has_active_mount_for(*stale)) {
+                send_unmount_raw(stale->dbus_id, stale->object_path, {});
+            }
+        }
     }
 
     void cancel_mount(MountId id) {
@@ -2250,30 +2275,7 @@ struct Gvfs::Impl {
         return server->add_interface(op.op_path, std::move(iface));
     }
 
-    void complete_mount_from_list(MountId id, bool allow_refresh) {
-        const auto it = pending_mounts.find(id);
-        if (it == pending_mounts.end() || it->second->cancelled || it->second->finished) {
-            return;
-        }
-        const PendingMount& op = *it->second;
-        if (const GvfsMount* const found = find_matching_mount(op.spec); found != nullptr) {
-            if (found->fuse_mountpoint.empty()) {
-                finish_mount(
-                    id, {},
-                    GvfsError{GvfsErrorKind::no_fuse, core::tr("gvfs-fuse is not available")});
-                return;
-            }
-            finish_mount(id,
-                         GvfsMountResult{.mount = *found,
-                                         .folder = resolve_mount_folder(*found, op.spec, op.path)},
-                         {});
-            return;
-        }
-        if (!allow_refresh) {
-            finish_mount(
-                id, {}, GvfsError{GvfsErrorKind::other, core::tr("Could not find mounted folder")});
-            return;
-        }
+    void refresh_mount_list_for(MountId id, const PendingMount& op) {
         const GvfsMountSpec spec = op.spec;
         const bool created = op.mount_location_created;
         const bool prompted = op.prompted;
@@ -2296,6 +2298,56 @@ struct Gvfs::Impl {
                 }
                 complete_mount_from_list(id, /*allow_refresh=*/false);
             });
+    }
+
+    void complete_mount_from_list(MountId id, bool allow_refresh) {
+        const auto it = pending_mounts.find(id);
+        if (it == pending_mounts.end() || it->second->cancelled || it->second->finished) {
+            return;
+        }
+        PendingMount& op = *it->second;
+        if (const GvfsMount* const found = find_matching_mount(op.spec); found != nullptr) {
+            if (!found->fuse_mountpoint.empty()) {
+                finish_mount(
+                    id,
+                    GvfsMountResult{.mount = *found,
+                                    .folder = resolve_mount_folder(*found, op.spec, op.path)},
+                    {});
+                return;
+            }
+            if (allow_refresh) {
+                refresh_mount_list_for(id, op);
+                return;
+            }
+            if (op.fuse_retries < timeouts.fuse_retry_attempts) {
+                ++op.fuse_retries;
+                stop_fuse_timer(op);
+                op.fuse_timer = loop.add_timer(
+                    timeouts.fuse_retry_interval, std::chrono::milliseconds{0},
+                    [this, guard = alive, id] {
+                        if (!*guard) {
+                            return;
+                        }
+                        const auto found_op = pending_mounts.find(id);
+                        if (found_op == pending_mounts.end() || found_op->second->cancelled ||
+                            found_op->second->finished) {
+                            return;
+                        }
+                        found_op->second->fuse_timer = 0;
+                        refresh_mount_list_for(id, *found_op->second);
+                    });
+                return;
+            }
+            finish_mount(id, {},
+                         GvfsError{GvfsErrorKind::no_fuse, core::tr("gvfs-fuse is not available")});
+            return;
+        }
+        if (!allow_refresh) {
+            finish_mount(
+                id, {}, GvfsError{GvfsErrorKind::other, core::tr("Could not find mounted folder")});
+            return;
+        }
+        refresh_mount_list_for(id, op);
     }
 
     void handle_late_cancelled_reply(MountId id, bool succeeded) {

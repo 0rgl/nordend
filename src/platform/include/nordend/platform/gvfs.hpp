@@ -230,6 +230,9 @@ public:
         std::chrono::milliseconds push_stall{std::chrono::minutes{2}};
         // Limit waiting for the server to finish after all bytes of Push were sent.
         std::chrono::milliseconds push_finish{std::chrono::minutes{10}};
+        // Retry spacing and attempts when a mount has an empty FUSE path while gvfsd-fuse starts.
+        std::chrono::milliseconds fuse_retry_interval{std::chrono::milliseconds{250}};
+        std::uint8_t fuse_retry_attempts{8};
     };
 
     using MountId = std::uint64_t;
