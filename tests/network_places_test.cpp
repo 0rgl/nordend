@@ -1717,3 +1717,113 @@ TEST_CASE(
     CHECK_FALSE(browser.network_auth_card().problem().empty());
     CHECK(browser.network_auth_card().typed() == 0);
 }
+
+TEST_CASE("a mounted share's bookmark removed leaves its open folder alone") {
+    const TempDir root;
+    const fs::path share_dir = root.path / "gvfs" / "smb-share:server=nas,share=photos";
+    fs::create_directories(share_dir);
+    std::ofstream{share_dir / "pic.jpg"} << "data";
+    EventLoop loop;
+    WorkerPool pool{loop, 2};
+    DirectoryWatcher watcher{loop};
+    Browser browser{
+        loop, pool, watcher, MimeDatabase::load(), [] {}, [](nordend::ui::CursorShape) {}};
+    browser.open(root.path);
+    browser.set_mode(Browser::Mode::grid);
+    browser.set_places({{.section = Place::Section::network,
+                         .label = "Photos",
+                         .path = share_dir,
+                         .icon = "server",
+                         .network = {.uri = "smb://nas/photos",
+                                     .scheme = "smb",
+                                     .host = "nas",
+                                     .default_label = "photos on nas",
+                                     .mount_point = share_dir,
+                                     .mounted = true}}});
+    browser.open(share_dir);
+    REQUIRE(run_until(
+        loop, [&] { return !browser.loading() && browser.grid().folder()->path() == share_dir; }));
+    browser.set_places({});  // the bookmark is gone, the mount is not
+    CAPTURE(browser.grid().folder()->model().problem());
+    CHECK_FALSE(static_cast<bool>(browser.grid().folder()->model().error()));
+}
+
+TEST_CASE("network places: removing a mounted bookmark keeps its folder open until gvfs unmounts") {
+    const TempDir root;
+    const fs::path sock = root.path / "bus";
+    const PrivateBus bus{sock};
+    if (!bus.running()) {
+        MESSAGE("no dbus-daemon: skipped");
+        return;
+    }
+    const dbus::Address bus_addr{dbus::AddressKind::unix_path, sock.string(), {}};
+    const fs::path gvfs_root = root.path / "gvfs";
+    const fs::path share_dir = gvfs_root / "smb-share:server=nas,share=photos";
+    const fs::path home_dir = root.path / "home";
+    fs::create_directories(share_dir);
+    fs::create_directories(home_dir);
+    std::ofstream{share_dir / "pic.jpg"} << "data";
+
+    EventLoop loop;
+    WorkerPool pool{loop, 2};
+    DirectoryWatcher watcher{loop};
+    MiniGvfsd daemon{loop, bus_addr};
+    const WireMount mounted{.dbus_id = daemon.unique_name(),
+                            .object_path = "/org/gtk/vfs/mount/1",
+                            .display_name = "photos on nas",
+                            .stable_name = "smb-share:server=nas,share=photos",
+                            .fuse_mountpoint = share_dir.string(),
+                            .spec = smb_spec("nas", "photos", "alice")};
+    daemon.mounts = {mounted};
+
+    std::vector<Place> base_places = {
+        {.section = Place::Section::places,
+         .label = "Home",
+         .path = home_dir,
+         .icon = "home",
+         .key = "home"},
+        {.section = Place::Section::network,
+         .label = "Photos",
+         .path = {},
+         .icon = "server",
+         .network = {.uri = "smb://nas/photos",
+                     .scheme = "smb",
+                     .host = "nas",
+                     .default_label = "photos on nas"}},
+    };
+    std::function<void()> refresh_places;
+    LazyGvfs lazy{loop,
+                  [&] {
+                      if (refresh_places) {
+                          refresh_places();
+                      }
+                  },
+                  bus_addr, gvfs_root};
+    // Destroyed before lazy, which the shares it holds refer to.
+    std::unique_ptr<Browser> browser;
+    browser = std::make_unique<Browser>(
+        loop, pool, watcher, MimeDatabase::load(), [] {}, [](nordend::ui::CursorShape) {});
+    browser->set_network_shares(make_network_shares(lazy));
+    refresh_places = [&] { browser->set_places(lazy.apply(base_places)); };
+    browser->open(home_dir);
+    browser->set_mode(Browser::Mode::grid);
+    refresh_places();
+    REQUIRE(run_until(loop, [&] { return browser->sidebar().places().at(1).network.mounted; }));
+
+    browser->open(share_dir);
+    REQUIRE(run_until(loop, [&] {
+        return !browser->loading() && browser->grid().folder()->path() == share_dir;
+    }));
+
+    // Removing the bookmark does not disconnect the open folder while gvfs still holds the mount.
+    base_places.pop_back();
+    refresh_places();
+    CHECK_FALSE(static_cast<bool>(browser->grid().folder()->model().error()));
+
+    // A real Unmounted signal from gvfs still marks the open folder disconnected with its label.
+    daemon.mounts.clear();
+    daemon.emit_signal("Unmounted", mounted);
+    REQUIRE(run_until(
+        loop, [&] { return static_cast<bool>(browser->grid().folder()->model().error()); }));
+    CHECK(browser->grid().folder()->model().problem().find("Photos") != std::string::npos);
+}

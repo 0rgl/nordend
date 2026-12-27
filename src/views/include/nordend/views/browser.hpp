@@ -170,6 +170,11 @@ struct NetworkShares {
         std::string message{};  // NOLINT(readability-redundant-member-init)
     };
 
+    struct MountedShare {
+        std::filesystem::path mount_point{};  // NOLINT(readability-redundant-member-init)
+        std::string label{};                  // NOLINT(readability-redundant-member-init)
+    };
+
     using AnswerPassword =
         std::function<bool(const NetworkAuthCard::PasswordReply& reply, bool aborted)>;
     using AnswerChoice = std::function<bool(std::size_t choice, bool aborted)>;
@@ -190,6 +195,9 @@ struct NetworkShares {
         unmount;
     // Gives the places again, with_typed_shares() among them.
     std::function<void()> refresh{};  // NOLINT(readability-redundant-member-init): left out
+    // Currently mounted gvfs shares, independent of which bookmarks are in the sidebar.
+    std::function<std::vector<MountedShare>()>
+        mounted_shares{};  // NOLINT(readability-redundant-member-init)
     // Direct upload for WebDAV shares (gvfs Push), wired to TransferQueue.
     fs::TransferCallbacks::Upload upload{};  // NOLINT(readability-redundant-member-init)
     // Cancelled or timed-out remote uploads still being removed in the background.
@@ -1623,12 +1631,14 @@ private:
 
     AuthPrompt auth_;
     std::deque<AuthPrompt> auth_waiting_;
+    std::map<std::filesystem::path, std::string> mounted_network_shares_;
     std::unordered_set<std::string> unmounting_network_;  // mount points being unmounted by us
 
     void network_place_menu(const fs::Place& place, float x, float y);
     void forget_typed_share(const std::string& uri);
     void ask_auth(AuthPrompt prompt);
     void end_auth(std::uint64_t seq);  // aborts what this connect still asks; the next one asks
+    void sync_network_mounts();
     void mark_share_disconnected(const std::filesystem::path& mount_point,
                                  const std::string& label);
     [[nodiscard]] static std::string network_error_message(const NetworkShares::Error& error,
