@@ -966,6 +966,7 @@ TEST_CASE("network places: menu actions, Copy Address without password, error me
     next_err = NetworkShares::ErrorKind::no_backend;
     browser.open_place(smb_unmounted);
     CHECK(browser.status_bar().message().find("gvfs-smb") != std::string::npos);
+    CHECK(browser.status_bar().message().find("gvfs-backends") != std::string::npos);
 
     next_err = NetworkShares::ErrorKind::timeout;
     browser.open_place(smb_unmounted);
