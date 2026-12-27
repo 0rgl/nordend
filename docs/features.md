@@ -668,8 +668,9 @@ README's [What's next](../README.md#whats-next).
   or made in the results.
 - **Sidebar:** Places (your home and its folders: Downloads, Pictures… in your language, from
   `user-dirs.dirs`, and the Trash), your GTK bookmarks, Network shares (shown between Bookmarks
-  and Drives only when network bookmarks are present) and Drives: the file system first, then the
-  disks. A disk appears as soon as it is mounted and disappears when it is unmounted.
+  and Drives when there are network bookmarks or a share opened from an address) and Drives: the
+  file system first, then the disks. A disk appears as soon as it is mounted and disappears when it
+  is unmounted.
   Ctrl+B hides the sidebar, and F6 moves the keyboard into it and back.
   **Order and hiding** (`places_order`, `places_hidden`, `drives_order`, `drives_hidden` under
   `[sidebar]` in `config.toml`, read live; `devices_order` and `devices_hidden`, their names
@@ -693,7 +694,8 @@ README's [What's next](../README.md#whats-next).
   back to a folder above it, or a folder that cannot be read, loses its chevron and says why.
   Levels on a disk are let go before it is unmounted (0rgl's issue #33 and pull request).
 - **Network shares:** bookmarks of `smb`, `sftp`, `ssh`, `ftp`, `ftps`, `ftpis`, `dav` and `davs`
-  addresses have a **NETWORK** section, shown only when there are any. A click connects a share
+  addresses have a **NETWORK** section, shown when there are network bookmarks or a share opened
+  from an address. A click connects a share
   through gvfs and opens it; the icon on its row cancels or disconnects. Its menu copies the address
   (never a password), renames, moves and removes the bookmark. The password is asked for in the
   window and can be pasted; "Remember password" is off until you tick it. An unencrypted connection
