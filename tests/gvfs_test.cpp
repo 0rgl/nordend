@@ -1695,6 +1695,154 @@ TEST_CASE("Gvfs retries delayed FUSE path registration and cancels while waiting
     }
 }
 
+TEST_CASE("Gvfs retries once when a mount fails without prompting right after cancel") {
+    const TempDir dir;
+    const std::filesystem::path sock = dir.path / "bus";
+    const PrivateBus private_bus{sock};
+    if (!private_bus.running()) {
+        return;
+    }
+    const dbus::Address bus_addr{dbus::AddressKind::unix_path, sock.string(), {}};
+    const std::filesystem::path gvfs_root = dir.path / "gvfs";
+    EventLoop loop;
+    FakeGvfsDaemon daemon{loop, bus_addr};
+    FakeGvfsBackend backend{loop, bus_addr, "org.gtk.vfs.mountpoint_9193"};
+    Gvfs client{loop, {}, bus_addr, gvfs_root};
+    REQUIRE(run_loop_until(loop, [&] { return daemon.list_mounts_calls == 1; }));
+
+    // 1. Cancel call 1 while unanswered; call 2 attaches and fails without prompt -> retries once.
+    int calls = 0;
+    MountLocationCall call1;
+    daemon.on_mount_location = [&](MountLocationCall call) {
+        ++calls;
+        if (calls == 1) {
+            call1 = std::move(call);
+            return;
+        }
+        if (calls == 2) {
+            daemon.reply_mount_error(call1, kGioPermissionDenied, "Password dialog cancelled");
+            daemon.reply_mount_error(call, kGioPermissionDenied, "Password dialog cancelled");
+            return;
+        }
+        WireMountEntry m;
+        m.dbus_id = backend.unique_name();
+        m.object_path = "/org/gtk/vfs/mount/1";
+        m.fuse_mountpoint = (gvfs_root / "sftp:host=retry").string();
+        m.spec = call.spec;
+        daemon.mounts = {m};
+        daemon.emit_mounted(m);
+        daemon.reply_mount_ok(call);
+    };
+    const auto id1 =
+        client.mount("sftp://retry/", {}, [](const GvfsMountResult&, const GvfsError&) {});
+    REQUIRE(run_loop_until(loop, [&] { return calls == 1; }));
+    client.cancel_mount(id1);
+
+    bool done1 = false;
+    GvfsError err1;
+    client.mount("sftp://retry/", {}, [&](const GvfsMountResult&, const GvfsError& e) {
+        err1 = e;
+        done1 = true;
+    });
+    REQUIRE(run_loop_until(loop, [&] { return done1; }));
+    CHECK_FALSE(err1);
+    CHECK(calls == 3);
+
+    // 2. If the single retry also fails without prompt, do not loop.
+    calls = 0;
+    daemon.on_mount_location = [&](MountLocationCall call) {
+        ++calls;
+        if (calls == 1) {
+            call1 = std::move(call);
+            return;
+        }
+        if (calls == 2) {
+            daemon.reply_mount_error(call1, kGioPermissionDenied, "Password dialog cancelled");
+        }
+        daemon.reply_mount_error(call, kGioPermissionDenied, "Permission denied");
+    };
+    const auto id2 =
+        client.mount("sftp://loopcheck/", {}, [](const GvfsMountResult&, const GvfsError&) {});
+    REQUIRE(run_loop_until(loop, [&] { return calls == 1; }));
+    client.cancel_mount(id2);
+
+    bool done2 = false;
+    GvfsError err2;
+    client.mount("sftp://loopcheck/", {}, [&](const GvfsMountResult&, const GvfsError& e) {
+        err2 = e;
+        done2 = true;
+    });
+    REQUIRE(run_loop_until(loop, [&] { return done2; }));
+    CHECK(err2.kind == GvfsErrorKind::auth_failed);
+    CHECK(calls == 3);
+
+    // 3. A failure after a prompt is never retried, and a different URI is never retried.
+    calls = 0;
+    daemon.on_mount_location = [&](MountLocationCall call) {
+        ++calls;
+        if (calls == 1) {
+            call1 = std::move(call);
+            return;
+        }
+        if (calls == 2) {
+            daemon.reply_mount_error(call1, kGioPermissionDenied, "Cancelled");
+            backend.send_ask_password(
+                call.source_dbus_id, call.source_obj_path, "Password", "", "", 1,
+                [&, call](std::expected<dbus::ReceivedMessage, dbus::CallError>) {
+                    daemon.reply_mount_error(call, kGioPermissionDenied, "Wrong password");
+                });
+            return;
+        }
+        daemon.reply_mount_error(call, kGioPermissionDenied, "Unexpected");
+    };
+    const auto id3 =
+        client.mount("sftp://prompted/", {}, [](const GvfsMountResult&, const GvfsError&) {});
+    REQUIRE(run_loop_until(loop, [&] { return calls == 1; }));
+    client.cancel_mount(id3);
+
+    Gvfs::MountCallbacks cbs;
+    cbs.on_password = [](const GvfsPasswordPrompt&, Gvfs::AnswerPassword answer) {
+        nordend::core::Secret s;
+        s.append("bad");
+        answer({.aborted = false, .password = &s});
+    };
+    bool done3 = false;
+    GvfsError err3;
+    client.mount("sftp://prompted/", std::move(cbs),
+                 [&](const GvfsMountResult&, const GvfsError& e) {
+                     err3 = e;
+                     done3 = true;
+                 });
+    REQUIRE(run_loop_until(loop, [&] { return done3; }));
+    CHECK(err3.kind == GvfsErrorKind::auth_failed);
+    CHECK(calls == 2);
+
+    // Different address does not inherit the cancel retry.
+    calls = 0;
+    daemon.on_mount_location = [&](MountLocationCall call) {
+        ++calls;
+        if (calls == 1) {
+            call1 = std::move(call);
+            return;
+        }
+        daemon.reply_mount_error(call, kGioPermissionDenied, "Denied");
+    };
+    const auto id4 =
+        client.mount("sftp://other-a/", {}, [](const GvfsMountResult&, const GvfsError&) {});
+    REQUIRE(run_loop_until(loop, [&] { return calls == 1; }));
+    client.cancel_mount(id4);
+
+    bool done4 = false;
+    GvfsError err4;
+    client.mount("sftp://other-b/", {}, [&](const GvfsMountResult&, const GvfsError& e) {
+        err4 = e;
+        done4 = true;
+    });
+    REQUIRE(run_loop_until(loop, [&] { return done4; }));
+    CHECK(err4.kind == GvfsErrorKind::auth_failed);
+    CHECK(calls == 2);
+}
+
 TEST_CASE("Gvfs cancel does not unmount a pre-existing share mounted by another user") {
     const TempDir dir;
     const std::filesystem::path sock = dir.path / "bus";

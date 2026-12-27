@@ -58,6 +58,8 @@ constexpr std::uint8_t kMaxPushRestarts = 4;
 
 constexpr std::size_t kMaxPendingVerifications = 8;
 constexpr std::size_t kMaxGvfsNamesToCheck = 64;
+constexpr std::chrono::seconds kRecentCancelWindow{5};
+constexpr std::size_t kMaxRecentCancelled = 32;
 
 constexpr std::string_view kGioErrorPrefix =
     "org.gtk.GDBus.UnmappedGError.Quark._g_2dio_2derror_2dquark.Code";
@@ -1156,6 +1158,8 @@ struct Gvfs::Impl {
         bool mount_location_done{false};
         bool mount_location_created{false};
         bool prompted{false};
+        bool allow_cancel_retry{false};
+        bool retried_after_cancel{false};
         bool cancelled{false};
         bool finished{false};
         PromptKind open_prompt{PromptKind::none};
@@ -1169,6 +1173,11 @@ struct Gvfs::Impl {
         bool baseline_known{false};
         std::vector<MountKey> baseline_mounts;
         bool prompted{false};
+    };
+
+    struct RecentCancel {
+        GvfsMountSpec spec;
+        std::chrono::steady_clock::time_point at;
     };
 
     struct PendingPush {
@@ -1238,6 +1247,7 @@ struct Gvfs::Impl {
     MountId next_mount_id{1};
     std::map<MountId, std::unique_ptr<PendingMount>> pending_mounts;
     std::vector<CancelledMount> cancelled_mounts;
+    std::vector<RecentCancel> recent_cancelled;
 
     PushId next_push_id{1};
     std::map<PushId, std::unique_ptr<PendingPush>> pending_pushes;
@@ -1268,6 +1278,7 @@ struct Gvfs::Impl {
         server.reset();
         pending_mounts.clear();
         cancelled_mounts.clear();
+        recent_cancelled.clear();
         auto pushes = std::move(pending_pushes);
         pending_pushes.clear();
         bus.reset();
@@ -1520,7 +1531,39 @@ struct Gvfs::Impl {
         }
     }
 
+    void prune_recent_cancelled(std::chrono::steady_clock::time_point now) {
+        std::erase_if(recent_cancelled, [&](const RecentCancel& entry) {
+            return now - entry.at > kRecentCancelWindow;
+        });
+    }
+
+    void record_recent_cancel(const GvfsMountSpec& spec) {
+        const auto now = std::chrono::steady_clock::now();
+        prune_recent_cancelled(now);
+        std::erase_if(recent_cancelled,
+                      [&](const RecentCancel& entry) { return entry.spec == spec; });
+        if (recent_cancelled.size() >= kMaxRecentCancelled) {
+            recent_cancelled.erase(recent_cancelled.begin());
+        }
+        recent_cancelled.push_back(RecentCancel{.spec = spec, .at = now});
+    }
+
+    bool consume_recent_cancel_match(const GvfsMountSpec& spec) {
+        const auto now = std::chrono::steady_clock::now();
+        prune_recent_cancelled(now);
+        const bool in_flight = std::ranges::any_of(
+            cancelled_mounts, [&](const CancelledMount& m) { return m.spec == spec; });
+        const std::size_t erased = std::erase_if(
+            recent_cancelled, [&](const RecentCancel& entry) { return entry.spec == spec; });
+        return in_flight || erased > 0;
+    }
+
     void cancel_mount(MountId id) {
+        if (const auto it = pending_mounts.find(id);
+            it != pending_mounts.end() && !it->second->waiting_for_bus && !it->second->cancelled &&
+            !it->second->finished) {
+            record_recent_cancel(it->second->spec);
+        }
         abort_mount(id, GvfsError{GvfsErrorKind::cancelled, core::tr("Cancelled")});
     }
 
@@ -1548,6 +1591,7 @@ struct Gvfs::Impl {
         ++verification_epoch;
         pending_verifications = 0;
         cancelled_mounts.clear();
+        recent_cancelled.clear();
         server.reset();
         fail_all_pending_mounts(
             GvfsError{GvfsErrorKind::no_gvfs, core::tr("gvfs is not available")});
@@ -1604,6 +1648,7 @@ struct Gvfs::Impl {
             initial_query_pending = false;
             verified_senders.clear();
             cancelled_mounts.clear();
+            recent_cancelled.clear();
             clear_mounts();
             if (*guard) {
                 fail_all_pending_mounts(
@@ -2386,6 +2431,9 @@ struct Gvfs::Impl {
         op.waiting_for_bus = false;
         op.baseline_known = initial_mounts_known;
         op.baseline_mounts = op.baseline_known ? snapshot_mount_keys() : std::vector<MountKey>{};
+        if (!op.retried_after_cancel) {
+            op.allow_cancel_retry = consume_recent_cancel_match(op.spec);
+        }
         const MountId id = op.id;
         auto fail_local = [&](std::string_view reason) {
             finish_mount(id, {}, GvfsError{GvfsErrorKind::other, std::string{reason}});
@@ -2447,7 +2495,21 @@ struct Gvfs::Impl {
                     complete_mount_from_list(id, /*allow_refresh=*/true);
                     return;
                 }
-                finish_mount(id, {}, classify_mount_error(reply.error(), it->second->spec));
+                const GvfsError err = classify_mount_error(reply.error(), it->second->spec);
+                PendingMount& failed_op = *it->second;
+                if (failed_op.allow_cancel_retry && !failed_op.prompted &&
+                    !failed_op.retried_after_cancel && err.kind != GvfsErrorKind::no_gvfs &&
+                    err.kind != GvfsErrorKind::no_backend &&
+                    err.kind != GvfsErrorKind::invalid_uri) {
+                    failed_op.allow_cancel_retry = false;
+                    failed_op.retried_after_cancel = true;
+                    abort_open_prompt(failed_op);
+                    remove_op_object(failed_op);
+                    start_mount_timer(failed_op);
+                    send_mount_location(failed_op);
+                    return;
+                }
+                finish_mount(id, {}, err);
             });
         if (!sent) {
             fail_local(sent.error().reason);
