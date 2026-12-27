@@ -4,6 +4,18 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-28 — Strip invented execute bits from gvfs shares
+
+**Done**
+- Regular files copied or compressed into `.zip`/`.tar.gz` archives from gvfs WebDAV (`dav`,
+  `davs`, `dav+sd`, `davs+sd`), Samba (`smb-share`) and FTP (`ftp`, `ftps`, `ftpis`) shares lose
+  their execute bits (`S_IXUSR | S_IXGRP | S_IXOTH`). Other bits, dates, folders and other
+  mounts (`sftp`, phones/cameras, kio-fuse, local disks, kernel `cifs`/`nfs`) stay unchanged.
+- `gvfs_invents_execute(fd, mountinfo)` reads `/proc/self/fd` locally without touching the share
+  and runs only for executable files on a `fuse.gvfsd-fuse` device.
+
+---
+
 ## 2026-12-27 — Phones and cameras in the sidebar
 
 **Done**

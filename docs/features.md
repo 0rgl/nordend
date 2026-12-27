@@ -419,7 +419,9 @@ README's [What's next](../README.md#whats-next).
     both, Merge and renaming in place work, and Ctrl+Z does not undo a copy made there. Files
     copied to a WebDAV share (`dav`, `davs`, Nextcloud) are read from the disk as they are sent
     and are not held in memory. Cancelling ends the transfer at once, but the server still
-    receives the current file; Nordend then removes it, and quitting before that asks first;
+    receives the current file; Nordend then removes it, and quitting before that asks first.
+    Regular files copied or archived from gvfs WebDAV, Samba and FTP shares lose the execute bits
+    that `gvfsd-fuse` adds when a share reports no permissions;
   - copying to FAT, exFAT or NTFS, or moving there from another disk, replaces each
     `\ : * ? " < > |` and control character in a name with `_`, and does the same with a dot or
     space at the end ("02:11" becomes "02_11"), for files inside folders too. If another file in
