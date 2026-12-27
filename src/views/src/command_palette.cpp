@@ -22,6 +22,8 @@ constexpr float kRowHeight = 30.0F;
 constexpr float kTextSize = 13.0F;
 constexpr float kTextInset = 12.0F;
 constexpr float kKeysGap = 32.0F;
+constexpr float kMinDetailWidth = 24.0F;
+constexpr float kMinLabelShare = 0.55F;
 constexpr float kRadius = 12.0F;
 constexpr float kStatusHeight = 24.0F;  // the dim line under the list (finding files)
 constexpr float kStatusText = 12.0F;
@@ -180,6 +182,25 @@ std::vector<LabelRun> fit_label(std::string_view label, std::span<const std::siz
         --from;
     }
     return runs_of(window(from, to));
+}
+
+RowRoom split_palette_row(float avail, float label_width, float detail_width, float gap) noexcept {
+    if (avail <= 0.0F) {
+        return {};
+    }
+    if (detail_width <= 0.0F) {
+        return {.label = avail, .detail = 0.0F};
+    }
+    if (label_width + gap + detail_width <= avail) {
+        return {.label = avail - detail_width - gap, .detail = detail_width};
+    }
+    const float reserved_label = std::min(label_width, avail * kMinLabelShare);
+    const float detail_room = avail - reserved_label - gap;
+    if (detail_room < kMinDetailWidth) {
+        return {.label = avail, .detail = 0.0F};
+    }
+    const float shown_detail = std::min(detail_width, detail_room);
+    return {.label = std::max(avail - shown_detail - gap, 1.0F), .detail = shown_detail};
 }
 
 CommandPalette::CommandPalette(std::function<void()> redraw) : redraw_{std::move(redraw)} {}
@@ -368,17 +389,36 @@ void CommandPalette::filter() {
             }
         }
     } else {
-        std::vector<std::pair<double, std::size_t>> scored;
+        struct Scored {
+            bool in_label{false};
+            double score{0.0};
+            std::size_t index{0};
+        };
+
+        std::vector<Scored> scored;
+        FuzzyQuery fuzzy{query};
         for (std::size_t i = 0; i < items_.size(); ++i) {
-            if (const std::optional<double> score = fuzzy_score(query, items_[i].label)) {
-                scored.emplace_back(*score, i);
+            if (const std::optional<double> score = fuzzy.score(items_[i].label)) {
+                scored.push_back({.in_label = true, .score = *score, .index = i});
+            } else if (!items_[i].detail.empty()) {
+                std::optional<double> detail_score = fuzzy.score(items_[i].detail);
+                if (!detail_score) {
+                    detail_score = fuzzy.score(items_[i].label + " " + items_[i].detail);
+                }
+                if (detail_score) {
+                    scored.push_back({.in_label = false, .score = *detail_score, .index = i});
+                }
             }
         }
-        // Best first; equal scores keep the items' order.
-        std::ranges::stable_sort(scored, std::ranges::greater{},
-                                 &std::pair<double, std::size_t>::first);
-        for (const auto& [score, index] : scored) {
-            shown_.push_back(index);
+        // Label matches come above detail matches; equal scores keep the items' order.
+        std::ranges::stable_sort(scored, [](const Scored& a, const Scored& b) {
+            if (a.in_label != b.in_label) {
+                return a.in_label;
+            }
+            return a.score > b.score;
+        });
+        for (const Scored& entry : scored) {
+            shown_.push_back(entry.index);
         }
     }
     first_ = 0;
@@ -702,15 +742,26 @@ void CommandPalette::draw(ui::Renderer& renderer, const ui::Rect& bounds,
         const ui::Color matched = lit ? palette.on_hover : palette.primary;
         const float text_y = rect.y + ((kRowHeight - kTextSize) / 2.0F) - 2.0F;
         float right = rect.right() - kTextInset;
+        const float label_x = rect.x + kTextInset;
+        float label_room = std::max(right - label_x, 1.0F);
         if (!item.keys.empty()) {
             const float keys_width = text_width(renderer, item.keys, kTextSize);
             renderer.draw_text(item.keys, right - keys_width, text_y, kTextSize, dim);
             right -= keys_width + kKeysGap;
+            label_room = std::max(right - label_x, 1.0F);
+        } else if (!item.detail.empty()) {
+            const float avail = std::max(right - label_x, 1.0F);
+            const float label_width = text_width(renderer, item.label, kTextSize);
+            const float detail_width = text_width(renderer, item.detail, kTextSize);
+            const RowRoom split = split_palette_row(avail, label_width, detail_width, kKeysGap);
+            if (split.detail > 0.0F) {
+                renderer.draw_text(item.detail, right - split.detail, text_y, kTextSize, dim,
+                                   split.detail, ui::Ellipsis::end);
+            }
+            label_room = std::max(split.label, 1.0F);
         }
-        const float label_x = rect.x + kTextInset;
         // On the accent the row is one colour: the matched letters stand out in the other rows.
-        draw_label(renderer, item.label, item.path, label_x, text_y,
-                   std::max(right - label_x, 1.0F), text, matched);
+        draw_label(renderer, item.label, item.path, label_x, text_y, label_room, text, matched);
     }
     renderer.pop_clip();
 }
