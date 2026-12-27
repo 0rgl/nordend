@@ -4,6 +4,22 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-28 — Command palette entries for network shares
+
+**Done**
+- Added **Connect to Server…** to Ctrl+K: opens the address bar empty with format hints
+  (`smb://server/share`, `sftp://…`, `nextcloud://user@server`), leaving Ctrl+L unchanged.
+- Added **Remove … from Sidebar** for bookmarked network shares (removing only the GTK bookmark
+  without disconnecting), alongside the existing **Go to …** and **Disconnect …** items.
+- Every network share item in Ctrl+K shows its protocol and sanitized server name (`Nextcloud`,
+  `WebDAV`, `Samba`, `SFTP`, `FTP`) dimmed at the right, shortened before it can cover the label,
+  and disambiguated with user or folder when two shares share a name and server. Passwords, control
+  characters and bidi overrides are stripped.
+- Typing in Ctrl+K also searches that right-hand detail while keeping label matches ranked above
+  detail matches.
+
+---
+
 ## 2026-12-28 — Unplugged phones and cameras
 
 **Done**
