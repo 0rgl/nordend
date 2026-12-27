@@ -1153,6 +1153,7 @@ struct Gvfs::Impl {
         std::vector<MountKey> baseline_mounts;
         bool mount_location_done{false};
         bool mount_location_created{false};
+        bool prompted{false};
         bool cancelled{false};
         bool finished{false};
         PromptKind open_prompt{PromptKind::none};
@@ -1165,7 +1166,7 @@ struct Gvfs::Impl {
         GvfsMountSpec spec;
         bool baseline_known{false};
         std::vector<MountKey> baseline_mounts;
-        bool unmounted{false};
+        bool prompted{false};
     };
 
     struct PendingPush {
@@ -1340,17 +1341,6 @@ struct Gvfs::Impl {
         });
     }
 
-    // Cleanup after cancel/timeout may only unmount a mount that did not exist before our request
-    // started; when the baseline is unknown, leave it alone.
-    [[nodiscard]] static bool mount_matches_for_cleanup(
-        const GvfsMount& mount, const GvfsMountSpec& spec, bool baseline_known,
-        const std::vector<MountKey>& baseline) noexcept {
-        if (!baseline_known || is_in_baseline(mount, baseline)) {
-            return false;
-        }
-        return mount_matches_spec(mount, spec) || mount_matches_spec_relaxed(mount, spec);
-    }
-
     [[nodiscard]] const GvfsMount* find_cleanup_mount(
         const GvfsMountSpec& spec, bool baseline_known,
         const std::vector<MountKey>& baseline) const noexcept {
@@ -1499,7 +1489,7 @@ struct Gvfs::Impl {
                                                       .spec = op.spec,
                                                       .baseline_known = op.baseline_known,
                                                       .baseline_mounts = op.baseline_mounts,
-                                                      .unmounted = false});
+                                                      .prompted = op.prompted});
         }
         op.cancelled = true;
         finish_mount(id, {}, error);
@@ -1623,20 +1613,6 @@ struct Gvfs::Impl {
             return;
         }
         const GvfsMount& fresh = parsed->mount;
-
-        // If a cancelled or timed-out mount still completed late, unmount it only when it did not
-        // exist before our request started.
-        if (!has_active_mount_for(fresh)) {
-            for (CancelledMount& cancelled : cancelled_mounts) {
-                if (!cancelled.unmounted &&
-                    mount_matches_for_cleanup(fresh, cancelled.spec, cancelled.baseline_known,
-                                              cancelled.baseline_mounts)) {
-                    cancelled.unmounted = true;
-                    send_unmount_raw(fresh.dbus_id, fresh.object_path, {});
-                    break;
-                }
-            }
-        }
 
         const auto existing = std::ranges::find_if(mounts, [&](const GvfsMount& m) {
             return m.dbus_id == fresh.dbus_id && m.object_path == fresh.object_path;
@@ -2054,6 +2030,13 @@ struct Gvfs::Impl {
     void deliver_prompt(std::shared_ptr<IncomingPrompt> incoming) {
         const auto it = pending_mounts.find(incoming->mount_id);
         if (it == pending_mounts.end() || it->second->cancelled || it->second->finished) {
+            if (incoming->kind != PromptKind::aborted_signal) {
+                if (const auto cit = std::ranges::find(cancelled_mounts, incoming->mount_id,
+                                                       &CancelledMount::id);
+                    cit != cancelled_mounts.end()) {
+                    cit->prompted = true;
+                }
+            }
             reply_aborted(incoming->kind, incoming->reply, true);
             return;
         }
@@ -2064,6 +2047,7 @@ struct Gvfs::Impl {
             [[maybe_unused]] const auto sent = incoming->reply.reply();
             return;
         }
+        op.prompted = true;
         if (op.open_prompt != PromptKind::none) {
             [[maybe_unused]] const auto sent =
                 incoming->reply.error(kErrorFailed, "another prompt is already pending");
@@ -2292,24 +2276,26 @@ struct Gvfs::Impl {
         }
         const GvfsMountSpec spec = op.spec;
         const bool created = op.mount_location_created;
+        const bool prompted = op.prompted;
         const bool baseline_known = op.baseline_known;
         const std::vector<MountKey> baseline = op.baseline_mounts;
-        list_mounts([this, guard = alive, id, spec, created, baseline_known, baseline](bool ok) {
-            if (!*guard) {
-                return;
-            }
-            if (!pending_mounts.contains(id)) {
-                if (ok && created) {
-                    if (const GvfsMount* const stale =
-                            find_cleanup_mount(spec, baseline_known, baseline);
-                        stale != nullptr && !has_active_mount_for(*stale)) {
-                        send_unmount_raw(stale->dbus_id, stale->object_path, {});
-                    }
+        list_mounts(
+            [this, guard = alive, id, spec, created, prompted, baseline_known, baseline](bool ok) {
+                if (!*guard) {
+                    return;
                 }
-                return;
-            }
-            complete_mount_from_list(id, /*allow_refresh=*/false);
-        });
+                if (!pending_mounts.contains(id)) {
+                    if (ok && created && prompted) {
+                        if (const GvfsMount* const stale =
+                                find_cleanup_mount(spec, baseline_known, baseline);
+                            stale != nullptr && !has_active_mount_for(*stale)) {
+                            send_unmount_raw(stale->dbus_id, stale->object_path, {});
+                        }
+                    }
+                    return;
+                }
+                complete_mount_from_list(id, /*allow_refresh=*/false);
+            });
     }
 
     void handle_late_cancelled_reply(MountId id, bool succeeded) {
@@ -2320,10 +2306,10 @@ struct Gvfs::Impl {
         const GvfsMountSpec spec = it->spec;
         const bool baseline_known = it->baseline_known;
         const std::vector<MountKey> baseline = it->baseline_mounts;
-        const bool already_unmounted = it->unmounted;
+        const bool prompted = it->prompted;
         cancelled_mounts.erase(it);
 
-        if (!succeeded || already_unmounted || !baseline_known) {
+        if (!succeeded || !prompted || !baseline_known) {
             return;
         }
         if (const GvfsMount* const found = find_cleanup_mount(spec, baseline_known, baseline);

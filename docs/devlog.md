@@ -51,8 +51,8 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
   starting Nordend neither starts gvfs nor contacts a server.
 - When several shares connect at once, their questions wait in line. One share has the card until it
   is connected or given up, so a password never reaches another server.
-- After a cancelled connection only a mount that was not there before it is unmounted, never one
-  another program made.
+- After a cancelled connection, a share is unmounted only when gvfs has asked us about it and then
+  answers our own call. One that another program made stays.
 - Thumbnails on gvfs shares come only from the cache, looked up without touching the share. Other
   network mounts are as before.
 - A password in a bookmark is neither shown nor copied, and the line in the file keeps it.
@@ -82,7 +82,7 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 - gvfs asks for passwords and about certificates; the questions go to the caller and are answered
   once. Only gvfs may ask, and only for a mount in progress. A password in an address is dropped.
 - A mount that finishes after it was cancelled, or after 30 seconds without an answer from the
-  server, is unmounted again. The clock stops while a question is open.
+  server, is unmounted again if gvfs had asked us about it. The clock stops while a question is open.
 - Tried with gvfs 1.62.0 against Samba, OpenSSH, vsftpd and Nextcloud 35 in a virtual machine.
 
 **Measured**

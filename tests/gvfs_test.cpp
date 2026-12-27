@@ -1485,7 +1485,7 @@ TEST_CASE("Gvfs cancel during open prompt aborts immediately and ignores late re
     CHECK(done_error.kind == GvfsErrorKind::cancelled);
 }
 
-TEST_CASE("Gvfs cancel without prompt unmounts a mount that still completes late") {
+TEST_CASE("Gvfs cancel without prompt leaves a late mount alone") {
     const TempDir dir;
     const std::filesystem::path sock = dir.path / "bus";
     const PrivateBus private_bus{sock};
@@ -1521,7 +1521,8 @@ TEST_CASE("Gvfs cancel without prompt unmounts a mount that still completes late
     CHECK(done_calls == 1);
     CHECK(done_error.kind == GvfsErrorKind::cancelled);
 
-    // The server still completes the mount afterwards: client must unmount it automatically.
+    // gvfs never prompted our MountOperation, so even if MountLocation succeeds later (e.g.
+    // attached to another client's mount), Nordend must leave it alone.
     WireMountEntry late_mount;
     late_mount.dbus_id = backend.unique_name();
     late_mount.object_path = "/org/gtk/vfs/mount/7";
@@ -1530,11 +1531,46 @@ TEST_CASE("Gvfs cancel without prompt unmounts a mount that still completes late
     daemon.emit_mounted(late_mount);
     daemon.reply_mount_ok(held_call);
 
-    REQUIRE(run_loop_until(loop, [&] { return backend.unmount_calls == 1; }));
-    CHECK(backend.last_unmount_dbus_id.empty());
-    CHECK(backend.last_unmount_obj_path == "/");
-    CHECK(backend.last_unmount_flags == 0);
+    REQUIRE(run_loop_until(loop, [&] { return client.mounts().size() == 1; }));
+    run_loop_for(loop, 200ms);
+    CHECK(backend.unmount_calls == 0);
     CHECK(done_calls == 1);
+}
+
+TEST_CASE("a mount another program made after our cancel is left alone") {
+    const TempDir dir;
+    const std::filesystem::path sock = dir.path / "bus";
+    const PrivateBus private_bus{sock};
+    if (!private_bus.running()) {
+        return;
+    }
+    const dbus::Address bus_addr{dbus::AddressKind::unix_path, sock.string(), {}};
+    const std::filesystem::path gvfs_root = dir.path / "gvfs";
+    EventLoop loop;
+    FakeGvfsDaemon daemon{loop, bus_addr};
+    FakeGvfsBackend backend{loop, bus_addr, "org.gtk.vfs.mountpoint_7171"};
+    Gvfs client{loop, {}, bus_addr, gvfs_root};
+    REQUIRE(run_loop_until(loop, [&] { return daemon.list_mounts_calls == 1; }));
+    MountLocationCall held;
+    bool got = false;
+    daemon.on_mount_location = [&](MountLocationCall call) {
+        held = std::move(call);
+        got = true;
+    };
+    const auto id =
+        client.mount("smb://nas/slow", {}, [](const GvfsMountResult&, const GvfsError&) {});
+    REQUIRE(run_loop_until(loop, [&] { return got; }));
+    client.cancel_mount(id);
+
+    // Ours still unanswered; the mount is another client's.
+    WireMountEntry theirs;
+    theirs.dbus_id = backend.unique_name();
+    theirs.object_path = "/org/gtk/vfs/mount/7";
+    theirs.fuse_mountpoint = (gvfs_root / "smb-share:server=nas,share=slow").string();
+    theirs.spec = held.spec;
+    daemon.emit_mounted(theirs);
+    run_loop_for(loop, 300ms);
+    CHECK(backend.unmount_calls == 0);
 }
 
 TEST_CASE("Gvfs cancel does not unmount a pre-existing share mounted by another user") {
@@ -1579,16 +1615,23 @@ TEST_CASE("Gvfs cancel does not unmount a pre-existing share mounted by another 
     daemon.emit_mounted(other_user_mount);
     daemon.reply_mount_ok(call1);
 
-    // 2. Second cancelled mount creates a brand-new mount for "me": cleanup unmounts only ours.
+    // 2. Second cancelled mount was prompted on our object and creates a brand-new mount for "me":
+    // Mounted alone does not unmount, and our own late OK reply unmounts only ours.
     MountLocationCall call2;
     bool got_call2 = false;
+    bool asked2 = false;
     daemon.on_mount_location = [&](MountLocationCall call) {
         call2 = std::move(call);
         got_call2 = true;
+        our_backend.send_ask_password(call2.source_dbus_id, call2.source_obj_path, "Password", "",
+                                      "", 1,
+                                      [](std::expected<dbus::ReceivedMessage, dbus::CallError>) {});
     };
-    const auto id2 =
-        client.mount("smb://nas/photos", {}, [](const GvfsMountResult&, const GvfsError&) {});
-    REQUIRE(run_loop_until(loop, [&] { return got_call2; }));
+    Gvfs::MountCallbacks cbs2;
+    cbs2.on_password = [&](const GvfsPasswordPrompt&, Gvfs::AnswerPassword) { asked2 = true; };
+    const auto id2 = client.mount("smb://nas/photos", std::move(cbs2),
+                                  [](const GvfsMountResult&, const GvfsError&) {});
+    REQUIRE(run_loop_until(loop, [&] { return got_call2 && asked2; }));
     client.cancel_mount(id2);
 
     WireMountEntry our_late_mount;
@@ -1598,6 +1641,8 @@ TEST_CASE("Gvfs cancel does not unmount a pre-existing share mounted by another 
         (gvfs_root / "smb-share:server=nas,share=photos,user=me").string();
     our_late_mount.spec = make_smb_spec("nas", "photos", "me");
     daemon.emit_mounted(our_late_mount);
+    REQUIRE(run_loop_until(loop, [&] { return client.mounts().size() == 2; }));
+    CHECK(our_backend.unmount_calls == 0);
     daemon.reply_mount_ok(call2);
 
     REQUIRE(run_loop_until(loop, [&] { return our_backend.unmount_calls == 1; }));
@@ -1624,13 +1669,18 @@ TEST_CASE("Gvfs cancel leaves mount untouched when initial mount list is unknown
 
     MountLocationCall held;
     bool got_call = false;
+    bool asked = false;
     daemon.on_mount_location = [&](MountLocationCall call) {
         held = std::move(call);
         got_call = true;
+        backend.send_ask_password(held.source_dbus_id, held.source_obj_path, "Password", "", "", 1,
+                                  [](std::expected<dbus::ReceivedMessage, dbus::CallError>) {});
     };
-    const auto id =
-        client.mount("smb://nas/photos", {}, [](const GvfsMountResult&, const GvfsError&) {});
-    REQUIRE(run_loop_until(loop, [&] { return got_call; }));
+    Gvfs::MountCallbacks cbs;
+    cbs.on_password = [&](const GvfsPasswordPrompt&, Gvfs::AnswerPassword) { asked = true; };
+    const auto id = client.mount("smb://nas/photos", std::move(cbs),
+                                 [](const GvfsMountResult&, const GvfsError&) {});
+    REQUIRE(run_loop_until(loop, [&] { return got_call && asked; }));
     client.cancel_mount(id);
 
     // Now daemon recovers and reports a mount: since baseline before mount was unknown, leave it.
