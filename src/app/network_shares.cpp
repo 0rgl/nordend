@@ -276,6 +276,7 @@ views::NetworkShares make_network_shares(platform::LazyGvfs& gvfs, core::WorkerP
                     return;
                 }
                 views::NetworkAuthCard::PasswordRequest req{
+                    .message = prompt.message,
                     .username = prompt.default_user,
                     .domain = prompt.default_domain,
                     .need_username = platform::has_flag(prompt.flags,

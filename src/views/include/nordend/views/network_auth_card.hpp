@@ -36,6 +36,7 @@ public:
     struct PasswordRequest {
         // Bookmark server name for the title (never gvfs prompt text).
         std::string server{};    // NOLINT(readability-redundant-member-init)
+        std::string message{};   // NOLINT(readability-redundant-member-init)
         std::string username{};  // NOLINT(readability-redundant-member-init)
         std::string domain{};    // NOLINT(readability-redundant-member-init)
         bool need_username{false};
@@ -44,7 +45,7 @@ public:
         bool allow_guest{false};
         bool allow_remember{false};
         bool unencrypted{false};  // True for ftp and dav
-        bool retry{false};        // True when gvfs asks again in the same mount
+        bool retry{false};        // True when gvfs repeats the same prompt
     };
 
     // Password is borrowed from core::Secret and valid only during submit_password().
@@ -91,6 +92,8 @@ public:
     [[nodiscard]] Focus focus() const noexcept { return focus_; }
 
     [[nodiscard]] const std::string& title() const noexcept { return title_; }
+
+    [[nodiscard]] const std::string& message() const noexcept { return message_; }
 
     [[nodiscard]] const std::string& warning() const noexcept { return warning_; }
 
@@ -211,6 +214,7 @@ private:
     std::uint64_t prompt_{0};
     bool busy_{false};
     std::string title_;
+    std::string message_;
     std::string warning_;
     std::string problem_;
 

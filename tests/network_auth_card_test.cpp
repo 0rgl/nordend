@@ -373,3 +373,59 @@ TEST_CASE("network auth card: strips Unicode bidi overrides and C1 controls from
     CHECK(h.card.question_text() == "Host fake iso ab\nSHA256: ab:cd Łódź");
     CHECK(h.card.choices() == std::vector<std::string>{"Log In", "Cancel"});
 }
+
+TEST_CASE(
+    "network auth card: password prompt shows sanitized bounded gvfs text and resets on "
+    "different prompt") {
+    CardHarness h;
+    const std::string dirty_prompt =
+        "Authentication Required\r\n"
+        "Enter proxy \xE2\x80\xAE"
+        "password\xE2\x80\xAC:\xC2\x9B";
+    h.card.open_password({.server = "cloud.example",
+                          .message = dirty_prompt,
+                          .username = "alice",
+                          .need_username = true,
+                          .need_password = true,
+                          .allow_remember = true});
+    CHECK(h.card.title() == "Connect to “cloud.example”");
+    CHECK(h.card.message() == "Authentication Required\nEnter proxy password:");
+    CHECK(h.card.problem().empty());
+
+    // Long prompt text is bounded and keeps an ellipsis.
+    h.card.open_password({.server = "cloud.example",
+                          .message = std::string(1024, 'x'),
+                          .need_password = true,
+                          .allow_remember = true});
+    CHECK(h.card.message().size() < 600);
+    CHECK(h.card.message().ends_with("…"));
+
+    // Tick Remember password and type a secret, then receive a different prompt (retry = false):
+    // password must be empty, Remember unchecked, username reset, and no Authentication failed.
+    h.card.open_password({.server = "cloud.example",
+                          .message = "Authentication Required\nEnter password for “WebDAV share”:",
+                          .username = "alice",
+                          .need_username = true,
+                          .need_password = true,
+                          .allow_remember = true});
+    h.type("server-secret");
+    h.card.key(key_event(XKB_KEY_Tab));  // remember
+    REQUIRE(h.card.focus() == NetworkAuthCard::Focus::remember);
+    h.card.key(key_event(XKB_KEY_space, " "));
+    REQUIRE(h.card.remember());
+    REQUIRE(h.card.typed() == 13);
+
+    h.card.open_password({.server = "cloud.example",
+                          .message = "Authentication Required\nEnter proxy password:",
+                          .username = "",
+                          .need_username = true,
+                          .need_password = true,
+                          .allow_remember = true,
+                          .retry = false});
+    CHECK(h.card.title() == "Connect to “cloud.example”");
+    CHECK(h.card.message() == "Authentication Required\nEnter proxy password:");
+    CHECK(h.card.typed() == 0);
+    CHECK_FALSE(h.card.remember());
+    CHECK(h.card.username().empty());
+    CHECK(h.card.problem().empty());
+}
