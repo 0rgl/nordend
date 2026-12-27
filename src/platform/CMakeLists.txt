@@ -17,6 +17,7 @@ add_library(nordend_platform
     src/program_output.cpp
     src/systemd_mounts.cpp
     src/udisks.cpp
+    src/usb_devices.cpp
     src/volumes.cpp)
 add_library(nordend::platform ALIAS nordend_platform)
 

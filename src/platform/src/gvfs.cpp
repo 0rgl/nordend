@@ -428,6 +428,22 @@ GvfsError classify_mount_error(const dbus::CallError& error, const GvfsMountSpec
         return {GvfsErrorKind::other, error.message.empty() ? std::string{"D-Bus error"}
                                                             : sanitize_remote_text(error.message)};
     }
+    if (is_busy_error(error)) {
+        return {GvfsErrorKind::busy, core::tr("in use")};
+    }
+    const std::string_view spec_type = spec.type();
+    if (spec_type == "mtp" &&
+        (has_gio_code(error.name, "39") ||
+         (has_gio_code(error.name, "0") &&
+          (error.message.contains("Unable to open MTP device") || error.message.contains("busy") ||
+           error.message.contains("in use") || error.message.contains("claim"))))) {
+        return {GvfsErrorKind::busy, core::tr("in use")};
+    }
+    if (spec_type == "gphoto2" && has_gio_code(error.name, "0") &&
+        (error.message.contains(": -53:") || error.message.contains(": -60:") ||
+         error.message.contains("Could not claim") || error.message.contains("Could not lock"))) {
+        return {GvfsErrorKind::busy, core::tr("in use")};
+    }
     // daemon/mount.c returns G_IO_ERROR_NOT_MOUNTED ("Location is not mountable") when no .mount
     // file matches the spec type; missing backend binaries surface as G_SPAWN_ERROR_NOENT (8).
     if (has_gio_code(error.name, "16") || has_prefixed_code(error.name, kGSpawnErrorPrefix, "8")) {
@@ -768,7 +784,8 @@ std::expected<ParsedGvfsUri, GvfsError> parse_gvfs_uri(std::string_view uri) {
     const bool is_sftp = scheme == "sftp" || scheme == "ssh";
     const bool is_ftp = scheme == "ftp" || scheme == "ftps" || scheme == "ftpis";
     const bool is_dav = scheme == "dav" || scheme == "davs";
-    if (!is_smb && !is_sftp && !is_ftp && !is_dav) {
+    const bool is_phone = scheme == "mtp" || scheme == "gphoto2";
+    if (!is_smb && !is_sftp && !is_ftp && !is_dav && !is_phone) {
         return fail();
     }
 
@@ -784,6 +801,40 @@ std::expected<ParsedGvfsUri, GvfsError> parse_gvfs_uri(std::string_view uri) {
         path_start == std::string_view::npos ? std::string_view{} : rest.substr(path_start);
     if (authority.empty()) {
         return fail();
+    }
+
+    if (is_phone) {
+        // gvfs mtp and gphoto2 compare host verbatim against ID_SERIAL (HostnameIsInetAddress is
+        // unset), so preserve case and allow escaped colons, spaces or slashes in the authority.
+        std::string decoded_host;
+        if (!percent_decode(authority, /*reject_slash=*/false, decoded_host) ||
+            decoded_host.empty()) {
+            return fail();
+        }
+        std::vector<std::string> segments;
+        for (std::size_t pos = 0; pos < raw_path.size();) {
+            const std::size_t slash = raw_path.find('/', pos);
+            const std::size_t end = slash == std::string_view::npos ? raw_path.size() : slash;
+            const std::string_view raw_seg = raw_path.substr(pos, end - pos);
+            if (!raw_seg.empty()) {
+                std::string decoded_seg;
+                if (!percent_decode(raw_seg, /*reject_slash=*/true, decoded_seg)) {
+                    return fail();
+                }
+                segments.push_back(std::move(decoded_seg));
+            }
+            if (slash == std::string_view::npos) {
+                break;
+            }
+            pos = slash + 1;
+        }
+        ParsedGvfsUri out;
+        out.scheme = scheme;
+        out.spec.mount_prefix = "/";
+        out.spec.set("type", scheme);
+        out.spec.set("host", std::move(decoded_host));
+        out.path = canonicalize_segments(segments);
+        return out;
     }
 
     bool had_password = false;
@@ -3230,7 +3281,7 @@ void Gvfs::abandon_cleanups() { impl_->abandon_cleanups(); }
 std::vector<fs::Place> with_gvfs_mounts(std::vector<fs::Place> places,
                                         std::span<const GvfsMount> mounts) {
     for (fs::Place& place : places) {
-        if (place.section != fs::Place::Section::network || place.network.uri.empty()) {
+        if (place.network.uri.empty()) {
             continue;
         }
         place.path.clear();
@@ -3306,10 +3357,9 @@ Gvfs& LazyGvfs::ensure() {
 }
 
 std::vector<fs::Place> LazyGvfs::apply(std::vector<fs::Place> places) {
-    const bool has_network = std::ranges::any_of(places, [](const fs::Place& place) {
-        return place.section == fs::Place::Section::network;
-    });
-    if (!has_network) {
+    const bool has_gvfs_place = std::ranges::any_of(
+        places, [](const fs::Place& place) { return !place.network.uri.empty(); });
+    if (!has_gvfs_place) {
         return places;
     }
     return with_gvfs_mounts(std::move(places), ensure().mounts());
