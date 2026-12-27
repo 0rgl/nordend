@@ -2110,7 +2110,11 @@ struct Gvfs::Impl {
 
         PendingMount& op = *it->second;
         if (incoming->kind == PromptKind::aborted_signal) {
+            const bool was_open = op.open_prompt != PromptKind::none;
             abort_open_prompt(op);
+            if (was_open || op.timer == 0) {
+                start_mount_timer(op);
+            }
             [[maybe_unused]] const auto sent = incoming->reply.reply();
             return;
         }
