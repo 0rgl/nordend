@@ -289,8 +289,8 @@ public:
     MountId mount(const GvfsMountSpec& spec, std::string_view path, MountCallbacks callbacks,
                   MountDone done);
 
-    // Cancels an in-flight mount immediately, aborts any open prompt, and unmounts the share if
-    // gvfs still finishes mounting it afterwards.
+    // Cancels an in-flight mount immediately, aborts any open prompt, and unmounts the share only
+    // when our own MountLocation call still succeeds after gvfs prompted our MountOperation.
     void cancel_mount(MountId id);
 
     // Unmounts an entry from mounts() without forcing; busy mounts return GvfsErrorKind::busy.
