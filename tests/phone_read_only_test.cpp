@@ -653,3 +653,57 @@ TEST_CASE("phone: read_directory marks phone non-writable, sftp writable; Browse
     REQUIRE(run_until(loop, [&] { return browser.status_bar().message() == expected; }));
     CHECK(chosen.empty());
 }
+
+TEST_CASE("a folder merged into a phone mounted below the destination is refused") {
+    const TempDir dir;
+    const fs::path device = dir.path / "home" / "phone";
+    const fs::path from = dir.path / "from";
+    fs::create_directories(device);
+    fs::create_directories(from / "phone");
+    std::ofstream{from / "phone" / "new.txt"} << "disk";
+    const fs::path table = write_mountinfo(dir.path, device, "fuse.jmtpfs");
+    const TransferResult res = nordend::fs::run_transfer(
+        {.kind = TransferKind::copy,
+         .source = from,
+         .names = {"phone"},
+         .destination = dir.path / "home",
+         .mount_table = table},
+        {},
+        {.progress = {}, .resolve = [](const auto&) { return nordend::fs::Resolution::replace; }});
+    CAPTURE(res.refused);
+    CHECK_FALSE(fs::exists(device / "new.txt"));
+    CHECK_FALSE(res.errors.empty());
+}
+
+TEST_CASE("phone: deeper subfolders merged into a nested phone mount are refused") {
+    const TempDir dir;
+    const fs::path device = dir.path / "home" / "outer" / "inner" / "phone";
+    const fs::path from = dir.path / "from";
+    fs::create_directories(device);
+    fs::create_directories(from / "outer" / "inner" / "phone");
+    std::ofstream{from / "outer" / "inner" / "phone" / "deep.txt"} << "disk";
+    const fs::path table = write_mountinfo(dir.path, device, "fuse.jmtpfs");
+
+    const TransferResult copy_res = nordend::fs::run_transfer(
+        {.kind = TransferKind::copy,
+         .source = from,
+         .names = {"outer"},
+         .destination = dir.path / "home",
+         .mount_table = table},
+        {},
+        {.progress = {}, .resolve = [](const auto&) { return nordend::fs::Resolution::replace; }});
+    CHECK_FALSE(fs::exists(device / "deep.txt"));
+    CHECK_FALSE(copy_res.errors.empty());
+
+    const TransferResult move_res = nordend::fs::run_transfer(
+        {.kind = TransferKind::move,
+         .source = from,
+         .names = {"outer"},
+         .destination = dir.path / "home",
+         .mount_table = table},
+        {},
+        {.progress = {}, .resolve = [](const auto&) { return nordend::fs::Resolution::replace; }});
+    CHECK_FALSE(fs::exists(device / "deep.txt"));
+    CHECK(fs::exists(from / "outer" / "inner" / "phone" / "deep.txt"));
+    CHECK_FALSE(move_res.refused.empty());
+}

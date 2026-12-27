@@ -2374,6 +2374,10 @@ std::vector<Outcome> Engine::place_all(const std::filesystem::path& source,
 // NOLINTNEXTLINE(misc-no-recursion): a folder's depth; a link is copied, never followed
 bool Engine::merge(const std::filesystem::path& source, const std::filesystem::path& target,
                    const std::string& where, std::vector<PlacedItem>& made) {
+    if (is_phone_path(mounts_, target)) {
+        error(where, phone_read_only_text());
+        return false;
+    }
     if (moving_ && is_mount_point_at(AT_FDCWD, source.string())) {
         error(where, core::tr("a disk is mounted there: not moved"));  // mounted since it started
         return false;
