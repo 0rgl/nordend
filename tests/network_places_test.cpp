@@ -601,7 +601,7 @@ TEST_CASE(
     daemon.on_mount = [&](MiniGvfsd::MountCall call) {
         const auto ask_second = [&, call]() {
             daemon.ask_password(
-                call, "Password required", "", "WORKGROUP",
+                call, "Password required for share photos on nas", "", "WORKGROUP",
                 static_cast<std::uint32_t>(
                     GvfsPasswordFlags::need_username | GvfsPasswordFlags::need_domain |
                     GvfsPasswordFlags::need_password | GvfsPasswordFlags::saving_supported),
@@ -634,7 +634,7 @@ TEST_CASE(
                     daemon.reply_ok(call);
                 });
         };
-        daemon.ask_password(call, "Enter password", "alice", "WORKGROUP",
+        daemon.ask_password(call, "Password required for share photos on nas", "alice", "WORKGROUP",
                             static_cast<std::uint32_t>(GvfsPasswordFlags::need_username |
                                                        GvfsPasswordFlags::need_domain |
                                                        GvfsPasswordFlags::need_password |
@@ -1565,4 +1565,155 @@ TEST_CASE("network places: an address typed in the header is connected, listed a
     CHECK(shares().empty());
     refresh();
     CHECK(shares().empty());
+}
+
+TEST_CASE("a one-time code asked after the password is not a failed sign-in") {
+    const TempDir root;
+    const fs::path sock = root.path / "bus";
+    const PrivateBus bus{sock};
+    if (!bus.running()) {
+        MESSAGE("no dbus-daemon: skipped");
+        return;
+    }
+    const dbus::Address bus_addr{dbus::AddressKind::unix_path, sock.string(), {}};
+    const fs::path gvfs_root = root.path / "gvfs";
+    fs::create_directories(gvfs_root);
+    EventLoop loop;
+    WorkerPool pool{loop, 2};
+    DirectoryWatcher watcher{loop};
+    MiniGvfsd daemon{loop, bus_addr};
+    LazyGvfs lazy{loop, [] {}, bus_addr, gvfs_root};
+    Browser browser{
+        loop, pool, watcher, MimeDatabase::load(), [] {}, [](nordend::ui::CursorShape) {}};
+    browser.set_network_shares(make_network_shares(lazy));
+    browser.open(root.path);
+    const Place share{
+        .section = Place::Section::network,
+        .label = "Srv",
+        .path = {},
+        .icon = "server",
+        .network = {
+            .uri = "sftp://me@srv/", .scheme = "sftp", .host = "srv", .default_label = "srv"}};
+    browser.set_places({share});
+    bool code_asked = false;
+    daemon.on_mount = [&](MiniGvfsd::MountCall call) {
+        daemon.ask_password(
+            call, "Enter password for me on srv", "me", "",
+            static_cast<std::uint32_t>(GvfsPasswordFlags::need_password |
+                                       GvfsPasswordFlags::saving_supported),
+            [&, call](const std::expected<dbus::ReceivedMessage, dbus::CallError>&) {
+                code_asked = true;
+                daemon.ask_password(
+                    call, "Enter verification code for me on srv", "me", "",
+                    static_cast<std::uint32_t>(GvfsPasswordFlags::need_password |
+                                               GvfsPasswordFlags::saving_supported),
+                    [](const std::expected<dbus::ReceivedMessage, dbus::CallError>&) {});
+            });
+    };
+    browser.open_place(share);
+    REQUIRE(run_until(loop, [&] { return browser.network_auth_card().is_open(); }));
+    CHECK(browser.network_auth_card().title() == "Connect to “srv”");
+    CHECK(browser.network_auth_card().message() == "Enter password for me on srv");
+    const auto now = Browser::Clock::now();
+    browser.key(make_key(XKB_KEY_a, "x"), now);
+    // Tick Remember password before submitting the first prompt.
+    browser.key(make_key(XKB_KEY_Tab), now);
+    browser.key(make_key(XKB_KEY_space, " "), now);
+    CHECK(browser.network_auth_card().remember());
+    browser.key(make_key(XKB_KEY_Return), now);
+    REQUIRE(run_until(loop, [&] {
+        return code_asked && browser.network_auth_card().is_open() &&
+               !browser.network_auth_card().is_busy();
+    }));
+    CHECK(browser.network_auth_card().title() == "Connect to “srv”");
+    CHECK(browser.network_auth_card().message() == "Enter verification code for me on srv");
+    CHECK(browser.network_auth_card().problem().empty());
+    CHECK(browser.network_auth_card().typed() == 0);
+    CHECK_FALSE(browser.network_auth_card().remember());
+}
+
+TEST_CASE(
+    "network places: proxy prompt shows gvfs text, resets remember, and retries only on "
+    "same prompt") {
+    const TempDir root;
+    const fs::path sock = root.path / "bus";
+    const PrivateBus bus{sock};
+    if (!bus.running()) {
+        MESSAGE("no dbus-daemon: skipped");
+        return;
+    }
+    const dbus::Address bus_addr{dbus::AddressKind::unix_path, sock.string(), {}};
+    const fs::path gvfs_root = root.path / "gvfs";
+    fs::create_directories(gvfs_root);
+    EventLoop loop;
+    WorkerPool pool{loop, 2};
+    DirectoryWatcher watcher{loop};
+    MiniGvfsd daemon{loop, bus_addr};
+    LazyGvfs lazy{loop, [] {}, bus_addr, gvfs_root};
+    Browser browser{
+        loop, pool, watcher, MimeDatabase::load(), [] {}, [](nordend::ui::CursorShape) {}};
+    browser.set_network_shares(make_network_shares(lazy));
+    browser.open(root.path);
+    const Place share{.section = Place::Section::network,
+                      .label = "Cloud",
+                      .path = {},
+                      .icon = "server",
+                      .network = {.uri = "davs://cloud.example/dav",
+                                  .scheme = "davs",
+                                  .host = "cloud.example",
+                                  .default_label = "dav on cloud.example"}};
+    browser.set_places({share});
+    int stage = 0;
+    daemon.on_mount = [&](MiniGvfsd::MountCall call) {
+        daemon.ask_password(
+            call, "Authentication Required\nEnter password for “WebDAV share”:", "alice", "",
+            static_cast<std::uint32_t>(GvfsPasswordFlags::need_username |
+                                       GvfsPasswordFlags::need_password |
+                                       GvfsPasswordFlags::saving_supported),
+            [&, call](const std::expected<dbus::ReceivedMessage, dbus::CallError>&) {
+                stage = 1;
+                daemon.ask_password(
+                    call, "Authentication Required\nEnter proxy password:", "", "",
+                    static_cast<std::uint32_t>(GvfsPasswordFlags::need_password |
+                                               GvfsPasswordFlags::saving_supported),
+                    [&, call](const std::expected<dbus::ReceivedMessage, dbus::CallError>&) {
+                        stage = 2;
+                        daemon.ask_password(
+                            call, "Authentication Required\nEnter proxy password:", "", "",
+                            static_cast<std::uint32_t>(GvfsPasswordFlags::need_password |
+                                                       GvfsPasswordFlags::saving_supported),
+                            [](const std::expected<dbus::ReceivedMessage, dbus::CallError>&) {});
+                    });
+            });
+    };
+    browser.open_place(share);
+    REQUIRE(run_until(loop, [&] { return browser.network_auth_card().is_open(); }));
+    const auto now = Browser::Clock::now();
+    browser.key(make_key(XKB_KEY_a, "s"), now);
+    browser.key(make_key(XKB_KEY_Tab), now);
+    browser.key(make_key(XKB_KEY_space, " "), now);
+    CHECK(browser.network_auth_card().remember());
+    browser.key(make_key(XKB_KEY_Return), now);
+
+    // Different prompt (proxy password): no Authentication failed, empty password, Remember off.
+    REQUIRE(run_until(loop, [&] {
+        return stage == 1 && browser.network_auth_card().is_open() &&
+               !browser.network_auth_card().is_busy();
+    }));
+    CHECK(browser.network_auth_card().title() == "Connect to “cloud.example”");
+    CHECK(browser.network_auth_card().message() ==
+          "Authentication Required\nEnter proxy password:");
+    CHECK(browser.network_auth_card().problem().empty());
+    CHECK(browser.network_auth_card().typed() == 0);
+    CHECK_FALSE(browser.network_auth_card().remember());
+
+    // Same proxy prompt repeated: Authentication failed is shown.
+    browser.key(make_key(XKB_KEY_a, "p"), now);
+    browser.key(make_key(XKB_KEY_Return), now);
+    REQUIRE(run_until(loop, [&] {
+        return stage == 2 && browser.network_auth_card().is_open() &&
+               !browser.network_auth_card().is_busy();
+    }));
+    CHECK_FALSE(browser.network_auth_card().problem().empty());
+    CHECK(browser.network_auth_card().typed() == 0);
 }

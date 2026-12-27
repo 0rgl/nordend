@@ -8053,8 +8053,9 @@ void Browser::connect_network_place(const fs::Place& place, bool open_after, boo
         NetworkAuthCard::PasswordRequest req = prompt;
         req.server = it->second.server;
         req.unencrypted = it->second.scheme == "ftp" || it->second.scheme == "dav";
-        req.retry = it->second.prompted_password;
+        req.retry = it->second.prompted_password && req.message == it->second.last_password_prompt;
         it->second.prompted_password = true;
+        it->second.last_password_prompt = req.message;
 
         ask_auth({.uri = uri,
                   .seq = seq,

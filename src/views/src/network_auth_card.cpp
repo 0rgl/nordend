@@ -40,6 +40,8 @@ constexpr float kMinButtonWidth = 104.0F;
 constexpr float kLineHeight = 19.0F;
 constexpr float kTextBoxPad = 12.0F;
 constexpr float kMinQuestionBox = 96.0F;
+constexpr std::size_t kMaxPromptMessageBytes = 512;
+constexpr std::size_t kMaxPromptMessageLines = 6;
 
 // Control characters, and those that change the direction of text: they could disguise a
 // fingerprint.
@@ -64,6 +66,67 @@ std::string sanitize_text(std::string_view text, bool multiline) {
         } else if (cp <= 0x10FFFFU && !is_forbidden_control(cp)) {
             out.append(text.substr(start, at - start));
         }
+    }
+    return out;
+}
+
+std::string sanitize_prompt_message(std::string_view text) {
+    std::string out;
+    out.reserve(std::min(text.size(), kMaxPromptMessageBytes));
+    bool truncated = false;
+    bool prev_cr = false;
+    for (std::size_t at = 0; at < text.size();) {
+        const std::size_t start = at;
+        const char32_t cp = core::next_utf8_codepoint(text, at);
+        if (cp == '\r') {
+            prev_cr = true;
+            if (out.size() + 1 > kMaxPromptMessageBytes) {
+                truncated = true;
+                break;
+            }
+            out.push_back('\n');
+            continue;
+        }
+        if (cp == '\n') {
+            const bool skip = prev_cr;
+            prev_cr = false;
+            if (skip) {
+                continue;
+            }
+            if (out.size() + 1 > kMaxPromptMessageBytes) {
+                truncated = true;
+                break;
+            }
+            out.push_back('\n');
+            continue;
+        }
+        prev_cr = false;
+        if (cp == '\t') {
+            if (out.size() + 1 > kMaxPromptMessageBytes) {
+                truncated = true;
+                break;
+            }
+            out.push_back(' ');
+            continue;
+        }
+        if (cp <= 0x10FFFFU && !is_forbidden_control(cp)) {
+            const std::size_t len = at - start;
+            if (out.size() + len > kMaxPromptMessageBytes) {
+                truncated = true;
+                break;
+            }
+            out.append(text.substr(start, len));
+        }
+    }
+    const auto is_trim = [](char ch) { return ch == ' ' || ch == '\n'; };
+    while (!out.empty() && is_trim(out.front())) {
+        out.erase(out.begin());
+    }
+    while (!out.empty() && is_trim(out.back())) {
+        out.pop_back();
+    }
+    if (truncated && !out.empty()) {
+        out.append("…");
     }
     return out;
 }
@@ -171,6 +234,7 @@ void NetworkAuthCard::reset_state() {
     domain_.set_text({});
     username_.end_drag();
     domain_.end_drag();
+    message_.clear();
     warning_.clear();
     problem_.clear();
     question_text_.clear();
@@ -193,6 +257,7 @@ void NetworkAuthCard::open_password(const PasswordRequest& request) {
     reset_state();
     mode_ = Mode::password;
     title_ = core::trf("Connect to “{}”", sanitize_text(request.server, false));
+    message_ = sanitize_prompt_message(request.message);
     unencrypted_ = request.unencrypted;
     warning_ =
         unencrypted_
@@ -650,6 +715,19 @@ void NetworkAuthCard::draw_password(ui::Renderer& renderer, const ui::Rect& boun
         std::min(kPasswordCardWidth, std::max(1.0F, bounds.width - (2.0F * kMargin)));
     const float room = std::max(0.0F, width - (2.0F * kPadding));
 
+    std::vector<std::string> message_lines;
+    if (!message_.empty()) {
+        message_lines = wrap_plain_text(renderer, message_, room - 16.0F, kTextSize);
+        if (message_lines.size() > kMaxPromptMessageLines) {
+            message_lines.resize(kMaxPromptMessageLines);
+            message_lines.back().append("…");
+        }
+    }
+    const float message_h =
+        message_lines.empty()
+            ? 0.0F
+            : (static_cast<float>(message_lines.size()) * kLineHeight) + 16.0F + kFieldGap;
+
     std::vector<std::string> warning_lines;
     if (!warning_.empty()) {
         warning_lines = wrap_plain_text(renderer, warning_, room - 16.0F, kSmallSize);
@@ -662,7 +740,7 @@ void NetworkAuthCard::draw_password(ui::Renderer& renderer, const ui::Rect& boun
     const int fields = static_cast<int>(need_username_) + static_cast<int>(need_domain_) +
                        static_cast<int>(need_password_);
     const int checks = static_cast<int>(allow_guest_) + static_cast<int>(allow_remember_);
-    const float height = kPadding + kTitleRow + warning_h +
+    const float height = kPadding + kTitleRow + message_h + warning_h +
                          (static_cast<float>(fields) * (kLabelRow + kFieldHeight + kFieldGap)) +
                          (static_cast<float>(checks) * kCheckRow) + kProblemRow + kButtonHeight +
                          kPadding;
@@ -674,6 +752,21 @@ void NetworkAuthCard::draw_password(ui::Renderer& renderer, const ui::Rect& boun
     float y = card.y + kPadding;
     renderer.draw_text(title_, left, y, kTitleSize, palette.on_surface, room, ui::Ellipsis::middle);
     y += kTitleRow;
+
+    if (!message_lines.empty()) {
+        const float box_h = (static_cast<float>(message_lines.size()) * kLineHeight) + 16.0F;
+        renderer.draw_box({left, y, room, box_h}, {.fill = palette.surface_container_highest,
+                                                   .radius = ui::Corners::all(8.0F),
+                                                   .border_width = 1.0F,
+                                                   .border = palette.outline_variant});
+        float my = y + 8.0F;
+        for (const std::string& line : message_lines) {
+            renderer.draw_text(line, left + 8.0F, my, kTextSize, palette.on_surface,
+                               std::max(1.0F, room - 16.0F), ui::Ellipsis::end);
+            my += kLineHeight;
+        }
+        y += box_h + kFieldGap;
+    }
 
     if (!warning_lines.empty()) {
         const float box_h = (static_cast<float>(warning_lines.size()) * 17.0F) + 16.0F;

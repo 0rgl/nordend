@@ -1602,6 +1602,7 @@ private:
         bool open_after{false};
         bool new_tab{false};
         bool prompted_password{false};
+        std::string last_password_prompt{};  // NOLINT(readability-redundant-member-init)
     };
 
     std::map<std::string, ActiveNetworkConnect> connecting_;  // keyed by sanitized URI
