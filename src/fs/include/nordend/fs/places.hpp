@@ -127,6 +127,20 @@ struct UserDir {
 // nextcloud://user@server becomes the WebDAV address of the user's files.
 [[nodiscard]] std::optional<Place> network_place(std::string_view address);
 
+// Parsed parts of a network share address for display (no password, percent-decoded).
+struct NetworkShareInfo {
+    std::string kind;  // "Nextcloud", "WebDAV", "Samba", "SFTP", "FTP", or empty
+    std::string host;
+    std::string user;
+    std::string folder;  // relative path without leading or trailing slash
+
+    bool operator==(const NetworkShareInfo&) const = default;
+};
+
+[[nodiscard]] NetworkShareInfo network_share_info(std::string_view uri,
+                                                  std::string_view fallback_scheme = {},
+                                                  std::string_view fallback_host = {});
+
 [[nodiscard]] bool same_network_address(std::string_view a, std::string_view b);
 
 // The address of a folder on a share that gvfs has mounted, from the mount table and the folder's

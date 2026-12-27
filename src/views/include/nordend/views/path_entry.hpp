@@ -84,11 +84,15 @@ public:
     // taken again, as in a browser.
     void open(const std::filesystem::path& shown, bool show_hidden,
               Opening opening = Opening::selected);
+    // Opens the field empty with dim placeholder text (e.g. "Connect to Server…").
+    void open_empty(const std::filesystem::path& shown, bool show_hidden, std::string placeholder);
     void close();  // cancels the listing and frees it, the breadcrumb back
 
     [[nodiscard]] bool active() const noexcept { return !shown_.empty(); }
 
     [[nodiscard]] const std::filesystem::path& shown() const noexcept { return shown_; }
+
+    [[nodiscard]] const std::string& placeholder() const noexcept { return placeholder_; }
 
     // While active every key is the field's: true. Enter goes, Escape closes, Tab completes.
     bool key(const ui::KeyEvent& event);
@@ -147,6 +151,7 @@ private:
     std::function<void(std::string)> message_;
     std::filesystem::path home_;
     std::filesystem::path shown_;
+    std::string placeholder_;
     std::optional<Listing> listing_;
     std::filesystem::path listing_for_;  // the folder asked for (the listing may be on its way)
     core::CancelToken job_;

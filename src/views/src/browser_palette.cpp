@@ -13,6 +13,7 @@
 #include <xkbcommon/xkbcommon-keysyms.h>
 #include <xkbcommon/xkbcommon.h>
 
+#include "draw_helpers.hpp"
 #include "nordend/core/i18n.hpp"
 #include "nordend/ui/seat.hpp"
 #include "nordend/views/browser.hpp"
@@ -31,6 +32,74 @@ std::string first_chord(Command command) {
     return keys;
 }
 
+bool same_ascii_ci(std::string_view a, std::string_view b) noexcept {
+    const auto lower = [](char c) {
+        return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+    };
+    return a.size() == b.size() &&
+           std::ranges::equal(a, b, [&](char x, char y) { return lower(x) == lower(y); });
+}
+
+struct ShareEntry {
+    std::string label;
+    fs::NetworkShareInfo info;
+};
+
+std::vector<std::string> share_details_for(const std::vector<fs::Place>& places) {
+    std::vector<std::string> details(places.size());
+    std::vector<ShareEntry> entries(places.size());
+    for (std::size_t i = 0; i < places.size(); ++i) {
+        if (places[i].section != fs::Place::Section::network) {
+            continue;
+        }
+        fs::NetworkShareInfo parsed = fs::network_share_info(
+            places[i].network.uri, places[i].network.scheme, places[i].network.host);
+        parsed.host = sanitize_untrusted_text(parsed.host);
+        parsed.user = sanitize_untrusted_text(parsed.user);
+        parsed.folder = sanitize_untrusted_text(parsed.folder);
+        entries[i] = {.label = sanitize_untrusted_text(place_label(places[i])),
+                      .info = std::move(parsed)};
+    }
+    for (std::size_t i = 0; i < places.size(); ++i) {
+        if (places[i].section != fs::Place::Section::network) {
+            continue;
+        }
+        const ShareEntry& cur = entries[i];
+        bool diff_user = false;
+        bool diff_folder = false;
+        for (std::size_t j = 0; j < places.size(); ++j) {
+            if (j == i || places[j].section != fs::Place::Section::network) {
+                continue;
+            }
+            const ShareEntry& other = entries[j];
+            if (other.label == cur.label && other.info.kind == cur.info.kind &&
+                same_ascii_ci(other.info.host, cur.info.host)) {
+                if (other.info.user != cur.info.user) {
+                    diff_user = true;
+                }
+                if (other.info.folder != cur.info.folder) {
+                    diff_folder = true;
+                }
+            }
+        }
+        std::string server = cur.info.host;
+        if (diff_user && !cur.info.user.empty()) {
+            server = server.empty() ? cur.info.user : cur.info.user + "@" + server;
+        }
+        if (diff_folder && !cur.info.folder.empty()) {
+            server = server.empty() ? cur.info.folder : server + "/" + cur.info.folder;
+        }
+        if (!cur.info.kind.empty() && !server.empty()) {
+            details[i] = std::format("{}, {}", cur.info.kind, server);
+        } else if (!cur.info.kind.empty()) {
+            details[i] = cur.info.kind;
+        } else {
+            details[i] = std::move(server);
+        }
+    }
+    return details;
+}
+
 }  // namespace
 
 void Browser::open_palette() {
@@ -44,7 +113,8 @@ void Browser::open_palette() {
 std::vector<PaletteItem> Browser::palette_items() {
     std::vector<PaletteItem> items;
     const auto add = [&items](std::string id, std::string label, std::string keys,
-                              std::function<void()> action, bool remember = true) {
+                              std::function<void()> action, bool remember = true,
+                              std::string detail = {}) {
         items.push_back({.id = std::move(id),
                          .label = std::move(label),
                          .keys = std::move(keys),
@@ -52,7 +122,8 @@ std::vector<PaletteItem> Browser::palette_items() {
                          .action = std::move(action),
                          .path = false,
                          .quick_look = {},
-                         .open = {}});
+                         .open = {},
+                         .detail = std::move(detail)});
     };
     // A command goes the way its key goes: through run().
     const auto command = [&](Command which, const char* id, std::string label) {
@@ -122,6 +193,8 @@ std::vector<PaletteItem> Browser::palette_items() {
     }
     if (folder) {
         command(Command::path_entry, "path_entry", core::tr("Go to Path…"));
+        add("command:connect_server", core::tr("Connect to Server…"), "",
+            [this] { open_connect_entry(); });
     }
     if (folder && !above(folder->path()).folder.empty()) {
         view_command("parent", core::tr("Go to Parent Folder"), "Alt+↑", XKB_KEY_Up, {.alt = true});
@@ -318,29 +391,41 @@ std::vector<PaletteItem> Browser::palette_items() {
     }
 
     // Places, as the sidebar lists them.
-    for (const fs::Place& place : places_) {
+    const std::vector<std::string> share_details = share_details_for(places_);
+    for (std::size_t i = 0; i < places_.size(); ++i) {
+        const fs::Place& place = places_[i];
+        const bool is_network = place.section == fs::Place::Section::network;
+        const std::string label =
+            is_network ? sanitize_untrusted_text(place_label(place)) : place_label(place);
+        const std::string& detail = share_details[i];
         const std::string where =
-            place.section == fs::Place::Section::network
-                ? place.network.uri
-                : (place.is_gvfs_device()
-                       ? (!place.network.uri.empty() ? place.network.uri : place.disk.uuid)
-                       : (place.path.empty() ? place.disk.volume : place.path.string()));
-        add("go:" + where, core::trf("Go to {}", place_label(place)), "",
-            [this, place] { open_place(place); });
-        if ((place.section == fs::Place::Section::network || place.is_gvfs_device()) &&
-            place.network.mounted) {
-            add("disconnect:" + place.network.uri, core::trf("Disconnect {}", place_label(place)),
-                "", [this, place] { unmount_network_place(place); });
+            is_network ? place.network.uri
+                       : (place.is_gvfs_device()
+                              ? (!place.network.uri.empty() ? place.network.uri : place.disk.uuid)
+                              : (place.path.empty() ? place.disk.volume : place.path.string()));
+        add(
+            "go:" + where, core::trf("Go to {}", label), "", [this, place] { open_place(place); },
+            true, detail);
+        if ((is_network || place.is_gvfs_device()) && place.network.mounted) {
+            add(
+                "disconnect:" + place.network.uri, core::trf("Disconnect {}", label), "",
+                [this, place] { unmount_network_place(place); }, true, detail);
+        }
+        if (is_network && place.network.bookmarked) {
+            add(
+                "remove_network:" + place.network.uri, core::trf("Remove {} from Sidebar", label),
+                "", [this, uri = place.network.uri] { remove_network_from_sidebar(uri); }, true,
+                detail);
         }
         if (place.section == fs::Place::Section::drives && !place.disk.encrypted.empty()) {
-            add("lock:" + place.disk.volume, core::trf("Lock {}", place_label(place)), "",
+            add("lock:" + place.disk.volume, core::trf("Lock {}", label), "",
                 [this, place] { lock_place(place); });
         }
         if (place.section == fs::Place::Section::drives && place.disk.mounted &&
             !place.disk.volume.empty()) {
             add("eject:" + place.disk.volume,
-                place.disk.ejectable ? core::trf("Eject {}", place_label(place))
-                                     : core::trf("Unmount {}", place_label(place)),
+                place.disk.ejectable ? core::trf("Eject {}", label)
+                                     : core::trf("Unmount {}", label),
                 "", [this, place] {
                     if (place.disk.ejectable) {
                         eject_place(place);
