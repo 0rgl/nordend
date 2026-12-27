@@ -430,9 +430,7 @@ GvfsError classify_mount_error(const dbus::CallError& error, const GvfsMountSpec
     }
     // daemon/mount.c returns G_IO_ERROR_NOT_MOUNTED ("Location is not mountable") when no .mount
     // file matches the spec type; missing backend binaries surface as G_SPAWN_ERROR_NOENT (8).
-    if (has_gio_code(error.name, "16") || has_gio_code(error.name, "15") ||
-        has_prefixed_code(error.name, kGSpawnErrorPrefix, "8") ||
-        error.name.ends_with(".NotSupported")) {
+    if (has_gio_code(error.name, "16") || has_prefixed_code(error.name, kGSpawnErrorPrefix, "8")) {
         return {GvfsErrorKind::no_backend,
                 core::trf("gvfs backend for {} is not installed", protocol_label(spec))};
     }
