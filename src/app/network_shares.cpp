@@ -344,6 +344,19 @@ views::NetworkShares make_network_shares(platform::LazyGvfs& gvfs, core::WorkerP
                              });
             },
         .refresh = {},
+        .mounted_shares =
+            [&gvfs] {
+                std::vector<views::NetworkShares::MountedShare> out;
+                if (const platform::Gvfs* const client = gvfs.client(); client != nullptr) {
+                    for (const platform::GvfsMount& m : client->mounts()) {
+                        if (!m.fuse_mountpoint.empty()) {
+                            out.push_back(
+                                {.mount_point = m.fuse_mountpoint, .label = m.display_name});
+                        }
+                    }
+                }
+                return out;
+            },
         .upload = make_uploader(gvfs, pool),
         .pending_cleanups = [&gvfs] { return gvfs.pending_cleanups(); },
         .abandon_cleanups = [&gvfs] { gvfs.abandon_cleanups(); },

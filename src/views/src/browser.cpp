@@ -2221,13 +2221,6 @@ void Browser::network_place_menu(const fs::Place& place, float x, float y) {
 }
 
 void Browser::set_places(std::vector<fs::Place> places) {
-    std::vector<std::pair<std::filesystem::path, std::string>> prev_mounted_shares;
-    for (const fs::Place& prev : places_) {
-        if (prev.section == fs::Place::Section::network && prev.network.mounted &&
-            !prev.network.mount_point.empty()) {
-            prev_mounted_shares.emplace_back(prev.network.mount_point, prev.label);
-        }
-    }
     // A share opened from an address goes from the sidebar once it is disconnected.
     std::erase_if(typed_shares_, [&](const fs::Place& typed) {
         const auto mounted_in = [&typed](const std::vector<fs::Place>& list) {
@@ -2251,29 +2244,7 @@ void Browser::set_places(std::vector<fs::Place> places) {
         give_up_unlocking();
     }
     show_places();
-    for (const fs::Place& place : places_) {
-        if (place.section == fs::Place::Section::network && place.network.mounted &&
-            !place.network.mount_point.empty()) {
-            const bool was_mounted = std::ranges::any_of(
-                prev_mounted_shares,
-                [&](const auto& prev) { return prev.first == place.network.mount_point; });
-            if (!was_mounted) {
-                unmounting_network_.erase(place.network.mount_point.string());
-            }
-        }
-    }
-    for (const auto& [mp, label] : prev_mounted_shares) {
-        const bool still_mounted = std::ranges::any_of(places_, [&mp](const fs::Place& place) {
-            return place.section == fs::Place::Section::network && place.network.mounted &&
-                   place.network.mount_point == mp;
-        });
-        if (!still_mounted) {
-            const bool ours = unmounting_network_.erase(mp.string()) > 0;
-            if (!ours) {
-                mark_share_disconnected(mp, label);
-            }
-        }
-    }
+    sync_network_mounts();
     if (changed && !sidebar_follow_.empty()) {
         const std::filesystem::path target = std::exchange(sidebar_follow_, {});
         if (sidebar_.cursor_moves() == sidebar_follow_moves_) {
@@ -2658,6 +2629,8 @@ void Browser::set_network_shares(NetworkShares shares) {
         network_.set_cleanups_changed({});
     }
     network_ = std::move(shares);
+    mounted_network_shares_.clear();
+    sync_network_mounts();
     transfers_.set_upload_handler(network_.upload);
     if (network_.set_cleanups_changed) {
         network_.set_cleanups_changed([this, alive = alive_] {
@@ -8216,15 +8189,64 @@ void Browser::unmount_network_place(const fs::Place& place) {
                 }
                 return;
             }
-            const bool still_mounted = std::ranges::any_of(places_, [&mp_key](const fs::Place& p) {
-                return p.section == fs::Place::Section::network && p.network.mounted &&
-                       p.network.mount_point.string() == mp_key;
-            });
+            const bool still_mounted =
+                network_.mounted_shares
+                    ? std::ranges::any_of(network_.mounted_shares(),
+                                          [&mp_key](const NetworkShares::MountedShare& share) {
+                                              return share.mount_point.string() == mp_key;
+                                          })
+                    : std::ranges::any_of(places_, [&mp_key](const fs::Place& p) {
+                          return p.section == fs::Place::Section::network && p.network.mounted &&
+                                 p.network.mount_point.string() == mp_key;
+                      });
             if (!still_mounted) {
                 unmounting_network_.erase(mp_key);
             }
             show_message(core::trf("“{}” disconnected", name), false);
         });
+}
+
+void Browser::sync_network_mounts() {
+    if (!network_.mounted_shares) {
+        return;
+    }
+    std::map<std::filesystem::path, std::string> next;
+    for (const NetworkShares::MountedShare& share : network_.mounted_shares()) {
+        if (share.mount_point.empty()) {
+            continue;
+        }
+        std::string label;
+        for (const fs::Place& place : places_) {
+            if (place.section == fs::Place::Section::network &&
+                place.network.mount_point == share.mount_point && !place.label.empty()) {
+                label = place.label;
+                break;
+            }
+        }
+        if (label.empty()) {
+            if (const auto prev = mounted_network_shares_.find(share.mount_point);
+                prev != mounted_network_shares_.end() && !prev->second.empty()) {
+                label = prev->second;
+            } else {
+                label = !share.label.empty() ? share.label : share.mount_point.filename().string();
+            }
+        }
+        next.emplace(share.mount_point, std::move(label));
+    }
+    for (const auto& [mp, label] : next) {
+        if (!mounted_network_shares_.contains(mp)) {
+            unmounting_network_.erase(mp.string());
+        }
+    }
+    for (const auto& [mp, label] : mounted_network_shares_) {
+        if (!next.contains(mp)) {
+            const bool ours = unmounting_network_.erase(mp.string()) > 0;
+            if (!ours) {
+                mark_share_disconnected(mp, label);
+            }
+        }
+    }
+    mounted_network_shares_ = std::move(next);
 }
 
 void Browser::mark_share_disconnected(const std::filesystem::path& mount_point,
