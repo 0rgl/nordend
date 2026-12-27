@@ -16,8 +16,11 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
+#include <sys/wait.h>
+#include <thread>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -44,6 +47,7 @@
 #include "nordend/platform/dbus/unique_fd.hpp"
 #include "nordend/platform/dbus/writer.hpp"
 #include "nordend/platform/dbus_loop.hpp"
+#include "nordend/platform/share_session.hpp"
 #include "nordend/views/browser.hpp"
 #include "private_bus.hpp"
 #include "temp_dir.hpp"
@@ -284,10 +288,13 @@ struct FakeGvfsBackend {
     std::string mount_object_path{"/org/gtk/vfs/mount/1"};
 
     int unmount_calls{0};
+    std::vector<std::string> unmounted_paths;
     std::string last_unmount_dbus_id;
     std::string last_unmount_obj_path;
     std::uint32_t last_unmount_flags{99};
+    bool hang_unmount{false};
     std::string unmount_error_name;
+    int unmount_errors_left{-1};  // -1: every call fails
     std::string unmount_error_message;
     std::function<void(PushCall)> on_push;
     std::vector<std::uint32_t> cancelled_serials;
@@ -512,6 +519,7 @@ private:
         }
         if (h.interface == kMountIface && h.member == "Unmount") {
             ++unmount_calls;
+            unmounted_paths.emplace_back(h.path);
             dbus::Reader reader = msg.reader();
             const auto id = reader.string();
             const auto obj = reader.object_path();
@@ -524,7 +532,11 @@ private:
             last_unmount_obj_path.assign(*obj);
             last_unmount_flags = *flags;
 
-            if (!unmount_error_name.empty()) {
+            if (hang_unmount) {
+                return;
+            }
+            if (!unmount_error_name.empty() && unmount_errors_left != 0) {
+                --unmount_errors_left;
                 dbus::Writer body;
                 REQUIRE(body.string(unmount_error_message).has_value());
                 dbus::Header hdr{};
@@ -3420,4 +3432,567 @@ TEST_CASE("WebDAV Push: pending cleanup after timeout does not block disconnecti
     // Once the share disappears, the waiting cleanup ends too.
     fix.daemon->emit_unmounted(fix.dav_entry);
     REQUIRE(run_loop_until(fix.loop, [&] { return fix.lazy_gvfs->pending_cleanups() == 0; }));
+}
+
+namespace {
+
+using nordend::platform::disconnect_session_shares;
+using nordend::platform::is_disconnectable_share_type;
+using nordend::platform::SessionShare;
+using nordend::platform::ShareSession;
+
+GvfsMountSpec make_mtp_spec(std::string_view host) {
+    GvfsMountSpec spec;
+    spec.mount_prefix = "/";
+    spec.items.emplace_back("host", std::string{host});
+    spec.items.emplace_back("type", "mtp");
+    std::ranges::sort(spec.items, {}, &std::pair<std::string, std::string>::first);
+    return spec;
+}
+
+std::size_t run_disconnect_on_loop(EventLoop& loop, std::span<const SessionShare> shares,
+                                   const dbus::Address& addr,
+                                   const std::filesystem::path& gvfs_root,
+                                   std::chrono::milliseconds timeout = 2000ms) {
+    bool finished = false;
+    std::size_t count = 0;
+    std::vector<SessionShare> copy(shares.begin(), shares.end());
+    std::thread worker{[&, copy = std::move(copy)] {
+        count = disconnect_session_shares(copy, timeout, &addr, gvfs_root);
+        loop.post([&] { finished = true; });
+    }};
+    REQUIRE(run_loop_until(loop, [&] { return finished; }, timeout + 3000ms));
+    worker.join();
+    return count;
+}
+
+}  // namespace
+
+TEST_CASE("disconnect on quit: own share disconnects, external share and phone stay") {
+    TempDir runtime;
+    const std::filesystem::path sock = runtime.path / "bus";
+    const PrivateBus bus{sock};
+    if (!bus.running()) {
+        MESSAGE("no dbus-daemon: skipped");
+        return;
+    }
+    const dbus::Address bus_addr{dbus::AddressKind::unix_path, sock.string(), {}};
+    const std::filesystem::path gvfs_root = runtime.path / "gvfs";
+    const std::filesystem::path own_mp = gvfs_root / "smb-share:server=nas,share=own";
+    const std::filesystem::path ext_mp = gvfs_root / "smb-share:server=nas,share=ext";
+    const std::filesystem::path mtp_mp = gvfs_root / "mtp:host=Phone_123";
+    std::filesystem::create_directories(own_mp);
+    std::filesystem::create_directories(ext_mp);
+    std::filesystem::create_directories(mtp_mp);
+
+    EventLoop loop;
+    FakeGvfsDaemon daemon{loop, bus_addr};
+    FakeGvfsBackend backend{loop, bus_addr};
+
+    WireMountEntry ext_entry;
+    ext_entry.dbus_id = backend.unique_name();
+    ext_entry.object_path = "/org/gtk/vfs/mount/ext";
+    ext_entry.display_name = "ext on nas";
+    ext_entry.fuse_mountpoint = ext_mp.string();
+    ext_entry.spec = make_smb_spec("nas", "ext");
+    daemon.mounts.push_back(ext_entry);
+
+    WireMountEntry own_entry;
+    own_entry.dbus_id = backend.unique_name();
+    own_entry.object_path = "/org/gtk/vfs/mount/own";
+    own_entry.display_name = "own on nas";
+    own_entry.fuse_mountpoint = own_mp.string();
+    own_entry.spec = make_smb_spec("nas", "own");
+
+    WireMountEntry mtp_entry;
+    mtp_entry.dbus_id = backend.unique_name();
+    mtp_entry.object_path = "/org/gtk/vfs/mount/mtp";
+    mtp_entry.display_name = "Phone";
+    mtp_entry.fuse_mountpoint = mtp_mp.string();
+    mtp_entry.spec = make_mtp_spec("Phone_123");
+
+    daemon.on_mount_location = [&](const MountLocationCall& call) {
+        if (call.spec.type() == "mtp") {
+            daemon.emit_mounted(mtp_entry);
+            daemon.reply_mount_ok(call);
+        } else if (call.spec.get("share") == "ext") {
+            daemon.reply_mount_error(call, kGioAlreadyMounted, "Location is already mounted");
+        } else {
+            daemon.emit_mounted(own_entry);
+            daemon.reply_mount_ok(call);
+        }
+    };
+
+    ShareSession session{runtime.path, true};
+    REQUIRE(session.holds_window_lock());
+    nordend::platform::LazyGvfs lazy{loop, [] {}, bus_addr, gvfs_root};
+    auto shares = nordend::app::make_network_shares(lazy, nullptr, &session);
+
+    auto do_mount = [&](std::string_view uri) {
+        bool done = false;
+        nordend::views::NetworkShares::Error err;
+        shares.mount(uri, {}, [&](const std::filesystem::path&, const auto& e) {
+            err = e;
+            done = true;
+        });
+        REQUIRE(run_loop_until(loop, [&] { return done; }));
+        CHECK(err.kind == nordend::views::NetworkShares::ErrorKind::none);
+    };
+    do_mount("smb://nas/own");
+    do_mount("smb://nas/ext");
+    do_mount("mtp://Phone_123/");
+
+    const std::vector<SessionShare> to_disconnect = session.take_for_quit();
+    REQUIRE(to_disconnect.size() == 1);
+    CHECK(to_disconnect.front().object_path == own_entry.object_path);
+
+    const std::size_t unmounted = run_disconnect_on_loop(loop, to_disconnect, bus_addr, gvfs_root);
+    CHECK(unmounted == 1);
+    CHECK(backend.unmounted_paths == std::vector<std::string>{own_entry.object_path});
+    CHECK(backend.last_unmount_flags == 0);
+}
+
+TEST_CASE("disconnect on quit: two windows in both close orders and window crash") {
+    TempDir runtime;
+    const std::filesystem::path sock = runtime.path / "bus";
+    const PrivateBus bus{sock};
+    if (!bus.running()) {
+        MESSAGE("no dbus-daemon: skipped");
+        return;
+    }
+    const dbus::Address bus_addr{dbus::AddressKind::unix_path, sock.string(), {}};
+    const std::filesystem::path gvfs_root = runtime.path / "gvfs";
+    const std::filesystem::path mp = gvfs_root / "smb-share:server=nas,share=shared";
+    std::filesystem::create_directories(mp);
+
+    EventLoop loop;
+    FakeGvfsDaemon daemon{loop, bus_addr};
+    FakeGvfsBackend backend{loop, bus_addr};
+
+    WireMountEntry entry;
+    entry.dbus_id = backend.unique_name();
+    entry.object_path = "/org/gtk/vfs/mount/shared";
+    entry.fuse_mountpoint = mp.string();
+    entry.spec = make_smb_spec("nas", "shared");
+    daemon.mounts.push_back(entry);
+
+    GvfsMount mount;
+    mount.dbus_id = entry.dbus_id;
+    mount.object_path = entry.object_path;
+    mount.fuse_mountpoint = mp;
+    mount.spec = entry.spec;
+
+    SUBCASE("window A mounts and closes first; window B closes last and disconnects") {
+        ShareSession win_a{runtime.path, true};
+        ShareSession win_b{runtime.path, true};
+        win_a.record_mount(mount);
+
+        CHECK(win_a.take_for_quit().empty());
+        CHECK(backend.unmount_calls == 0);
+
+        const std::vector<SessionShare> from_b = win_b.take_for_quit();
+        REQUIRE(from_b.size() == 1);
+        CHECK(run_disconnect_on_loop(loop, from_b, bus_addr, gvfs_root) == 1);
+        CHECK(backend.unmount_calls == 1);
+    }
+
+    SUBCASE("window A mounts, window B closes first; window A closes last and disconnects") {
+        ShareSession win_a{runtime.path, true};
+        ShareSession win_b{runtime.path, true};
+        win_a.record_mount(mount);
+
+        CHECK(win_b.take_for_quit().empty());
+        CHECK(backend.unmount_calls == 0);
+
+        const std::vector<SessionShare> from_a = win_a.take_for_quit();
+        REQUIRE(from_a.size() == 1);
+        CHECK(run_disconnect_on_loop(loop, from_a, bus_addr, gvfs_root) == 1);
+        CHECK(backend.unmount_calls == 1);
+    }
+
+    SUBCASE("window A crashes: kernel releases flock and window B disconnects on quit") {
+        ShareSession win_b{runtime.path, true};
+        REQUIRE(win_b.holds_window_lock());
+
+        int ready_pipe[2]{-1, -1};
+        REQUIRE(::pipe(ready_pipe) == 0);
+        const pid_t child = ::fork();
+        REQUIRE(child >= 0);
+        if (child == 0) {
+            ::close(ready_pipe[0]);
+            ShareSession win_a{runtime.path, true};
+            win_a.record_mount(mount);
+            const char ok = '1';
+            const ssize_t wrote = ::write(ready_pipe[1], &ok, 1);
+            ::close(ready_pipe[1]);
+            ::_exit(wrote == 1 ? 1 : 2);  // sudden exit without take_for_quit()
+        }
+        ::close(ready_pipe[1]);
+        char byte = 0;
+        REQUIRE(::read(ready_pipe[0], &byte, 1) == 1);
+        ::close(ready_pipe[0]);
+        int status = 0;
+        REQUIRE(::waitpid(child, &status, 0) == child);
+
+        const std::vector<SessionShare> from_b = win_b.take_for_quit();
+        REQUIRE(from_b.size() == 1);
+        CHECK(run_disconnect_on_loop(loop, from_b, bus_addr, gvfs_root) == 1);
+        CHECK(backend.unmount_calls == 1);
+    }
+
+    SUBCASE(
+        "new window while last window closes retries shared lock later without delaying start") {
+        const std::filesystem::path lock_path = runtime.path / "nordend" / "windows.lock";
+        std::filesystem::create_directories(lock_path.parent_path());
+
+        // Order 1: B starts during exclusive lock, acquires lock when it mounts S, then B quits.
+        {
+            const dbus::UniqueFd holder{
+                ::open(lock_path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600)};
+            REQUIRE(holder.valid());
+            REQUIRE(::flock(holder.get(), LOCK_EX | LOCK_NB) == 0);
+
+            const auto start = std::chrono::steady_clock::now();
+            ShareSession win_b{runtime.path, true};
+            const auto startup_ms = std::chrono::steady_clock::now() - start;
+            CHECK_FALSE(win_b.holds_window_lock());
+            CHECK(startup_ms < 50ms);
+
+            std::thread releaser{[&] {
+                std::this_thread::sleep_for(30ms);
+                REQUIRE(::flock(holder.get(), LOCK_UN) == 0);
+            }};
+            win_b.record_mount(mount);
+            releaser.join();
+            CHECK(win_b.holds_window_lock());
+
+            const std::vector<SessionShare> from_b = win_b.take_for_quit();
+            REQUIRE(from_b.size() == 1);
+            CHECK(from_b.front().object_path == mount.object_path);
+        }
+
+        // Order 2: B starts during exclusive lock, acquires lock on share use; C mounts and closes
+        // first (kept mounted because B now holds shared lock), then B closes last and disconnects.
+        {
+            const dbus::UniqueFd holder{
+                ::open(lock_path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600)};
+            REQUIRE(holder.valid());
+            REQUIRE(::flock(holder.get(), LOCK_EX | LOCK_NB) == 0);
+
+            ShareSession win_b{runtime.path, true};
+            CHECK_FALSE(win_b.holds_window_lock());
+
+            std::thread releaser{[&] {
+                std::this_thread::sleep_for(30ms);
+                REQUIRE(::flock(holder.get(), LOCK_UN) == 0);
+            }};
+            const std::array<std::filesystem::path, 1> unrelated{runtime.path / "local.txt"};
+            win_b.keep_for_paths(unrelated);
+            releaser.join();
+            CHECK(win_b.holds_window_lock());
+
+            ShareSession win_c{runtime.path, true};
+            win_c.record_mount(mount);
+            CHECK(win_c.take_for_quit().empty());
+
+            const std::vector<SessionShare> from_b = win_b.take_for_quit();
+            REQUIRE(from_b.size() == 1);
+            CHECK(from_b.front().object_path == mount.object_path);
+        }
+    }
+}
+
+TEST_CASE("disconnect on quit: portal, opened file, symlink, clipboard, failed keep, cleanup") {
+    TempDir runtime;
+    const std::filesystem::path gvfs_root = runtime.path / "gvfs";
+    const std::filesystem::path mp1 = gvfs_root / "smb-share:server=nas,share=one";
+    const std::filesystem::path mp2 = gvfs_root / "smb-share:server=nas,share=two";
+    const std::filesystem::path mp1_sib = gvfs_root / "smb-share:server=nas,share=one_extra";
+    std::filesystem::create_directories(mp1);
+    std::filesystem::create_directories(mp2);
+    std::filesystem::create_directories(mp1_sib);
+    write_file_bytes(mp1 / "doc.txt", "hello");
+
+    const std::filesystem::path mountinfo = runtime.path / "mountinfo";
+    write_file_bytes(mountinfo,
+                     "10 1 0:40 / / rw - ext4 /dev/sda1 rw\n"
+                     "11 10 0:41 / " +
+                         gvfs_root.string() + " rw - fuse.gvfsd-fuse gvfsd-fuse rw\n");
+
+    GvfsMount m1;
+    m1.dbus_id = ":1.42";
+    m1.object_path = "/org/gtk/vfs/mount/1";
+    m1.fuse_mountpoint = mp1;
+    m1.spec = make_smb_spec("nas", "one");
+
+    GvfsMount m2;
+    m2.dbus_id = ":1.42";
+    m2.object_path = "/org/gtk/vfs/mount/2";
+    m2.fuse_mountpoint = mp2;
+    m2.spec = make_smb_spec("nas", "two");
+
+    SUBCASE("portal never disconnects and keeps share when picking a file on it") {
+        ShareSession portal_alone{runtime.path, /*hold_window_lock=*/false, mountinfo};
+        CHECK_FALSE(portal_alone.holds_window_lock());
+        CHECK(portal_alone.take_for_quit().empty());
+
+        ShareSession win{runtime.path, true, mountinfo};
+        win.record_mount(m1);
+        win.record_mount(m2);
+        const std::array<std::filesystem::path, 1> picked{mp1 / "doc.txt"};
+        portal_alone.keep_for_paths(picked);
+
+        const std::vector<SessionShare> rest = win.take_for_quit();
+        REQUIRE(rest.size() == 1);
+        CHECK(rest.front().object_path == m2.object_path);
+    }
+
+    SUBCASE("file opened in another program keeps only that share (component-wise match)") {
+        ShareSession win{runtime.path, true, mountinfo};
+        win.record_mount(m1);
+        win.record_mount(m2);
+        // Sibling prefix must not match mp1.
+        const std::array<std::filesystem::path, 1> sibling{mp1_sib / "other.txt"};
+        win.keep_for_paths(sibling);
+        const std::array<std::filesystem::path, 1> opened{mp2 / "photo.jpg"};
+        win.keep_for_paths(opened);
+
+        const std::vector<SessionShare> rest = win.take_for_quit();
+        REQUIRE(rest.size() == 1);
+        CHECK(rest.front().object_path == m1.object_path);
+    }
+
+    SUBCASE(
+        "local symlink pointing into share keeps that share via mountinfo without touching it") {
+        const std::filesystem::path link_dir = runtime.path / "nc";
+        std::filesystem::create_directory_symlink(mp1, link_dir);
+
+        ShareSession win{runtime.path, true, mountinfo};
+        win.record_mount(m1);
+        win.record_mount(m2);
+        // File inside nonexistent subpath under the FUSE mount: resolved without lstat inside gvfs.
+        const std::array<std::filesystem::path, 1> via_link{link_dir / "nested" / "report.odt"};
+        win.keep_for_paths(via_link);
+
+        const std::vector<SessionShare> rest = win.take_for_quit();
+        REQUIRE(rest.size() == 1);
+        CHECK(rest.front().object_path == m2.object_path);
+    }
+
+    SUBCASE("failed keep write prevents disconnecting any share on quit") {
+        ShareSession win{runtime.path, true, mountinfo};
+        win.record_mount(m1);
+        win.record_mount(m2);
+
+        const std::filesystem::path ledger = runtime.path / "nordend" / "session-shares";
+        const dbus::UniqueFd blocker{::open(ledger.c_str(), O_RDWR | O_CLOEXEC)};
+        REQUIRE(blocker.valid());
+        REQUIRE(::flock(blocker.get(), LOCK_EX | LOCK_NB) == 0);
+
+        // keep_for_paths cannot acquire the ledger lock, so it remembers the failure in-process.
+        const std::array<std::filesystem::path, 1> opened{mp1 / "doc.txt"};
+        win.keep_for_paths(opened);
+
+        REQUIRE(::flock(blocker.get(), LOCK_UN) == 0);
+        CHECK(win.take_for_quit().empty());
+    }
+
+    SUBCASE("clipboard keeps share while files are copied, releases when clipboard is replaced") {
+        EventLoop loop;
+        nordend::core::WorkerPool pool{loop, 2};
+        nordend::fs::DirectoryWatcher watcher{loop};
+        nordend::views::Browser browser{loop,    pool,
+                                        watcher, nordend::fs::MimeDatabase::load(),
+                                        [] {},   [](nordend::ui::CursorShape) {}};
+        browser.open(mp1);
+        browser.set_mode(nordend::views::Browser::Mode::details);
+        REQUIRE(run_loop_until(loop, [&] {
+            return browser.details().folder() && browser.details().folder()->path() == mp1 &&
+                   !browser.details().folder()->model().loading();
+        }));
+        browser.details().folder()->select_name("doc.txt");
+        browser.take_selection(false);
+        CHECK(browser.clipboard_paths() == std::vector<std::filesystem::path>{mp1 / "doc.txt"});
+
+        {
+            ShareSession win{runtime.path, true, mountinfo};
+            win.record_mount(m1);
+            win.record_mount(m2);
+            win.keep_for_paths(browser.clipboard_paths());
+            const std::vector<SessionShare> rest = win.take_for_quit();
+            REQUIRE(rest.size() == 1);
+            CHECK(rest.front().object_path == m2.object_path);
+        }
+
+        // Another app replaces the clipboard: share can now disconnect.
+        browser.clipboard_lost();
+        CHECK(browser.clipboard_paths().empty());
+        {
+            ShareSession win{runtime.path, true, mountinfo};
+            win.record_mount(m1);
+            win.keep_for_paths(browser.clipboard_paths());
+            CHECK(win.take_for_quit().size() == 1);
+        }
+    }
+
+    SUBCASE("unfinished cleanup marked keep on abandon_cleanups") {
+        const Gvfs::Timeouts fast{
+            .call = 2000ms, .mount = 2000ms, .push_stall = 120ms, .push_finish = 250ms};
+        DavPushFixture fix{fast};
+        if (!fix.ready()) {
+            MESSAGE("no dbus-daemon: skipped");
+            return;
+        }
+        fix.ensure_connected();
+        write_file_bytes(fix.src_dir / "part.bin", "payload");
+
+        ShareSession win{runtime.path, true, fix.mountinfo_file};
+        GvfsMount dav_mount;
+        dav_mount.dbus_id = fix.dav_entry.dbus_id;
+        dav_mount.object_path = fix.dav_entry.object_path;
+        dav_mount.fuse_mountpoint = fix.dav_mount;
+        dav_mount.spec = fix.dav_entry.spec;
+        win.record_mount(dav_mount);
+
+        auto shares = nordend::app::make_network_shares(*fix.lazy_gvfs, &fix.pool, &win);
+        std::optional<PushCall> held;
+        fix.backend->on_push = [&](PushCall call) { held = std::move(call); };
+        ReviewCopy copy{fix, shares.upload, "part.bin"};
+        REQUIRE(run_loop_until(fix.loop, [&] { return held.has_value(); }));
+        copy.queue.cancel_all();
+        REQUIRE(run_loop_until(fix.loop, [&] { return copy.done; }));
+        REQUIRE(fix.lazy_gvfs->pending_cleanups() == 1);
+
+        shares.abandon_cleanups();
+        CHECK(win.take_for_quit().empty());
+    }
+}
+
+TEST_CASE("disconnect on quit: busy, hanging gvfsd timeout, config off, stale entry, symlinks") {
+    TempDir runtime;
+    const std::filesystem::path sock = runtime.path / "bus";
+    const PrivateBus bus{sock};
+    if (!bus.running()) {
+        MESSAGE("no dbus-daemon: skipped");
+        return;
+    }
+    const dbus::Address bus_addr{dbus::AddressKind::unix_path, sock.string(), {}};
+    const std::filesystem::path gvfs_root = runtime.path / "gvfs";
+    const std::filesystem::path mp = gvfs_root / "smb-share:server=nas,share=media";
+    std::filesystem::create_directories(mp);
+
+    EventLoop loop;
+    FakeGvfsDaemon daemon{loop, bus_addr};
+    FakeGvfsBackend backend{loop, bus_addr};
+
+    WireMountEntry entry;
+    entry.dbus_id = backend.unique_name();
+    entry.object_path = "/org/gtk/vfs/mount/1";
+    entry.fuse_mountpoint = mp.string();
+    entry.spec = make_smb_spec("nas", "media");
+    daemon.mounts.push_back(entry);
+
+    const SessionShare target{
+        .dbus_id = entry.dbus_id, .object_path = entry.object_path, .mount_point = mp};
+
+    SUBCASE("busy error leaves share mounted without forcing") {
+        backend.unmount_error_name = kGioBusy;
+        backend.unmount_error_message = "File system is busy";
+        const std::array<SessionShare, 1> list{target};
+        CHECK(run_disconnect_on_loop(loop, list, bus_addr, gvfs_root) == 0);
+        CHECK(backend.unmount_calls == 2);
+        CHECK(backend.last_unmount_flags == 0);
+    }
+
+    SUBCASE("a share busy for a moment is disconnected the second time") {
+        backend.unmount_error_name = kGioBusy;
+        backend.unmount_errors_left = 1;
+        const std::array<SessionShare, 1> list{target};
+        CHECK(run_disconnect_on_loop(loop, list, bus_addr, gvfs_root) == 1);
+        CHECK(backend.unmount_calls == 2);
+        CHECK(backend.last_unmount_flags == 0);
+    }
+
+    SUBCASE("hanging gvfsd hits timeout without blocking") {
+        backend.hang_unmount = true;
+        const std::array<SessionShare, 1> list{target};
+        const auto start = std::chrono::steady_clock::now();
+        CHECK(run_disconnect_on_loop(loop, list, bus_addr, gvfs_root, 200ms) == 0);
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        CHECK(elapsed >= 150ms);
+        CHECK(elapsed < 1500ms);
+        CHECK(backend.unmount_calls == 1);
+    }
+
+    SUBCASE("empty list or disabled setting never contacts gvfs") {
+        CHECK(disconnect_session_shares({}, 200ms, &bus_addr, gvfs_root) == 0);
+        CHECK(daemon.list_mounts_calls == 0);
+    }
+
+    SUBCASE("stale entry after gvfsd restart does not unmount new mount") {
+        const std::array<SessionShare, 2> stale{
+            SessionShare{
+                .dbus_id = ":1.999999", .object_path = entry.object_path, .mount_point = mp},
+            SessionShare{.dbus_id = entry.dbus_id,
+                         .object_path = "/org/gtk/vfs/mount/old",
+                         .mount_point = mp},
+        };
+        CHECK(run_disconnect_on_loop(loop, stale, bus_addr, gvfs_root) == 0);
+        CHECK(backend.unmount_calls == 0);
+    }
+
+    SUBCASE("substituted symlinks are refused and untrusted ledger lines are ignored") {
+        TempDir victim_dir;
+        const std::filesystem::path victim = victim_dir.path / "victim.txt";
+        write_file_bytes(victim, "untouched");
+
+        // Symlink in place of runtime/nordend directory.
+        TempDir link_rt;
+        std::filesystem::create_directory_symlink(victim_dir.path, link_rt.path / "nordend");
+        {
+            ShareSession bad_dir{link_rt.path, true};
+            CHECK_FALSE(bad_dir.holds_window_lock());
+        }
+
+        // Symlink in place of session-shares and windows.lock.
+        TempDir file_rt;
+        std::filesystem::create_directories(file_rt.path / "nordend");
+        std::filesystem::create_symlink(victim, file_rt.path / "nordend" / "windows.lock");
+        std::filesystem::create_symlink(victim, file_rt.path / "nordend" / "session-shares");
+        {
+            ShareSession bad_files{file_rt.path, true};
+            CHECK_FALSE(bad_files.holds_window_lock());
+            GvfsMount mount;
+            mount.dbus_id = entry.dbus_id;
+            mount.object_path = entry.object_path;
+            mount.fuse_mountpoint = mp;
+            mount.spec = entry.spec;
+            bad_files.record_mount(mount);
+            CHECK(bad_files.take_for_quit().empty());
+        }
+        CHECK(read_file_bytes(victim) == "untouched");
+
+        // Untrusted ledger content: garbage ignored, valid entry parsed, mode 0600 enforced.
+        TempDir clean_rt;
+        ShareSession ok_session{clean_rt.path, true};
+        REQUIRE(ok_session.holds_window_lock());
+        const std::filesystem::path ledger = clean_rt.path / "nordend" / "session-shares";
+        write_file_bytes(ledger,
+                         "garbage line\n"
+                         "v1\town\tnot valid bus\t/org/gtk/vfs/mount/1\t/tmp\n"
+                         "v1\town\t:1.10\tnot_an_object\t/tmp\n"
+                         "v1\town\t:1.10\t/org/gtk/vfs/mount/1\t/tmp/../escape\n"
+                         "v1\tinvalid\t:1.10\t/org/gtk/vfs/mount/1\t/tmp\n"
+                         "v1\town\t" +
+                             entry.dbus_id + "\t" + entry.object_path + "\t" + mp.string() + "\n");
+        REQUIRE(::chmod(ledger.c_str(), 0644) == 0);
+
+        const std::vector<SessionShare> taken = ok_session.take_for_quit();
+        REQUIRE(taken.size() == 1);
+        CHECK(taken.front().dbus_id == entry.dbus_id);
+        CHECK(taken.front().object_path == entry.object_path);
+        struct stat st{};
+        REQUIRE(::stat(ledger.c_str(), &st) == 0);
+        CHECK((st.st_mode & 0777U) == 0600U);
+    }
 }

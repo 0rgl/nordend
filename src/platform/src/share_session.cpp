@@ -40,6 +40,7 @@ constexpr std::size_t kMaxLedgerEntries = 256U;
 constexpr std::size_t kMaxMountPointBytes = 4096U;
 constexpr int kWindowLockRetryMs = 300;
 constexpr int kLedgerLockRetryMs = 200;
+constexpr std::chrono::milliseconds kBusyRetry{300};
 
 constexpr std::string_view kGvfsDaemon = "org.gtk.vfs.Daemon";
 constexpr std::string_view kMountTrackerPath = "/org/gtk/vfs/mounttracker";
@@ -535,6 +536,52 @@ std::size_t disconnect_session_shares(std::span<const SessionShare> shares,
         loop.add_timer(timeout, std::chrono::milliseconds{0}, [&loop] { loop.quit(0); });
     bus.set_lost_handler([&loop] { loop.quit(0); });
 
+    const auto settled = [&] {
+        if (pending > 0) {
+            --pending;
+        }
+        if (pending == 0) {
+            loop.quit(0);
+        }
+    };
+    // A read cancelled with the window may hold its file a moment longer: a busy share is asked
+    // once more.
+    std::function<bool(const std::string&, const std::string&, bool)> unmount;
+    unmount = [&](const std::string& dbus_id, const std::string& object_path, bool again) {
+        dbus::Writer body;
+        if (!body.string("") || !body.object_path("/") || !body.uint32(0U)) {
+            return false;
+        }
+        const dbus::CallParams params{
+            .destination = dbus_id,
+            .path = object_path,
+            .interface = kMountIface,
+            .member = "Unmount",
+            .flags = dbus::kNoAutoStart,
+            .timeout = remaining_ms(),
+        };
+        const auto sent = conn.call(
+            params, body,
+            [&, dbus_id, object_path,
+             again](std::expected<dbus::ReceivedMessage, dbus::CallError> reply) {
+                if (reply) {
+                    ++unmounted;
+                } else if (again && is_busy_error(reply.error())) {
+                    loop.add_timer(kBusyRetry, std::chrono::milliseconds{0},
+                                   [&, dbus_id, object_path] {
+                                       if (!unmount(dbus_id, object_path, /*again=*/false)) {
+                                           settled();
+                                           return;
+                                       }
+                                       bus.sync();
+                                   });
+                    return;
+                }
+                settled();
+            });
+        return sent.has_value();
+    };
+
     const auto start_list = [&] {
         if (list_sent) {
             return;
@@ -574,34 +621,7 @@ std::size_t disconnect_session_shares(std::span<const SessionShare> shares,
                         !queued.emplace(live->dbus_id, live->object_path).second) {
                         continue;
                     }
-                    dbus::Writer unmount_body;
-                    static_cast<void>(unmount_body.string(""));
-                    static_cast<void>(unmount_body.object_path("/"));
-                    if (!unmount_body.uint32(0U)) {
-                        continue;
-                    }
-                    const dbus::CallParams unmount_params{
-                        .destination = live->dbus_id,
-                        .path = live->object_path,
-                        .interface = kMountIface,
-                        .member = "Unmount",
-                        .flags = dbus::kNoAutoStart,
-                        .timeout = remaining_ms(),
-                    };
-                    const auto unmount_sent = conn.call(
-                        unmount_params, unmount_body,
-                        [&](std::expected<dbus::ReceivedMessage, dbus::CallError> um_reply) {
-                            if (um_reply) {
-                                ++unmounted;
-                            }
-                            if (pending > 0) {
-                                --pending;
-                            }
-                            if (pending == 0) {
-                                loop.quit(0);
-                            }
-                        });
-                    if (unmount_sent) {
+                    if (unmount(live->dbus_id, live->object_path, /*again=*/true)) {
                         ++pending;
                     }
                 }

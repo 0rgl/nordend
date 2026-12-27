@@ -261,12 +261,13 @@ fs::TransferCallbacks::Upload make_uploader(platform::LazyGvfs& gvfs, core::Work
 
 }  // namespace
 
-views::NetworkShares make_network_shares(platform::LazyGvfs& gvfs, core::WorkerPool* pool) {
+views::NetworkShares make_network_shares(platform::LazyGvfs& gvfs, core::WorkerPool* pool,
+                                         platform::ShareSession* session) {
     gvfs.set_cleanup_hooks(make_cleanup_runner(pool), {});
     return {
-        .mount = [&gvfs](std::string_view uri,
-                         const views::NetworkShares::MountCallbacks& callbacks,
-                         views::NetworkShares::Mounted done) -> views::NetworkShares::MountId {
+        .mount = [&gvfs, session](
+                     std::string_view uri, const views::NetworkShares::MountCallbacks& callbacks,
+                     views::NetworkShares::Mounted done) -> views::NetworkShares::MountId {
             platform::Gvfs::MountCallbacks gvfs_cb;
             gvfs_cb.on_password = [cb = callbacks.on_password](
                                       const platform::GvfsPasswordPrompt& prompt,
@@ -328,18 +329,26 @@ views::NetworkShares make_network_shares(platform::LazyGvfs& gvfs, core::WorkerP
                            {.aborted = false, .choice = static_cast<std::uint32_t>(choice)});
                    });
             };
-            return gvfs.mount(uri, std::move(gvfs_cb),
-                              [done = std::move(done)](const platform::GvfsMountResult& res,
-                                                       const platform::GvfsError& err) {
-                                  done(res.folder, map_gvfs_error(err));
-                              });
+            return gvfs.mount(
+                uri, std::move(gvfs_cb),
+                [session, done = std::move(done)](const platform::GvfsMountResult& res,
+                                                  const platform::GvfsError& err) {
+                    if (!err && res.created && session != nullptr) {
+                        session->record_mount(res.mount);
+                    }
+                    done(res.folder, map_gvfs_error(err));
+                });
         },
         .cancel_mount = [&gvfs](views::NetworkShares::MountId id) { gvfs.cancel_mount(id); },
         .unmount =
-            [&gvfs](const std::string& dbus_id, const std::string& obj_path,
-                    views::NetworkShares::Done done) {
+            [&gvfs, session](const std::string& dbus_id, const std::string& obj_path,
+                             views::NetworkShares::Done done) {
                 gvfs.unmount(dbus_id, obj_path,
-                             [done = std::move(done)](const platform::GvfsError& err) {
+                             [session, dbus_id, obj_path,
+                              done = std::move(done)](const platform::GvfsError& err) {
+                                 if (!err && session != nullptr) {
+                                     session->forget_mount(dbus_id, obj_path);
+                                 }
                                  done(map_gvfs_error(err));
                              });
             },
@@ -361,10 +370,24 @@ views::NetworkShares make_network_shares(platform::LazyGvfs& gvfs, core::WorkerP
             },
         .upload = make_uploader(gvfs, pool),
         .pending_cleanups = [&gvfs] { return gvfs.pending_cleanups(); },
-        .abandon_cleanups = [&gvfs] { gvfs.abandon_cleanups(); },
+        .abandon_cleanups =
+            [&gvfs, session] {
+                if (session != nullptr) {
+                    for (const auto& [dbus_id, obj_path] : gvfs.pending_push_mounts()) {
+                        session->keep_mount(dbus_id, obj_path);
+                    }
+                }
+                gvfs.abandon_cleanups();
+            },
         .set_cleanups_changed =
             [&gvfs, pool](std::function<void()> changed) {
                 gvfs.set_cleanup_hooks(make_cleanup_runner(pool), std::move(changed));
+            },
+        .keep_paths =
+            [session](std::span<const std::filesystem::path> paths) {
+                if (session != nullptr) {
+                    session->keep_for_paths(paths);
+                }
             },
     };
 }

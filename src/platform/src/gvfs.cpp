@@ -403,12 +403,6 @@ bool is_not_mounted_or_gone(const dbus::CallError& error) noexcept {
             error.name.ends_with(".NameHasNoOwner") || error.name.ends_with(".ServiceUnknown"));
 }
 
-bool is_busy_error(const dbus::CallError& error) noexcept {
-    return error.kind == dbus::CallErrorKind::remote &&
-           (has_gio_code(error.name, "26") || error.name.ends_with(".Busy") ||
-            error.name.ends_with(".DeviceBusy"));
-}
-
 std::string protocol_label(const GvfsMountSpec& spec) {
     const std::string_view type = spec.type();
     if (type == "smb-share" || type == "smb-server") {
@@ -1018,6 +1012,12 @@ bool validate_gvfs_fuse_path(std::string_view raw, const std::filesystem::path& 
     }
     out = std::filesystem::path{raw};
     return true;
+}
+
+bool is_busy_error(const dbus::CallError& error) noexcept {
+    return error.kind == dbus::CallErrorKind::remote &&
+           (has_gio_code(error.name, "26") || error.name.ends_with(".Busy") ||
+            error.name.ends_with(".DeviceBusy"));
 }
 
 std::expected<std::vector<GvfsMount>, dbus::Error> parse_gvfs_mounts(
