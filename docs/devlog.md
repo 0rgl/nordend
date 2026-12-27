@@ -4,6 +4,28 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-28 — Disconnecting network shares on quit
+
+**Done**
+- Closing the last normal Nordend window disconnects network shares that Nordend itself connected
+  (ignoring shares mounted by other programs, pre-existing mounts, phones and cameras).
+- Added `platform::ShareSession` using `flock` files (`windows.lock` and `session-shares`, mode
+  `0600`, opened with `O_NOFOLLOW`) under `$XDG_RUNTIME_DIR/nordend`: each normal window holds a
+  shared lock released automatically on crash, and only the last window upgrades to exclusive and
+  disconnects recorded shares after verifying exact `(dbus_id, object_path)` against live gvfs
+  mounts.
+- File chooser portal windows (`--pick`) never hold the window lock and never disconnect shares;
+  picking a file from a share marks it to stay connected. Shares with files opened in another
+  program, dragged out to another program, copied on Nordend's clipboard, or with unfinished
+  upload cleanups stay connected.
+- The Wayland window is destroyed and flushed immediately on quit; unmounting runs afterwards
+  without forcing (`flags = 0`), ignoring busy/errors, capped at 2 seconds total. With no recorded
+  shares, gvfs is not contacted.
+- Added `[network] disconnect_on_quit = true` (read live) to `config.toml`, `config.example.toml`,
+  and the Settings panel ("Disconnect shares on quit").
+
+---
+
 ## 2026-12-28 — Command palette entries for network shares
 
 **Done**
