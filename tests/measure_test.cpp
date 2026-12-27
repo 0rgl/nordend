@@ -2,10 +2,12 @@
 
 #include <chrono>
 #include <cstdint>
+#include <fcntl.h>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <string>
+#include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <unistd.h>
 
@@ -258,4 +260,43 @@ TEST_CASE("mount_type_at: resolves deepest and last mount type without touching 
           "fuse.gvfsd-fuse");
     CHECK(mount_type_at(table, "relative/path").empty());
     CHECK(mount_type_at("", "/mnt/nas").empty());
+}
+
+TEST_CASE(
+    "gvfs_invents_execute: classifies open descriptors from mountinfo without touching disk") {
+    using nordend::fs::gvfs_invents_execute;
+
+    const TempDir dir;
+    const fs::path gvfs = dir.path / "gvfs";
+    fs::create_directories(gvfs);
+    struct stat gvfs_stat{};
+    REQUIRE(::stat(gvfs.c_str(), &gvfs_stat) == 0);
+    const std::string table =
+        std::format("1 0 {}:{} / {} rw - fuse.gvfsd-fuse gvfsd-fuse rw\n", major(gvfs_stat.st_dev),
+                    minor(gvfs_stat.st_dev), fs::canonical(gvfs).string());
+
+    const auto check_path = [&](const fs::path& folder, bool expected) {
+        CAPTURE(folder);
+        fs::create_directories(folder);
+        const fs::path file = folder / "a.txt";
+        std::ofstream{file} << "x";
+        const int fd = ::open(file.c_str(), O_RDONLY | O_CLOEXEC);
+        REQUIRE(fd >= 0);
+        CHECK(gvfs_invents_execute(fd, table) == expected);
+        ::close(fd);
+    };
+
+    for (const char* name :
+         {"dav:host=cloud,ssl=true", "davs:host=cloud", "dav+sd:host=Cloud._webdav._tcp.local",
+          "davs+sd:host=Cloud._webdavs._tcp.local", "smb-share:server=nas,share=photos",
+          "ftp:host=box", "ftps:host=box", "ftpis:host=box"}) {
+        check_path(gvfs / name / "sub", true);
+    }
+    for (const char* name :
+         {"sftp:host=box", "mtp:host=Pixel", "gphoto2:host=usb%3A001%2C004", "afc:host=iphone",
+          "dav", "dav:", ":host=cloud", "DAV:host=cloud", "smb:server=nas"}) {
+        check_path(gvfs / name, false);
+    }
+    check_path(dir.path / "dav:host=cloud", false);
+    CHECK_FALSE(gvfs_invents_execute(-1, table));
 }

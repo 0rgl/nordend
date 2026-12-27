@@ -412,7 +412,40 @@ std::string phone_read_only_text() {
     return core::tr("Nordend only copies files from a phone or camera: nothing was changed there");
 }
 
-GvfsDavTarget gvfs_dav_target(std::string_view mountinfo, const std::filesystem::path& path) {
+namespace {
+
+struct GvfsMatch {
+    std::string mount_point;
+    std::string type;
+    std::string remote_path;
+    bool has_params{false};
+};
+
+// Reads the kernel path of an open descriptor without touching the mount.
+std::string path_of_fd(int fd) {
+    if (fd < 0) {
+        return {};
+    }
+    const std::string link = std::format("/proc/self/fd/{}", fd);
+    std::string path(256, '\0');
+    for (;;) {
+        const ssize_t length = ::readlink(link.c_str(), path.data(), path.size());
+        if (length < 0) {
+            return {};
+        }
+        if (static_cast<std::size_t>(length) < path.size()) {
+            path.resize(static_cast<std::size_t>(length));
+            return path;
+        }
+        if (path.size() >= (std::size_t{1} << 20U)) {
+            return {};
+        }
+        path.resize(path.size() * 2);
+    }
+}
+
+GvfsMatch match_gvfs_share(std::string_view mountinfo, const std::filesystem::path& path,
+                           bool resolve_links) {
     if (!path.is_absolute() || !mountinfo.contains("fuse.gvfsd-fuse")) {
         return {};
     }
@@ -426,7 +459,8 @@ GvfsDavTarget gvfs_dav_target(std::string_view mountinfo, const std::filesystem:
     if (!has_gvfs) {
         return {};
     }
-    const std::string resolved = resolve_local_path(mounts, path, false);
+    const std::string resolved =
+        resolve_links ? resolve_local_path(mounts, path, false) : normalize_path_text(path);
     if (resolved.empty()) {
         return {};
     }
@@ -435,22 +469,57 @@ GvfsDavTarget gvfs_dav_target(std::string_view mountinfo, const std::filesystem:
         return {};
     }
     const std::string_view first = first_component_under(mount->point, resolved);
-    if (!first.starts_with("dav:") && !first.starts_with("davs:")) {
+    const std::size_t colon = first.find(':');
+    if (colon == std::string_view::npos || colon == 0) {
         return {};
     }
     const std::size_t share_start = mount->point == "/" ? 1 : mount->point.size() + 1;
     const std::size_t rel_start = share_start + first.size();
-    if (resolved.size() <= rel_start) {
-        return {};
+    std::string remote;
+    if (resolved.size() > rel_start) {
+        const std::string_view rel = std::string_view{resolved}.substr(rel_start);
+        if (!rel.starts_with('/')) {
+            return {};
+        }
+        remote = std::string{rel};
     }
-    const std::string_view rel = std::string_view{resolved}.substr(rel_start);
-    if (!rel.starts_with('/')) {
+    return {
+        .mount_point = (std::filesystem::path{mount->point} / first).native(),
+        .type = std::string{first.substr(0, colon)},
+        .remote_path = std::move(remote),
+        .has_params = colon + 1 < first.size(),
+    };
+}
+
+}  // namespace
+
+GvfsDavTarget gvfs_dav_target(std::string_view mountinfo, const std::filesystem::path& path) {
+    GvfsMatch hit = match_gvfs_share(mountinfo, path, true);
+    if ((hit.type != "dav" && hit.type != "davs") || hit.remote_path.empty()) {
         return {};
     }
     return {
-        .mount_point = std::filesystem::path{mount->point} / first,
-        .remote_path = std::string{rel},
+        .mount_point = std::move(hit.mount_point),
+        .remote_path = std::move(hit.remote_path),
     };
+}
+
+bool gvfs_invents_execute(int fd, std::string_view mountinfo) {
+    if (fd < 0 || !mountinfo.contains("fuse.gvfsd-fuse")) {
+        return false;
+    }
+    const std::string path = path_of_fd(fd);
+    if (path.empty()) {
+        return false;
+    }
+    const GvfsMatch hit = match_gvfs_share(mountinfo, path, false);
+    if (!hit.has_params) {
+        return false;
+    }
+    static constexpr std::array<std::string_view, 8> kTypes{
+        "dav", "davs", "dav+sd", "davs+sd", "smb-share", "ftp", "ftps", "ftpis",
+    };
+    return std::ranges::find(kTypes, hit.type) != kTypes.end();
 }
 
 bool is_removable_fs_type(std::string_view type) {
