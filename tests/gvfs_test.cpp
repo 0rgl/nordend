@@ -2154,7 +2154,8 @@ TEST_CASE("Gvfs handles no_fuse, AlreadyMounted, busy unmount, and gvfs error ki
         CHECK(err.kind == GvfsErrorKind::no_fuse);
     }
 
-    // 3. Missing backend (G_IO_ERROR_NOT_MOUNTED from MountLocation) -> no_backend.
+    // 3. Missing backend (G_IO_ERROR_NOT_MOUNTED=16 and G_SPAWN_ERROR_NOENT=8) -> no_backend;
+    // G_IO_ERROR_NOT_SUPPORTED (15) carries the gvfs error text as other.
     daemon.on_mount_location = [&](MountLocationCall call) {
         daemon.reply_mount_error(call, kGioNotMounted, "Location is not mountable");
     };
@@ -2167,6 +2168,37 @@ TEST_CASE("Gvfs handles no_fuse, AlreadyMounted, busy unmount, and gvfs error ki
         });
         REQUIRE(run_loop_until(loop, [&] { return done; }));
         CHECK(err.kind == GvfsErrorKind::no_backend);
+    }
+
+    daemon.on_mount_location = [&](MountLocationCall call) {
+        daemon.reply_mount_error(
+            call, "org.gtk.GDBus.UnmappedGError.Quark._g_2dexec_2derror_2dquark.Code8",
+            "Failed to execute child process");
+    };
+    {
+        bool done = false;
+        GvfsError err;
+        client.mount("smb://nas/missing-bin", {}, [&](const GvfsMountResult&, const GvfsError& e) {
+            err = e;
+            done = true;
+        });
+        REQUIRE(run_loop_until(loop, [&] { return done; }));
+        CHECK(err.kind == GvfsErrorKind::no_backend);
+    }
+
+    daemon.on_mount_location = [&](MountLocationCall call) {
+        daemon.reply_mount_error(call, kGioNotSupported, "Server does not support TLS");
+    };
+    {
+        bool done = false;
+        GvfsError err;
+        client.mount("ftps://ftp.example/", {}, [&](const GvfsMountResult&, const GvfsError& e) {
+            err = e;
+            done = true;
+        });
+        REQUIRE(run_loop_until(loop, [&] { return done; }));
+        CHECK(err.kind == GvfsErrorKind::other);
+        CHECK(err.message == "Server does not support TLS");
     }
 
     // 4. Auth refused -> auth_failed; other gvfs error -> other with gvfs text.
