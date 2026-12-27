@@ -1573,6 +1573,128 @@ TEST_CASE("a mount another program made after our cancel is left alone") {
     CHECK(backend.unmount_calls == 0);
 }
 
+TEST_CASE("a FUSE path registered just after the mount is found") {
+    const TempDir dir;
+    const std::filesystem::path sock = dir.path / "bus";
+    const PrivateBus private_bus{sock};
+    if (!private_bus.running()) {
+        return;
+    }
+    const dbus::Address bus_addr{dbus::AddressKind::unix_path, sock.string(), {}};
+    const std::filesystem::path gvfs_root = dir.path / "gvfs";
+    EventLoop loop;
+    FakeGvfsDaemon daemon{loop, bus_addr};
+    FakeGvfsBackend backend{loop, bus_addr, "org.gtk.vfs.mountpoint_9191"};
+    Gvfs client{loop, {}, bus_addr, gvfs_root};
+    REQUIRE(run_loop_until(loop, [&] { return daemon.list_mounts_calls == 1; }));
+    daemon.on_mount_location = [&](MountLocationCall call) {
+        if (!daemon.mounts.empty()) {
+            daemon.reply_mount_error(call, kGioAlreadyMounted, "Location is already mounted");
+            return;
+        }
+        WireMountEntry m;
+        m.dbus_id = backend.unique_name();
+        m.object_path = "/org/gtk/vfs/mount/2";
+        m.spec = call.spec;
+        daemon.emit_mounted(m);  // gvfsd-fuse has not registered yet
+        m.fuse_mountpoint = (gvfs_root / "smb-share:server=nas,share=cold").string();
+        daemon.mounts = {m};  // now it has: gvfsd sends no signal for that
+        daemon.reply_mount_ok(call);
+    };
+    for (int attempt = 1; attempt <= 2; ++attempt) {
+        CAPTURE(attempt);
+        bool done = false;
+        GvfsError err;
+        client.mount("smb://nas/cold", {}, [&](const GvfsMountResult&, const GvfsError& e) {
+            err = e;
+            done = true;
+        });
+        REQUIRE(run_loop_until(loop, [&] { return done; }));
+        CHECK_FALSE(err);
+    }
+}
+
+TEST_CASE("Gvfs retries delayed FUSE path registration and cancels while waiting") {
+    const TempDir dir;
+    const std::filesystem::path sock = dir.path / "bus";
+    const PrivateBus private_bus{sock};
+    if (!private_bus.running()) {
+        return;
+    }
+    const dbus::Address bus_addr{dbus::AddressKind::unix_path, sock.string(), {}};
+    const std::filesystem::path gvfs_root = dir.path / "gvfs";
+    EventLoop loop;
+    FakeGvfsDaemon daemon{loop, bus_addr};
+    FakeGvfsBackend backend{loop, bus_addr, "org.gtk.vfs.mountpoint_9192"};
+    const Gvfs::Timeouts fast{
+        .call = 2000ms,
+        .mount = 5000ms,
+        .fuse_retry_interval = 30ms,
+        .fuse_retry_attempts = 8,
+    };
+    Gvfs client{
+        loop, {}, bus_addr, gvfs_root, Gvfs::kDefaultReconnectInitial, Gvfs::kDefaultReconnectMax,
+        fast};
+    REQUIRE(run_loop_until(loop, [&] { return daemon.list_mounts_calls == 1; }));
+
+    // 1. FUSE path appears after two empty ListMounts2 replies.
+    const std::filesystem::path expected = gvfs_root / "smb-share:server=nas,share=delayed";
+    daemon.on_mount_location = [&](MountLocationCall call) {
+        WireMountEntry m;
+        m.dbus_id = backend.unique_name();
+        m.object_path = "/org/gtk/vfs/mount/3";
+        m.spec = call.spec;
+        daemon.mounts = {m};
+        daemon.emit_mounted(m);
+        daemon.reply_mount_ok(call);
+        loop.add_timer(75ms, 0ms, [&, expected] {
+            if (!daemon.mounts.empty()) {
+                daemon.mounts[0].fuse_mountpoint = expected.string();
+            }
+        });
+    };
+    {
+        bool done = false;
+        GvfsMountResult res;
+        GvfsError err;
+        client.mount("smb://nas/delayed", {}, [&](const GvfsMountResult& r, const GvfsError& e) {
+            res = r;
+            err = e;
+            done = true;
+        });
+        REQUIRE(run_loop_until(loop, [&] { return done; }));
+        CHECK_FALSE(err);
+        CHECK(res.folder == expected);
+        CHECK(daemon.list_mounts_calls >= 3);
+    }
+
+    // 2. Cancelling during FUSE retry wait stops immediately with cancelled.
+    daemon.mounts.clear();
+    daemon.on_mount_location = [&](MountLocationCall call) {
+        WireMountEntry m;
+        m.dbus_id = backend.unique_name();
+        m.object_path = "/org/gtk/vfs/mount/4";
+        m.spec = call.spec;
+        daemon.mounts = {m};
+        daemon.emit_mounted(m);
+        daemon.reply_mount_ok(call);
+    };
+    {
+        bool done = false;
+        GvfsError err;
+        const int before = daemon.list_mounts_calls;
+        const auto id = client.mount("smb://nas/still-empty", {},
+                                     [&](const GvfsMountResult&, const GvfsError& e) {
+                                         err = e;
+                                         done = true;
+                                     });
+        REQUIRE(run_loop_until(loop, [&] { return daemon.list_mounts_calls > before; }));
+        client.cancel_mount(id);
+        CHECK(done);
+        CHECK(err.kind == GvfsErrorKind::cancelled);
+    }
+}
+
 TEST_CASE("Gvfs cancel does not unmount a pre-existing share mounted by another user") {
     const TempDir dir;
     const std::filesystem::path sock = dir.path / "bus";
@@ -1861,6 +1983,7 @@ TEST_CASE("Gvfs handles no_fuse, AlreadyMounted, busy unmount, and gvfs error ki
         m.object_path = "/org/gtk/vfs/mount/2";
         m.fuse_mountpoint = "";
         m.spec = call.spec;
+        daemon.mounts.push_back(m);
         daemon.emit_mounted(m);
         daemon.reply_mount_ok(call);
     };
