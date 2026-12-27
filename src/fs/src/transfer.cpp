@@ -1018,6 +1018,11 @@ private:
         result_.errors.push_back(std::format("{}: {}", where, what));
     }
 
+    void warn(const std::string& where, std::string_view what) {
+        const std::scoped_lock lock{state_};
+        result_.warnings.push_back(std::format("{}: {}", where, what));
+    }
+
     // On an rclone mount nothing under an item's name is deleted: what arrived stays, said so.
     void incomplete(const std::string& where, const std::filesystem::path& target) {
         error(where, core::trf("incomplete, left on the rclone mount at {}", target.string()));
@@ -1162,6 +1167,7 @@ private:
     // written under their own names at once, never renamed, replaced or removed.
     bool rclone_{false};
     bool onto_copies_only_{false};
+    bool from_phone_{false};
     std::string mounts_;  // mount_table read once at the start of run()
     std::mutex devices_;
     std::map<dev_t, bool> copies_only_;  // devices_: takes_copies_only() of each disk met
@@ -1319,7 +1325,8 @@ bool Engine::copy_data(int from, int to, std::uint64_t size, const std::string& 
         drop.emplace(from, to, size);
     }
     off_t done = 0;
-    bool fallback = false;
+    // Phones and cameras can report size 0 for non-empty files; read() directly so EOF is real.
+    bool fallback = from_phone_;
     std::vector<char> buffer;
     for (;;) {
         if (cancelled()) {
@@ -1362,18 +1369,42 @@ bool Engine::copy_data(int from, int to, std::uint64_t size, const std::string& 
         }
         if (copied == 0) {
             struct stat source{};
-            if (moving_ && std::cmp_less(done, size)) {
+            if (moving_ && std::cmp_not_equal(done, size)) {
                 error(where, core::tr("changed while being copied"));
                 return false;
             }
-            if (std::cmp_less(done, size) && fstat(from, &source) == 0 &&
-                copies_only(source.st_dev)) {
-                if (replace) {
-                    error(where, core::tr("shorter than the device said: not replaced"));
-                    return false;
+            const bool suspicious_size = from_phone_ && is_suspicious_phone_size(size);
+            const bool from_device =
+                from_phone_ || (fstat(from, &source) == 0 && copies_only(source.st_dev));
+            if (from_device) {
+                if (std::cmp_less(done, size)) {
+                    if (replace) {
+                        error(where, core::tr("shorter than the device said: not replaced"));
+                        return false;
+                    }
+                    if (suspicious_size) {
+                        warn(where, core::tr("device may have reported the wrong size: check the "
+                                             "copy before deleting the original"));
+                    } else {
+                        error(where, core::tr("shorter than the device said: check the copy before "
+                                              "deleting the original"));  // or the size was wrong
+                    }
+                } else if (std::cmp_greater(done, size)) {
+                    if (replace) {
+                        error(where, core::tr("longer than the device said: not replaced"));
+                        return false;
+                    }
+                    if (suspicious_size) {
+                        warn(where, core::tr("device may have reported the wrong size: check the "
+                                             "copy before deleting the original"));
+                    } else {
+                        error(where, core::tr("longer than the device said: check the copy before "
+                                              "deleting the original"));
+                    }
+                } else if (suspicious_size) {
+                    warn(where, core::tr("device may have reported the wrong size: check the copy "
+                                         "before deleting the original"));
                 }
-                error(where, core::tr("shorter than the device said: check the copy before "
-                                      "deleting the original"));  // or the size was wrong
             }
             if (drop && !drop->finish(done)) {
                 error(where, last_error());
@@ -2578,23 +2609,26 @@ TransferResult Engine::run() {
         stays = below == "." ? "" : below;
     }
     Picked picked = by_folder(source_dir, r.names, stays);
-    if (moving_) {
-        for (const ItemsIn& items : picked.folders) {
-            const std::filesystem::path folder =
-                items.folder.empty() ? source_dir : source_dir / items.folder;
-            if (!items.folder.empty() && is_phone_path(mounts_, folder)) {
+    from_phone_ = is_phone_path(mounts_, r.source);
+    for (const ItemsIn& items : picked.folders) {
+        const std::filesystem::path folder =
+            items.folder.empty() ? source_dir : source_dir / items.folder;
+        bool folder_is_phone = !items.folder.empty() && is_phone_path(mounts_, folder);
+        if (!folder_is_phone && is_phone_mount_root(mounts_, folder)) {
+            folder_is_phone = std::ranges::any_of(items.names, [&](const std::string& name) {
+                return is_phone_path(mounts_, folder / name, false);
+            });
+        }
+        if (folder_is_phone) {
+            from_phone_ = true;
+            if (moving_) {
                 result_.refused = phone_read_only_text();
                 return finished();
             }
-            if (is_phone_mount_root(mounts_, folder)) {
-                for (const std::string& name : items.names) {
-                    if (is_phone_path(mounts_, folder / name, false)) {
-                        result_.refused = phone_read_only_text();
-                        return finished();
-                    }
-                }
-            }
         }
+    }
+    if (from_phone_) {
+        threads_ = 1;  // Phones and cameras serialize transfers; copy one file at a time.
     }
     result_.errors = std::move(picked.errors);
     const bool several = std::ranges::any_of(

@@ -95,11 +95,15 @@ const ui::Texture* Thumbnails::fetch(const std::filesystem::path& file, std::int
             // of, and the visible ones get the workers.
             [cache = cache_, mountinfo = mountinfo_, file, modified_ns, size,
              cache_only](const core::CancelToken& token) {
+                const std::string mounts =
+                    mountinfo.empty() ? std::string{} : fs::read_proc_file(mountinfo);
+                const bool phone_mount = !mounts.empty() && fs::is_phone_path(mounts, file);
                 const bool gvfs_mount =
-                    !mountinfo.empty() &&
-                    fs::mount_type_at(fs::read_proc_file(mountinfo), file) == "fuse.gvfsd-fuse";
+                    !mounts.empty() && fs::mount_type_at(mounts, file) == "fuse.gvfsd-fuse";
                 thumbs::Thumbnail thumbnail;
-                if (gvfs_mount) {
+                if (phone_mount) {
+                    // Thumbnails on phones and cameras are disabled.
+                } else if (gvfs_mount) {
                     // Never touch files on gvfs mounts; reuse an already-cached thumbnail when
                     // available.
                     if (!token.cancelled() && modified_ns != 0) {

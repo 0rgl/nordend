@@ -3269,6 +3269,14 @@ void Browser::report_done(const fs::TransferRequest& request, const fs::Transfer
                              "{} · {} names changed to ones the disk accepts", result.renamed,
                              message, result.renamed);
     }
+    if (!result.warnings.empty()) {
+        message = result.warnings.size() == 1
+                      ? core::trf("{}; {}", message, result.warnings.front())
+                      : core::trnf("{}; {} ({} more to check)", "{}; {} ({} more to check)",
+                                   result.warnings.size() - 1, message, result.warnings.front(),
+                                   result.warnings.size() - 1);
+        problem = true;
+    }
     show_message(message, problem);
     // What arrived is selected, when its folder is shown in either pane of the active tab.
     if (!result.placed.empty()) {

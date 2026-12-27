@@ -138,7 +138,8 @@ struct TransferResult {
     std::size_t not_given_back{0};  // of TransferRequest::give_back: these names stay changed
     std::size_t files_done{0};
     std::uint64_t bytes_done{0};
-    std::vector<std::string> errors;  // "Trip/P1.ORF: Permission denied"
+    std::vector<std::string> errors;    // "Trip/P1.ORF: Permission denied"
+    std::vector<std::string> warnings;  // non-fatal copy warnings with filename
     bool cancelled{false};
     // Copied onto an rclone mount (an undo would only move the uploads around the server), or
     // moved off one between disks (an undo would have to move them into it); or copied onto a
@@ -262,6 +263,12 @@ struct SourceItems {
 // For tests: whether a file system with statfs f_type magic and mountinfo type mount_type is
 // synced whole at the end of a copy (FAT, exFAT, NTFS, and local block FUSE such as ntfs-3g).
 [[nodiscard]] bool synced_whole_type(std::uint64_t magic, std::string_view mount_type) noexcept;
+
+// True when a phone or camera reported 0 B or 4 294 967 295 B (UINT32_MAX), which MTP/PTP
+// devices often report instead of a file's real size.
+[[nodiscard]] constexpr bool is_suspicious_phone_size(std::uint64_t size) noexcept {
+    return size == 0U || size == 4'294'967'295ULL;
+}
 
 // Free-space fields from statvfs(), used to check whether a copy or extraction fits.
 struct DiskSpace {
