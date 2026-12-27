@@ -1712,6 +1712,18 @@ void Browser::clipboard_lost() {
     }
 }
 
+std::vector<std::filesystem::path> Browser::clipboard_paths() const {
+    if (clipboard_.names.empty() || clipboard_.archive) {
+        return {};
+    }
+    std::vector<std::filesystem::path> paths;
+    paths.reserve(clipboard_.names.size());
+    for (const std::string& name : clipboard_.names) {
+        paths.push_back(clipboard_.directory / name);
+    }
+    return paths;
+}
+
 namespace {
 
 // The names going and the darktable sidecars that go with them.
@@ -7329,7 +7341,15 @@ void Browser::start_drag(Press press) {
     redraw_();
 }
 
-void Browser::drag_ended() {
+void Browser::drag_ended(bool dropped) {
+    if (dropped && drag_ && !drag_->from_archive && !drag_->self_dropped && network_.keep_paths) {
+        std::vector<std::filesystem::path> paths;
+        paths.reserve(drag_->names.size());
+        for (const std::string& name : drag_->names) {
+            paths.push_back(drag_->directory / name);
+        }
+        network_.keep_paths(paths);
+    }
     drag_.reset();
     show_drop_target(std::nullopt);
     stop_auto_scroll();
@@ -7460,6 +7480,7 @@ void Browser::drop_event(const ui::DropEvent& event) {
         show_drop_target(std::nullopt);
         stop_auto_scroll();
         if (drag_) {
+            drag_->self_dropped = true;
             if (dnd_.finish) {
                 const bool move = dnd_.action && dnd_.action() == ui::kDndMove;
                 dnd_.finish(event.drop, !move);

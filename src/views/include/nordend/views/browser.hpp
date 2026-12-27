@@ -209,6 +209,10 @@ struct NetworkShares {
     // Immediate USB presence check for a path on a mounted gvfs phone or camera.
     std::function<bool(const std::filesystem::path& path, std::function<void(bool present)> done)>
         probe_phone{};  // NOLINT(readability-redundant-member-init)
+
+    // Marks shares containing these paths so they stay connected when the last window closes.
+    std::function<void(std::span<const std::filesystem::path>)>
+        keep_paths{};  // NOLINT(readability-redundant-member-init)
 };
 
 // A file Enter mounts instead of opening: an .iso (its type and the type's older names).
@@ -642,6 +646,9 @@ public:
     // Another program took the clipboard: what Ctrl+C or Ctrl+X took is forgotten.
     void clipboard_lost();
 
+    // Non-archive file paths currently held on Nordend's clipboard (empty if none or text-only).
+    [[nodiscard]] std::vector<std::filesystem::path> clipboard_paths() const;
+
     // Drag and drop: a press on an entry moved this far starts a drag of it (of the selection,
     // when it is selected).
     static constexpr float kDragThreshold = 6.0F;
@@ -657,7 +664,7 @@ public:
     void drop_event(const ui::DropEvent& event);
 
     // Nordend's drag ended (dropped somewhere or not).
-    void drag_ended();
+    void drag_ended(bool dropped = false);
 
     // Nordend is dragging entries.
     [[nodiscard]] bool dragging() const noexcept { return drag_.has_value(); }
@@ -1741,6 +1748,7 @@ private:
         std::string icon;          // the first entry's
         bool folders_only{false};  // every entry is a folder
         bool from_archive{false};  // dropped, it is extracted
+        bool self_dropped{false};  // dropped onto Nordend itself
     };
 
     std::optional<Drag> drag_;

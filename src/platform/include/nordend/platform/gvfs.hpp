@@ -18,6 +18,7 @@
 #include "nordend/core/secret.hpp"
 #include "nordend/fs/places.hpp"
 #include "nordend/platform/dbus/address.hpp"
+#include "nordend/platform/dbus/connection.hpp"
 #include "nordend/platform/dbus/error.hpp"
 #include "nordend/platform/dbus/limits.hpp"
 #include "nordend/platform/dbus/message.hpp"
@@ -187,6 +188,9 @@ struct GvfsChoiceReply {
 [[nodiscard]] bool validate_gvfs_fuse_path(std::string_view raw,
                                            const std::filesystem::path& gvfs_root,
                                            std::filesystem::path& out);
+
+// True when gvfs refused to unmount because files are open.
+[[nodiscard]] bool is_busy_error(const dbus::CallError& error) noexcept;
 
 // Parses an org.gtk.vfs.MountTracker.ListMounts2 reply (`a(sossssssbay(aya{sv})ay)`).
 // Bad entries are skipped; structural wire errors or more than kMaxGvfsMounts reject the reply.

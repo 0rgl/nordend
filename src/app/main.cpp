@@ -57,6 +57,7 @@
 #include "nordend/platform/portal.hpp"
 #include "nordend/platform/portal_config.hpp"
 #include "nordend/platform/program_output.hpp"
+#include "nordend/platform/share_session.hpp"
 #include "nordend/platform/systemd_mounts.hpp"
 #include "nordend/platform/udisks.hpp"
 #include "nordend/platform/usb_devices.hpp"
@@ -745,24 +746,36 @@ int main(int argc, char** argv) {
             window_title =
                 pick_args.pick.multiple ? core::tr("Choose Files") : core::tr("Choose a File");
         }
-        ui::Window window{
-            display,
-            egl,
-            fonts,
-            {.title = window_title,
-             .app_id = "nordend",
-             .width = remembered.state.window_width,
-             .height = remembered.state.window_height,
-             .maximized = remembered.state.maximized,
-             .background = theme.palette().surface,
-             // Nordend's own header (ROADMAP 3⅞) unless config.toml asks for the
-             // compositor's title bar.
-             .force_client_decorations =
-                 client_decorations_forced() ||
-                 config.window.title_bar == core::Config::Window::TitleBar::integrated,
-             .frame = true,
-             .background_opacity = config.window.background_opacity,
-             .corner_radius = static_cast<float>(config.window.corner_radius)}};
+        auto window_owner = std::make_unique<ui::Window>(
+            display, egl, fonts,
+            ui::WindowOptions{
+                .title = window_title,
+                .app_id = "nordend",
+                .width = remembered.state.window_width,
+                .height = remembered.state.window_height,
+                .maximized = remembered.state.maximized,
+                .background = theme.palette().surface,
+                // Nordend's own header (ROADMAP 3⅞) unless config.toml asks for the
+                // compositor's title bar.
+                .force_client_decorations =
+                    client_decorations_forced() ||
+                    config.window.title_bar == core::Config::Window::TitleBar::integrated,
+                .frame = true,
+                .background_opacity = config.window.background_opacity,
+                .corner_radius = static_cast<float>(config.window.corner_radius)});
+        ui::Window& window = *window_owner;
+        platform::ShareSession share_session{!pick && !test_scene};
+        bool disconnect_on_quit = config.network.disconnect_on_quit;
+        const auto keep_share_for_entries = [&](const std::filesystem::path& directory,
+                                                const std::vector<fs::Entry>& files) {
+            std::vector<std::filesystem::path> paths;
+            paths.reserve(files.size() + 1);
+            paths.push_back(directory);
+            for (const fs::Entry& file : files) {
+                paths.push_back(directory / file.name);
+            }
+            share_session.keep_for_paths(paths);
+        };
         window.set_zoom(config.font.zoom());  // [font] size: the whole interface follows it
         startup.mark("window");
         if (std::string_view parent{pick_args.parent}; parent.starts_with("wayland:")) {
@@ -919,10 +932,13 @@ int main(int argc, char** argv) {
             columns->set_actions(from.actions, [&](const core::Config::Action& action,
                                                    std::vector<std::filesystem::path> files,
                                                    const std::filesystem::path& directory) {
+                share_session.keep_for_paths(files);
+                share_session.keep_for_paths({&directory, 1});
                 opener->run_action(action, std::move(files), directory);
             });
         };
         const auto apply_config = [&](const core::Config& fresh) {
+            disconnect_on_quit = fresh.network.disconnect_on_quit;
             window.set_background_opacity(fresh.window.background_opacity);
             window.set_corner_radius(static_cast<float>(fresh.window.corner_radius));
             window.set_zoom(fresh.font.zoom());
@@ -1012,6 +1028,7 @@ int main(int argc, char** argv) {
                 columns->set_pick(
                     pick_args.pick,
                     [&](const views::Browser::Picked& picked) {
+                        share_session.keep_for_paths(picked.paths);
                         if (!print_choice(picked)) {
                             log::error("pick: cannot write the choice");
                             loop.quit(2);
@@ -1027,6 +1044,7 @@ int main(int argc, char** argv) {
             } else {
                 columns->set_open_handler(
                     [&](const std::filesystem::path& directory, std::vector<fs::Entry> files) {
+                        keep_share_for_entries(directory, files);
                         opener->open(directory, std::move(files));
                     });
             }
@@ -1048,6 +1066,7 @@ int main(int argc, char** argv) {
                 },
                 [&](const std::filesystem::path& directory, std::vector<fs::Entry> files,
                     std::string app_id) {
+                    keep_share_for_entries(directory, files);
                     opener->open(directory, std::move(files), std::move(app_id));
                 });
             if (!pick) {
@@ -1084,8 +1103,10 @@ int main(int argc, char** argv) {
                     .open_file = {},
                 });
             }
-            columns->set_terminal_handler(
-                [&](const std::filesystem::path& directory) { opener->open_terminal(directory); });
+            columns->set_terminal_handler([&](const std::filesystem::path& directory) {
+                share_session.keep_for_paths({&directory, 1});
+                opener->open_terminal(directory);
+            });
             give_actions(config);
             if (!pick) {
                 scripts = std::make_unique<fs::ScriptsWatcher>(
@@ -1098,6 +1119,8 @@ int main(int argc, char** argv) {
                             found.scripts,
                             [&](const fs::Script& script, std::vector<std::filesystem::path> files,
                                 const std::filesystem::path& directory) {
+                                share_session.keep_for_paths(files);
+                                share_session.keep_for_paths({&directory, 1});
                                 opener->run_script(script, std::move(files), directory);
                             });
                     });
@@ -1193,10 +1216,10 @@ int main(int argc, char** argv) {
                     // Surface-local: past the frame's margin, then zoomed.
                     columns->drop_event(window.content_map().to_content(surface_event));
                 });
-                clipboard.set_drag_end_handler([&](bool /*dropped*/) {
+                clipboard.set_drag_end_handler([&](bool dropped) {
                     seat.set_dragging(false);
                     window.drop_drag_icon();
-                    columns->drag_ended();
+                    columns->drag_ended(dropped);
                 });
             }
             columns->apply(remembered.state);
@@ -1246,7 +1269,8 @@ int main(int argc, char** argv) {
                 }
             };
             gvfs = std::make_unique<platform::LazyGvfs>(loop, show_places);
-            views::NetworkShares shares = nordend::app::make_network_shares(*gvfs, &pool);
+            views::NetworkShares shares =
+                nordend::app::make_network_shares(*gvfs, &pool, pick ? nullptr : &share_session);
             shares.refresh = show_places;
             shares.probe_phone = [&usb_devices](const std::filesystem::path& path,
                                                 std::function<void(bool)> done) {
@@ -1553,9 +1577,35 @@ int main(int argc, char** argv) {
         }
         const int code = loop.run();
         quitting = true;
+        const bool had_transfers = columns && columns->transfers_pending() > 0;
         if (columns) {
+            if (!pick) {
+                const std::vector<std::filesystem::path> copied = columns->clipboard_paths();
+                if (!copied.empty()) {
+                    share_session.keep_for_paths(copied);
+                }
+            }
             columns->close_settings();
         }
+        if (!pick && gvfs) {
+            for (const auto& [dbus_id, obj_path] : gvfs->pending_push_mounts()) {
+                share_session.keep_mount(dbus_id, obj_path);
+            }
+        }
+        // Tear down watchers and handlers referencing columns/window before closing the window.
+        app_service.reset();
+        config_watcher.reset();
+        scripts.reset();
+        folder_chooser.reset();
+        opener.reset();
+        systemd_mounts.reset();
+        usb_devices.reset();
+        udisks.reset();
+        places.reset();
+        columns.reset();
+        gvfs.reset();
+        window_owner.reset();
+        wl_display_flush(display.native());
         if (settings_in_flight) {
             // Waits while the pool writes it; writing it again is harmless and keeps the order.
             const std::scoped_lock lock{settings_in_flight->mutex};
@@ -1568,6 +1618,12 @@ int main(int argc, char** argv) {
             }
         }
         keeper.flush();
+        if (!pick && !test_scene) {
+            const std::vector<platform::SessionShare> to_disconnect = share_session.take_for_quit();
+            if (disconnect_on_quit && !had_transfers && !to_disconnect.empty()) {
+                platform::disconnect_session_shares(to_disconnect, std::chrono::seconds{2});
+            }
+        }
         return code;
     } catch (const std::exception& e) {
         log::error("{}", e.what());
