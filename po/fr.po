@@ -792,6 +792,8 @@ msgstr "{} : le lien mène à ce qu’il remplacerait"
 msgid ""
 "Nordend only copies files from a phone or camera: nothing was changed there"
 msgstr ""
+"Nordend copie seulement des fichiers depuis un téléphone ou un appareil "
+"photo : rien n’y a été modifié"
 
 #: src/fs/src/operations.cpp:198
 msgid "A name cannot be . or .."
@@ -847,10 +849,9 @@ msgid "{}: changed since"
 msgstr "{} : modifié depuis"
 
 #: src/fs/src/places.cpp:320
-#, fuzzy, c++-format
-#| msgid "{} back in {}"
+#, c++-format
 msgid "{} on {}"
-msgstr "{} de retour dans {}"
+msgstr "{} sur {}"
 
 #: src/fs/src/places.cpp:1267
 #, c++-format
@@ -894,15 +895,12 @@ msgstr "plus court que ne l’indiquait l’appareil : non remplacé"
 
 #: src/fs/src/transfer.cpp:1386 src/fs/src/transfer.cpp:1398
 #: src/fs/src/transfer.cpp:1405
-#, fuzzy
-#| msgid ""
-#| "shorter than the device said: check the copy before deleting the original"
 msgid ""
 "device may have reported the wrong size: check the copy before deleting the "
 "original"
 msgstr ""
-"plus court que ne l’indiquait l’appareil : vérifiez la copie avant de "
-"supprimer l’original"
+"l’appareil a peut-être indiqué une mauvaise taille : vérifiez la copie avant "
+"de supprimer l’original"
 
 #: src/fs/src/transfer.cpp:1389
 msgid ""
@@ -912,25 +910,20 @@ msgstr ""
 "supprimer l’original"
 
 #: src/fs/src/transfer.cpp:1394
-#, fuzzy
-#| msgid "shorter than the device said: not replaced"
 msgid "longer than the device said: not replaced"
-msgstr "plus court que ne l’indiquait l’appareil : non remplacé"
+msgstr "plus long que ne l’indiquait l’appareil : non remplacé"
 
 #: src/fs/src/transfer.cpp:1401
-#, fuzzy
-#| msgid ""
-#| "shorter than the device said: check the copy before deleting the original"
 msgid ""
 "longer than the device said: check the copy before deleting the original"
 msgstr ""
-"plus court que ne l’indiquait l’appareil : vérifiez la copie avant de "
+"plus long que ne l’indiquait l’appareil : vérifiez la copie avant de "
 "supprimer l’original"
 
 #: src/fs/src/transfer.cpp:1494 src/platform/src/gvfs.cpp:495
 #: src/platform/src/gvfs.cpp:521
 msgid "Upload failed"
-msgstr ""
+msgstr "Échec de l’envoi"
 
 #: src/fs/src/transfer.cpp:1722 src/fs/src/transfer.cpp:1939
 #: src/fs/src/transfer.cpp:2413
@@ -1201,19 +1194,15 @@ msgstr "impossible d’écrire mimeapps.list : {}"
 #: src/platform/src/gvfs.cpp:475 src/platform/src/gvfs.cpp:486
 #: src/platform/src/gvfs.cpp:515 src/platform/src/gvfs.cpp:1474
 #: src/platform/src/gvfs.cpp:2704
-#, fuzzy
-#| msgid "Yes, did not fire"
 msgid "Server did not respond"
-msgstr "Oui, non déclenché"
+msgstr "Le serveur n’a pas répondu"
 
 #: src/platform/src/gvfs.cpp:425 src/platform/src/gvfs.cpp:478
 #: src/platform/src/gvfs.cpp:1623 src/platform/src/gvfs.cpp:1646
 #: src/platform/src/gvfs.cpp:1704 src/platform/src/gvfs.cpp:2500
 #: src/platform/src/gvfs.cpp:2589 src/platform/src/gvfs.cpp:2625
-#, fuzzy
-#| msgid "Preview unavailable"
 msgid "gvfs is not available"
-msgstr "Aperçu indisponible"
+msgstr "gvfs n’est pas disponible"
 
 #: src/platform/src/gvfs.cpp:432 src/platform/src/gvfs.cpp:440
 #: src/platform/src/gvfs.cpp:445 src/platform/src/gvfs.cpp:472
@@ -1222,10 +1211,9 @@ msgid "in use"
 msgstr "en cours d’utilisation"
 
 #: src/platform/src/gvfs.cpp:451
-#, fuzzy, c++-format
-#| msgid "{} is not installed"
+#, c++-format
 msgid "gvfs backend for {} is not installed"
-msgstr "{} n’est pas installé"
+msgstr "Le module gvfs pour {} n’est pas installé"
 
 #: src/platform/src/gvfs.cpp:455 src/platform/src/gvfs.cpp:518
 #: src/platform/src/gvfs.cpp:1616 src/platform/src/gvfs.cpp:3274
@@ -1235,65 +1223,54 @@ msgstr "Annulé"
 
 #: src/platform/src/gvfs.cpp:464 src/views/src/network_auth_card.cpp:267
 msgid "Authentication failed"
-msgstr ""
+msgstr "Échec de l’authentification"
 
 #: src/platform/src/gvfs.cpp:491 src/platform/src/gvfs.cpp:1335
 #: src/platform/src/gvfs.cpp:1651 src/platform/src/gvfs.cpp:1708
 msgid "Lost connection to the server"
-msgstr ""
+msgstr "Connexion au serveur perdue"
 
 #: src/platform/src/gvfs.cpp:499 src/platform/src/gvfs.cpp:1625
 #: src/platform/src/gvfs.cpp:3043 src/platform/src/gvfs.cpp:3159
-#, fuzzy
-#| msgid "Operations Queue"
 msgid "Operation not supported"
-msgstr "File des opérations"
+msgstr "Opération non prise en charge"
 
 #: src/platform/src/gvfs.cpp:502
-#, fuzzy
-#| msgid "No name for the archive"
 msgid "No space left on the server"
-msgstr "Aucun nom pour l’archive"
+msgstr "Plus d’espace disponible sur le serveur"
 
 #: src/platform/src/gvfs.cpp:506
-#, fuzzy
-#| msgid "Permissions"
 msgid "Permission denied"
-msgstr "Permissions"
+msgstr "Permission refusée"
 
 #: src/platform/src/gvfs.cpp:509
-#, fuzzy
-#| msgid "{} already exists"
 msgid "Target file already exists"
-msgstr "{} existe déjà"
+msgstr "Le fichier de destination existe déjà"
 
 #: src/platform/src/gvfs.cpp:512
 msgid "Destination folder not found"
-msgstr ""
+msgstr "Dossier de destination introuvable"
 
 #: src/platform/src/gvfs.cpp:766 src/platform/src/gvfs.cpp:2597
 msgid "Invalid network address"
-msgstr ""
+msgstr "Adresse réseau non valide"
 
 #: src/platform/src/gvfs.cpp:927 src/platform/src/gvfs.cpp:2583
 msgid "SMB address needs a share name, e.g. smb://server/share"
 msgstr ""
+"L’adresse SMB doit contenir un nom de partage, par ex. smb://server/share"
 
 #: src/platform/src/gvfs.cpp:2443
 msgid "gvfs-fuse is not available"
-msgstr ""
+msgstr "gvfs-fuse n’est pas disponible"
 
 #: src/platform/src/gvfs.cpp:2448
-#, fuzzy
-#| msgid "Choose one folder"
 msgid "Could not find mounted folder"
-msgstr "Choisissez un seul dossier"
+msgstr "Dossier monté introuvable"
 
 #: src/platform/src/gvfs.cpp:2850 src/platform/src/gvfs.cpp:2898
-#, fuzzy
-#| msgid "“{}” mounted"
 msgid "Share was disconnected"
-msgstr "« {} » monté"
+msgstr "Le partage a été déconnecté"
 
 #: src/platform/src/opener.cpp:36
 #, c++-format
@@ -1464,7 +1441,7 @@ msgstr "Appareil photo"
 
 #: src/platform/src/usb_devices.cpp:382
 msgid "Phone"
-msgstr ""
+msgstr "Téléphone"
 
 #: src/platform/src/volumes.cpp:42
 #, c++-format
@@ -1908,7 +1885,7 @@ msgstr "Annuler"
 
 #: src/views/src/browser.cpp:2032 src/views/src/browser.cpp:2215
 msgid "Disconnect"
-msgstr ""
+msgstr "Déconnecter"
 
 #: src/views/src/browser.cpp:2049
 msgid "Mount"
@@ -1965,14 +1942,12 @@ msgid "Empty Trash…"
 msgstr "Vider la corbeille…"
 
 #: src/views/src/browser.cpp:2222
-#, fuzzy
-#| msgid "Copy Here"
 msgid "Copy Address"
-msgstr "Copier ici"
+msgstr "Copier l’adresse"
 
 #: src/views/src/browser.cpp:2225
 msgid "Address copied"
-msgstr ""
+msgstr "Adresse copiée"
 
 #: src/views/src/browser.cpp:2231 src/views/src/browser.cpp:4455
 #: src/views/src/browser.cpp:4608 src/views/src/browser_palette.cpp:211
@@ -1980,10 +1955,9 @@ msgid "Add to Sidebar"
 msgstr "Ajouter au panneau latéral"
 
 #: src/views/src/browser.cpp:2328 src/views/src/browser.cpp:8447
-#, fuzzy, c++-format
-#| msgid "“{}” mounted"
+#, c++-format
 msgid "“{}” was disconnected"
-msgstr "« {} » monté"
+msgstr "« {} » a été déconnecté"
 
 #: src/views/src/browser.cpp:2367
 #, c++-format
@@ -2016,12 +1990,12 @@ msgstr "Masquer du panneau latéral"
 
 #: src/views/src/browser.cpp:2705 src/views/src/browser.cpp:2872
 msgid "Pausing after current file"
-msgstr ""
+msgstr "Pause après le fichier en cours"
 
 #: src/views/src/browser.cpp:2706 src/views/src/browser.cpp:2873
 #, c++-format
 msgid "Pausing after current file · {}"
-msgstr ""
+msgstr "Pause après le fichier en cours · {}"
 
 #: src/views/src/browser.cpp:2708 src/views/src/browser.cpp:2875
 #: src/views/src/operations_panel.cpp:384
@@ -2043,23 +2017,23 @@ msgid "If you quit now, the disk may stay unlocked."
 msgstr "Si vous quittez maintenant, le disque risque de rester déverrouillé."
 
 #: src/views/src/browser.cpp:2783
-#, fuzzy
-#| msgid "If you quit now, the disk may stay unlocked."
 msgid "If you quit now, the unfinished temporary file may stay on the server."
 msgid_plural ""
 "If you quit now, unfinished temporary files may stay on the server."
 msgstr[0] ""
-"Si vous quittez maintenant, le disque risque de rester déverrouillé."
+"Si vous quittez maintenant, le fichier temporaire inachevé risque de rester "
+"sur le serveur."
 msgstr[1] ""
-"Si vous quittez maintenant, le disque risque de rester déverrouillé."
+"Si vous quittez maintenant, des fichiers temporaires inachevés risquent de "
+"rester sur le serveur."
 
 #: src/views/src/browser.cpp:2788
-#, fuzzy
-#| msgid "If you quit now, the disk may stay unlocked."
 msgid ""
 "Files already done stay where they went; an unfinished temporary file may "
 "stay on the server."
-msgstr "Si vous quittez maintenant, le disque risque de rester déverrouillé."
+msgstr ""
+"Les fichiers déjà terminés restent à destination ; un fichier temporaire "
+"inachevé risque de rester sur le serveur."
 
 #: src/views/src/browser.cpp:2792
 msgid ""
@@ -2085,12 +2059,11 @@ msgstr[0] "Arrêter le transfert et quitter ?"
 msgstr[1] "Arrêter {} transferts et quitter ?"
 
 #: src/views/src/browser.cpp:2825
-#, fuzzy, c++-format
-#| msgid "Quit while a disk is being unlocked or locked?"
+#, c++-format
 msgid "Quit while a cancelled upload is being cleaned up?"
 msgid_plural "Quit while {} cancelled uploads are being cleaned up?"
-msgstr[0] "Quitter pendant le déverrouillage ou le verrouillage d’un disque ?"
-msgstr[1] "Quitter pendant le déverrouillage ou le verrouillage d’un disque ?"
+msgstr[0] "Quitter pendant le nettoyage d’un envoi annulé ?"
+msgstr[1] "Quitter pendant le nettoyage de {} envois annulés ?"
 
 #: src/views/src/browser.cpp:2829
 msgid "Quit while a disk is being unlocked or locked?"
@@ -2105,7 +2078,9 @@ msgid_plural ""
 "The server is still receiving {} cancelled files, which will be removed when "
 "they finish."
 msgstr[0] ""
+"Le serveur reçoit encore {} fichier annulé, qui sera supprimé à la fin."
 msgstr[1] ""
+"Le serveur reçoit encore {} fichiers annulés, qui seront supprimés à la fin."
 
 #: src/views/src/browser.cpp:2897
 msgid "Extract"
@@ -2189,6 +2164,7 @@ msgstr "Déplacement : {} sur {} éléments"
 #: src/views/src/browser.cpp:3043
 msgid "Cancelled; server still receiving file, will remove when finished"
 msgstr ""
+"Annulé ; le serveur reçoit encore le fichier, qui sera supprimé à la fin"
 
 #: src/views/src/browser.cpp:3049
 msgid "Done"
@@ -2203,6 +2179,7 @@ msgid ""
 "Stopped; the server is still receiving the file, which will be removed when "
 "it finishes"
 msgstr ""
+"Arrêté ; le serveur reçoit encore le fichier, qui sera supprimé à la fin"
 
 #: src/views/src/browser.cpp:3245
 #, c++-format
@@ -2213,7 +2190,11 @@ msgid_plural ""
 "Stopped: {} files copied so far; the server is still receiving the current "
 "file, which will be removed when it finishes"
 msgstr[0] ""
+"Arrêté : {} fichier copié jusqu’ici ; le serveur reçoit encore le fichier en "
+"cours, qui sera supprimé à la fin"
 msgstr[1] ""
+"Arrêté : {} fichiers copiés jusqu’ici ; le serveur reçoit encore le fichier "
+"en cours, qui sera supprimé à la fin"
 
 #: src/views/src/browser.cpp:3251
 #, c++-format
@@ -2254,8 +2235,8 @@ msgstr[1] "{} · {} noms remplacés par des noms acceptés par le disque"
 #, c++-format
 msgid "{}; {} ({} more to check)"
 msgid_plural "{}; {} ({} more to check)"
-msgstr[0] ""
-msgstr[1] ""
+msgstr[0] "{} ; {} ({} autre à vérifier)"
+msgstr[1] "{} ; {} ({} autres à vérifier)"
 
 #: src/views/src/browser.cpp:3303
 msgid "Stopped: no archive made"
@@ -2815,35 +2796,47 @@ msgstr "Seuls les dossiers vont dans le panneau latéral"
 msgid ""
 "Cannot open “{}”: install gvfs-mtp (or gvfs-backends on Debian and Ubuntu)"
 msgstr ""
+"Impossible d’ouvrir « {} » : installez gvfs-mtp (ou gvfs-backends sous "
+"Debian et Ubuntu)"
 
 #: src/views/src/browser.cpp:8006
 msgid ""
 "gvfs is not available: install gvfs and gvfs-mtp (or gvfs-backends on Debian "
 "and Ubuntu)"
 msgstr ""
+"gvfs n’est pas disponible : installez gvfs et gvfs-mtp (ou gvfs-backends "
+"sous Debian et Ubuntu)"
 
 #: src/views/src/browser.cpp:8011
 msgid ""
 "gvfs is not available: install gvfs and gvfs-gphoto2 (or gvfs-backends on "
 "Debian and Ubuntu)"
 msgstr ""
+"gvfs n’est pas disponible : installez gvfs et gvfs-gphoto2 (ou gvfs-backends "
+"sous Debian et Ubuntu)"
 
 #: src/views/src/browser.cpp:8015
 msgid ""
 "gvfs is not available: install the gvfs package to connect to network shares"
 msgstr ""
+"gvfs n’est pas disponible : installez le paquet gvfs pour vous connecter aux "
+"partages réseau"
 
 #: src/views/src/browser.cpp:8019
 msgid ""
 "gvfs-fuse is not available: install gvfs-fuse to open phones and cameras as "
 "folders"
 msgstr ""
+"gvfs-fuse n’est pas disponible : installez gvfs-fuse pour ouvrir les "
+"téléphones et appareils photo comme des dossiers"
 
 #: src/views/src/browser.cpp:8023
 msgid ""
 "gvfs-fuse is not available: install gvfs-fuse to open network shares as "
 "folders"
 msgstr ""
+"gvfs-fuse n’est pas disponible : installez gvfs-fuse pour ouvrir les "
+"partages réseau comme des dossiers"
 
 #: src/views/src/browser.cpp:8033
 #, c++-format
@@ -2851,61 +2844,70 @@ msgid ""
 "Cannot open “{}”: install gvfs-gphoto2 (or gvfs-backends on Debian and "
 "Ubuntu)"
 msgstr ""
+"Impossible d’ouvrir « {} » : installez gvfs-gphoto2 (ou gvfs-backends sous "
+"Debian et Ubuntu)"
 
 #: src/views/src/browser.cpp:8039
 #, c++-format
 msgid ""
 "Cannot connect to “{}”: install gvfs-smb (or gvfs-backends) for smb shares"
 msgstr ""
+"Impossible de se connecter à « {} » : installez gvfs-smb (ou gvfs-backends) "
+"pour les partages smb"
 
 #: src/views/src/browser.cpp:8042
 #, c++-format
 msgid "Cannot connect to “{}”: install gvfs-backends for {} shares"
 msgstr ""
+"Impossible de se connecter à « {} » : installez gvfs-backends pour les "
+"partages {}"
 
 #: src/views/src/browser.cpp:8047
 #, c++-format
 msgid "“{}” did not respond: unlock it and check the USB cable"
-msgstr ""
+msgstr "« {} » n’a pas répondu : déverrouillez-le et vérifiez le câble USB"
 
 #: src/views/src/browser.cpp:8049
 #, c++-format
 msgid "“{}” did not respond: check the address and network connection"
-msgstr ""
+msgstr "« {} » n’a pas répondu : vérifiez l’adresse et la connexion réseau"
 
 #: src/views/src/browser.cpp:8052
 #, c++-format
 msgid "Sign-in to “{}” was rejected: check your username and password"
 msgstr ""
+"Connexion à « {} » refusée : vérifiez le nom d’utilisateur et le mot de passe"
 
 #: src/views/src/browser.cpp:8055 src/views/src/browser.cpp:8307
-#, fuzzy, c++-format
-#| msgid "Copied path “{}”"
+#, c++-format
 msgid "Connection to “{}” cancelled"
-msgstr "Chemin copié : « {} »"
+msgstr "Connexion à « {} » annulée"
 
 #: src/views/src/browser.cpp:8058
 #, c++-format
 msgid "“{}” has an invalid network address"
-msgstr ""
+msgstr "« {} » a une adresse réseau non valide"
 
 #: src/views/src/browser.cpp:8059
-#, fuzzy, c++-format
-#| msgid "Copied path “{}”"
+#, c++-format
 msgid "Cannot connect to “{}”: {}"
-msgstr "Chemin copié : « {} »"
+msgstr "Impossible de se connecter à « {} » : {}"
 
 #: src/views/src/browser.cpp:8063
 msgid ""
 "The phone is in use by another program: close it or unmount the phone there "
 "first"
 msgstr ""
+"Un autre programme utilise le téléphone : fermez-le ou démontez-y d’abord le "
+"téléphone"
 
 #: src/views/src/browser.cpp:8068
 msgid ""
 "The camera is in use by another program: close it or unmount the camera "
 "there first"
 msgstr ""
+"Un autre programme utilise l’appareil photo : fermez-le ou démontez-y "
+"d’abord l’appareil photo"
 
 #: src/views/src/browser.cpp:8071 src/views/src/browser.cpp:8369
 #: src/views/src/browser.cpp:8913 src/views/src/browser.cpp:8949
@@ -2915,22 +2917,22 @@ msgid "“{}” is in use: close the files open from it"
 msgstr "« {} » est utilisé : fermez les fichiers ouverts depuis ce disque"
 
 #: src/views/src/browser.cpp:8074
-#, fuzzy, c++-format
-#| msgid "Copied path “{}”"
+#, c++-format
 msgid "Could not connect to “{}”"
-msgstr "Chemin copié : « {} »"
+msgstr "La connexion à « {} » a échoué"
 
 #: src/views/src/browser.cpp:8075
-#, fuzzy, c++-format
-#| msgid "Copied path “{}”"
+#, c++-format
 msgid "Could not connect to “{}”: {}"
-msgstr "Chemin copié : « {} »"
+msgstr "La connexion à « {} » a échoué : {}"
 
 #: src/views/src/browser.cpp:8128
 msgid ""
 "Write an address as smb://server/share, sftp://user@server/folder or "
 "nextcloud://user@server"
 msgstr ""
+"Saisissez une adresse comme smb://server/share, sftp://user@server/folder ou "
+"nextcloud://user@server"
 
 #: src/views/src/browser.cpp:8342 src/views/src/browser.cpp:8898
 #, c++-format
@@ -2940,30 +2942,26 @@ msgstr ""
 "l’utilise"
 
 #: src/views/src/browser.cpp:8344
-#, fuzzy, c++-format
-#| msgid "“{}” cannot be ejected while a file operation is using it"
+#, c++-format
 msgid "“{}” cannot be disconnected while a file operation is using it"
 msgstr ""
-"Impossible d’éjecter « {} » pendant qu’une opération sur les fichiers "
+"Impossible de déconnecter « {} » pendant qu’une opération sur les fichiers "
 "l’utilise"
 
 #: src/views/src/browser.cpp:8374
-#, fuzzy, c++-format
-#| msgid "“{}” could not be ejected: {}"
+#, c++-format
 msgid "“{}” could not be disconnected"
-msgstr "« {} » n’a pas pu être éjecté : {}"
+msgstr "« {} » n’a pas pu être déconnecté"
 
 #: src/views/src/browser.cpp:8375
-#, fuzzy, c++-format
-#| msgid "“{}” could not be ejected: {}"
+#, c++-format
 msgid "“{}” could not be disconnected: {}"
-msgstr "« {} » n’a pas pu être éjecté : {}"
+msgstr "« {} » n’a pas pu être déconnecté : {}"
 
 #: src/views/src/browser.cpp:8393
-#, fuzzy, c++-format
-#| msgid "“{}” mounted"
+#, c++-format
 msgid "“{}” disconnected"
-msgstr "« {} » monté"
+msgstr "« {} » déconnecté"
 
 #: src/views/src/browser.cpp:8472
 #, c++-format
@@ -3436,7 +3434,7 @@ msgstr "Aller à {}"
 #: src/views/src/browser_palette.cpp:330
 #, c++-format
 msgid "Disconnect {}"
-msgstr ""
+msgstr "Déconnecter {}"
 
 #: src/views/src/browser_palette.cpp:334
 #, c++-format
@@ -3681,6 +3679,8 @@ msgstr "résultat partiel"
 #: src/views/src/draw_helpers.cpp:31
 msgid "Unlock the phone and allow file transfer, then press F5"
 msgstr ""
+"Déverrouillez le téléphone, autorisez le transfert de fichiers, puis appuyez "
+"sur F5"
 
 #: src/views/src/draw_helpers.cpp:33
 msgid "Empty folder"
@@ -3894,50 +3894,44 @@ msgstr "Version"
 
 #: src/views/src/network_auth_card.cpp:259
 #: src/views/src/network_auth_card.cpp:287
-#, fuzzy, c++-format
-#| msgid "Copied path “{}”"
+#, c++-format
 msgid "Connect to “{}”"
-msgstr "Chemin copié : « {} »"
+msgstr "Se connecter à « {} »"
 
 #: src/views/src/network_auth_card.cpp:265
 msgid ""
 "This connection is not encrypted. Your password will be sent in plain text."
 msgstr ""
+"Cette connexion n’est pas chiffrée. Votre mot de passe sera envoyé en clair."
 
 #: src/views/src/network_auth_card.cpp:804
-#, fuzzy
-#| msgid "Rename"
 msgid "Username"
-msgstr "Renommer"
+msgstr "Nom d’utilisateur"
 
 #: src/views/src/network_auth_card.cpp:807
 msgid "Domain"
-msgstr ""
+msgstr "Domaine"
 
 #: src/views/src/network_auth_card.cpp:810
 msgid "Password"
-msgstr ""
+msgstr "Mot de passe"
 
 #: src/views/src/network_auth_card.cpp:872
 msgid "Connect as guest"
-msgstr ""
+msgstr "Se connecter en tant qu’invité"
 
 #: src/views/src/network_auth_card.cpp:876
 msgid "Remember password"
-msgstr ""
+msgstr "Se souvenir du mot de passe"
 
 #: src/views/src/network_auth_card.cpp:881 src/views/src/sidebar.cpp:468
-#, fuzzy
-#| msgid "Counting…"
 msgid "Connecting…"
-msgstr "Comptage…"
+msgstr "Connexion…"
 
 #. TRANSLATORS: a button; the key after the spaces presses it, keep it
 #: src/views/src/network_auth_card.cpp:891
-#, fuzzy
-#| msgid "Unlock   ↵"
 msgid "Connect   ↵"
-msgstr "Déverrouiller   ↵"
+msgstr "Se connecter   ↵"
 
 #: src/views/src/operations_panel.cpp:322
 msgid "Operations"
@@ -4738,7 +4732,7 @@ msgstr "FAVORIS"
 
 #: src/views/src/sidebar.cpp:38
 msgid "NETWORK"
-msgstr ""
+msgstr "RÉSEAU"
 
 #: src/views/src/sidebar.cpp:40
 msgid "DRIVES"
