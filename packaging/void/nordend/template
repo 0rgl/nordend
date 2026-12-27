@@ -11,8 +11,9 @@ hostmakedepends="pkgconf wayland-devel gettext"
 makedepends="wayland-devel wayland-protocols libglvnd-devel libxkbcommon-devel
  harfbuzz-devel freetype-devel fontconfig-devel tomlplusplus-devel
  libwebp-devel libjxl-devel pcre2-devel zlib-devel"
-# MIME types from shared-mime-info's database; udisks2 (disks in the sidebar)
-# and xdg-desktop-portal (desktop colours, the file chooser) are used when present
+# MIME types from shared-mime-info's database; udisks2 (disks in the sidebar),
+# xdg-desktop-portal (desktop colours, the file chooser) and gvfs (network shares,
+# phones, cameras) are used when present
 depends="shared-mime-info hicolor-icon-theme"
 checkdepends="doctest-devel shared-mime-info dejavu-fonts-ttf"
 short_desc="Fast, native file manager for Wayland, made for photographers"
