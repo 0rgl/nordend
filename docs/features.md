@@ -407,11 +407,12 @@ README's [What's next](../README.md#whats-next).
     work), and Ctrl+Z does not undo such a copy. With rclone's VFS cache, rclone may still be
     uploading after the bar ends;
   - a phone or camera (MTP, PTP, or iPhone/AFC, mounted through a standalone FUSE filesystem,
-    gvfs or kio-fuse) is read-only: copying from the device and opening files work, while
-    writing, moving, renaming, linking, deleting, extracting, compressing onto it, changing
-    permissions, and saving from the file chooser are refused before anything changes. A copy
-    shorter than the size the device gave never replaces a file; otherwise it is kept, with a
-    warning to check it before deleting the original;
+    gvfs or kio-fuse) is read-only: copying from the device and opening files work, one file at a
+    time, while writing, moving, renaming, linking, deleting, extracting, compressing onto it,
+    changing permissions, and saving from the file chooser are hidden from the menus and refused
+    before anything changes. A copy shorter or longer than the size the device gave never replaces
+    a file; otherwise it is kept, with a warning to check it before deleting the original, and
+    files reported as 0 B or 4 294 967 295 B always warn with their name;
   - on network shares opened through gvfs or kio-fuse (`smb-share`, `sftp`, `ftp`, `dav`), files
     are only copied: moving to or from there and Replace are refused, since a failed write may
     look like a finished one and a file's size may be wrong. Dragging copies there too. Skip, Keep
@@ -705,6 +706,13 @@ README's [What's next](../README.md#whats-next).
   `sftp://user@server/folder`, `davs://…`. For Nextcloud, `nextcloud://user@server` is enough, with
   the folder it is installed in after the server if it has one. The share is listed in NETWORK while
   it is connected; "Add to Sidebar" or Ctrl+D in one of its folders bookmarks the address.
+- **Phones and cameras:** a phone (MTP) or camera (PTP) plugged in over USB appears in **DRIVES**,
+  dimmed until you click it. The click connects it through gvfs and opens it; the icon on its row
+  cancels or disconnects. You can open files there and copy them to the computer, but not write,
+  rename or delete. If a phone looks empty, unlock it, allow file transfer and press F5. A file
+  whose size the device does not know is named after copying, so that you can check the copy.
+  Thumbnails and folder sizes are off there. It needs `gvfs-mtp` for phones and `gvfs-gphoto2` for
+  cameras, or `gvfs-backends` on Debian and Ubuntu.
 - **Disks:** through udisks2, a disk plugged in appears among the drives, quieter, without
   mounting itself; a click mounts it and opens it, and a disk that
   mounts read-only says why (an NTFS disk not closed properly) and what fixes it. Mounted local
