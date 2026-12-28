@@ -9,6 +9,7 @@
 #include <fstream>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 #include <xkbcommon/xkbcommon-keysyms.h>
@@ -1016,4 +1017,17 @@ TEST_CASE("undo: a file on a disk that is not mounted is not gone for good") {
         CHECK(nordend::fs::run_transfer(request, {}, {}).settled == gone);
         CHECK(nordend::fs::run_swap(request, {}, {}).settled == gone);
     }
+}
+
+TEST_CASE("undo: names to give back go with the folder that went back") {
+    std::optional<FileOperation> undo{
+        {.kind = FileOperation::Kind::move,
+         .items = {{.from = "/a/D", .to = "/b/D"}, {.from = "/a/E", .to = "/b/E"}},
+         .modes = {},
+         .changed_names = {{.path = "/b/D/x_y", .name = "x:y"},
+                           {.path = "/b/E/z_", .name = "z:"}}}};
+    nordend::views::leave_unfinished(undo, {"/b/E"}, {});
+    REQUIRE(undo.has_value());
+    REQUIRE(undo->changed_names.size() == 1);
+    CHECK(undo->changed_names.front().path == "/b/D/x_y");
 }

@@ -401,7 +401,7 @@ TEST_CASE("devices: unmounting and ejecting leave the disk first, and say how it
 
 TEST_CASE("devices: a disk whose file was being summed is asked for once more when in use") {
     Fixture f;
-    std::ofstream{f.disk / "big"};
+    std::ofstream{f.disk / "big"}.close();
     fs::resize_file(f.disk / "big", std::uint64_t{1} << 40U);
     const auto leave = [&f](auto ask, bool summing) {
         f.browser.open(f.disk);
