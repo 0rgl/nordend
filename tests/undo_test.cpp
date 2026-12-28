@@ -19,6 +19,7 @@
 #include "nordend/core/worker_pool.hpp"
 #include "nordend/fs/directory_watcher.hpp"
 #include "nordend/fs/mime.hpp"
+#include "nordend/fs/transfer_queue.hpp"
 #include "nordend/fs/trash.hpp"
 #include "nordend/views/browser.hpp"
 #include "nordend/views/conflict_dialog.hpp"
@@ -985,4 +986,34 @@ TEST_CASE("undo: the question says when nothing takes the place of a file change
     CHECK(listing(f.album) == Names{"P1.ORF"});
     CHECK(text_in(f.album / "P1.ORF") == "old");
     CHECK(text_in(f.trash / "files/P1.ORF.xmp") == "mine too");
+}
+
+TEST_CASE("undo: a file on a disk that is not mounted is not gone for good") {
+    using nordend::fs::TransferKind;
+    const TempDir dir;
+    const fs::path disk = dir.path / "disk";  // its mount point stays when it is unmounted
+    fs::create_directories(disk);
+    fs::create_directories(dir.path / "photos");
+    write(dir.path / "fstab", std::format("UUID=1 {} ext4 defaults 0 0\n", disk.string()));
+    for (const bool mounts : {false, true}) {
+        CAPTURE(mounts);
+        nordend::fs::TransferRequest request{.source = disk,
+                                             .names = {"a"},
+                                             .destination = dir.path / "photos",
+                                             .fstab = mounts ? dir.path / "fstab" : fs::path{},
+                                             .trash = dir.path / "Trash",
+                                             .undo = true};
+        const std::vector<fs::path> gone =
+            mounts ? std::vector<fs::path>{} : std::vector{disk / "a"};
+        CHECK(nordend::fs::run_trash(request, {}, {}).settled == gone);
+        request.kind = TransferKind::move;
+        CHECK(nordend::fs::run_transfer(request, {}, {}).settled == gone);
+        request.kept.push_back({.from = dir.path / "photos/a",
+                                .to = disk / "a",
+                                .trashed = {},
+                                .was = {},
+                                .there = {}});
+        CHECK(nordend::fs::run_transfer(request, {}, {}).settled == gone);
+        CHECK(nordend::fs::run_swap(request, {}, {}).settled == gone);
+    }
 }

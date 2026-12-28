@@ -681,10 +681,17 @@ int open_to_read(int at) {
     return fd < 0 && errno == ENOENT ? openat(at, ".", flags) : fd;  // no /proc
 }
 
-bool is_gone(const std::filesystem::path& path) {
+bool Gone::operator()(const std::filesystem::path& path) {
     struct stat info{};
-    return lstat(path.c_str(), &info) != 0 && errno == ENOENT &&
-           lstat(path.parent_path().c_str(), &info) == 0;
+    if (lstat(path.c_str(), &info) == 0 || errno != ENOENT) {
+        return false;
+    }
+    const std::filesystem::path folder = path.parent_path();
+    const auto [it, added] = folders_.try_emplace(folder.native());
+    if (added) {
+        it->second = lstat(folder.c_str(), &info) == 0 && !missing_mount(fstab_, folder);
+    }
+    return it->second;
 }
 
 std::vector<std::string> names_at(int at, std::error_code& error) {

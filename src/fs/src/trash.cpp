@@ -263,6 +263,7 @@ private:
     std::optional<TrashDir> find_trash(const std::filesystem::path& folder);
 
     const TransferRequest& request_;
+    Gone gone_{request_.fstab};
     const core::CancelToken& token_;
     const TransferCallbacks& callbacks_;
     std::filesystem::path source_;  // canonical
@@ -441,7 +442,7 @@ TransferResult Trasher::run() {
                 folder < 0 ? std::nullopt : status_of(item, folder);
             if (!info) {
                 error(name, folder < 0 ? unopened : last_error());
-                if (is_gone(source_ / name)) {
+                if (gone_(source_ / name)) {
                     settle(name);
                 }
                 continue;
@@ -1037,6 +1038,7 @@ private:
                                      const std::string& name, bool replace);
 
     const TransferRequest& request_;
+    Gone gone_{request_.fstab};
     const core::CancelToken& token_;
     const TransferCallbacks& callbacks_;
     std::map<std::filesystem::path, Trashed> trashes_;
@@ -1167,7 +1169,7 @@ TransferResult Restorer::run() {
         const std::expected<Found, std::string> found = trash.find(item);
         if (!found) {
             result_.errors.push_back(found.error());
-            if (is_gone(item)) {
+            if (gone_(item)) {
                 settle(item);
             }
             continue;
@@ -1432,7 +1434,8 @@ public:
         : token_{token},
           callbacks_{callbacks},
           kept_{request.kept},
-          replaced_{request.trash, request.trash_top, request.mount_table} {}
+          replaced_{request.trash, request.trash_top, request.mount_table},
+          gone_{request.fstab} {}
 
     TransferResult run();
 
@@ -1463,6 +1466,7 @@ private:
     const TransferCallbacks& callbacks_;
     Files kept_;
     ReplacedFiles replaced_;
+    Gone gone_;
     std::vector<KeptFile> swapped_;              // of the photo at hand
     std::optional<std::filesystem::path> back_;  // its first file that came back
     bool both_{false};                           // it was kept with the one in its place
@@ -1537,7 +1541,7 @@ bool Swapper::swap_one(const KeptFile& file, Files sidecars) {
     }
     const std::optional<struct stat> there = status_of(file.to);
     if (!there && file.trashed.empty()) {
-        if (!is_gone(file.to)) {
+        if (!gone_(file.to)) {
             error(file, std::make_error_code(std::errc::no_such_file_or_directory));
             return false;
         }

@@ -854,6 +854,7 @@ public:
           token_{token},
           callbacks_{callbacks},
           files_{request.trash, request.trash_top, request.mount_table},
+          gone_{request.fstab},
           threads_{request.threads == 0 ? kCopiers : request.threads} {}
 
     Engine(const Engine&) = delete;
@@ -1276,6 +1277,7 @@ private:
     std::unordered_map<std::string_view, const KeptFile*> given_;  // request_.kept, by KeptFile::to
     std::vector<std::vector<const KeptFile*>> left_;  // of given_: the new files are gone
     ReplacedFiles files_;
+    Gone gone_;
     std::vector<PlacedItem> also_placed_;  // for give_back: sidecars, and folders not complete
     TransferProgress progress_;
     std::size_t active_uploads_{0};  // state_
@@ -2228,7 +2230,7 @@ std::vector<Group> Engine::group(const std::filesystem::path& source,
         if (!info) {
             if (own == nullptr || own->trashed.empty()) {
                 error(where.empty() ? name : std::format("{}/{}", where, name), last_error());
-                if (is_gone(source / name)) {
+                if (gone_(source / name)) {
                     settle(source / name);
                 }
             }
@@ -2244,7 +2246,7 @@ std::vector<Group> Engine::group(const std::filesystem::path& source,
                             {.name = file.to.filename().string(), .info = *there, .sidecars = {}});
                     } else if (!file.trashed.empty()) {
                         left.push_back(&file);
-                    } else if (is_gone(file.to)) {
+                    } else if (gone_(file.to)) {
                         settle(file.key());
                     }
                 }
@@ -3148,7 +3150,7 @@ TransferResult Engine::run() {
             const std::filesystem::path folder = groups[index].in(r.source);
             settle(folder / groups[index].name);
             for (const std::string& sidecar : groups[index].sidecars) {
-                if (r.undo && is_gone(folder / sidecar)) {
+                if (r.undo && gone_(folder / sidecar)) {
                     settle(folder / sidecar);
                 }
             }

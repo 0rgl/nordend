@@ -116,8 +116,8 @@ event with the option on, 0.3 to 0.6 µs with it off.
 - An undo or redo that did only a part leaves the rest. A finished item moves between what Ctrl+Z and
   what Ctrl+Shift+Z would do, and an unfinished one stays where it is. Before, a skipped question or
   Escape dropped the rest. The worker reports what is done or gone for good
-  (`TransferResult::settled`); anything it does not name counts as unfinished. Something whose folder is
-  missing too is kept, as its disk may only be unmounted.
+  (`TransferResult::settled`); anything it does not name counts as unfinished. A missing file is kept
+  when its folder is missing too, or when `fstab` has a disk there that is not mounted (`Gone`).
 - A file that takes another's place in the trash gets a new deletion date, so a program that empties
   the trash by age does not delete it early.
 - A photo and its sidecars are undone together. An `.xmp` that only the old photo had stays with it.
