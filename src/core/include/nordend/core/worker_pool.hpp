@@ -43,7 +43,8 @@ private:
 // The value returned by work is moved to done(); it must be copyable (it travels inside a
 // std::function), so wrap move-only results in a shared_ptr.
 //
-// Must not outlive the EventLoop. submit() and the destructor run on the loop thread.
+// Must not outlive the EventLoop. submit(), submit_streaming() and the destructor run on the loop
+// thread.
 class WorkerPool {
 public:
     // threads == 0: half the hardware threads, at least 2.
@@ -91,6 +92,16 @@ public:
                     deliver(token, alive, std::move(done), work(token, emit));
                 });
         return token;
+    }
+
+    // Queues work without a result, from any thread, also from inside another job. It is dropped
+    // when token is cancelled or the pool goes first, so nothing may wait for it to start.
+    void assist(Priority priority, const CancelToken& token, std::function<void()> work) {
+        enqueue(priority, token, [token, work = std::move(work)] {
+            if (!token.cancelled()) {
+                work();
+            }
+        });
     }
 
     [[nodiscard]] std::size_t thread_count() const noexcept { return threads_.size(); }

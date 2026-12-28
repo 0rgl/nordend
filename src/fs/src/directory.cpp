@@ -1,17 +1,23 @@
 #include "nordend/fs/directory.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <dirent.h>
 #include <fcntl.h>
+#include <iterator>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <sys/stat.h>
 #include <system_error>
 #include <unistd.h>
+#include <unordered_set>
 #include <utility>
 
 #include "nordend/core/i18n.hpp"
@@ -24,6 +30,10 @@ namespace {
 
 // Entries between cancellation checks.
 constexpr std::size_t kCancelCheckInterval = 64;
+// Four threads in all read 100,000 warm entries fastest; more only take CPU time.
+constexpr std::size_t kMaxHelpers = 3;
+// Chunks waiting for a worker before the reader fills one itself.
+constexpr std::size_t kMaxWaitingChunks = 4;
 
 EntryKind kind_of(mode_t mode) {
     if (S_ISREG(mode)) {
@@ -47,14 +57,24 @@ std::int64_t nanoseconds(const statx_timestamp& time) {
     return (time.tv_sec * 1'000'000'000) + time.tv_nsec;
 }
 
-// Fills kind, size and time, each when the file system gave it; false when the entry is gone.
-bool stat_entry(int dir_fd, Entry& entry) {
+enum class Details : std::uint8_t {
+    read,
+    gone,
+    link,  // not followed, as asked: nothing is known of what it leads to
+};
+
+// Fills kind, size and time, each when the file system gave it.
+Details stat_entry(int dir_fd, Entry& entry, bool follow) {
     struct statx info{};
     if (statx(dir_fd, entry.name.c_str(), AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT, kStatxMask,
               &info) != 0) {
-        return errno != ENOENT;  // keep it with unknown kind on other errors (EACCES, ...)
+        // Kept with unknown kind on other errors (EACCES, ...).
+        return errno == ENOENT ? Details::gone : Details::read;
     }
     if ((info.stx_mask & STATX_TYPE) != 0 && S_ISLNK(info.stx_mode)) {
+        if (!follow) {
+            return Details::link;
+        }
         entry.is_link = true;
         struct statx target{};
         if (statx(dir_fd, entry.name.c_str(), AT_NO_AUTOMOUNT, kStatxMask, &target) != 0) {
@@ -62,7 +82,7 @@ bool stat_entry(int dir_fd, Entry& entry) {
             if ((info.stx_mask & STATX_MTIME) != 0) {
                 entry.modified_ns = nanoseconds(info.stx_mtime);
             }
-            return true;
+            return Details::read;
         }
         info = target;
     }
@@ -78,7 +98,7 @@ bool stat_entry(int dir_fd, Entry& entry) {
     if ((info.stx_mask & STATX_MTIME) != 0) {
         entry.modified_ns = nanoseconds(info.stx_mtime);
     }
-    return true;
+    return Details::read;
 }
 
 // True when dir_fd is the root of a mounted file system (its device differs from "..", or it is
@@ -124,6 +144,174 @@ void type_without_content(const MimeDatabase& db, Entry& entry) {
     (match.certain ? entry.mime : entry.name_guess) = match.mime;
 }
 
+// Everything about one entry. Unless it was read, only its name may be used.
+Details complete_entry(int dir_fd, bool mount_root, const ReadOptions& options, Entry& entry,
+                       bool follow) {
+    if (const Details details = stat_entry(dir_fd, entry, follow); details != Details::read) {
+        return details;
+    }
+    if (is_hidden_lost_found(dir_fd, mount_root, entry.name)) {
+        entry.is_hidden = true;
+    }
+    if (options.mime) {
+        type_without_content(*options.mime, entry);
+    }
+    if (options.sort_keys) {
+        entry.sort_key = make_sort_key(entry.name);
+    }
+    return Details::read;
+}
+
+// The names in the folder that other file systems are mounted on, by the mount table alone.
+std::unordered_set<std::string> mounted_in(int dir_fd, std::string_view mounts) {
+    std::error_code error;
+    const std::filesystem::path folder =
+        std::filesystem::read_symlink("/proc/self/fd/" + std::to_string(dir_fd), error);
+    std::unordered_set<std::string> names;
+    for (const std::filesystem::path& point : every_mount_point(mounts)) {
+        if (point.parent_path() == folder) {
+            names.insert(point.filename().string());
+        }
+    }
+    return names;
+}
+
+// Hands chunks to idle workers. The reader fills those none has taken, so it never waits for a
+// worker to be free, only for chunks being filled.
+class SharedChunks {
+public:
+    using Fill = std::function<void(std::vector<Entry> chunk)>;
+
+    SharedChunks(core::WorkerPool& pool, const core::CancelToken& token, Fill fill)
+        : state_{std::make_shared<State>()} {
+        state_->fill = std::move(fill);
+        const std::size_t helpers = std::min(kMaxHelpers, pool.thread_count() / 2);
+        for (std::size_t i = 0; i < helpers; ++i) {
+            pool.assist(core::Priority::visible, token, [state = state_] {
+                {
+                    const std::scoped_lock lock{state->mutex};
+                    state->joined = true;
+                }
+                while (fill_next(*state, true)) {
+                }
+            });
+        }
+    }
+
+    // Fill refers to the reader's folder: no worker may be in it after this.
+    ~SharedChunks() {
+        std::unique_lock lock{state_->mutex};
+        state_->waiting.clear();
+        state_->closed = true;
+        state_->changed.notify_all();
+        state_->changed.wait(lock, [this] { return state_->filling == 0; });
+    }
+
+    SharedChunks(const SharedChunks&) = delete;
+    SharedChunks& operator=(const SharedChunks&) = delete;
+    SharedChunks(SharedChunks&&) = delete;
+    SharedChunks& operator=(SharedChunks&&) = delete;
+
+    void add(std::vector<Entry> chunk) {
+        std::unique_lock lock{state_->mutex};
+        if (!state_->joined) {
+            lock.unlock();
+            state_->fill(std::move(chunk));
+            return;
+        }
+        state_->waiting.push_back(std::move(chunk));
+        const bool enough = state_->waiting.size() > kMaxWaitingChunks;
+        lock.unlock();
+        state_->changed.notify_one();
+        if (enough) {
+            fill_next(*state_, false);
+        }
+    }
+
+    void fill_rest() {
+        while (fill_next(*state_, false)) {
+        }
+    }
+
+private:
+    struct State {
+        std::mutex mutex;
+        std::condition_variable changed;
+        std::deque<std::vector<Entry>> waiting;
+        std::size_t filling{0};
+        bool joined{false};  // a worker is there to take chunks
+        bool closed{false};
+        Fill fill;
+    };
+
+    // Counts a chunk as filled when it goes, also when filling it threw.
+    struct Filling {
+        explicit Filling(State& filled) : state{filled} {}
+
+        ~Filling() {
+            const std::scoped_lock lock{state.mutex};
+            if (--state.filling == 0 && state.closed) {
+                state.changed.notify_all();
+            }
+        }
+
+        Filling(const Filling&) = delete;
+        Filling& operator=(const Filling&) = delete;
+        Filling(Filling&&) = delete;
+        Filling& operator=(Filling&&) = delete;
+
+        State& state;
+    };
+
+    // Fills the next chunk; false when there is none (with wait: and none will come).
+    static bool fill_next(State& state, bool wait) {
+        std::vector<Entry> chunk;
+        {
+            std::unique_lock lock{state.mutex};
+            if (wait) {
+                state.changed.wait(lock, [&] { return state.closed || !state.waiting.empty(); });
+            }
+            if (state.waiting.empty()) {
+                return false;
+            }
+            chunk = std::move(state.waiting.front());
+            state.waiting.pop_front();
+            ++state.filling;
+        }
+        const Filling done{state};
+        state.fill(std::move(chunk));
+        return true;
+    }
+
+    std::shared_ptr<State> state_;
+};
+
+// Entries read and not taken by the loop thread yet. Merging a chunk goes through the whole list,
+// so those that arrive while the loop is busy are merged as one.
+class Arrived {
+public:
+    // True when the loop has to be told: nothing was waiting for it.
+    bool add(std::vector<Entry> chunk) {
+        const std::scoped_lock lock{mutex_};
+        if (entries_.empty()) {
+            entries_ = std::move(chunk);
+            return true;
+        }
+        entries_.insert(entries_.end(), std::make_move_iterator(chunk.begin()),
+                        std::make_move_iterator(chunk.end()));
+        return false;
+    }
+
+    std::vector<Entry> take() {
+        const std::scoped_lock lock{mutex_};
+        return std::exchange(entries_, {});
+    }
+
+private:
+    std::mutex mutex_;
+    std::vector<Entry> entries_;
+};
+
 }  // namespace
 
 ReadResult read_directory(const std::filesystem::path& path, const core::CancelToken& token,
@@ -150,12 +338,72 @@ ReadResult read_directory(const std::filesystem::path& path, const core::CancelT
     result.phone_root = result.phone && is_phone_root(mounts, path);
     result.gvfs_share = is_gvfs_share_path(mounts, path);
     result.writable = !result.phone && faccessat(dir_fd, ".", W_OK, AT_EACCESS) == 0;
+    std::atomic<std::size_t> count{0};
+    const auto deliver = [&](std::vector<Entry> chunk) {
+        if (!chunk.empty() && !token.cancelled()) {
+            count += chunk.size();
+            on_chunk(std::move(chunk));
+        }
+    };
+    // Links and mount points may lead to a share that does not answer. Shared chunks leave them to
+    // this thread, so such a share never holds more than one worker.
+    std::unordered_set<std::string> mounted;
+    std::mutex left_mutex;
+    std::vector<std::string> left;
+    const auto fill = [&](std::vector<Entry> chunk) {
+        std::size_t kept = 0;
+        for (std::size_t i = 0; i < chunk.size(); ++i) {
+            if (i % kCancelCheckInterval == 0 && token.cancelled()) {
+                return;
+            }
+            const Details details =
+                mounted.contains(chunk[i].name)
+                    ? Details::link
+                    : complete_entry(dir_fd, mount_root, options, chunk[i], false);
+            if (details == Details::link) {
+                const std::scoped_lock lock{left_mutex};
+                left.push_back(std::move(chunk[i].name));
+            } else if (details == Details::read) {
+                if (kept != i) {
+                    chunk[kept] = std::move(chunk[i]);
+                }
+                ++kept;
+            }
+        }
+        chunk.resize(kept);
+        deliver(std::move(chunk));
+    };
+    std::optional<SharedChunks> shared;
     std::size_t chunk_size = std::max<std::size_t>(options.first_chunk, 1);
     std::vector<Entry> chunk;
     chunk.reserve(chunk_size);
+    // True when that filled a chunk and handed it over. Alone, the details are read right after the
+    // name: FUSE stops sending them with the names when nothing asks, and then each file is a
+    // request of its own.
+    const auto add = [&](std::string name) {
+        chunk.push_back({.name = std::move(name)});
+        if (!shared &&
+            complete_entry(dir_fd, mount_root, options, chunk.back(), true) != Details::read) {
+            chunk.pop_back();
+            return false;
+        }
+        if (chunk.size() < chunk_size) {
+            return false;
+        }
+        if (shared) {
+            shared->add(std::exchange(chunk, {}));
+        } else {
+            deliver(std::exchange(chunk, {}));
+        }
+        chunk_size = std::min(chunk_size * 2, std::max(options.max_chunk, chunk_size));
+        chunk.reserve(chunk_size);
+        return true;
+    };
+    bool may_share = options.pool != nullptr;
     std::size_t seen = 0;
+    bool first = true;
     const auto started = std::chrono::steady_clock::now();
-    for (;;) {
+    while (!token.cancelled()) {
         errno = 0;
         const dirent* item = readdir(dir.get());
         if (item == nullptr) {
@@ -164,45 +412,35 @@ ReadResult read_directory(const std::filesystem::path& path, const core::CancelT
             }
             break;
         }
-        if (seen == 0) {
+        if (std::exchange(first, false)) {
             result.cut_short = static_cast<bool>(cut_listing(started, path));
-        }
-        if (++seen % kCancelCheckInterval == 0 && token.cancelled()) {
-            return result;
         }
         const std::string_view name{static_cast<const char*>(item->d_name)};
         if (name == "." || name == "..") {
             continue;
         }
-        Entry entry{.name = std::string{name}};
-        if (!stat_entry(dir_fd, entry)) {
-            continue;
-        }
-        if (is_hidden_lost_found(dir_fd, mount_root, name)) {
-            entry.is_hidden = true;
-        }
-        if (options.mime) {
-            type_without_content(*options.mime, entry);
-        }
-        if (options.sort_keys) {
-            entry.sort_key = make_sort_key(entry.name);
-        }
-        chunk.push_back(std::move(entry));
-        if (chunk.size() == chunk_size) {
-            if (token.cancelled()) {
-                return result;
+        ++seen;
+        if (add(std::string{name}) && may_share && seen >= options.share_after) {
+            may_share = false;
+            if (options.storage(path) == StorageKind::solid_state) {
+                mounted = mounted_in(dir_fd, mounts);
+                shared.emplace(*options.pool, token, fill);
             }
-            result.count += chunk.size();
-            on_chunk(std::move(chunk));
-            chunk_size = std::min(chunk_size * 2, std::max(options.max_chunk, chunk_size));
-            chunk = {};
-            chunk.reserve(chunk_size);
         }
     }
-    if (!chunk.empty() && !token.cancelled()) {
-        result.count += chunk.size();
-        on_chunk(std::move(chunk));
+    if (shared) {
+        shared->add(std::exchange(chunk, {}));
+        shared->fill_rest();
+        shared.reset();
+        for (std::string& name : left) {
+            if (token.cancelled()) {
+                break;
+            }
+            add(std::move(name));
+        }
     }
+    deliver(std::move(chunk));
+    result.count = count;
     return result;
 }
 
@@ -217,19 +455,9 @@ std::vector<std::optional<Entry>> read_entries(const std::filesystem::path& path
     const bool mount_root = is_mount_root(dir_fd);
     for (std::size_t i = 0; i < names.size(); ++i) {
         Entry entry{.name = names[i]};
-        if (!stat_entry(dir_fd, entry)) {
-            continue;  // gone
+        if (complete_entry(dir_fd, mount_root, options, entry, true) == Details::read) {
+            result[i] = std::move(entry);
         }
-        if (is_hidden_lost_found(dir_fd, mount_root, entry.name)) {
-            entry.is_hidden = true;
-        }
-        if (options.mime) {
-            type_without_content(*options.mime, entry);
-        }
-        if (options.sort_keys) {
-            entry.sort_key = make_sort_key(entry.name);
-        }
-        result[i] = std::move(entry);
     }
     close(dir_fd);
     return result;
@@ -303,13 +531,20 @@ core::CancelToken load_directory(core::WorkerPool& pool, std::filesystem::path p
                                  std::function<void(std::vector<Entry> chunk)> on_chunk,
                                  std::function<void(const ReadResult& result)> on_done,
                                  ReadOptions options) {
+    options.pool = &pool;
     return pool.submit_streaming(
         core::Priority::visible,
         [path = std::move(path), options](const core::CancelToken& token, auto& emit) {
-            return read_directory(path, token, options,
-                                  [&emit](std::vector<Entry> chunk) { emit(std::move(chunk)); });
+            const auto arrived = std::make_shared<Arrived>();
+            return read_directory(path, token, options, [&](std::vector<Entry> chunk) {
+                if (arrived->add(std::move(chunk))) {
+                    emit(arrived);
+                }
+            });
         },
-        [on_chunk = std::move(on_chunk)](std::vector<Entry> chunk) { on_chunk(std::move(chunk)); },
+        [on_chunk = std::move(on_chunk)](const std::shared_ptr<Arrived>& arrived) {
+            on_chunk(arrived->take());
+        },
         [on_done = std::move(on_done)](const ReadResult& result) { on_done(result); });
 }
 
