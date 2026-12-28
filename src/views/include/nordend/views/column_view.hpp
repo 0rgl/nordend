@@ -150,6 +150,10 @@ public:
         folder_release_ = std::move(handler);
     }
 
+    void set_folder_load_handler(std::function<void(std::shared_ptr<Folder>)> handler) {
+        folder_load_ = std::move(handler);
+    }
+
     void set_mount_table(std::filesystem::path path) { mount_table_ = std::move(path); }
 
     // The column and row at a window point, as last drawn; nullopt off the columns (a divider,
@@ -224,6 +228,7 @@ private:
     std::function<void()> open_;
     std::function<void(float, float)> menu_;
     std::function<void(std::size_t)> folder_release_;
+    std::function<void(std::shared_ptr<Folder>)> folder_load_;
     EditSlot* edit_{nullptr};
     const CutMarks* cut_{nullptr};
     const DropMark* drop_{nullptr};

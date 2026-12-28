@@ -4,6 +4,24 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-28 — Unplugged phones and cameras
+
+**Done**
+- Mounted USB phones and cameras are probed off the window thread with `USBDEVFS_CONTROL`
+  `GET_STATUS` (500 ms limit) every 3 s while connected through gvfs, and right away on a read
+  error, an empty phone root or F5. Without a mounted phone or camera no timer runs.
+- Two consecutive `EPROTO`, `EILSEQ`, `ENODEV`, `ESHUTDOWN` or missing-node replies about 1 s apart
+  hide the row from **DRIVES**, show one disconnected message and request a normal background gvfs
+  unmount so `gvfsd-mtp` stops polling. Timeouts and permission errors leave the device alone.
+- A reconnected device with a new bus/device number shows up right away; the same number is checked
+  again on udev events and when the window regains focus.
+- On unplug (with or without a udev event), a split pane showing the device closes when the other
+  pane shows something else, phone tabs close without entering the reopen stack, and the last view
+  moves to the home folder. Quick Look, menus, F2 and cards on that view close cleanly.
+- The "Unlock the phone…" hint appears only after the device answers a presence check.
+
+---
+
 ## 2026-12-28 — Large archives on network shares
 
 **Done**

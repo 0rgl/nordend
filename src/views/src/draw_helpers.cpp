@@ -11,6 +11,9 @@ float text_width(ui::Renderer& renderer, std::string_view text, float size) {
 
 void draw_centered(ui::Renderer& renderer, std::string_view text, const ui::Rect& bounds, float y,
                    float size, ui::Color color) {
+    if (text.empty()) {
+        return;
+    }
     const float max = bounds.width - 24.0F;
     const float width = std::min(text_width(renderer, text, size), max);
     renderer.draw_text(text, bounds.x + ((bounds.width - width) / 2.0F), y, size, color,
@@ -28,7 +31,9 @@ std::string_view empty_text(const Folder& folder) {
         return core::tr("No matches");
     }
     if (folder.is_phone_root()) {
-        return core::tr("Unlock the phone and allow file transfer, then press F5");
+        return folder.phone_confirmed()
+                   ? core::tr("Unlock the phone and allow file transfer, then press F5")
+                   : std::string_view{};
     }
     return core::tr("Empty folder");
 }

@@ -430,6 +430,11 @@ std::unique_ptr<Pane> Browser::make_pane(const Pane* from) {
                 idle_trim_.request();
             }
         });
+        view.set_folder_load_handler([this, alive = alive_](const std::shared_ptr<Folder>& folder) {
+            if (*alive && folder) {
+                on_folder_settled(folder);
+            }
+        });
     };
     wire(added.columns);
     wire(added.grid);
@@ -531,21 +536,44 @@ void Browser::close_split() {
     if (!is_split()) {
         return;
     }
-    note_location();
-    quick_look_.close();
-    path_entry_.close();
-    stop_typing();
-    Tab& tab = tabs_.at(active_);
-    if (tab.secondary_active) {
+    close_split_pane(active_, tabs_.at(active_).secondary_active);
+}
+
+void Browser::close_split_pane(std::size_t index, bool keep_secondary) {
+    if (index >= tabs_.size() || !tabs_.at(index).secondary) {
+        return;
+    }
+    Tab& tab = tabs_.at(index);
+    const bool shown = index == active_;
+    const bool active_closing = shown && tab.secondary_active != keep_secondary;
+    if (shown) {
+        note_location();
+        if (active_closing) {
+            leave_pane();
+        } else {
+            quick_look_.close();
+        }
+        path_entry_.close();
+        stop_typing();
+    } else {
+        note_location(keep_secondary ? *tab.secondary : *tab.primary);
+    }
+    if (keep_secondary) {
         tab.primary = std::move(tab.secondary);
     } else {
         tab.secondary.reset();
     }
     idle_trim_.request();
     tab.secondary_active = false;
-    reset_split_drag();
+    if (shown) {
+        reset_split_drag();
+    }
     sync_pane_info(tab);
-    redraw_();
+    if (active_closing) {
+        enter_pane();
+    } else {
+        redraw_();
+    }
 }
 
 void Browser::switch_pane() {
@@ -2339,7 +2367,15 @@ void Browser::set_places(std::vector<fs::Place> places) {
             unplugged_connecting.push_back(uri);
         }
     }
-    std::vector<std::pair<std::filesystem::path, std::string>> unplugged_mounted;
+
+    struct UnpluggedDevice {
+        std::filesystem::path mount_point;
+        std::string label;
+        std::string dbus_id;
+        std::string object_path;
+    };
+
+    std::vector<UnpluggedDevice> unplugged_mounted;
     for (const fs::Place& prev : places_) {
         if (!prev.is_gvfs_device() || !prev.network.mounted || prev.network.mount_point.empty()) {
             continue;
@@ -2348,7 +2384,21 @@ void Browser::set_places(std::vector<fs::Place> places) {
             return place.is_gvfs_device() && place.network.uri == prev.network.uri;
         });
         if (!still_plugged && !unmounting_network_.contains(prev.network.mount_point.string())) {
-            unplugged_mounted.emplace_back(prev.network.mount_point, prev.label);
+            unplugged_mounted.push_back({.mount_point = prev.network.mount_point,
+                                         .label = prev.label,
+                                         .dbus_id = prev.network.dbus_id,
+                                         .object_path = prev.network.object_path});
+        }
+    }
+    for (const fs::Place& next : places) {
+        if (!next.is_gvfs_device() || !next.network.mounted || next.network.mount_point.empty()) {
+            continue;
+        }
+        const bool was_present = std::ranges::any_of(places_, [&next](const fs::Place& prev) {
+            return prev.is_gvfs_device() && prev.network.uri == next.network.uri;
+        });
+        if (!was_present) {
+            unmounting_network_.erase(next.network.mount_point.string());
         }
     }
     const bool changed = places != places_;
@@ -2370,8 +2420,13 @@ void Browser::set_places(std::vector<fs::Place> places) {
         }
         show_message(core::trf("“{}” was disconnected", active.label), true);
     }
-    for (const auto& [mp, label] : unplugged_mounted) {
-        mark_share_disconnected(mp, label);
+    for (const UnpluggedDevice& gone : unplugged_mounted) {
+        unmounting_network_.insert(gone.mount_point.string());
+        leave_unplugged_device(gone.mount_point);
+        if (!*alive) {
+            return;
+        }
+        show_message(core::trf("“{}” was disconnected", gone.label), true);
     }
     if (passphrase_.is_open() && !passphrase_.is_busy() && !passphrase_.gave_up() &&
         !is_locked_disk(unlock_.volume)) {
@@ -2379,6 +2434,9 @@ void Browser::set_places(std::vector<fs::Place> places) {
     }
     show_places();
     sync_network_mounts();
+    if (!*alive) {
+        return;
+    }
     if (changed && !sidebar_follow_.empty()) {
         const std::filesystem::path target = std::exchange(sidebar_follow_, {});
         if (sidebar_.cursor_moves() == sidebar_follow_moves_) {
@@ -2390,6 +2448,31 @@ void Browser::set_places(std::vector<fs::Place> places) {
             if (it != shown.end()) {
                 sidebar_.set_cursor_to(*it);
             }
+        }
+    }
+    for (const UnpluggedDevice& gone : unplugged_mounted) {
+        if (!network_.unmount || gone.dbus_id.empty() || gone.object_path.empty()) {
+            continue;
+        }
+        const std::string mp_key = gone.mount_point.string();
+        network_.unmount(gone.dbus_id, gone.object_path,
+                         [this, alive, mp_key](const NetworkShares::Error& /*error*/) {
+                             if (!*alive) {
+                                 return;
+                             }
+                             const bool still_mounted =
+                                 network_.mounted_shares &&
+                                 std::ranges::any_of(
+                                     network_.mounted_shares(),
+                                     [&mp_key](const NetworkShares::MountedShare& share) {
+                                         return share.mount_point.string() == mp_key;
+                                     });
+                             if (!still_mounted) {
+                                 unmounting_network_.erase(mp_key);
+                             }
+                         });
+        if (!*alive) {
+            return;
         }
     }
 }
@@ -3155,6 +3238,15 @@ void Browser::transfer_done(fs::TransferId id, const fs::TransferRequest& reques
                     .changed_names = std::move(completed.changed_names),
                     .changed_names_lost = completed.changed_names_lost},
                    completed.purpose, completed.failed);
+        }
+    }
+    if (!result.errors.empty() && network_.probe_phone && !request.source.empty()) {
+        if (!network_.probe_phone(request.source, {})) {
+            for (const std::string& name : request.names) {
+                if (network_.probe_phone(request.source / name, {})) {
+                    break;
+                }
+            }
         }
     }
     sync_operations();
@@ -8461,43 +8553,71 @@ void Browser::sync_network_mounts() {
     if (!network_.mounted_shares) {
         return;
     }
-    std::map<std::filesystem::path, std::string> next;
+    std::map<std::filesystem::path, MountedShareInfo> next;
     for (const NetworkShares::MountedShare& share : network_.mounted_shares()) {
         if (share.mount_point.empty()) {
             continue;
         }
         std::string label;
+        bool is_device = share.is_device;
         for (const fs::Place& place : places_) {
             if ((place.section == fs::Place::Section::network || place.is_gvfs_device()) &&
-                place.network.mount_point == share.mount_point && !place.label.empty()) {
-                label = place.label;
-                break;
+                place.network.mount_point == share.mount_point) {
+                is_device = is_device || place.is_gvfs_device();
+                if (!place.label.empty()) {
+                    label = place.label;
+                    break;
+                }
             }
         }
         if (label.empty()) {
             if (const auto prev = mounted_network_shares_.find(share.mount_point);
-                prev != mounted_network_shares_.end() && !prev->second.empty()) {
-                label = prev->second;
-            } else {
+                prev != mounted_network_shares_.end()) {
+                is_device = is_device || prev->second.is_device;
+                if (!prev->second.label.empty()) {
+                    label = prev->second.label;
+                }
+            }
+            if (label.empty()) {
                 label = !share.label.empty() ? share.label : share.mount_point.filename().string();
             }
         }
-        next.emplace(share.mount_point, std::move(label));
+        next.emplace(share.mount_point,
+                     MountedShareInfo{.label = std::move(label), .is_device = is_device});
     }
-    for (const auto& [mp, label] : next) {
+    for (const auto& [mp, info] : next) {
         if (!mounted_network_shares_.contains(mp)) {
             unmounting_network_.erase(mp.string());
         }
     }
-    for (const auto& [mp, label] : mounted_network_shares_) {
+
+    struct Disappeared {
+        std::filesystem::path mount_point;
+        MountedShareInfo info;
+    };
+
+    std::vector<Disappeared> disappeared;
+    for (const auto& [mp, info] : mounted_network_shares_) {
         if (!next.contains(mp)) {
             const bool ours = unmounting_network_.erase(mp.string()) > 0;
             if (!ours) {
-                mark_share_disconnected(mp, label);
+                disappeared.push_back({.mount_point = mp, .info = info});
             }
         }
     }
     mounted_network_shares_ = std::move(next);
+    const std::shared_ptr<bool> alive = alive_;
+    for (const Disappeared& gone : disappeared) {
+        if (gone.info.is_device) {
+            leave_unplugged_device(gone.mount_point);
+            if (!*alive) {
+                return;
+            }
+            show_message(core::trf("“{}” was disconnected", gone.info.label), true);
+        } else {
+            mark_share_disconnected(gone.mount_point, gone.info.label);
+        }
+    }
 }
 
 void Browser::mark_share_disconnected(const std::filesystem::path& mount_point,
@@ -8521,6 +8641,145 @@ void Browser::mark_share_disconnected(const std::filesystem::path& mount_point,
         disconnect_if_inside(p.grid.folder().get());
         disconnect_if_inside(p.details.folder().get());
     });
+}
+
+bool Browser::pane_on_mount(const Pane& target, const std::filesystem::path& normal_mp) {
+    if (const std::shared_ptr<Folder> shown = folder_of(target);
+        shown && path_inside_mount(shown->base(), normal_mp)) {
+        return true;
+    }
+    for (std::size_t c = 0; c < target.columns.column_count(); ++c) {
+        if (path_inside_mount(target.columns.column(c).folder().base(), normal_mp)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void Browser::leave_unplugged_device(const std::filesystem::path& mount_point) {
+    sidebar_.release_under(mount_point);
+    if (mount_point.empty()) {
+        return;
+    }
+    const std::filesystem::path normal_mp = normalize_dir(mount_point);
+    if (normal_mp.empty()) {
+        return;
+    }
+    const bool any_on_mount = std::ranges::any_of(tabs_, [&](const Tab& tab) {
+        return pane_on_mount(*tab.primary, normal_mp) ||
+               (tab.secondary && pane_on_mount(*tab.secondary, normal_mp));
+    });
+    if (!any_on_mount) {
+        return;
+    }
+    if (editor_.active() && editor_.folder() &&
+        path_inside_mount(editor_.folder()->base(), normal_mp)) {
+        editor_.cancel();
+    }
+    if (found_after_ && path_inside_mount(found_after_->folder, normal_mp)) {
+        found_after_.reset();
+    }
+    if (drag_ && path_inside_mount(drag_->directory, normal_mp)) {
+        drag_.reset();
+        if (dnd_.cancel) {
+            dnd_.cancel();
+        }
+    }
+    const std::shared_ptr<bool> alive = alive_;
+    if (pane_on_mount(pane(), normal_mp)) {
+        quick_look_.close();
+        if (menu_.is_open()) {
+            menu_.close();
+        }
+        if (palette_.is_open()) {
+            palette_.close();
+        }
+        if (rename_panel_.is_open()) {
+            rename_panel_.close();
+        }
+        if (disk_usage_panel_.is_open()) {
+            disk_usage_panel_.close();
+        }
+        if (confirm_.is_open()) {
+            confirm_.close();
+        }
+        if (!*alive) {
+            return;
+        }
+        path_entry_.close();
+        stop_typing();
+    }
+
+    // First close any single split pane showing the unplugged phone when its sibling shows
+    // something else.
+    for (std::size_t i = 0; i < tabs_.size(); ++i) {
+        if (!tabs_[i].secondary) {
+            continue;
+        }
+        const bool left_on = pane_on_mount(*tabs_[i].primary, normal_mp);
+        const bool right_on = pane_on_mount(*tabs_[i].secondary, normal_mp);
+        if (left_on != right_on) {
+            close_split_pane(i, left_on);
+        }
+    }
+
+    // Now every tab is either completely off the phone or completely on it (including split tabs
+    // with both panes on the phone).
+    std::size_t other_tabs = 0;
+    for (const Tab& tab : tabs_) {
+        if (!pane_on_mount(*tab.primary, normal_mp)) {
+            ++other_tabs;
+        }
+    }
+    if (other_tabs > 0) {
+        for (std::size_t i = tabs_.size(); i-- > 0;) {
+            if (pane_on_mount(*tabs_[i].primary, normal_mp)) {
+                remove_tab(i, false);
+            }
+        }
+        return;
+    }
+
+    // All tabs show the unplugged phone: keep one unsplit view and move it to the home directory.
+    while (tabs_.size() > 1) {
+        const std::size_t victim = (active_ + 1 < tabs_.size()) ? (tabs_.size() - 1) : 0;
+        remove_tab(victim, false);
+    }
+    if (tabs_.front().secondary) {
+        close_split_pane(0, false);
+    }
+    const std::filesystem::path home =
+        place_sources_.home.empty() ? std::filesystem::path{"/"} : place_sources_.home;
+    leave_pane();
+    open(home);
+    enter_pane();
+}
+
+void Browser::on_folder_settled(const std::shared_ptr<Folder>& folder) {
+    if (folder->model().error()) {
+        if (network_.probe_phone) {
+            network_.probe_phone(folder->path(), {});
+        }
+        return;
+    }
+    if (!folder->is_phone_root() || !folder->entries().empty()) {
+        return;
+    }
+    if (!network_.probe_phone) {
+        folder->set_phone_confirmed(true);
+        return;
+    }
+    const std::uint64_t load_gen = folder->load_generation();
+    const bool probing = network_.probe_phone(
+        folder->path(), [weak = std::weak_ptr<Folder>{folder}, load_gen](bool present) {
+            if (const std::shared_ptr<Folder> locked = weak.lock();
+                locked && locked->load_generation() == load_gen) {
+                locked->set_phone_confirmed(present);
+            }
+        });
+    if (!probing) {
+        folder->set_phone_confirmed(true);
+    }
 }
 
 void Browser::mount_place(const fs::Place& place, bool open) {
@@ -9519,6 +9778,9 @@ void Browser::run(Command command, Clock::time_point now) {
         case Command::refresh:
             if (const std::shared_ptr<Folder> shown = current_folder(); shown) {
                 shown->reload();
+                if (network_.probe_phone) {
+                    network_.probe_phone(shown->path(), {});
+                }
                 redraw_();
             }
             break;
