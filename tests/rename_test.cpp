@@ -136,6 +136,19 @@ TEST_CASE("operations: an extension starts at the last dot, or at .tar before a 
     CHECK(ops::extension_start("notes") == 5);
 }
 
+TEST_CASE("operations: names that may be another file's short name on FAT") {
+    for (const char* name : {"PROGRA~1.TXT", "PROGRA~1", "progra~1.txt", "A~1.B", "~1.TXT",
+                             "FOOBA~XY.TXT", "ŻÓŁĆŻÓ~1.TXT", "PROGRA~1.TXT."}) {
+        CAPTURE(name);
+        CHECK(ops::may_be_short_name(name));
+    }
+    for (const char* name : {"", ".", "~", "notes.txt~", "notes.~1~", "PROGRAM~1.TXT", "A~1.TEXT",
+                             "A~1.B.C", "A~ 1.TXT", "notes.txt", "a.b~1"}) {
+        CAPTURE(name);
+        CHECK_FALSE(ops::may_be_short_name(name));
+    }
+}
+
 TEST_CASE("operations: a default name from a catalog never leads out of the folder") {
     CHECK(ops::default_name("Nowy katalog", "New Folder") == "Nowy katalog");
     CHECK(ops::default_name("Nowy/katalog", "New Folder") == "New Folder");

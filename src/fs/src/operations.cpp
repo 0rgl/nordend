@@ -10,11 +10,13 @@
 #include <expected>
 #include <fcntl.h>
 #include <format>
+#include <linux/magic.h>
 #include <map>
 #include <poll.h>
 #include <random>
 #include <span>
 #include <sys/stat.h>
+#include <sys/statfs.h>
 #include <unistd.h>
 #include <unordered_map>
 #include <unordered_set>
@@ -232,6 +234,45 @@ std::size_t extension_start(std::string_view name) noexcept {
         return dot - tar.size();
     }
     return dot;
+}
+
+bool may_be_short_name(std::string_view name) noexcept {
+    name = name.substr(0, name.find_last_not_of('.') + 1);  // FAT ignores dots at the end
+    const std::size_t dot = std::min(name.find('.'), name.size());
+    const std::string_view stem = name.substr(0, dot);
+    const std::string_view extension = name.substr(std::min(dot + 1, name.size()));
+    const std::size_t tilde = stem.rfind('~');
+    const auto length = [](std::string_view text) {
+        return std::ranges::count_if(
+            text, [](char c) { return (static_cast<unsigned char>(c) & 0xC0U) != 0x80U; });
+    };
+    return tilde != std::string_view::npos && tilde + 1 < stem.size() && length(stem) <= 8 &&
+           length(extension) <= 3 && !extension.contains('.') &&
+           std::ranges::all_of(stem.substr(tilde + 1), [](char c) {
+               return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+           });
+}
+
+bool is_other_short_name(const std::filesystem::path& folder, std::string_view name) {
+    constexpr std::array<std::uint64_t, 7> with_short_names{
+        MSDOS_SUPER_MAGIC, kNtfsMagic,       kNtfs3Magic,     FUSE_SUPER_MAGIC,
+        SMB_SUPER_MAGIC,   CIFS_SUPER_MAGIC, SMB2_SUPER_MAGIC};
+    struct statfs disk{};
+    if (!may_be_short_name(name) || !taken(folder / name) ||
+        (statfs(folder.c_str(), &disk) == 0 &&
+         !std::ranges::contains(with_short_names, static_cast<std::uint64_t>(disk.f_type)))) {
+        return false;
+    }
+    const std::string wanted = folded(name);
+    std::error_code error;  // a folder that cannot be listed: the name may be another's
+    for (std::filesystem::directory_iterator it{folder, error}, end; !error && it != end;
+         it.increment(error)) {
+        const std::string entry = it->path().filename().string();
+        if (entry == name || folded(entry) == wanted) {
+            return false;
+        }
+    }
+    return true;
 }
 
 std::string default_name(std::string_view translated, std::string_view english) {

@@ -2249,7 +2249,20 @@ std::vector<Outcome> Engine::place_all(const std::filesystem::path& source,
             return as == wanted && its != apart.end() ? its->second
                                                       : sidecar_name(sidecar, group.name, as);
         };
-        bool with_own = strays(name, group.folder) || is_own(name);
+        const auto any_name = [&](const auto& matches) {
+            return matches(name) ||
+                   std::ranges::any_of(group.sidecars, [&](const std::string& sidecar) {
+                       return matches(sidecar_target(sidecar, name));
+                   });
+        };
+        const bool short_name = any_name(may_be_short_name);
+        if (windows_names_ && short_name) {
+            wait_for_copiers();  // a file on its way may get this short name
+        }
+        const bool other_file = short_name && any_name([&](const std::string& as) {
+                                    return is_other_short_name(target, as);
+                                });
+        bool with_own = other_file || strays(name, group.folder) || is_own(name);
         bool conflict = with_own || taken_here(name);
         for (const std::string& sidecar : group.sidecars) {
             const std::string as = sidecar_target(sidecar, name);
@@ -2281,7 +2294,7 @@ std::vector<Outcome> Engine::place_all(const std::filesystem::path& source,
             const bool there_folder = main_folder || sidecar_folder;
             Resolution resolution = Resolution::keep_both;
             if (with_own) {
-                // Another item of this request has the name.
+                // Another item of this request has the name, or it is another file's short name.
             } else if (inside && folder && main_folder) {
                 resolution = Resolution::replace;  // the merge asked for goes on inside
             } else if (!group.here) {
@@ -2361,7 +2374,7 @@ std::vector<Outcome> Engine::place_all(const std::filesystem::path& source,
         // The photo first, its sidecars only once it arrived.
         // NOLINTNEXTLINE(misc-no-recursion): place merges, a merge places: a folder's depth
         auto item = [this, &source, &target, &group, &outcomes, sidecar_target, index, name, label,
-                     where, replace, changes, onto_device] {
+                     where, replace, changes = changes || other_file, onto_device] {
             bool there = replace && taken(target / name);
             if (replace) {
                 for (const std::string& sidecar : group.sidecars) {
@@ -2407,7 +2420,7 @@ std::vector<Outcome> Engine::place_all(const std::filesystem::path& source,
             }
             return true;
         };
-        if (copying_ && S_ISREG(group.info.st_mode)) {
+        if (copying_ && S_ISREG(group.info.st_mode) && !(windows_names_ && short_name)) {
             hand_over({.work = std::move(item), .folder = nullptr});
         } else {
             // A folder (its own files go to the copiers), a link, a rename: here, once the
@@ -3045,13 +3058,11 @@ std::string free_name(const std::filesystem::path& directory, const std::string&
 }
 
 bool synced_whole_type(std::uint64_t magic, std::string_view mount_type) noexcept {
-    constexpr std::uint64_t kNtfs = 0x5346544eULL;
-    constexpr std::uint64_t kNtfs3 = 0x7366746eULL;
     switch (magic) {
         case MSDOS_SUPER_MAGIC:
         case EXFAT_SUPER_MAGIC:
-        case kNtfs:
-        case kNtfs3:
+        case kNtfsMagic:
+        case kNtfs3Magic:
             return true;
         case FUSE_SUPER_MAGIC:
             return mount_type == "fuseblk";
