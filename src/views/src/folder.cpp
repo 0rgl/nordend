@@ -195,17 +195,28 @@ void Folder::on_change(const fs::ModelChange& change) {
         }
         selected_ = std::move(present);
     }
+    const bool settled = !model_.loading() && (change.loaded || model_.error());
+    if (settled) {
+        phone_confirmed_ = false;
+        ++load_generation_;
+    }
     // Not after a filter, which places the cursor itself.
     if ((change.gap || change.loaded) && is_search() && before && cursor_name_.empty() &&
         !list.empty()) {
         set_cursor(change.gap.value_or(*before),
                    selected_.empty() ? SelectMode::replace : SelectMode::keep);
+        if (settled && on_load_) {
+            on_load_();
+        }
         return;
     }
     if (had_cursor || had_selection) {
         selection_changed();
     } else {
         redraw_();
+    }
+    if (settled && on_load_) {
+        on_load_();
     }
 }
 

@@ -156,6 +156,11 @@ public:
         frame_shown_handler_ = std::move(handler);
     }
 
+    // Called when window focus (XDG_TOPLEVEL_STATE_ACTIVATED) changes after initial configure.
+    void set_activated_handler(std::function<void(bool activated)> handler) {
+        activated_handler_ = std::move(handler);
+    }
+
     // Called after a graphics reset invalidated GPU resources (either after recreating the
     // context or before fatal shutdown), so views drop cached ui::Texture handles without
     // deleting them into the replacement context.
@@ -294,6 +299,7 @@ private:
     DrawHandler draw_handler_;
     std::function<void()> close_handler_;
     std::function<void()> frame_shown_handler_;
+    std::function<void(bool)> activated_handler_;
     std::function<void()> context_lost_handler_;
     std::function<void()> context_lost_fatal_handler_;
     std::unique_ptr<ResetState> reset_state_;

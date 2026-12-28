@@ -83,6 +83,9 @@ public:
         on_destroy_ = std::move(on_destroy);
     }
 
+    // Called when a directory load finishes or fails, so the browser can probe a phone/camera.
+    void set_load_handler(std::function<void()> on_load) { on_load_ = std::move(on_load); }
+
     [[nodiscard]] const std::filesystem::path& path() const noexcept { return model_.path(); }
 
     [[nodiscard]] const fs::DirectoryModel& model() const noexcept { return model_; }
@@ -106,7 +109,11 @@ public:
     [[nodiscard]] std::string place_of(const fs::Entry& entry) const;
 
     // Reloads the directory listing (or re-runs search results).
-    void reload() { model_.reload(); }
+    void reload() {
+        phone_confirmed_ = false;
+        ++load_generation_;
+        model_.reload();
+    }
 
     void mark_disconnected(std::string problem) { model_.mark_disconnected(std::move(problem)); }
 
@@ -126,6 +133,18 @@ public:
     [[nodiscard]] bool is_phone_root() const noexcept { return model_.is_phone_root(); }
 
     [[nodiscard]] bool is_gvfs_share() const noexcept { return model_.is_gvfs_share(); }
+
+    // True once the phone answered a presence probe after the last load, allowing the unlock hint.
+    [[nodiscard]] bool phone_confirmed() const noexcept { return phone_confirmed_; }
+
+    void set_phone_confirmed(bool confirmed) {
+        if (phone_confirmed_ != confirmed) {
+            phone_confirmed_ = confirmed;
+            redraw_();
+        }
+    }
+
+    [[nodiscard]] std::uint64_t load_generation() const noexcept { return load_generation_; }
 
     [[nodiscard]] const std::vector<fs::Entry>& entries() const noexcept {
         return model_.listing().entries();
@@ -283,7 +302,10 @@ private:
     std::function<void()> redraw_;
     std::function<void()> changed_;
     std::function<void(std::size_t)> on_destroy_;
+    std::function<void()> on_load_;
     fs::DirectoryModel model_;
+    bool phone_confirmed_{false};
+    std::uint64_t load_generation_{0};
 
     std::string cursor_name_;                  // empty: no cursor
     std::optional<std::size_t> cursor_index_;  // nullopt while pending

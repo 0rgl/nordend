@@ -350,8 +350,10 @@ views::NetworkShares make_network_shares(platform::LazyGvfs& gvfs, core::WorkerP
                 if (const platform::Gvfs* const client = gvfs.client(); client != nullptr) {
                     for (const platform::GvfsMount& m : client->mounts()) {
                         if (!m.fuse_mountpoint.empty()) {
-                            out.push_back(
-                                {.mount_point = m.fuse_mountpoint, .label = m.display_name});
+                            const std::string_view type = m.spec.type();
+                            out.push_back({.mount_point = m.fuse_mountpoint,
+                                           .label = m.display_name,
+                                           .is_device = type == "mtp" || type == "gphoto2"});
                         }
                     }
                 }

@@ -98,6 +98,13 @@ void DetailsView::open(const std::filesystem::path& directory) {
     if (folder_release_) {
         folder->set_destroy_handler(folder_release_);
     }
+    if (folder_load_) {
+        folder->set_load_handler([handler = folder_load_, weak = std::weak_ptr<Folder>{folder}] {
+            if (const std::shared_ptr<Folder> locked = weak.lock()) {
+                handler(locked);
+            }
+        });
+    }
     show(std::move(folder));
 }
 

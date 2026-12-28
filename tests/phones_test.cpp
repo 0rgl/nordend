@@ -1,8 +1,12 @@
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <cerrno>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <format>
@@ -68,16 +72,22 @@ using nordend::fs::TransferCallbacks;
 using nordend::fs::TransferKind;
 using nordend::fs::TransferProgress;
 using nordend::fs::TransferResult;
+using nordend::platform::classify_usb_probe_errno;
 using nordend::platform::DbusLoop;
 using nordend::platform::escape_usb_serial;
 using nordend::platform::Gvfs;
 using nordend::platform::GvfsMountSpec;
 using nordend::platform::is_usb_device_uevent;
 using nordend::platform::LazyGvfs;
+using nordend::platform::mounted_usb_devices;
 using nordend::platform::parse_gvfs_uri;
+using nordend::platform::parse_udev_usb_device;
+using nordend::platform::probe_usb_device;
 using nordend::platform::scan_udev_usb_devices;
+using nordend::platform::usb_device_rdev;
 using nordend::platform::UsbDevice;
 using nordend::platform::UsbDevices;
+using nordend::platform::UsbPresence;
 using nordend::platform::with_usb_devices;
 using nordend::test::PrivateBus;
 using nordend::test::TempDir;
@@ -264,6 +274,7 @@ struct PhoneGvfsd {
     std::vector<WireMount> mounts;
     int mount_calls{0};
     int unmount_calls{0};
+    bool hang_unmount{false};
     std::string unmount_error_name;
     std::string unmount_error_msg;
     std::function<void(MountCall)> on_mount;
@@ -387,6 +398,9 @@ private:
         }
         if (h.interface == kMountIface && h.member == "Unmount") {
             ++unmount_calls;
+            if (hang_unmount) {
+                return;
+            }
             if (!unmount_error_name.empty()) {
                 dbus::Writer body;
                 REQUIRE(body.string(unmount_error_msg).has_value());
@@ -1036,24 +1050,820 @@ TEST_CASE("phones: sidebar mount, busy errors, unplug while connecting/open, emp
         gvfsd.unmount_error_msg.clear();
     }
 
-    // 7. Pull the cable while a phone folder is open: row disappears and folder shows error.
+    // 7. Pull the cable while a phone folder is open: row disappears, sole view goes home.
     {
         browser.open(phone_mp / "Internal");
         REQUIRE(run_until(loop, [&] {
             const std::shared_ptr<Folder> f = browser.columns().focused_folder();
             return f && f->path() == phone_mp / "Internal" && !f->model().loading();
         }));
+        const char* const env_home = std::getenv("HOME");
+        const fs::path expected_home =
+            (env_home != nullptr && *env_home == '/') ? fs::path{env_home} : fs::path{"/"};
         fs::remove(udev_dir / "c189:2");
         send_uevent(sock_pair[1], make_udev_uevent("remove", "usb_device"));
         gvfsd.emit_unmounted(pixel_mount);
         REQUIRE(run_until(loop, [&] {
             const std::shared_ptr<Folder> f = browser.columns().focused_folder();
-            return f && f->model().error() &&
+            return f && f->path() == expected_home &&
                    std::ranges::none_of(browser.sidebar().places(),
                                         [](const Place& p) { return p.label == "Pixel 8"; });
         }));
-        CHECK(browser.columns().focused_folder()->model().problem().contains("disconnected"));
+        CHECK(browser.tab_count() == 1);
+        CHECK(browser.closed_tab_count() == 0);
+        CHECK(browser.status_bar().message() == "“Pixel 8” was disconnected");
     }
+
+    ::close(sock_pair[1]);
+}
+
+TEST_CASE("phones: unplug closes phone views safely without reopening") {
+    const TempDir dir;
+    const fs::path gvfs_root = dir.path / "gvfs";
+    const fs::path phone_mp = gvfs_root / "mtp:host=Samsung_S24";
+    const fs::path smb_mp = gvfs_root / "smb-share:server=nas,share=photos";
+    const fs::path local_dir = dir.path / "local";
+    fs::create_directories(phone_mp / "DCIM");
+    fs::create_directories(phone_mp / "Download");
+    fs::create_directories(smb_mp / "Album");
+    fs::create_directories(local_dir);
+    write_text(phone_mp / "DCIM" / "IMG_1.JPG", "photo-one");
+    write_text(phone_mp / "Download" / "note.txt", "hello");
+    write_text(smb_mp / "Album" / "a.jpg", "nas");
+    const fs::path mountinfo = write_mountinfo(dir.path, gvfs_root, "fuse.gvfsd-fuse");
+
+    const char* const env_home = std::getenv("HOME");
+    const fs::path expected_home =
+        (env_home != nullptr && *env_home == '/') ? fs::path{env_home} : fs::path{"/"};
+
+    EventLoop loop;
+    WorkerPool pool{loop, 2};
+    DirectoryWatcher watcher{loop};
+
+    auto make_phone_place = [&](bool mounted) {
+        Place p{
+            .section = Place::Section::drives,
+            .label = "Galaxy S24",
+            .path = mounted ? phone_mp : fs::path{},
+            .icon = "usb",
+            .disk = {.volume = {}, .mounted = mounted, .uuid = "mtp://Samsung_S24"},
+        };
+        p.network = {
+            .uri = "mtp://Samsung_S24",
+            .scheme = "mtp",
+            .host = "Samsung_S24",
+            .default_label = "Galaxy S24",
+            .mount_point = mounted ? phone_mp : fs::path{},
+            .mounted = mounted,
+            .bookmarked = false,
+            .dbus_id = mounted ? ":1.99" : "",
+            .object_path = mounted ? "/org/gtk/vfs/mount/1" : "",
+        };
+        return p;
+    };
+
+    auto make_smb_place = [&](bool mounted) {
+        Place p{
+            .section = Place::Section::network,
+            .label = "NAS",
+            .path = mounted ? smb_mp : fs::path{},
+            .icon = "server",
+        };
+        p.network = {
+            .uri = "smb://nas/photos",
+            .scheme = "smb",
+            .host = "nas",
+            .default_label = "NAS",
+            .mount_point = mounted ? smb_mp : fs::path{},
+            .mounted = mounted,
+            .bookmarked = true,
+            .dbus_id = mounted ? ":1.98" : "",
+            .object_path = mounted ? "/org/gtk/vfs/mount/2" : "",
+        };
+        return p;
+    };
+
+    bool phone_mounted = true;
+    bool smb_mounted = true;
+    int unmount_calls = 0;
+
+    Browser browser{loop, pool, watcher, mime(), [] {}, [](nordend::ui::CursorShape) {}};
+    browser.set_mountinfo(mountinfo);
+    browser.set_network_shares({
+        .mount = [](std::string_view, const nordend::views::NetworkShares::MountCallbacks&,
+                    const nordend::views::NetworkShares::Mounted&) { return 0ULL; },
+        .cancel_mount = [](nordend::views::NetworkShares::MountId) {},
+        .unmount = [&](const std::string&, const std::string&,
+                       const nordend::views::NetworkShares::Done&) { ++unmount_calls; },
+        .mounted_shares =
+            [&] {
+                std::vector<nordend::views::NetworkShares::MountedShare> out;
+                if (phone_mounted) {
+                    out.push_back({.mount_point = phone_mp, .label = "Galaxy S24"});
+                }
+                if (smb_mounted) {
+                    out.push_back({.mount_point = smb_mp, .label = "NAS"});
+                }
+                return out;
+            },
+    });
+
+    auto push_places = [&] {
+        std::vector<Place> list{
+            {.section = Place::Section::places,
+             .label = "Home",
+             .path = local_dir,
+             .icon = "home",
+             .key = "home"},
+            make_smb_place(smb_mounted),
+        };
+        if (phone_mounted) {
+            list.push_back(make_phone_place(true));
+        }
+        browser.set_places(std::move(list));
+    };
+
+    auto wait_folder = [&](const fs::path& expected) {
+        REQUIRE(run_until(loop, [&] {
+            const std::shared_ptr<Folder> f = browser.columns().focused_folder();
+            return f && f->path() == expected && !f->model().loading();
+        }));
+    };
+
+    // 1. Multiple tabs: phone tab closes, local tab stays, Ctrl+Shift+T cannot reopen it.
+    phone_mounted = true;
+    smb_mounted = true;
+    push_places();
+    browser.open(local_dir);
+    wait_folder(local_dir);
+    browser.open_tab(phone_mp / "DCIM", true);
+    wait_folder(phone_mp / "DCIM");
+    REQUIRE(browser.tab_count() == 2);
+    REQUIRE(browser.active_tab() == 1);
+
+    // Open Quick Look and context menu on the phone view before unplugging.
+    browser.columns().focused_folder()->select_name("IMG_1.JPG");
+    browser.quick_look().open(browser.columns().focused_folder(), Browser::Clock::now());
+    REQUIRE(browser.quick_look().is_open());
+    browser.open_menu_from_keyboard();
+    REQUIRE(browser.context_menu().is_open());
+
+    phone_mounted = false;
+    push_places();
+    CHECK(browser.tab_count() == 1);
+    CHECK(browser.active_tab() == 0);
+    CHECK(browser.columns().focused_folder()->path() == local_dir);
+    CHECK_FALSE(browser.quick_look().is_open());
+    CHECK_FALSE(browser.context_menu().is_open());
+    CHECK(browser.closed_tab_count() == 0);
+    CHECK(browser.status_bar().message() == "“Galaxy S24” was disconnected");
+    CHECK(unmount_calls == 1);
+    browser.reopen_tab();
+    CHECK(browser.tab_count() == 1);
+    CHECK(browser.columns().focused_folder()->path() == local_dir);
+
+    // 2. Split view: phone pane closes, local pane stays unsplit (also with F2 active on phone).
+    phone_mounted = true;
+    push_places();
+    browser.open(local_dir);
+    wait_folder(local_dir);
+    browser.open_in_other_pane(phone_mp / "DCIM");
+    REQUIRE(browser.is_split());
+    browser.switch_pane();
+    wait_folder(phone_mp / "DCIM");
+    browser.columns().focused_folder()->select_name("IMG_1.JPG");
+    browser.name_editor().start(browser.columns().focused_folder(), "IMG_1.JPG", false);
+    REQUIRE(browser.name_editor().active());
+    browser.open_palette();
+    REQUIRE(browser.command_palette().is_open());
+
+    phone_mounted = false;
+    push_places();
+    CHECK(browser.tab_count() == 1);
+    CHECK_FALSE(browser.is_split());
+    CHECK(browser.columns().focused_folder()->path() == local_dir);
+    CHECK_FALSE(browser.name_editor().active());
+    CHECK_FALSE(browser.command_palette().is_open());
+    CHECK(browser.closed_tab_count() == 0);
+
+    // 3. Both split panes on phone with another tab: entire tab closes; sole tab collapses to home.
+    phone_mounted = true;
+    push_places();
+    browser.open(local_dir);
+    wait_folder(local_dir);
+    browser.open_tab(phone_mp / "DCIM", true);
+    wait_folder(phone_mp / "DCIM");
+    browser.open_in_other_pane(phone_mp / "Download");
+    REQUIRE(browser.tab_count() == 2);
+    REQUIRE(browser.is_split());
+
+    phone_mounted = false;
+    push_places();
+    CHECK(browser.tab_count() == 1);
+    CHECK_FALSE(browser.is_split());
+    CHECK(browser.columns().focused_folder()->path() == local_dir);
+    CHECK(browser.closed_tab_count() == 0);
+
+    // 3b. Sole tab split with both panes on phone: collapses to one unsplit tab in home.
+    phone_mounted = true;
+    push_places();
+    browser.open(phone_mp / "DCIM");
+    wait_folder(phone_mp / "DCIM");
+    browser.open_in_other_pane(phone_mp / "Download");
+    REQUIRE(browser.tab_count() == 1);
+    REQUIRE(browser.is_split());
+
+    phone_mounted = false;
+    push_places();
+    CHECK(browser.tab_count() == 1);
+    CHECK_FALSE(browser.is_split());
+    CHECK(browser.columns().focused_folder()->path() == expected_home);
+    CHECK(browser.closed_tab_count() == 0);
+
+    // 4. All tabs on phone (including one split with both panes on phone): one unsplit tab in home.
+    phone_mounted = true;
+    push_places();
+    browser.open(phone_mp / "DCIM");
+    wait_folder(phone_mp / "DCIM");
+    browser.open_in_other_pane(phone_mp / "Download");
+    browser.open_tab(phone_mp / "Download", true);
+    wait_folder(phone_mp / "Download");
+    browser.open_tab(phone_mp, true);
+    wait_folder(phone_mp);
+    REQUIRE(browser.tab_count() == 3);
+    browser.ask_to_run(phone_mp / "DCIM" / "IMG_1.JPG", [] {});
+    REQUIRE(browser.confirm_dialog().is_open());
+
+    phone_mounted = false;
+    push_places();
+    CHECK(browser.tab_count() == 1);
+    CHECK_FALSE(browser.is_split());
+    CHECK(browser.columns().focused_folder()->path() == expected_home);
+    CHECK_FALSE(browser.confirm_dialog().is_open());
+    CHECK(browser.closed_tab_count() == 0);
+
+    // 5. Network shares stay unchanged: disconnecting SMB marks folder disconnected instead of
+    // closing the tab.
+    browser.open(local_dir);
+    wait_folder(local_dir);
+    browser.open_tab(smb_mp / "Album", true);
+    wait_folder(smb_mp / "Album");
+    REQUIRE(browser.tab_count() == 2);
+
+    smb_mounted = false;
+    push_places();
+    CHECK(browser.tab_count() == 2);
+    CHECK(browser.columns().focused_folder()->path() == smb_mp / "Album");
+    CHECK(browser.columns().focused_folder()->model().error());
+    CHECK(browser.columns().focused_folder()->model().problem().contains("disconnected"));
+}
+
+TEST_CASE("phones: USB presence errno classification, BUSNUM/DEVNUM parsing and node checks") {
+    // Only transport/disconnection errors and missing nodes report absent.
+    CHECK(classify_usb_probe_errno(EPROTO) == UsbPresence::absent);
+    CHECK(classify_usb_probe_errno(EILSEQ) == UsbPresence::absent);
+    CHECK(classify_usb_probe_errno(ENODEV) == UsbPresence::absent);
+    CHECK(classify_usb_probe_errno(ESHUTDOWN) == UsbPresence::absent);
+    CHECK(classify_usb_probe_errno(ENOENT) == UsbPresence::absent);
+
+    // Timeout, permission errors, symlink loops and every other error report present.
+    CHECK(classify_usb_probe_errno(ETIMEDOUT) == UsbPresence::present);
+    CHECK(classify_usb_probe_errno(EACCES) == UsbPresence::present);
+    CHECK(classify_usb_probe_errno(EPERM) == UsbPresence::present);
+    CHECK(classify_usb_probe_errno(ELOOP) == UsbPresence::present);
+    CHECK(classify_usb_probe_errno(EBUSY) == UsbPresence::present);
+    CHECK(classify_usb_probe_errno(EPIPE) == UsbPresence::present);
+    CHECK(classify_usb_probe_errno(EINVAL) == UsbPresence::present);
+    CHECK(classify_usb_probe_errno(ENOTTY) == UsbPresence::present);
+    CHECK(classify_usb_probe_errno(0) == UsbPresence::present);
+
+    // Major/minor mapping for /dev/bus/usb/<bus>/<dev>.
+    CHECK(usb_device_rdev(1, 1) == makedev(189, 0));
+    CHECK(usb_device_rdev(5, 7) == makedev(189, 518));
+    CHECK(usb_device_rdev(0, 1) == 0);
+    CHECK(usb_device_rdev(1, 0) == 0);
+    CHECK(usb_device_rdev(1000, 1) == 0);
+    CHECK(usb_device_rdev(1, 129) == 0);
+
+    // BUSNUM/DEVNUM parsed from udev file; invalid or partial values leave both 0.
+    {
+        const auto ok = parse_udev_usb_device(
+            "E:ID_MTP_DEVICE=1\n"
+            "E:ID_SERIAL=Samsung_S24\n"
+            "E:BUSNUM=005\n"
+            "E:DEVNUM=007\n");
+        REQUIRE(ok.has_value());
+        CHECK(ok->has_bus_address());
+        CHECK(ok->busnum == 5);
+        CHECK(ok->devnum == 7);
+
+        const auto missing_dev = parse_udev_usb_device(
+            "E:ID_MTP_DEVICE=1\n"
+            "E:ID_SERIAL=Samsung_S24\n"
+            "E:BUSNUM=005\n");
+        REQUIRE(missing_dev.has_value());
+        CHECK_FALSE(missing_dev->has_bus_address());
+
+        const auto bad_range = parse_udev_usb_device(
+            "E:ID_MTP_DEVICE=1\n"
+            "E:ID_SERIAL=Samsung_S24\n"
+            "E:BUSNUM=005\n"
+            "E:DEVNUM=200\n");
+        REQUIRE(bad_range.has_value());
+        CHECK_FALSE(bad_range->has_bus_address());
+    }
+
+    // Fallback to sysfs /sys/dev/char/189:<minor>/uevent when udev data lacks BUSNUM/DEVNUM.
+    {
+        const TempDir dir;
+        const fs::path udev_dir = dir.path / "udev";
+        const fs::path sysfs_dir = dir.path / "sys_dev_char";
+        fs::create_directories(udev_dir);
+        fs::create_directories(sysfs_dir / "189:518");
+        fs::create_directories(sysfs_dir / "189:519");
+        write_text(udev_dir / "c189:518", "E:ID_MTP_DEVICE=1\nE:ID_SERIAL=Sysfs_Phone\n");
+        write_text(sysfs_dir / "189:518" / "uevent",
+                   "MAJOR=189\nMINOR=518\nBUSNUM=005\n"
+                   "DEVNUM=007\n");
+        // Mismatched minor vs BUSNUM/DEVNUM is rejected.
+        write_text(udev_dir / "c189:519", "E:ID_MTP_DEVICE=1\nE:ID_SERIAL=Bad_Sysfs\n");
+        write_text(sysfs_dir / "189:519" / "uevent",
+                   "MAJOR=189\nMINOR=519\nBUSNUM=005\n"
+                   "DEVNUM=007\n");
+
+        const std::vector<UsbDevice> found = scan_udev_usb_devices(udev_dir, sysfs_dir);
+        REQUIRE(found.size() == 2);
+        CHECK(found[0].serial == "Sysfs_Phone");
+        CHECK(found[0].busnum == 5);
+        CHECK(found[0].devnum == 7);
+        CHECK(found[1].serial == "Bad_Sysfs");
+        CHECK_FALSE(found[1].has_bus_address());
+    }
+
+    // Device node verification: missing node = absent; regular file or symlink = present (never
+    // ioctled).
+    {
+        const TempDir dir;
+        const fs::path dev_root = dir.path / "bus_usb";
+        fs::create_directories(dev_root / "005");
+        CHECK(probe_usb_device(5, 7, dev_root) == UsbPresence::absent);
+        CHECK(probe_usb_device(6, 1, dev_root) == UsbPresence::absent);
+
+        // Regular file (not a character device) is rejected as indeterminate (present).
+        write_text(dev_root / "005" / "007", "not-a-usb-char-dev");
+        CHECK(probe_usb_device(5, 7, dev_root) == UsbPresence::present);
+
+        // Symlink to another path is never followed (ELOOP -> present).
+        fs::create_symlink(dev_root / "005" / "007", dev_root / "005" / "008");
+        CHECK(probe_usb_device(5, 8, dev_root) == UsbPresence::present);
+
+        // Missing usb root directory reports present (safe fallback without /dev/bus/usb).
+        CHECK(probe_usb_device(5, 7, dir.path / "missing_usb") == UsbPresence::present);
+    }
+}
+
+TEST_CASE("phones: presence polling, transient errors, unlock gating, return and hung unmount") {
+    const TempDir dir;
+    const fs::path gvfs_root = dir.path / "gvfs";
+    const fs::path phone_mp = gvfs_root / "mtp:host=Samsung_S24";
+    const fs::path local_dir = dir.path / "local";
+    const fs::path udev_dir = dir.path / "udev";
+    fs::create_directories(phone_mp);
+    fs::create_directories(local_dir);
+    fs::create_directories(udev_dir);
+    const fs::path mountinfo = write_mountinfo(dir.path, gvfs_root, "fuse.gvfsd-fuse");
+
+    const char* const env_home = std::getenv("HOME");
+    const fs::path expected_home =
+        (env_home != nullptr && *env_home == '/') ? fs::path{env_home} : fs::path{"/"};
+
+    EventLoop loop;
+    WorkerPool pool{loop, 3};
+    DirectoryWatcher watcher{loop};
+
+    std::array<int, 2> sock_pair{-1, -1};
+    REQUIRE(::socketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, sock_pair.data()) ==
+            0);
+
+    std::function<void()> refresh_places;
+    UsbDevices usb{loop,
+                   pool,
+                   [&] {
+                       if (refresh_places) {
+                           refresh_places();
+                       }
+                   },
+                   udev_dir,
+                   sock_pair[0],
+                   ::geteuid(),
+                   15ms};
+
+    Browser browser{loop, pool, watcher, mime(), [] {}, [](nordend::ui::CursorShape) {}};
+    browser.set_mountinfo(mountinfo);
+
+    struct ProbeGate {
+        std::mutex mu;
+        std::condition_variable cv;
+        bool hold{false};
+        UsbPresence next{UsbPresence::present};
+
+        ~ProbeGate() {
+            {
+                const std::scoped_lock lock{mu};
+                hold = false;
+            }
+            cv.notify_all();
+        }
+    } gate;
+
+    auto fake_now = UsbDevices::Clock::time_point{} + 100s;
+    usb.set_presence_probe(
+        [&](std::uint32_t /*bus*/, std::uint32_t /*dev*/) {
+            std::unique_lock lock{gate.mu};
+            gate.cv.wait(lock, [&] { return !gate.hold; });
+            return gate.next;
+        },
+        [&] { return fake_now; }, 30ms, 15ms);
+
+    bool gvfs_mounted = false;
+    bool hang_unmount = false;
+    int unmount_calls = 0;
+
+    refresh_places = [&] {
+        std::vector<Place> list{
+            {.section = Place::Section::places,
+             .label = "Home",
+             .path = local_dir,
+             .icon = "home",
+             .key = "home"},
+        };
+        list = with_usb_devices(std::move(list), usb.devices());
+        for (Place& p : list) {
+            if (p.is_gvfs_device() && p.network.uri == "mtp://Samsung_S24" && gvfs_mounted) {
+                p.path = phone_mp;
+                p.disk.mounted = true;
+                p.network.mounted = true;
+                p.network.mount_point = phone_mp;
+                p.network.dbus_id = ":1.99";
+                p.network.object_path = "/org/gtk/vfs/mount/1";
+            }
+        }
+        usb.set_mounted_devices(mounted_usb_devices(list));
+        browser.set_places(std::move(list));
+    };
+
+    browser.set_network_shares({
+        .mount = [](std::string_view, const nordend::views::NetworkShares::MountCallbacks&,
+                    const nordend::views::NetworkShares::Mounted&) { return 0ULL; },
+        .cancel_mount = [](nordend::views::NetworkShares::MountId) {},
+        .unmount =
+            [&](const std::string&, const std::string&,
+                const nordend::views::NetworkShares::Done& done) {
+                ++unmount_calls;
+                if (hang_unmount) {
+                    return;  // Simulate a hung gvfsd-mtp that never replies.
+                }
+                gvfs_mounted = false;
+                if (done) {
+                    done({});
+                }
+                refresh_places();
+            },
+        .mounted_shares =
+            [&] {
+                std::vector<nordend::views::NetworkShares::MountedShare> out;
+                if (gvfs_mounted) {
+                    out.push_back(
+                        {.mount_point = phone_mp, .label = "Galaxy S24", .is_device = true});
+                }
+                return out;
+            },
+        .probe_phone =
+            [&](const fs::path& path, std::function<void(bool)> done) {
+                return usb.probe_path(path, std::move(done));
+            },
+    });
+
+    browser.open(local_dir);
+    REQUIRE(run_until(loop, [&] { return usb.scan_count() == 1; }));
+    refresh_places();
+
+    // 1. No phone mounted -> zero presence timers.
+    CHECK_FALSE(usb.has_presence_timer());
+
+    // Plugged in udev, not yet mounted in gvfs -> still zero presence timers.
+    write_text(udev_dir / "c189:518",
+               "E:ID_MTP_DEVICE=1\nE:ID_SERIAL=Samsung_S24\nE:ID_MODEL=Galaxy_S24\n"
+               "E:BUSNUM=005\nE:DEVNUM=007\n");
+    send_uevent(sock_pair[1], make_udev_uevent("add", "usb_device"));
+    REQUIRE(run_until(loop, [&] { return usb.devices().size() == 1; }));
+    CHECK_FALSE(usb.has_presence_timer());
+
+    // 2. Mount phone in gvfs -> presence timer arms; locked empty phone root waits for probe
+    // before showing "Unlock the phone…" (no flicker).
+    {
+        const std::scoped_lock lock{gate.mu};
+        gate.hold = true;
+        gate.next = UsbPresence::present;
+    }
+    gvfs_mounted = true;
+    refresh_places();
+    CHECK(usb.has_presence_timer());
+
+    browser.open(phone_mp);
+    REQUIRE(run_until(loop, [&] {
+        const std::shared_ptr<Folder> f = browser.columns().focused_folder();
+        return f && f->path() == phone_mp && !f->model().loading();
+    }));
+    const std::shared_ptr<Folder> root = browser.columns().focused_folder();
+    REQUIRE(root != nullptr);
+    CHECK(root->is_phone_root());
+    // While probe is still in flight, empty_text must be empty (no premature unlock flash).
+    CHECK(nordend::views::empty_text(*root).empty());
+
+    // Release probe returning present -> "Unlock the phone…" now appears.
+    {
+        const std::scoped_lock lock{gate.mu};
+        gate.hold = false;
+    }
+    gate.cv.notify_all();
+    REQUIRE(run_until(loop, [&] {
+        return nordend::views::empty_text(*root) ==
+               "Unlock the phone and allow file transfer, then press F5";
+    }));
+
+    // 3. Timeout and permission errors count as present (device stays).
+    {
+        const std::uint64_t before = usb.probe_count();
+        {
+            const std::scoped_lock lock{gate.mu};
+            gate.next = classify_usb_probe_errno(ETIMEDOUT);
+        }
+        REQUIRE(run_until(loop, [&] { return usb.probe_count() >= before + 2; }));
+        {
+            const std::scoped_lock lock{gate.mu};
+            gate.next = classify_usb_probe_errno(EACCES);
+        }
+        REQUIRE(run_until(loop, [&] { return usb.probe_count() >= before + 4; }));
+        CHECK(usb.devices().size() == 1);
+        CHECK(browser.columns().focused_folder()->path() == phone_mp);
+    }
+
+    // 4. Single transient absent error (and an early second absent before confirm_interval)
+    // changes nothing; recovering to present clears the pending confirmation.
+    {
+        const std::uint64_t before = usb.probe_count();
+        {
+            const std::scoped_lock lock{gate.mu};
+            gate.next = UsbPresence::absent;
+        }
+        // Press F5 to trigger immediate probe (1st absent at fake_now).
+        nordend::ui::KeyEvent f5;
+        f5.keysym = XKB_KEY_F5;
+        browser.key(f5, Browser::Clock::now());
+        REQUIRE(run_until(loop, [&] { return usb.probe_count() >= before + 1; }));
+        CHECK(usb.devices().size() == 1);
+        CHECK(browser.columns().focused_folder()->path() == phone_mp);
+        // Empty phone root must NOT flash "Unlock the phone…" when absent.
+        CHECK(nordend::views::empty_text(*browser.columns().focused_folder()).empty());
+
+        // Trigger another probe immediately with fake_now unchanged (< confirm_interval): still not
+        // disconnected.
+        const std::uint64_t mid = usb.probe_count();
+        CHECK(usb.probe_path(phone_mp));
+        REQUIRE(run_until(loop, [&] { return usb.probe_count() >= mid + 1; }));
+        CHECK(usb.devices().size() == 1);
+
+        // Device recovers on the confirming probe after confirm_interval.
+        {
+            const std::scoped_lock lock{gate.mu};
+            gate.next = UsbPresence::present;
+        }
+        fake_now += 20ms;
+        REQUIRE(run_until(loop, [&] { return usb.probe_count() >= mid + 2; }));
+        CHECK(usb.devices().size() == 1);
+        CHECK(browser.columns().focused_folder()->path() == phone_mp);
+    }
+
+    // 5. Read error on a mounted phone folder triggers an immediate probe.
+    {
+        const std::uint64_t before = usb.probe_count();
+        browser.open(phone_mp / "DoesNotExist");
+        REQUIRE(run_until(loop, [&] { return usb.probe_count() > before; }));
+        browser.open(phone_mp);
+        REQUIRE(run_until(loop, [&] {
+            const std::shared_ptr<Folder> f = browser.columns().focused_folder();
+            return f && f->path() == phone_mp && !f->model().loading();
+        }));
+    }
+
+    // 6. Silent unplug (no udev event) + hung gvfs unmount: 2 consecutive absents after
+    // confirm_interval remove row, close/leave view to home, show one message, stop timers, and
+    // never block even when gvfs Unmount never replies.
+    hang_unmount = true;
+    {
+        const std::uint64_t before = usb.probe_count();
+        {
+            const std::scoped_lock lock{gate.mu};
+            gate.next = UsbPresence::absent;
+        }
+        CHECK(usb.probe_path(phone_mp));
+        REQUIRE(run_until(loop, [&] { return usb.probe_count() >= before + 1; }));
+        CHECK(usb.devices().size() == 1);
+
+        fake_now += 20ms;
+        REQUIRE(run_until(loop, [&] { return usb.devices().empty(); }));
+        CHECK(unmount_calls == 1);
+        CHECK(browser.status_bar().message() == "“Galaxy S24” was disconnected");
+        CHECK(browser.columns().focused_folder()->path() == expected_home);
+        CHECK_FALSE(usb.has_presence_timer());
+        CHECK(std::ranges::none_of(browser.sidebar().places(),
+                                   [](const Place& p) { return p.label == "Galaxy S24"; }));
+    }
+
+    // 7. Return with the SAME busnum/devnum: rechecked on udev event and on window focus.
+    // Still absent on focus -> stays hidden.
+    {
+        const std::uint64_t before = usb.probe_count();
+        usb.recheck_gone();
+        REQUIRE(run_until(loop, [&] { return usb.probe_count() >= before + 1; }));
+        CHECK(usb.devices().empty());
+    }
+    // Answers again -> udev event restores the row.
+    {
+        const std::scoped_lock lock{gate.mu};
+        gate.next = UsbPresence::present;
+    }
+    send_uevent(sock_pair[1], make_udev_uevent("change", "usb_device"));
+    REQUIRE(run_until(loop, [&] { return usb.devices().size() == 1; }));
+    CHECK(std::ranges::any_of(browser.sidebar().places(),
+                              [](const Place& p) { return p.label == "Galaxy S24"; }));
+
+    // Hide it again silently, then restore via window focus (recheck_gone).
+    gvfs_mounted = true;
+    hang_unmount = false;
+    refresh_places();
+    {
+        const std::uint64_t before = usb.probe_count();
+        {
+            const std::scoped_lock lock{gate.mu};
+            gate.next = UsbPresence::absent;
+        }
+        CHECK(usb.probe_path(phone_mp));
+        REQUIRE(run_until(loop, [&] { return usb.probe_count() >= before + 1; }));
+        fake_now += 20ms;
+        REQUIRE(run_until(loop, [&] { return usb.devices().empty(); }));
+    }
+    {
+        const std::scoped_lock lock{gate.mu};
+        gate.next = UsbPresence::present;
+    }
+    usb.recheck_gone();
+    REQUIRE(run_until(loop, [&] { return usb.devices().size() == 1; }));
+
+    // 8. Return with a NEW device number (005/008) restores the row immediately even if the old
+    // stuck udev file (005/007) still exists with the same ID_SERIAL.
+    gvfs_mounted = true;
+    refresh_places();
+    {
+        const std::uint64_t before = usb.probe_count();
+        {
+            const std::scoped_lock lock{gate.mu};
+            gate.next = UsbPresence::absent;
+        }
+        CHECK(usb.probe_path(phone_mp));
+        REQUIRE(run_until(loop, [&] { return usb.probe_count() >= before + 1; }));
+        fake_now += 20ms;
+        REQUIRE(run_until(loop, [&] { return usb.devices().empty(); }));
+    }
+    write_text(udev_dir / "c189:519",
+               "E:ID_MTP_DEVICE=1\nE:ID_SERIAL=Samsung_S24\nE:ID_MODEL=Galaxy_S24\n"
+               "E:BUSNUM=005\nE:DEVNUM=008\n");
+    send_uevent(sock_pair[1], make_udev_uevent("add", "usb_device"));
+    REQUIRE(run_until(
+        loop, [&] { return usb.devices().size() == 1 && usb.devices().front().devnum == 8; }));
+    CHECK(std::ranges::any_of(browser.sidebar().places(),
+                              [](const Place& p) { return p.label == "Galaxy S24"; }));
+
+    ::close(sock_pair[1]);
+}
+
+TEST_CASE("phones: silent unplug over gvfsd with hung unmount does not block") {
+    const TempDir dir;
+    const PrivateBus private_bus{dir.path / "bus.sock"};
+    if (!private_bus.running()) {
+        MESSAGE("dbus-daemon not found: skipped");
+        return;
+    }
+    const dbus::Address bus_addr{
+        dbus::AddressKind::unix_path, (dir.path / "bus.sock").string(), {}};
+    const fs::path gvfs_root = dir.path / "gvfs";
+    const fs::path phone_mp = gvfs_root / "mtp:host=Samsung_Hung";
+    const fs::path local_dir = dir.path / "local";
+    const fs::path udev_dir = dir.path / "udev";
+    fs::create_directories(phone_mp / "DCIM");
+    fs::create_directories(local_dir);
+    fs::create_directories(udev_dir);
+    write_text(phone_mp / "DCIM" / "P1.JPG", "photo");
+    write_text(udev_dir / "c189:518",
+               "E:ID_MTP_DEVICE=1\nE:ID_SERIAL=Samsung_Hung\nE:ID_MODEL=Galaxy_Hung\n"
+               "E:BUSNUM=005\nE:DEVNUM=007\n");
+    const fs::path mountinfo = write_mountinfo(dir.path, gvfs_root, "fuse.gvfsd-fuse");
+
+    EventLoop loop;
+    WorkerPool pool{loop, 2};
+    DirectoryWatcher watcher{loop};
+    PhoneGvfsd gvfsd{loop, bus_addr};
+    gvfsd.hang_unmount = true;
+
+    std::function<void()> refresh_places;
+    LazyGvfs gvfs{loop,
+                  [&] {
+                      if (refresh_places) {
+                          refresh_places();
+                      }
+                  },
+                  bus_addr, gvfs_root};
+    std::array<int, 2> sock_pair{-1, -1};
+    REQUIRE(::socketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, sock_pair.data()) ==
+            0);
+    UsbDevices usb{loop,
+                   pool,
+                   [&] {
+                       if (refresh_places) {
+                           refresh_places();
+                       }
+                   },
+                   udev_dir,
+                   sock_pair[0],
+                   ::geteuid(),
+                   15ms};
+    Browser browser{loop, pool, watcher, mime(), [] {}, [](nordend::ui::CursorShape) {}};
+    browser.set_mountinfo(mountinfo);
+
+    std::atomic<bool> present{true};
+    auto fake_now = UsbDevices::Clock::time_point{} + 50s;
+    usb.set_presence_probe(
+        [&](std::uint32_t, std::uint32_t) {
+            return present.load() ? UsbPresence::present : UsbPresence::absent;
+        },
+        [&] { return fake_now; }, 25ms, 15ms);
+
+    refresh_places = [&] {
+        std::vector<Place> list{
+            {.section = Place::Section::places,
+             .label = "Home",
+             .path = local_dir,
+             .icon = "home",
+             .key = "home"},
+        };
+        list = with_usb_devices(std::move(list), usb.devices());
+        list = gvfs.apply(std::move(list));
+        usb.set_mounted_devices(mounted_usb_devices(list));
+        browser.set_places(std::move(list));
+    };
+    nordend::views::NetworkShares shares = make_network_shares(gvfs, &pool);
+    shares.refresh = refresh_places;
+    shares.probe_phone = [&](const fs::path& path, std::function<void(bool)> done) {
+        return usb.probe_path(path, std::move(done));
+    };
+    browser.set_network_shares(std::move(shares));
+
+    REQUIRE(run_until(loop, [&] { return usb.devices().size() == 1; }));
+    refresh_places();
+    gvfsd.emit_mounted({
+        .dbus_id = gvfsd.unique_name(),
+        .object_path = "/org/gtk/vfs/mount/hung",
+        .display_name = "Galaxy Hung",
+        .stable_name = "mtp:host=Samsung_Hung",
+        .fuse_mountpoint = phone_mp.string(),
+        .spec = device_spec("mtp", "Samsung_Hung"),
+    });
+    REQUIRE(run_until(loop, [&] { return usb.has_presence_timer(); }));
+
+    browser.open(local_dir);
+    REQUIRE(run_until(loop, [&] {
+        const std::shared_ptr<Folder> f = browser.columns().focused_folder();
+        return f && f->path() == local_dir && !f->model().loading();
+    }));
+    browser.open_tab(phone_mp / "DCIM", true);
+    REQUIRE(run_until(loop, [&] {
+        const std::shared_ptr<Folder> f = browser.columns().focused_folder();
+        return f && f->path() == phone_mp / "DCIM" && !f->model().loading();
+    }));
+
+    // Cable pulled silently; gvfsd never answers Unmount.
+    const std::uint64_t before = usb.probe_count();
+    present.store(false);
+    REQUIRE(run_until(loop, [&] { return usb.probe_count() > before; }));
+    fake_now += 20ms;
+    REQUIRE(run_until(loop, [&] { return usb.devices().empty(); }));
+    REQUIRE(run_until(loop, [&] { return gvfsd.unmount_calls == 1; }));
+    CHECK(browser.tab_count() == 1);
+    CHECK(browser.columns().focused_folder()->path() == local_dir);
+    CHECK(browser.status_bar().message() == "“Galaxy Hung” was disconnected");
+    CHECK_FALSE(usb.has_presence_timer());
+    CHECK_FALSE(browser.loading());
 
     ::close(sock_pair[1]);
 }
@@ -1218,7 +2028,7 @@ TEST_CASE("phones: copy engine uses one thread, warns on 0 / 0xFFFFFFFF size, ha
     }
 
     // 6. Unplug during copy (next file vanishes): error includes filename, original files
-    // untouched.
+    // untouched, no incomplete copy or temporary file left behind.
     {
         const fs::path unplug_src = phone / "Unplug";
         const fs::path unplug_dst = dir.path / "unplug_dst";
@@ -1243,10 +2053,96 @@ TEST_CASE("phones: copy engine uses one thread, warns on 0 / 0xFFFFFFFF size, ha
                                       }
                                   },
                               .resolve = {}});
+        CHECK(fs::exists(unplug_src / "a.jpg"));
         CHECK(fs::exists(unplug_dst / "a.jpg"));
         CHECK_FALSE(fs::exists(unplug_dst / "b.jpg"));
+        for (const auto& entry : fs::directory_iterator(unplug_dst)) {
+            CHECK_FALSE(entry.path().filename().string().starts_with(".nordend-part-"));
+        }
         REQUIRE_FALSE(res.errors.empty());
         CHECK(res.errors.front().contains("b.jpg"));
+    }
+
+    // 7. Browser copy during phone unplug: tab leaves cleanly, error names the failed file,
+    // remaining originals stay untouched, and no partial copy is left behind.
+    {
+        const fs::path copy_src = phone / "CopyUnplug";
+        const fs::path copy_dst = dir.path / "browser_copy_dst";
+        fs::create_directories(copy_src);
+        fs::create_directories(copy_dst);
+        write_text(copy_src / "good.jpg", std::string(64U * 1024U, 'G'));
+        write_text(copy_src / "gone.jpg", std::string(64U * 1024U, 'X'));
+
+        EventLoop loop;
+        WorkerPool pool{loop, 2};
+        DirectoryWatcher watcher{loop};
+        Browser browser{loop, pool, watcher, mime(), [] {}, [](nordend::ui::CursorShape) {}};
+        browser.set_mountinfo(table);
+
+        Place phone_place{
+            .section = Place::Section::drives,
+            .label = "Pixel",
+            .path = phone,
+            .icon = "usb",
+            .disk = {.volume = {}, .mounted = true, .uuid = "mtp://Pixel"},
+        };
+        phone_place.network = {
+            .uri = "mtp://Pixel",
+            .scheme = "mtp",
+            .host = "Pixel",
+            .default_label = "Pixel",
+            .mount_point = phone,
+            .mounted = true,
+            .bookmarked = false,
+            .dbus_id = ":1.99",
+            .object_path = "/org/gtk/vfs/mount/1",
+        };
+        bool mounted = true;
+        browser.set_network_shares({
+            .mount = [](std::string_view, const nordend::views::NetworkShares::MountCallbacks&,
+                        const nordend::views::NetworkShares::Mounted&) { return 0ULL; },
+            .cancel_mount = [](nordend::views::NetworkShares::MountId) {},
+            .unmount = [](const std::string&, const std::string&,
+                          const nordend::views::NetworkShares::Done&) {},
+            .mounted_shares =
+                [&] {
+                    std::vector<nordend::views::NetworkShares::MountedShare> out;
+                    if (mounted) {
+                        out.push_back({.mount_point = phone, .label = "Pixel", .is_device = true});
+                    }
+                    return out;
+                },
+        });
+        browser.set_places({phone_place});
+
+        browser.open(copy_dst);
+        REQUIRE(run_until(loop, [&] {
+            const std::shared_ptr<Folder> f = browser.columns().focused_folder();
+            return f && f->path() == copy_dst && !f->model().loading();
+        }));
+        browser.open_tab(copy_src, true);
+        REQUIRE(run_until(loop, [&] {
+            const std::shared_ptr<Folder> f = browser.columns().focused_folder();
+            return f && f->path() == copy_src && !f->model().loading();
+        }));
+        browser.columns().focused_folder()->select_all();
+        browser.take_selection(false);
+        browser.select_tab(0);
+        // Remove one file and disconnect the phone right as the paste starts.
+        fs::remove(copy_src / "gone.jpg");
+        browser.paste();
+        mounted = false;
+        browser.set_places({});
+        REQUIRE(run_until(loop, [&] { return browser.transfers_pending() == 0; }));
+        CHECK(browser.tab_count() == 1);
+        CHECK(browser.columns().focused_folder()->path() == copy_dst);
+        CHECK(fs::exists(copy_src / "good.jpg"));
+        CHECK(fs::exists(copy_dst / "good.jpg"));
+        CHECK_FALSE(fs::exists(copy_dst / "gone.jpg"));
+        for (const auto& entry : fs::directory_iterator(copy_dst)) {
+            CHECK_FALSE(entry.path().filename().string().starts_with(".nordend-part-"));
+        }
+        CHECK(browser.status_bar().message().contains("gone.jpg"));
     }
 }
 

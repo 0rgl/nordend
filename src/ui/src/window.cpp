@@ -552,6 +552,8 @@ void Window::update_surface_regions() {
 void Window::on_surface_configure(void* data, xdg_surface* surface, std::uint32_t serial) {
     auto& self = *static_cast<Window*>(data);
     xdg_surface_ack_configure(surface, serial);
+    const bool was_configured = self.configured_;
+    const bool was_activated = self.state_.activated;
     self.configured_ = true;
     self.state_ = self.pending_state_;
     ConfiguredSize size{.width = self.width_,
@@ -567,6 +569,9 @@ void Window::on_surface_configure(void* data, xdg_surface* surface, std::uint32_
     // Every configure needs a commit to apply its ack; with a frame in flight the commit
     // happens on the next frame callback, which keeps interactive resizing at display rate.
     self.request_redraw();
+    if (was_configured && self.state_.activated != was_activated && self.activated_handler_) {
+        self.activated_handler_(self.state_.activated);
+    }
 }
 
 void Window::on_toplevel_configure(void* data, xdg_toplevel* /*toplevel*/, std::int32_t width,

@@ -173,6 +173,7 @@ struct NetworkShares {
     struct MountedShare {
         std::filesystem::path mount_point{};  // NOLINT(readability-redundant-member-init)
         std::string label{};                  // NOLINT(readability-redundant-member-init)
+        bool is_device{false};
     };
 
     using AnswerPassword =
@@ -205,6 +206,9 @@ struct NetworkShares {
     std::function<void()> abandon_cleanups{};         // NOLINT(readability-redundant-member-init)
     std::function<void(std::function<void()>)>
         set_cleanups_changed{};  // NOLINT(readability-redundant-member-init)
+    // Immediate USB presence check for a path on a mounted gvfs phone or camera.
+    std::function<bool(const std::filesystem::path& path, std::function<void(bool present)> done)>
+        probe_phone{};  // NOLINT(readability-redundant-member-init)
 };
 
 // A file Enter mounts instead of opening: an .iso (its type and the type's older names).
@@ -1413,6 +1417,7 @@ private:
 
     void activate_pane(bool secondary);
     void activate_pane_at(float x, float y);
+    void close_split_pane(std::size_t index, bool keep_secondary);
     // A second pane on directory; the first stays the active one.
     void add_second_pane(const std::filesystem::path& directory);
     void split_new_tab(const std::filesystem::path& directory);  // when split_new_tabs_
@@ -1638,7 +1643,13 @@ private:
 
     AuthPrompt auth_;
     std::deque<AuthPrompt> auth_waiting_;
-    std::map<std::filesystem::path, std::string> mounted_network_shares_;
+
+    struct MountedShareInfo {
+        std::string label;
+        bool is_device{false};
+    };
+
+    std::map<std::filesystem::path, MountedShareInfo> mounted_network_shares_;
     std::unordered_set<std::string> unmounting_network_;  // mount points being unmounted by us
 
     void network_place_menu(const fs::Place& place, float x, float y);
@@ -1648,6 +1659,10 @@ private:
     void sync_network_mounts();
     void mark_share_disconnected(const std::filesystem::path& mount_point,
                                  const std::string& label);
+    void leave_unplugged_device(const std::filesystem::path& mount_point);
+    void on_folder_settled(const std::shared_ptr<Folder>& folder);
+    [[nodiscard]] static bool pane_on_mount(const Pane& target,
+                                            const std::filesystem::path& normal_mp);
     [[nodiscard]] static std::string network_error_message(const NetworkShares::Error& error,
                                                            const std::string& label,
                                                            const std::string& scheme);

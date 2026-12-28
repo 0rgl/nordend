@@ -8,13 +8,17 @@
 #include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
+#include <format>
 #include <linux/netlink.h>
+#include <linux/usbdevice_fs.h>
 #include <memory>
 #include <poll.h>
 #include <string>
 #include <string_view>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <unistd.h>
 #include <unordered_set>
 #include <utility>
@@ -26,10 +30,124 @@
 namespace nordend::platform {
 namespace {
 
+#ifdef __GLIBC__
+using IoctlRequest = unsigned long;
+#else
+using IoctlRequest = int;  // musl
+#endif
+
 constexpr std::uint32_t kUdevNetlinkGroup = 2;
 constexpr std::size_t kMaxUeventBytes = 16U * 1024U;
 constexpr std::size_t kMaxUeventsPerDrain = 256;
 constexpr std::size_t kMaxRawValueBytes = 1024;
+constexpr std::uint32_t kMaxUsbBusNum = 999;
+constexpr std::uint32_t kMaxUsbDevNum = 128;
+constexpr std::uint8_t kUsbReqDirIn = 0x80U;
+constexpr std::uint8_t kUsbReqGetStatus = 0x00U;
+constexpr std::chrono::milliseconds kMinConfirmRetry{5};
+
+bool parse_usb_uint(std::string_view text, std::uint32_t max_value, std::uint32_t& out) noexcept {
+    if (text.empty() || text.size() > 6) {
+        return false;
+    }
+    std::uint32_t val = 0;
+    for (const char ch : text) {
+        if (ch < '0' || ch > '9') {
+            return false;
+        }
+        val = (val * 10U) + static_cast<std::uint32_t>(ch - '0');
+        if (val > max_value) {
+            return false;
+        }
+    }
+    if (val == 0) {
+        return false;
+    }
+    out = val;
+    return true;
+}
+
+bool read_sysfs_usb_address(const std::filesystem::path& sys_dev_char_dir, std::uint64_t minor_num,
+                            std::uint32_t& busnum, std::uint32_t& devnum) {
+    const std::filesystem::path uevent =
+        sys_dev_char_dir / std::format("{}:{}", kUsbDeviceMajor, minor_num) / "uevent";
+    const int fd = ::open(uevent.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) {
+        return false;
+    }
+    struct stat info{};
+    if (::fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) ||
+        info.st_size > static_cast<off_t>(kMaxUdevFileBytes)) {
+        ::close(fd);
+        return false;
+    }
+    std::string text;
+    std::array<char, 4096> buf{};
+    for (;;) {
+        const ssize_t got = ::read(fd, buf.data(), buf.size());
+        if (got < 0 && errno == EINTR) {
+            continue;
+        }
+        if (got < 0) {
+            ::close(fd);
+            return false;
+        }
+        if (got == 0) {
+            break;
+        }
+        if (text.size() + static_cast<std::size_t>(got) > kMaxUdevFileBytes) {
+            ::close(fd);
+            return false;
+        }
+        text.append(buf.data(), static_cast<std::size_t>(got));
+    }
+    ::close(fd);
+
+    std::string_view rest = text;
+    std::string_view bus_raw;
+    std::string_view dev_raw;
+    while (!rest.empty()) {
+        const std::size_t nl = rest.find('\n');
+        std::string_view line = rest.substr(0, nl);
+        rest = nl == std::string_view::npos ? std::string_view{} : rest.substr(nl + 1);
+        if (!line.empty() && line.back() == '\r') {
+            line.remove_suffix(1);
+        }
+        if (line.starts_with("BUSNUM=")) {
+            bus_raw = line.substr(7);
+        } else if (line.starts_with("DEVNUM=")) {
+            dev_raw = line.substr(7);
+        }
+    }
+    std::uint32_t b = 0;
+    std::uint32_t d = 0;
+    if (!parse_usb_uint(bus_raw, kMaxUsbBusNum, b) || !parse_usb_uint(dev_raw, kMaxUsbDevNum, d)) {
+        return false;
+    }
+    if ((static_cast<std::uint64_t>(b - 1U) * kMaxUsbDevNum) + (d - 1U) != minor_num) {
+        return false;
+    }
+    busnum = b;
+    devnum = d;
+    return true;
+}
+
+std::filesystem::path normalize_mount_path(const std::filesystem::path& path) {
+    std::filesystem::path normal = path.lexically_normal();
+    if (normal.has_relative_path() && normal.filename().empty()) {
+        normal = normal.parent_path();
+    }
+    return normal;
+}
+
+bool path_inside_mount(const std::filesystem::path& path, const std::filesystem::path& mount) {
+    if (path.empty() || mount.empty()) {
+        return false;
+    }
+    const std::filesystem::path rel =
+        normalize_mount_path(path).lexically_relative(normalize_mount_path(mount));
+    return !rel.empty() && *rel.begin() != "..";
+}
 
 struct DirCloser {
     void operator()(DIR* dir) const noexcept { closedir(dir); }
@@ -225,7 +343,132 @@ bool extract_sender_uid(const msghdr& msg, uid_t& uid_out) noexcept {
     return true;
 }
 
+std::vector<UsbDevice> scan_udev_usb_devices_raw(const std::filesystem::path& udev_data_dir,
+                                                 const std::filesystem::path& sys_dev_char_dir) {
+    std::vector<UsbDevice> devices;
+    const std::unique_ptr<DIR, DirCloser> dir{::opendir(udev_data_dir.c_str())};
+    if (!dir) {
+        return devices;
+    }
+    const std::filesystem::path effective_sysfs =
+        !sys_dev_char_dir.empty()
+            ? sys_dev_char_dir
+            : (udev_data_dir == "/run/udev/data" ? std::filesystem::path{"/sys/dev/char"}
+                                                 : std::filesystem::path{});
+    const int dir_fd = ::dirfd(dir.get());
+    std::vector<std::pair<std::uint64_t, std::string>> entries;
+    for (;;) {
+        errno = 0;
+        const dirent* item = ::readdir(dir.get());
+        if (item == nullptr) {
+            break;
+        }
+        const std::string_view name{static_cast<const char*>(item->d_name)};
+        if (const std::optional<std::uint64_t> minor_num = parse_usb_udev_filename(name)) {
+            entries.emplace_back(*minor_num, std::string{name});
+            if (entries.size() >= kMaxUdevFiles) {
+                break;
+            }
+        }
+    }
+    std::ranges::sort(entries);
+
+    std::string raw;
+    for (const auto& [minor_num, filename] : entries) {
+        if (devices.size() >= kMaxUsbDevices) {
+            break;
+        }
+        if (!read_bounded_regular_file(dir_fd, filename.c_str(), raw)) {
+            continue;
+        }
+        std::optional<UsbDevice> parsed = parse_udev_usb_device(raw, filename);
+        if (!parsed) {
+            continue;
+        }
+        if (!parsed->has_bus_address() && !effective_sysfs.empty()) {
+            std::uint32_t b = 0;
+            std::uint32_t d = 0;
+            if (read_sysfs_usb_address(effective_sysfs, minor_num, b, d)) {
+                parsed->busnum = b;
+                parsed->devnum = d;
+            }
+        }
+        devices.push_back(std::move(*parsed));
+    }
+    return devices;
+}
+
 }  // namespace
+
+UsbPresence classify_usb_probe_errno(int err) noexcept {
+    switch (err) {
+        case EPROTO:
+        case EILSEQ:
+        case ENODEV:
+        case ESHUTDOWN:
+        case ENOENT:
+            return UsbPresence::absent;
+        default:
+            return UsbPresence::present;
+    }
+}
+
+dev_t usb_device_rdev(std::uint32_t busnum, std::uint32_t devnum) noexcept {
+    if (busnum == 0 || busnum > kMaxUsbBusNum || devnum == 0 || devnum > kMaxUsbDevNum) {
+        return 0;
+    }
+    const unsigned int minor_num = ((busnum - 1U) * kMaxUsbDevNum) + (devnum - 1U);
+    return makedev(kUsbDeviceMajor, minor_num);
+}
+
+UsbPresence probe_usb_device(std::uint32_t busnum, std::uint32_t devnum,
+                             const std::filesystem::path& usb_dev_dir) noexcept {
+    if (busnum == 0 || busnum > kMaxUsbBusNum || devnum == 0 || devnum > kMaxUsbDevNum) {
+        return UsbPresence::present;
+    }
+    const int root_fd =
+        ::open(usb_dev_dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (root_fd < 0) {
+        return UsbPresence::present;
+    }
+    const std::string bus_name = std::format("{:03}", busnum);
+    const int bus_fd =
+        ::openat(root_fd, bus_name.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    ::close(root_fd);
+    if (bus_fd < 0) {
+        return errno == ENOENT ? UsbPresence::absent : UsbPresence::present;
+    }
+    const std::string dev_name = std::format("{:03}", devnum);
+    const int dev_fd =
+        ::openat(bus_fd, dev_name.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    ::close(bus_fd);
+    if (dev_fd < 0) {
+        return classify_usb_probe_errno(errno);
+    }
+    struct stat info{};
+    if (::fstat(dev_fd, &info) != 0 || !S_ISCHR(info.st_mode) ||
+        info.st_rdev != usb_device_rdev(busnum, devnum)) {
+        ::close(dev_fd);
+        return UsbPresence::present;
+    }
+
+    std::array<std::uint8_t, 2> status{};
+    usbdevfs_ctrltransfer ctrl{};
+    ctrl.bRequestType = kUsbReqDirIn;
+    ctrl.bRequest = kUsbReqGetStatus;
+    ctrl.wValue = 0U;
+    ctrl.wIndex = 0U;
+    ctrl.wLength = static_cast<std::uint16_t>(status.size());
+    ctrl.timeout = kUsbProbeTimeoutMs;
+    ctrl.data = status.data();
+    int rc = -1;
+    do {
+        rc = ::ioctl(dev_fd, static_cast<IoctlRequest>(USBDEVFS_CONTROL), &ctrl);
+    } while (rc < 0 && errno == EINTR);
+    const int err = rc < 0 ? errno : 0;
+    ::close(dev_fd);
+    return rc >= 0 ? UsbPresence::present : classify_usb_probe_errno(err);
+}
 
 std::string escape_usb_serial(std::string_view serial) {
     constexpr std::string_view kHex = "0123456789ABCDEF";
@@ -254,6 +497,8 @@ std::optional<UsbDevice> parse_udev_usb_device(std::string_view text,
     std::string_view id_mtp;
     std::string_view id_usb_interfaces;
     std::string_view id_serial;
+    std::string_view busnum_raw;
+    std::string_view devnum_raw;
     std::string_view mp_vendor;
     std::string_view db_vendor;
     std::string_view enc_vendor;
@@ -293,6 +538,10 @@ std::optional<UsbDevice> parse_udev_usb_device(std::string_view text,
             id_usb_interfaces = value;
         } else if (key == "ID_SERIAL") {
             id_serial = value;
+        } else if (key == "BUSNUM") {
+            busnum_raw = value;
+        } else if (key == "DEVNUM") {
+            devnum_raw = value;
         } else if (key == "ID_MEDIA_PLAYER_VENDOR") {
             mp_vendor = value;
         } else if (key == "ID_VENDOR_FROM_DATABASE") {
@@ -379,51 +628,26 @@ std::optional<UsbDevice> parse_udev_usb_device(std::string_view text,
         dev.fallback_name = true;
         dev.name = is_camera ? core::translatable("Camera") : core::translatable("Phone");
     }
+    std::uint32_t parsed_bus = 0;
+    std::uint32_t parsed_dev = 0;
+    if (parse_usb_uint(busnum_raw, kMaxUsbBusNum, parsed_bus) &&
+        parse_usb_uint(devnum_raw, kMaxUsbDevNum, parsed_dev)) {
+        dev.busnum = parsed_bus;
+        dev.devnum = parsed_dev;
+    }
     return dev;
 }
 
-std::vector<UsbDevice> scan_udev_usb_devices(const std::filesystem::path& udev_data_dir) {
+std::vector<UsbDevice> scan_udev_usb_devices(const std::filesystem::path& udev_data_dir,
+                                             const std::filesystem::path& sys_dev_char_dir) {
+    std::vector<UsbDevice> raw = scan_udev_usb_devices_raw(udev_data_dir, sys_dev_char_dir);
     std::vector<UsbDevice> devices;
-    const std::unique_ptr<DIR, DirCloser> dir{::opendir(udev_data_dir.c_str())};
-    if (!dir) {
-        return devices;
-    }
-    const int dir_fd = ::dirfd(dir.get());
-    std::vector<std::pair<std::uint64_t, std::string>> entries;
-    for (;;) {
-        errno = 0;
-        const dirent* item = ::readdir(dir.get());
-        if (item == nullptr) {
-            break;
-        }
-        const std::string_view name{static_cast<const char*>(item->d_name)};
-        if (const std::optional<std::uint64_t> minor_num = parse_usb_udev_filename(name)) {
-            entries.emplace_back(*minor_num, std::string{name});
-            if (entries.size() >= kMaxUdevFiles) {
-                break;
-            }
-        }
-    }
-    std::ranges::sort(entries);
-
     std::unordered_set<std::string> seen_serials;
-    std::string raw;
-    for (const auto& [minor_num, filename] : entries) {
-        (void)minor_num;
-        if (devices.size() >= kMaxUsbDevices) {
-            break;
-        }
-        if (!read_bounded_regular_file(dir_fd, filename.c_str(), raw)) {
-            continue;
-        }
-        std::optional<UsbDevice> parsed = parse_udev_usb_device(raw, filename);
-        if (!parsed) {
-            continue;
-        }
-        if (!parsed->serial.empty() && !seen_serials.insert(parsed->serial).second) {
+    for (UsbDevice& dev : raw) {
+        if (!dev.serial.empty() && !seen_serials.insert(dev.serial).second) {
             continue;  // Two devices with identical ID_SERIAL collapse to one row.
         }
-        devices.push_back(std::move(*parsed));
+        devices.push_back(std::move(dev));
     }
     return devices;
 }
@@ -507,7 +731,57 @@ UsbDevices::~UsbDevices() {
     if (coalesce_timer_ != 0) {
         loop_.remove(coalesce_timer_);
     }
+    stop_presence_timers();
     close_socket();
+}
+
+void UsbDevices::set_mounted_devices(std::vector<MountedDevice> mounted) {
+    mounted_ = std::move(mounted);
+    for (auto& [addr, entry] : probe_state_) {
+        if (!entry.gone && !is_mounted_addr(addr)) {
+            entry.absent_once = false;
+        }
+    }
+    sync_presence_timers();
+}
+
+bool UsbDevices::probe_path(const std::filesystem::path& path,
+                            std::function<void(bool present)> done) {
+    for (const MountedDevice& mount : mounted_) {
+        if (!path_inside_mount(path, mount.mount_point)) {
+            continue;
+        }
+        const auto it = std::ranges::find(devices_, mount.uri, &UsbDevice::uri);
+        if (it == devices_.end() || !it->has_bus_address()) {
+            return false;
+        }
+        start_probe({it->busnum, it->devnum}, std::move(done));
+        return true;
+    }
+    return false;
+}
+
+void UsbDevices::recheck_gone() {
+    std::vector<BusAddr> to_probe;
+    for (const auto& [addr, entry] : probe_state_) {
+        if (entry.gone && has_raw_addr(addr)) {
+            to_probe.push_back(addr);
+        }
+    }
+    for (const BusAddr addr : to_probe) {
+        start_probe(addr);
+    }
+}
+
+void UsbDevices::set_presence_probe(ProbeFn probe, NowFn now,
+                                    std::chrono::milliseconds poll_interval,
+                                    std::chrono::milliseconds confirm_interval) {
+    probe_ = std::move(probe);
+    now_ = std::move(now);
+    poll_interval_ = poll_interval;
+    confirm_interval_ = confirm_interval;
+    stop_presence_timers();
+    sync_presence_timers();
 }
 
 void UsbDevices::init_socket(int fd, uid_t trusted_uid) {
@@ -575,6 +849,7 @@ void UsbDevices::on_readable(short /*revents*/) {
         close_socket();
     }
     if (needs_reload) {
+        recheck_gone_on_scan_ = true;
         schedule_scan();
     }
 }
@@ -603,7 +878,7 @@ void UsbDevices::start_scan() {
     pool_.submit(
         core::Priority::visible,
         [dir = udev_data_dir_](const core::CancelToken& /*token*/) {
-            return scan_udev_usb_devices(dir);
+            return scan_udev_usb_devices_raw(dir, {});
         },
         [this, alive = alive_](std::vector<UsbDevice> fresh) {
             if (!*alive) {
@@ -611,20 +886,267 @@ void UsbDevices::start_scan() {
             }
             scanning_ = false;
             ++scan_count_;
-            if (fresh != devices_) {
-                devices_ = std::move(fresh);
-                if (changed_) {
-                    changed_();
-                }
+            raw_devices_ = std::move(fresh);
+            prune_probe_state();
+            const std::vector<UsbDevice> previous = devices_;
+            rebuild_visible_devices();
+            if (devices_ != previous && changed_) {
+                changed_();
                 if (!*alive) {
                     return;
                 }
             }
+            if (recheck_gone_on_scan_) {
+                recheck_gone_on_scan_ = false;
+                recheck_gone();
+            }
+            sync_presence_timers();
             if (scan_again_) {
                 scan_again_ = false;
                 start_scan();
             }
         });
+}
+
+void UsbDevices::rebuild_visible_devices() {
+    devices_.clear();
+    std::unordered_set<std::string> seen_serials;
+    for (const UsbDevice& dev : raw_devices_) {
+        if (dev.has_bus_address()) {
+            const auto it = probe_state_.find({dev.busnum, dev.devnum});
+            if (it != probe_state_.end() && it->second.gone) {
+                continue;
+            }
+        }
+        if (!dev.serial.empty() && !seen_serials.insert(dev.serial).second) {
+            continue;
+        }
+        devices_.push_back(dev);
+    }
+}
+
+void UsbDevices::prune_probe_state() {
+    for (auto it = probe_state_.begin(); it != probe_state_.end();) {
+        if (!has_raw_addr(it->first) && !it->second.in_flight) {
+            it = probe_state_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+bool UsbDevices::has_raw_addr(BusAddr addr) const noexcept {
+    return std::ranges::any_of(raw_devices_, [addr](const UsbDevice& dev) {
+        return dev.busnum == addr.busnum && dev.devnum == addr.devnum;
+    });
+}
+
+bool UsbDevices::is_mounted_addr(BusAddr addr) const noexcept {
+    for (const MountedDevice& m : mounted_) {
+        const auto it = std::ranges::find(devices_, m.uri, &UsbDevice::uri);
+        if (it != devices_.end() && it->busnum == addr.busnum && it->devnum == addr.devnum) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::vector<UsbDevices::BusAddr> UsbDevices::mounted_visible_addrs() const {
+    std::vector<BusAddr> out;
+    for (const MountedDevice& m : mounted_) {
+        const auto it = std::ranges::find(devices_, m.uri, &UsbDevice::uri);
+        if (it != devices_.end() && it->has_bus_address()) {
+            const BusAddr addr{it->busnum, it->devnum};
+            if (std::ranges::find(out, addr) == out.end()) {
+                out.push_back(addr);
+            }
+        }
+    }
+    return out;
+}
+
+void UsbDevices::stop_presence_timers() {
+    if (poll_timer_ != 0) {
+        loop_.remove(poll_timer_);
+        poll_timer_ = 0;
+    }
+    if (confirm_timer_ != 0) {
+        loop_.remove(confirm_timer_);
+        confirm_timer_ = 0;
+    }
+}
+
+void UsbDevices::sync_presence_timers() {
+    const std::vector<BusAddr> active = mounted_visible_addrs();
+    if (active.empty()) {
+        stop_presence_timers();
+        return;
+    }
+    if (poll_timer_ == 0 && poll_interval_.count() > 0) {
+        poll_timer_ = loop_.add_timer(poll_interval_, poll_interval_, [this] { poll_mounted(); });
+    }
+    bool need_confirm = false;
+    std::chrono::milliseconds min_delay = confirm_interval_;
+    const Clock::time_point now = now_ ? now_() : Clock::now();
+    for (const BusAddr addr : active) {
+        const auto it = probe_state_.find(addr);
+        if (it == probe_state_.end() || !it->second.absent_once || it->second.gone ||
+            it->second.in_flight) {
+            continue;
+        }
+        const auto elapsed =
+            std::chrono::duration_cast<std::chrono::milliseconds>(now - it->second.first_absent_at);
+        const auto remaining =
+            elapsed >= confirm_interval_ ? kMinConfirmRetry : (confirm_interval_ - elapsed);
+        if (!need_confirm || remaining < min_delay) {
+            need_confirm = true;
+            min_delay = std::max(remaining, kMinConfirmRetry);
+        }
+    }
+    if (!need_confirm) {
+        if (confirm_timer_ != 0) {
+            loop_.remove(confirm_timer_);
+            confirm_timer_ = 0;
+        }
+        return;
+    }
+    if (confirm_timer_ == 0) {
+        confirm_timer_ = loop_.add_timer(min_delay, std::chrono::milliseconds{0}, [this] {
+            confirm_timer_ = 0;
+            on_confirm_timer();
+        });
+    }
+}
+
+void UsbDevices::poll_mounted() {
+    for (const BusAddr addr : mounted_visible_addrs()) {
+        start_probe(addr);
+    }
+}
+
+void UsbDevices::on_confirm_timer() {
+    const Clock::time_point now = now_ ? now_() : Clock::now();
+    std::vector<BusAddr> ready;
+    for (const BusAddr addr : mounted_visible_addrs()) {
+        const auto it = probe_state_.find(addr);
+        if (it == probe_state_.end() || !it->second.absent_once || it->second.gone ||
+            it->second.in_flight) {
+            continue;
+        }
+        if (now - it->second.first_absent_at >= confirm_interval_) {
+            ready.push_back(addr);
+        }
+    }
+    for (const BusAddr addr : ready) {
+        start_probe(addr);
+    }
+    sync_presence_timers();
+}
+
+void UsbDevices::start_probe(BusAddr addr, std::function<void(bool present)> waiter) {
+    if (addr.busnum == 0 || addr.devnum == 0) {
+        if (waiter) {
+            waiter(true);
+        }
+        return;
+    }
+    ProbeEntry& entry = probe_state_[addr];
+    if (waiter) {
+        entry.waiters.push_back(std::move(waiter));
+    }
+    if (entry.in_flight) {
+        return;
+    }
+    entry.in_flight = true;
+    ProbeFn probe = probe_;
+    pool_.submit(
+        core::Priority::visible,
+        [probe = std::move(probe), addr](const core::CancelToken& /*token*/) {
+            return probe ? probe(addr.busnum, addr.devnum)
+                         : probe_usb_device(addr.busnum, addr.devnum);
+        },
+        [this, alive = alive_, addr](UsbPresence result) {
+            if (!*alive) {
+                return;
+            }
+            on_probe_done(addr, result);
+        });
+}
+
+void UsbDevices::on_probe_done(BusAddr addr, UsbPresence result) {
+    ++probe_count_;
+    const std::shared_ptr<bool> alive = alive_;
+    const auto it = probe_state_.find(addr);
+    if (it == probe_state_.end()) {
+        return;
+    }
+    std::vector<std::function<void(bool present)>> waiters = std::move(it->second.waiters);
+    it->second.waiters.clear();
+    it->second.in_flight = false;
+
+    const auto notify_waiters = [&](bool present) {
+        for (const auto& cb : waiters) {
+            if (!*alive) {
+                return;
+            }
+            if (cb) {
+                cb(present);
+            }
+        }
+    };
+
+    if (!has_raw_addr(addr)) {
+        probe_state_.erase(it);
+        notify_waiters(false);
+        if (*alive) {
+            sync_presence_timers();
+        }
+        return;
+    }
+
+    bool list_changed = false;
+    const bool present = result == UsbPresence::present;
+    if (present) {
+        const bool was_gone = it->second.gone;
+        it->second.absent_once = false;
+        it->second.gone = false;
+        if (was_gone) {
+            const std::vector<UsbDevice> previous = devices_;
+            rebuild_visible_devices();
+            list_changed = devices_ != previous;
+        }
+    } else if (!it->second.gone) {
+        const Clock::time_point now = now_ ? now_() : Clock::now();
+        if (!it->second.absent_once) {
+            it->second.absent_once = true;
+            it->second.first_absent_at = now;
+        } else if (now - it->second.first_absent_at >= confirm_interval_) {
+            it->second.absent_once = false;
+            it->second.gone = true;
+            const std::vector<UsbDevice> previous = devices_;
+            rebuild_visible_devices();
+            list_changed = devices_ != previous;
+        }
+    }
+
+    notify_waiters(present);
+    if (!*alive) {
+        return;
+    }
+    sync_presence_timers();
+    if (list_changed && changed_) {
+        changed_();
+    }
+}
+
+std::vector<UsbDevices::MountedDevice> mounted_usb_devices(std::span<const fs::Place> places) {
+    std::vector<UsbDevices::MountedDevice> mounted;
+    for (const fs::Place& place : places) {
+        if (place.is_gvfs_device() && place.network.mounted && !place.network.mount_point.empty()) {
+            mounted.push_back({.uri = place.network.uri, .mount_point = place.network.mount_point});
+        }
+    }
+    return mounted;
 }
 
 }  // namespace nordend::platform

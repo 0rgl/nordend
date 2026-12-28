@@ -802,8 +802,9 @@ int main(int argc, char** argv) {
         ui::IconSet icons{fonts};
         ui::Activation activation{display, loop};
         ui::Clipboard clipboard{display, loop};  // before the browser that uses it
-        // Before columns, whose destructor cancels mounts in progress.
+        // Before columns, whose destructor cancels mounts and drops folder callbacks.
         std::unique_ptr<platform::LazyGvfs> gvfs;
+        std::unique_ptr<platform::UsbDevices> usb_devices;
         // The column view and the grid (ROADMAP 4.2, 4.4), unless the renderer test scene was
         // asked for.
         std::unique_ptr<views::Browser> columns;
@@ -1224,7 +1225,6 @@ int main(int argc, char** argv) {
         // with the disks udisks2 knows, mounted or not (ROADMAP 7.3).
         std::unique_ptr<fs::PlacesWatcher> places;
         std::unique_ptr<platform::Udisks> udisks;
-        std::unique_ptr<platform::UsbDevices> usb_devices;
         std::unique_ptr<platform::SystemdMounts> systemd_mounts;
         if (columns) {
             const auto show_places = [&] {
@@ -1239,17 +1239,29 @@ int main(int argc, char** argv) {
                     if (gvfs) {
                         list = gvfs->apply(std::move(list));
                     }
+                    if (usb_devices) {
+                        usb_devices->set_mounted_devices(platform::mounted_usb_devices(list));
+                    }
                     columns->set_places(std::move(list));
                 }
             };
             gvfs = std::make_unique<platform::LazyGvfs>(loop, show_places);
             views::NetworkShares shares = nordend::app::make_network_shares(*gvfs, &pool);
             shares.refresh = show_places;
+            shares.probe_phone = [&usb_devices](const std::filesystem::path& path,
+                                                std::function<void(bool)> done) {
+                return usb_devices ? usb_devices->probe_path(path, std::move(done)) : false;
+            };
             columns->set_network_shares(std::move(shares));
             places = std::make_unique<fs::PlacesWatcher>(
                 loop, pool, fs::PlaceSources::from_environment(), show_places);
             udisks = std::make_unique<platform::Udisks>(loop, show_places);
             usb_devices = std::make_unique<platform::UsbDevices>(loop, pool, show_places);
+            window.set_activated_handler([&usb_devices](bool activated) {
+                if (activated && usb_devices) {
+                    usb_devices->recheck_gone();
+                }
+            });
             systemd_mounts = std::make_unique<platform::SystemdMounts>(
                 loop,
                 [](const std::vector<fs::FstabMount>& mounts) { fs::set_systemd_mounts(mounts); });

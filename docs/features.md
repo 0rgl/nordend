@@ -715,7 +715,10 @@ README's [What's next](../README.md#whats-next).
   cancels or disconnects. You can open files there and copy them to the computer, but not write,
   rename or delete. If a phone looks empty, unlock it, allow file transfer and press F5. A file
   whose size the device does not know is named after copying, so that you can check the copy.
-  Thumbnails and folder sizes are off there. The gvfs packages are below.
+  When a phone or camera is unplugged (even if the kernel does not report the disconnect), its row
+  leaves **DRIVES**, Nordend unmounts it in the background and closes any split pane or tab showing
+  it, moving the last view to the home folder. Thumbnails and folder sizes are off there. The gvfs
+  packages are below.
 
   | | Fedora | Arch | Debian, Ubuntu | openSUSE |
   |---|---|---|---|---|
