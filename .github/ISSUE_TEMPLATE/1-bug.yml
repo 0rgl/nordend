@@ -1,0 +1,56 @@
+name: Bug report
+description: Something crashes, gives a wrong result or does not work.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        If files got lost or damaged, say so in the title. Please report security problems privately with [Report a vulnerability](https://github.com/0rgl/nordend/security/advisories/new).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what you got. If it happens every time, list the steps.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Copying, moving, renaming or Trash
+        - Previews and thumbnails
+        - Archives
+        - Network shares, phones and drives
+        - File chooser in other applications
+        - Views, search, keyboard or settings
+        - Installing or building
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: about
+    attributes:
+      label: Your system
+      description: Paste the output of `nordend --about`.
+      render: text
+    validations:
+      required: true
+  - type: dropdown
+    id: source
+    attributes:
+      label: Installed from
+      options:
+        - Fedora COPR
+        - Open Build Service (openSUSE, Arch, Debian or Ubuntu)
+        - Void Linux template
+        - Nix
+        - Built from source
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: Start Nordend in a terminal and paste what it prints. Check it for private file names first.
