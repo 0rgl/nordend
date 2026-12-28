@@ -10,10 +10,11 @@ Nordend is young software. It is built with safety in mind, but it may still hav
 
 The latest release is **[{{ site.data.release.version }}]({{ site.repo }}/releases/tag/{{ site.data.release.tag }})**, from {{ site.data.release.date }}. Everything each release brought is on the [changelog]({{ '/changelog/' | relative_url }}) page.
 
-## In progress: 0.20.0
+## In progress: 0.21.0
 
-- Network shares in the sidebar: Samba, SFTP, FTP, WebDAV and Nextcloud.
-- Copying files from phones and cameras over MTP.
+- Folders with tens of thousands of files open faster and use less memory.
+- Ctrl+Z after Replace brings the replaced file back.
+- A notification when a long copy or move ends while the window is in the background, and no automatic sleep while files are being copied.
 
 ## Next
 

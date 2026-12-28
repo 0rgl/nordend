@@ -51,7 +51,7 @@ It suits people with a lot of files: photographers with folders of raw photos, d
   </div>
   <div class="card">
     <h3>Private</h3>
-    <p>Nordend does not connect to the network by itself. It collects no telemetry, does not check for updates and needs no account.</p>
+    <p>Nordend uses the network only for the shares you open. It collects no telemetry, does not check for updates and needs no account.</p>
   </div>
   <div class="card">
     <h3>Keyboard and mouse</h3>

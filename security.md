@@ -33,7 +33,9 @@ TIFF, DNG, the raw camera containers, lossless JPEG, archives, text, documents, 
 - A file that changes while it is being moved to another disk stays where it was.
 - While Quick Look is open, file commands act only on the file it shows.
 - A disk that a file operation uses cannot be unmounted, locked or ejected from Nordend.
-- Files are only copied to and from phones and gvfs or kio-fuse folders, never moved, because a failed write there can look like a finished one.
+- Nordend does not write to phones and cameras or delete files on them. It only copies files from them.
+- Files are copied to and from gvfs and kio-fuse folders, never moved, because a failed write there can look like a finished one.
+- Delete on a network share asks first, because a share has no trash.
 - Files written to gvfs or kio-fuse folders are checked afterwards. Nordend names the ones that did not arrive or could not be checked.
 - Extracting an archive can never write outside the folder you chose, and archive bombs are asked about first.
 - An archive with more than 256 levels of folders, or with a file list over 256 MB, is not opened.
@@ -41,7 +43,10 @@ TIFF, DNG, the raw camera containers, lossless JPEG, archives, text, documents, 
 ## Nothing runs or connects by surprise
 
 - <kbd>Enter</kbd> on a script opens it as text. A program that may not run yet is asked about first.
-- Nordend makes no network connections of its own: no telemetry, no update checks.
+- Files copied from WebDAV, Samba and FTP shares are not marked as programs.
+- Nordend makes no network connections of its own: no telemetry, no update checks. gvfs connects to a network share when you open it.
+- A share's password goes to gvfs only. Nordend does not save or log it, and gvfs saves it only if you tick "Remember password".
+- An unknown certificate or SSH key has to be accepted with a click. Enter refuses it.
 
 ## Checked on every change
 

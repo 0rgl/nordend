@@ -19,6 +19,8 @@ Nordend covers what you expect from a desktop file manager and adds a few things
       <li>Fuzzy file search (<kbd>Ctrl</kbd>+<kbd>F</kbd>) that ignores case in every alphabet, with first results in milliseconds even among 270 000 files.</li>
       <li>Search results as a folder (<kbd>Ctrl</kbd>+<kbd>Enter</kbd>): sort, select, rename, copy, move or compress files found in different folders.</li>
       <li>Sidebar with places, bookmarks, disks (mount, unmount, eject, unlock LUKS) and an optional folder tree.</li>
+      <li>Network shares (Samba, SFTP, FTP, WebDAV, Nextcloud) through gvfs, opened from a bookmark or by typing the address.</li>
+      <li>Phones and cameras plugged in over USB, to open their files and copy them to the computer.</li>
       <li>An info pane with a preview, dates, EXIF and folder sizes.</li>
       <li>A disk usage view as a treemap or a sunburst chart.</li>
     </ul>
