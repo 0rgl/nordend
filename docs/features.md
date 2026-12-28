@@ -422,6 +422,12 @@ README's [What's next](../README.md#whats-next).
     receives the current file; Nordend then removes it, and quitting before that asks first.
     Regular files copied or archived from gvfs WebDAV, Samba and FTP shares lose the execute bits
     that `gvfsd-fuse` adds when a share reports no permissions;
+  - when an SFTP server stops responding while it sends a folder's list, `gvfsd-fuse` waits 60 s and
+    gives the files that came as the whole folder, without an error. A list from a gvfs network
+    share that took 55 s or longer counts as cut short. The view keeps the files that came and the
+    status bar says that some may be missing; copying, merging, compressing, deleting and renaming
+    end with an error that names the folder. F5 reads it again. A healthy folder whose list needs
+    that long gets the warning too;
   - copying to FAT, exFAT or NTFS, or moving there from another disk, replaces each
     `\ : * ? " < > |` and control character in a name with `_`, and does the same with a dot or
     space at the end ("02:11" becomes "02_11"), for files inside folders too. If another file in

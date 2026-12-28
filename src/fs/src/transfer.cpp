@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cerrno>
 #include <charconv>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
@@ -572,10 +573,14 @@ bool maybe_same(const struct stat& one, const struct stat& other) {
 // The names in directory, unsorted; those read before an error too.
 std::vector<std::string> names_in(const std::filesystem::path& directory, std::error_code& error) {
     std::vector<std::string> names;
+    const auto started = std::chrono::steady_clock::now();
     for (std::filesystem::directory_iterator it{directory, error}, end; !error && it != end;
          it.increment(error)) {
         const std::filesystem::directory_entry& entry = *it;
         names.push_back(entry.path().filename().string());
+    }
+    if (!error) {
+        error = cut_listing(started, directory);
     }
     return names;
 }
@@ -1901,7 +1906,10 @@ void Engine::fill(Building& folder, std::deque<Building>& folders) {
                                                      return is_folder_at(folder.source / name);
                                                  })
                                  : NewNames{};
-    for (std::filesystem::directory_iterator it{folder.source, listed}, end; !listed && it != end;
+    const auto started = std::chrono::steady_clock::now();
+    std::filesystem::directory_iterator it{folder.source, listed};
+    const std::error_code cut = listed ? listed : cut_listing(started, folder.source);
+    for (const std::filesystem::directory_iterator end; !listed && it != end;
          it.increment(listed)) {
         const std::filesystem::directory_entry& entry = *it;
         if (cancelled()) {
@@ -1986,6 +1994,9 @@ void Engine::fill(Building& folder, std::deque<Building>& folders) {
             error(where, core::tr("a special file (device, socket, pipe): not copied"));
             fail(&folder);
         }
+    }
+    if (!listed) {
+        listed = cut;
     }
     if (listed) {
         error(folder.where, listed);
@@ -2476,13 +2487,8 @@ bool Engine::merge(const std::filesystem::path& source, const std::filesystem::p
         return false;
     }
     const AroundGuard guard{around_, has_to ? &to_info : nullptr};
-    std::vector<std::string> names;
     std::error_code listed;
-    for (std::filesystem::directory_iterator it{source, listed}, end; !listed && it != end;
-         it.increment(listed)) {
-        const std::filesystem::directory_entry& entry = *it;
-        names.push_back(entry.path().filename().string());
-    }
+    std::vector<std::string> names = names_in(source, listed);
     if (listed) {
         error(where, listed);
         return false;

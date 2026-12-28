@@ -39,6 +39,7 @@ struct ReadResult {
     bool phone{false};       // on a read-only phone or camera mount (fs::is_phone_path)
     bool phone_root{false};  // root directory of a mounted phone or camera
     bool gvfs_share{false};  // on a gvfs network share (fs::is_gvfs_share_path)
+    bool cut_short{false};   // some entries may be missing (fs::cut_listing)
     // Why it is not listed, in words, when error alone would not say: a share or a disk fstab
     // mounts there or above is not mounted (ENODEV), so what shows would be the disk beneath.
     std::string problem;

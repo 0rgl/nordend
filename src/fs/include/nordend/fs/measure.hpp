@@ -10,6 +10,7 @@
 #include <string>
 #include <string_view>
 #include <sys/types.h>
+#include <system_error>
 #include <utility>
 
 #include "nordend/core/worker_pool.hpp"
@@ -137,6 +138,22 @@ struct GvfsDavTarget {
 // a phone or camera. Read from mountinfo, without asking the server.
 [[nodiscard]] bool is_gvfs_share_path(std::string_view mountinfo,
                                       const std::filesystem::path& path);
+
+struct CutListingLimits {
+    std::chrono::milliseconds after{std::chrono::seconds{55}};
+    std::filesystem::path mount_table{"/proc/self/mountinfo"};
+};
+
+// timed_out when the first read of folder, begun at started, may have ended early: when a server is
+// silent for 60 s, gvfsd-fuse gives the names it has as the whole folder, without an error. Only on
+// the shares of is_gvfs_share_path(); the server is not asked.
+[[nodiscard]] std::error_code cut_listing(std::chrono::steady_clock::time_point started,
+                                          const std::filesystem::path& folder);
+[[nodiscard]] std::error_code cut_listing(std::chrono::steady_clock::time_point started,
+                                          int folder);
+
+// For tests, while no folder is being read.
+void set_cut_listing_limits(CutListingLimits limits);
 
 // For tests: the decision is_remote makes from statfs's f_type and the mount's type in mountinfo.
 [[nodiscard]] bool is_remote_type(std::int64_t magic, std::string_view mount_type);

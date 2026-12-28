@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <dirent.h>
@@ -16,6 +17,7 @@
 #include <sys/statfs.h>
 #include <sys/sysmacros.h>
 #include <sys/types.h>
+#include <system_error>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -545,6 +547,34 @@ bool is_gvfs_share_path(std::string_view mountinfo, const std::filesystem::path&
         "dav", "davs", "dav+sd", "davs+sd", "smb-share", "sftp", "ftp", "ftps", "ftpis",
     };
     return hit.has_params && std::ranges::find(kTypes, hit.type) != kTypes.end();
+}
+
+namespace {
+
+CutListingLimits& cut_listing_limits() {
+    static CutListingLimits limits;
+    return limits;
+}
+
+}  // namespace
+
+void set_cut_listing_limits(CutListingLimits limits) { cut_listing_limits() = std::move(limits); }
+
+std::error_code cut_listing(std::chrono::steady_clock::time_point started,
+                            const std::filesystem::path& folder) {
+    const CutListingLimits& limits = cut_listing_limits();
+    if (std::chrono::steady_clock::now() - started < limits.after ||
+        !is_gvfs_share_path(read_proc_file(limits.mount_table), folder)) {
+        return {};
+    }
+    return std::make_error_code(std::errc::timed_out);
+}
+
+std::error_code cut_listing(std::chrono::steady_clock::time_point started, int folder) {
+    if (std::chrono::steady_clock::now() - started < cut_listing_limits().after) {
+        return {};
+    }
+    return cut_listing(started, path_of_fd(folder));
 }
 
 bool is_removable_fs_type(std::string_view type) {

@@ -99,6 +99,7 @@ add_executable(nordend-tests
     window_frame_test.cpp
     erase_test.cpp
     erase_view_test.cpp
+    cut_listing_test.cpp
     delete_on_share_test.cpp
     measure_test.cpp
     file_manager_test.cpp

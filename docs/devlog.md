@@ -15,6 +15,30 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-28 — Folders cut short by a silent server
+
+**Done**
+- When an SFTP server goes silent, or its connection ends, while it sends a folder's list,
+  `gvfsd-fuse` waits 60 s and returns the names it has, without an error. Nordend showed 1350 of
+  3000 files as the whole folder. A copy ended as a success with 1350 files.
+- `fs::cut_listing()` looks at how long the first read of a folder took. `gvfsd-fuse` collects the
+  whole list before it answers that read, so a list cut this way always takes 60 s or longer. From
+  55 s on, a folder on a gvfs network share counts as cut short. Other folders cost two looks at the
+  clock; the server is never asked.
+- The view keeps the files that came and warns in the status bar. Copies, merges, archives,
+  deletions and renames report the folder with the error they already had for an unreadable one.
+
+**Decisions**
+- Phones and cameras are left out: a large folder there can take a minute without being cut.
+- Counting before a copy and the search ignore it. The copy reads each folder again.
+
+**Open**
+- An SFTP server that answers with an error in the middle of a list cannot be told apart: `gvfsd`
+  takes the error for the end of the folder.
+- A healthy folder whose list takes 55 s or longer gets the same warning.
+
+---
+
 ## 2026-12-28 — Short names on FAT
 
 **Done**
