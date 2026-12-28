@@ -17,7 +17,6 @@
 #include <fstream>
 #include <functional>
 #include <linux/magic.h>
-#include <linux/mman.h>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -39,6 +38,7 @@
 #include <unordered_set>
 #include <utility>
 
+#include "cold_chunks.hpp"
 #include "dir_pins.hpp"
 #include "names.hpp"
 #include "nordend/core/i18n.hpp"
@@ -51,9 +51,7 @@
 namespace nordend::fs {
 namespace {
 
-constexpr std::size_t kChunk = std::size_t{8} << 20U;  // bytes per copy_file_range call
-// Files from this size leave the page cache as they are copied.
-constexpr std::uint64_t kDropCacheFrom = std::uint64_t{64} << 20U;
+constexpr std::size_t kChunk = kCacheChunk;  // bytes per copy_file_range call
 // read/write fallback (between file systems): 128 KiB as cp; 256 KiB and more were 20 % slower
 // into a compressed btrfs (benchmarks.md, 0.8.0), the same in tmpfs.
 constexpr std::size_t kBuffer = std::size_t{128} << 10U;
@@ -72,24 +70,8 @@ std::error_code last_error() { return {errno, std::generic_category()}; }
 // in the chunks that were not cached before the copy.
 class DropBehind {
 public:
-    DropBehind(int from, int to, std::uint64_t size) : from_{from}, to_{to} {
-        // Asked before anything is read: readahead fills the next chunk before it is copied.
-        // cachestat came in Linux 6.5, and answers for one's own files only: else nothing of the
-        // source is dropped.
-#ifdef __NR_cachestat
-        for (std::uint64_t offset = 0; offset < size; offset += kChunk) {
-            cachestat_range range{.off = offset, .len = kChunk};
-            struct cachestat stat{};
-            if (syscall(__NR_cachestat, from, &range, &stat, 0) != 0) {
-                cold_.clear();
-                break;
-            }
-            cold_.push_back(stat.nr_cache == 0);
-        }
-#else
-        (void)size;
-#endif
-    }
+    DropBehind(int from, int to, std::uint64_t size)
+        : from_{from}, to_{to}, cold_{cold_chunks(from, size)} {}
 
     // After done bytes are copied; false on a write error (errno says which).
     bool advance(off_t done) {

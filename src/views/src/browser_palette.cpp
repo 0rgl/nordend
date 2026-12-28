@@ -304,6 +304,14 @@ std::vector<PaletteItem> Browser::palette_items() {
         command(Command::quick_look, "quick_look",
                 quick_look_.is_open() ? core::tr("Close Quick Look") : core::tr("Quick Look"));
     }
+    if (folder && InfoPane::can_sum(*folder)) {
+        add("command:sha256", core::tr("Calculate SHA-256"), "", [this] {
+            set_info_visible(true);
+            if (const std::shared_ptr<Folder> shown = current_folder()) {
+                info_pane_.start_sum(*shown);
+            }
+        });
+    }
     if (pane().mode != Mode::columns || is_split()) {  // single-pane columns always show it
         command(Command::toggle_info, "toggle_info",
                 info_visible_ ? core::tr("Hide Info Pane") : core::tr("Show Info Pane"));

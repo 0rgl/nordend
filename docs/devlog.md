@@ -4,6 +4,29 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-28 — SHA-256 in the info pane
+
+**Done**
+- The info pane adds up the SHA-256 of one regular file on request ("Calculate" on the row,
+  "Calculate SHA-256" in Ctrl+K), with progress, Cancel and Copy. A click on the sum selects it and
+  Ctrl+C then copies it instead of the file.
+- `fs::sha256_of()` reads through one descriptor and compares size, times and inode before and
+  after, also of the file now under that path. Any difference means "changed", never a sum.
+- Each sum has its own short-lived `ProbeLanes`, so the thread ends with the read, and one stuck on
+  a dead share holds no worker and does not delay closing the window.
+- `cold_chunks()` moved out of the copy engine: both now drop from the page cache only the 8 MiB
+  chunks that were not cached before.
+- Tests: the FIPS 180-4 examples, files changed, replaced, cut and deleted during the read, cancelling.
+
+**Decisions**
+- wuffs, already in `third_party/`, has SHA-256, so there is no new dependency. It runs at about
+  430 MB/s on one core. Code using the processor's SHA instructions would be about six times faster,
+  but it would be our own cryptography for one row of the pane.
+- wuffs sets its initial state in the first update, so the sum of an empty file was wrong until
+  `Sha256` made an empty one itself.
+
+---
+
 ## 2026-12-28 — Undoing Replace
 
 **Done**

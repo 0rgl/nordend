@@ -17,6 +17,18 @@ again. Newest results first in each section; the [devlog](devlog.md) tells the s
 
 ## DESIGN targets (ROADMAP 7.6)
 
+### 2026-12-28: SHA-256 of a file
+
+`fs::sha256_of()` on a 1.5 GB file of random bytes (ext4, NVMe) in a rootless podman `fedora:45`
+container without network, with `cachestat` allowed:
+
+| | Time | Speed | In the page cache, before and after |
+|---|---|---|---|
+| Not cached | 3.51 s | 428 MB/s | 0 and 0 MB |
+| Cached | 3.45 s | 435 MB/s | 1500 and 1500 MB |
+
+The processor is the limit, not the disk. Peak memory grew by 0.5 MB.
+
 ### 2026-12-28: 0.20.0 against 0.19.5
 
 Measured in the rootless podman `fedora:45` container (headless Weston, `/dev/dri`, RX 9070 XT,

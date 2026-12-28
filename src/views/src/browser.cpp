@@ -291,6 +291,8 @@ Browser::Browser(core::EventLoop& loop, core::WorkerPool& pool, fs::DirectoryWat
                  [this](fs::TransferId id, const fs::TransferRequest& request,
                         const fs::TransferResult& result) { transfer_done(id, request, result); }} {
     add_pane(0);
+    info_pane_.set_copy_sum_handler(
+        [this](const std::string& sum) { copy_text(sum, core::tr("Copied the SHA-256 sum")); });
     quick_look_.set_close_handler([this, alive = alive_] {
         if (*alive) {
             idle_trim_.request();
@@ -6374,6 +6376,7 @@ void Browser::draw_view(ui::Renderer& renderer, const ui::Rect& bounds,
         split_divider_x_ = -1.0F;
         split_info_edge_ = -1.0F;
         draw_pane(*tab.primary, renderer, bounds, palette, icons, now);
+        info_pane_.end_frame();
         return;
     }
     float info_width = 0.0F;
@@ -6444,6 +6447,7 @@ void Browser::draw_view(ui::Renderer& renderer, const ui::Rect& bounds,
         split_info_drag_.reset();
         split_info_edge_hover_ = false;
     }
+    info_pane_.end_frame();
 }
 
 bool Browser::pane_animating(const Pane& target) {
@@ -6751,6 +6755,9 @@ void Browser::take_pointer(const ui::PointerEvent& event, Clock::time_point now)
         path_entry_.close();  // going back or forward gives the breadcrumb back
         travel(event.button == ui::PointerButton::back ? -1 : 1);
         return;
+    }
+    if (event.kind == ui::PointerEvent::Kind::press) {
+        info_pane_.deselect_sum();  // unless this press selects it again
     }
     dispatch_pointer(event, now);
 }
@@ -9292,6 +9299,7 @@ void Browser::leave_disk(const std::filesystem::path& mount_point) {
     if (mount_point.empty()) {
         return;
     }
+    info_pane_.forget_sum_in(mount_point);
     const std::filesystem::path home =
         place_sources_.home.empty() ? std::filesystem::path{"/"} : place_sources_.home;
     const std::size_t saved_tab = active_;
@@ -9747,6 +9755,11 @@ bool Browser::take_key(const ui::KeyEvent& event, Clock::time_point now) {
 
 void Browser::run(Command command, Clock::time_point now) {
     stop_typing();
+    if (const std::string sum = info_pane_.selected_sum();
+        command == Command::copy && !sum.empty()) {
+        copy_text(sum, core::tr("Copied the SHA-256 sum"));
+        return;
+    }
     if (const std::shared_ptr<Folder> shown = current_folder(); shown && shown->is_trash()) {
         switch (command) {
             case Command::rename:
