@@ -951,6 +951,29 @@ private:
         return true;
     }
 
+    // TransferResult::settled.
+    void settle(const std::filesystem::path& key) {
+        if (request_.undo) {
+            const std::scoped_lock lock{state_};
+            result_.settled.push_back(key);
+        }
+    }
+
+    // A photo that stays for good, with its sidecars.
+    void settle_all(const std::filesystem::path& source, const Group& group) {
+        const auto key = [&](const std::string& name) {
+            const KeptFile* const file = given(source / name);
+            return file == nullptr ? source / name : file->key();
+        };
+        settle(key(group.name));
+        for (const std::string& sidecar : group.sidecars) {
+            settle(key(sidecar));
+        }
+        for (const KeptFile* const file : group.left) {
+            settle(file->key());
+        }
+    }
+
     // The original of a loose file or link that arrived: a newer one stays.
     void remove_original(const std::filesystem::path& source, const struct stat& info,
                          const std::filesystem::path& target, const std::string& where,
@@ -974,15 +997,19 @@ private:
             const std::error_code failed = take_back(undone, undone.to, over);
             if (failed) {
                 error(where, failed);
+            } else {
+                settle(undone.key());
             }
             return !failed;
         }
-        const std::scoped_lock lock{state_};
         if (found == InTrash::no_disk) {
+            const std::scoped_lock lock{state_};
             result_.errors.push_back(no_disk_text(undone));
-        } else {
-            ++result_.gone;
+            return false;
         }
+        settle(undone.key());
+        const std::scoped_lock lock{state_};
+        ++result_.gone;
         return false;
     }
 
@@ -2201,6 +2228,9 @@ std::vector<Group> Engine::group(const std::filesystem::path& source,
         if (!info) {
             if (own == nullptr || own->trashed.empty()) {
                 error(where.empty() ? name : std::format("{}/{}", where, name), last_error());
+                if (is_gone(source / name)) {
+                    settle(source / name);
+                }
             }
             if (own != nullptr) {
                 // Its sidecars go back each on its own.
@@ -2214,6 +2244,8 @@ std::vector<Group> Engine::group(const std::filesystem::path& source,
                             {.name = file.to.filename().string(), .info = *there, .sidecars = {}});
                     } else if (!file.trashed.empty()) {
                         left.push_back(&file);
+                    } else if (is_gone(file.to)) {
+                        settle(file.key());
                     }
                 }
             }
@@ -2226,6 +2258,8 @@ std::vector<Group> Engine::group(const std::filesystem::path& source,
                     group.sidecars.push_back(file.to.filename().string());
                 } else if (!file.trashed.empty()) {
                     group.left.push_back(&file);
+                } else {
+                    settle(file.key());
                 }
             }
         } else if (S_ISREG(info->st_mode)) {
@@ -2387,6 +2421,7 @@ std::vector<Outcome> Engine::place_all(const std::filesystem::path& source,
         }
         if (const KeptFile* const file = given(source / group.name);
             file != nullptr && !file->trashed.empty() && find_replaced(*file) != InTrash::here) {
+            settle_all(source, group);
             const std::scoped_lock lock{state_};
             ++result_.gone;  // nothing to put in its place: it stays
             continue;
@@ -2602,8 +2637,8 @@ std::vector<Outcome> Engine::place_all(const std::filesystem::path& source,
                 add_renamed();
             }
             for (const std::string& sidecar : group.sidecars) {
-                if (place_one(sidecar, sidecar_target(sidecar, name),
-                              group.label(sidecar, where))) {
+                if (!cancelled() && place_one(sidecar, sidecar_target(sidecar, name),
+                                              group.label(sidecar, where))) {
                     if (!there && !request_.give_back.empty()) {
                         const std::scoped_lock lock{state_};
                         also_placed_.push_back(
@@ -2612,8 +2647,10 @@ std::vector<Outcome> Engine::place_all(const std::filesystem::path& source,
                     if (changes) {
                         add_renamed();
                     }
-                } else if (cancelled()) {
-                    break;
+                } else if (request_.undo && given(source / sidecar) == nullptr) {
+                    const std::scoped_lock lock{state_};
+                    result_.left.push_back({.from = target / sidecar_target(sidecar, name),
+                                            .to = group.in(source) / sidecar});
                 }
             }
             if (const auto back = std::ranges::find_if(
@@ -2772,6 +2809,9 @@ std::optional<KeptFile> Engine::place_file(const std::filesystem::path& source,
     }
     if (!placed) {
         return std::nullopt;
+    }
+    if (undone != nullptr && (swapped || !returns)) {
+        settle(undone->key());
     }
     KeptFile file{.from = source, .to = target, .trashed = {}, .was = {}, .there = {}};
     if (replace) {
@@ -3103,6 +3143,15 @@ TransferResult Engine::run() {
         }
         if (outcome.name) {
             result_.placed.push_back(*outcome.name);
+        }
+        if (request_.kept.empty() && (outcome.name || (moving_ && groups[index].here))) {
+            const std::filesystem::path folder = groups[index].in(r.source);
+            settle(folder / groups[index].name);
+            for (const std::string& sidecar : groups[index].sidecars) {
+                if (r.undo && is_gone(folder / sidecar)) {
+                    settle(folder / sidecar);
+                }
+            }
         }
         if (outcome.merged) {
             result_.items.insert(result_.items.end(), outcome.made.begin(), outcome.made.end());

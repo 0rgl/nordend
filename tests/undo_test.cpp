@@ -1,6 +1,7 @@
 #include "nordend/views/undo.hpp"
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -21,6 +22,7 @@
 #include "nordend/fs/trash.hpp"
 #include "nordend/views/browser.hpp"
 #include "nordend/views/conflict_dialog.hpp"
+#include "rename_probe.hpp"
 #include "temp_dir.hpp"
 
 using nordend::core::EventLoop;
@@ -779,6 +781,18 @@ void paste(Fixture& f, const Names& names, bool cut) {
     CHECK(f.press(key(XKB_KEY_v, kCtrl)));
 }
 
+// Answers every question asked until nothing runs; how many there were.
+int answer_all(Fixture& f, xkb_keysym_t with) {
+    int asked = 0;
+    nordend::views::ConflictDialog& dialog = f.browser.conflict_dialog();
+    while (run_until(f.loop, [&] { return dialog.is_open() || !f.browser.loading(); }) &&
+           dialog.is_open()) {
+        ++asked;
+        CHECK(f.press(key(with)));
+    }
+    return asked;
+}
+
 }  // namespace
 
 TEST_CASE("undo: a sidecar that was there before the photo came stays, on redo as well") {
@@ -824,4 +838,124 @@ TEST_CASE("undo: a sidecar trashed before is not brought along by a redo") {
     f.run(key(XKB_KEY_Z, kCtrlShift));
     CHECK(listing(f.album) == Names{"P1.ORF"});
     CHECK(listing(f.trash / "files") == Names{"P1.ORF.xmp"});
+}
+
+TEST_CASE("undo: replaced files left by a question stopped or skipped go back with the next one") {
+    for (const bool move : {false, true}) {
+        for (const bool redo_first : {false, true}) {
+            const xkb_keysym_t leave = move == redo_first ? XKB_KEY_Escape : XKB_KEY_s;
+            CAPTURE(move);
+            CAPTURE(redo_first);
+            Fixture f;
+            fs::remove(f.photos / "P1.ORF.xmp");
+            write(f.album / "P1.ORF", "old P1.ORF");
+            write(f.album / "P2.ORF", "old P2.ORF");
+            paste(f, {"P1.ORF", "P2.ORF"}, move);
+            CHECK(answer_all(f, XKB_KEY_r) == 2);
+            // Files are copied side by side: the one that arrived first is undone last.
+            REQUIRE(f.browser.last_operation().has_value());
+            const std::string last =
+                f.browser.last_operation()->kept.front().to.filename().string();
+            const std::string first = last == "P1.ORF" ? "P2.ORF" : "P1.ORF";
+            // An undo asks: of a copy because the file changed, of a move because its name is
+            // taken.
+            write((move ? f.photos : f.album) / last, "mine");
+
+            CHECK(f.press(key(XKB_KEY_z, kCtrl)));
+            CHECK(answer_all(f, leave) == 1);
+            CHECK(text_in(f.album / first) == "old " + first);
+            CHECK(text_in(f.album / last) == (move ? last : "mine"));
+            CHECK(f.browser.last_operation().has_value());
+
+            if (!redo_first) {  // the rest, then all of it again
+                CHECK(f.press(key(XKB_KEY_z, kCtrl)));
+                CHECK(answer_all(f, XKB_KEY_r) == 1);
+                CHECK(text_in(f.album / last) == "old " + last);
+                CHECK(text_in(f.album / first) == "old " + first);
+                CHECK_FALSE(f.browser.last_operation().has_value());
+                CHECK(f.press(key(XKB_KEY_Z, kCtrlShift)));
+                CHECK(answer_all(f, XKB_KEY_r) == 0);
+                CHECK(text_in(f.album / last) == (move ? last : "mine"));
+                CHECK(text_in(f.album / first) == first);
+            } else {  // only what had gone back, then all of it in one undo
+                CHECK(f.press(key(XKB_KEY_Z, kCtrlShift)));
+                CHECK(answer_all(f, XKB_KEY_r) == 0);
+                CHECK(text_in(f.album / first) == first);
+                CHECK_FALSE(f.browser.undone_operation().has_value());
+                CHECK(f.press(key(XKB_KEY_z, kCtrl)));
+                CHECK(answer_all(f, XKB_KEY_r) == 1);
+                CHECK(text_in(f.album / last) == "old " + last);
+                CHECK(text_in(f.album / first) == "old " + first);
+            }
+        }
+    }
+}
+
+TEST_CASE("undo: items left by an undo or a redo are done by the next one, once each") {
+    Fixture f;
+    fs::remove(f.photos / "P1.ORF.xmp");
+    SUBCASE("a move: a name taken, skipped") {
+        paste(f, {"P1.ORF", "P2.ORF"}, true);
+        REQUIRE(f.settle());
+        write(f.photos / "P1.ORF", "in the way");
+        CHECK(f.press(key(XKB_KEY_z, kCtrl)));
+        CHECK(answer_all(f, XKB_KEY_s) == 1);
+        CHECK(listing(f.album) == Names{"P1.ORF"});
+        fs::remove(f.photos / "P1.ORF");
+        write(f.album / "P2.ORF", "another");  // not the undo's any more
+        f.run(key(XKB_KEY_z, kCtrl));
+        CHECK(listing(f.album) == Names{"P2.ORF"});
+        CHECK(text_in(f.album / "P2.ORF") == "another");
+        CHECK(listing(f.photos) == Names{"P1.ORF", "P2.ORF"});
+        fs::remove(f.album / "P2.ORF");
+        f.run(key(XKB_KEY_Z, kCtrlShift));
+        CHECK(listing(f.album) == Names{"P1.ORF", "P2.ORF"});
+    }
+    SUBCASE("a copy: a redo that finds a name taken") {
+        paste(f, {"P1.ORF", "P2.ORF"}, false);
+        REQUIRE(f.settle());
+        f.run(key(XKB_KEY_z, kCtrl));
+        write(f.album / "P1.ORF", "in the way");
+        CHECK(f.press(key(XKB_KEY_Z, kCtrlShift)));
+        CHECK(answer_all(f, XKB_KEY_s) == 1);
+        CHECK(listing(f.album) == Names{"P1.ORF", "P2.ORF"});
+        fs::remove(f.album / "P1.ORF");
+        f.run(key(XKB_KEY_Z, kCtrlShift));
+        CHECK(text_in(f.album / "P1.ORF") == "P1.ORF");
+        CHECK_FALSE(f.browser.undone_operation().has_value());
+        f.run(key(XKB_KEY_z, kCtrl));
+        CHECK(listing(f.album).empty());
+    }
+    SUBCASE("a file gone for good is not looked for again") {
+        paste(f, {"P1.ORF", "P2.ORF"}, true);
+        REQUIRE(f.settle());
+        fs::remove(f.album / "P1.ORF");
+        f.run(key(XKB_KEY_z, kCtrl));
+        CHECK(listing(f.photos) == Names{"P2.ORF"});
+        f.run(key(XKB_KEY_z, kCtrl));
+        CHECK(f.message() == "Nothing to undo");
+    }
+}
+
+TEST_CASE("undo: a sidecar its photo left behind follows with the next one") {
+    for (const bool move : {false, true}) {
+        CAPTURE(move);
+        Fixture f;
+        paste(f, {"P1.ORF"}, move);
+        REQUIRE(f.settle());
+        REQUIRE(listing(f.album) == Names{"P1.ORF", "P1.ORF.xmp"});
+        {
+            nordend::test::RenameProbe probe;
+            probe.before = [](const std::string& from, const std::string&, unsigned) {
+                return from.ends_with(".xmp") ? EIO : 0;
+            };
+            f.run(key(XKB_KEY_z, kCtrl));
+        }
+        CHECK(listing(f.album) == Names{"P1.ORF.xmp"});
+        f.run(key(XKB_KEY_z, kCtrl));
+        CHECK(listing(f.album).empty());
+        CHECK_FALSE(f.browser.last_operation().has_value());
+        f.run(key(XKB_KEY_Z, kCtrlShift));
+        CHECK(listing(f.album) == Names{"P1.ORF", "P1.ORF.xmp"});
+    }
 }

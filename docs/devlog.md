@@ -110,6 +110,11 @@ event with the option on, 0.3 to 0.6 µs with it off.
   edited since the operation is asked about, and Keep both gives its sidecars the new name too.
 - If the new file is gone, the old one still comes back, and there is nothing to redo. If the disk is
   not mounted, the undo fails and Ctrl+Z can try again once it is.
+- An undo or redo that did only a part leaves the rest. A finished item moves between what Ctrl+Z and
+  what Ctrl+Shift+Z would do, and an unfinished one stays where it is. Before, a skipped question or
+  Escape dropped the rest. The worker reports what is done or gone for good
+  (`TransferResult::settled`); anything it does not name counts as unfinished. Something whose folder is
+  missing too is kept, as its disk may only be unmounted.
 - A file that takes another's place in the trash gets a new deletion date, so a program that empties
   the trash by age does not delete it early.
 - A photo and its sidecars are undone together. An `.xmp` that only the old photo had stays with it.

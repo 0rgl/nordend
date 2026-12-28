@@ -1916,6 +1916,8 @@ private:
         std::size_t pending{0};
         std::vector<fs::PlacedItem> items;
         std::vector<std::filesystem::path> strangers{};
+        std::vector<std::filesystem::path> settled{};
+        std::vector<fs::PlacedItem> left{};
         std::size_t replaced{0};
         std::vector<fs::KeptFile> kept{};
         std::vector<fs::ChangedName> changed_names{};

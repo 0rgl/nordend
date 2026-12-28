@@ -9,6 +9,7 @@
 #include <string_view>
 #include <sys/stat.h>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 #include "nordend/core/i18n.hpp"
@@ -27,6 +28,70 @@ std::vector<fs::KeptFile> newest_first(const std::vector<fs::KeptFile>& kept) {
         end = photo;
     }
     return reversed;
+}
+
+void leave_unfinished(std::optional<FileOperation>& operation,
+                      const std::vector<std::filesystem::path>& settled,
+                      std::vector<fs::PlacedItem> left) {
+    if (!operation || settled.empty()) {
+        return;
+    }
+    std::unordered_set<std::string_view> done;
+    for (const std::filesystem::path& key : settled) {
+        done.insert(key.native());
+    }
+    std::erase_if(operation->items,
+                  [&](const fs::PlacedItem& item) { return done.contains(item.to.native()); });
+    // Those in a folder that is left go with it.
+    std::unordered_set<std::string_view> folders;
+    for (const fs::PlacedItem& item : operation->items) {
+        folders.insert(item.to.native());
+    }
+    std::erase_if(left, [&](const fs::PlacedItem& item) {
+        const std::string_view path = item.to.native();
+        for (std::size_t end = path.size(); end != 0 && end != std::string_view::npos;
+             end = path.rfind('/', end - 1)) {
+            if (folders.contains(path.substr(0, end))) {
+                return true;
+            }
+        }
+        return false;
+    });
+    std::vector<fs::KeptFile> kept;
+    bool photo_left = false;
+    for (fs::KeptFile& file : operation->kept) {
+        const bool stays = !done.contains(file.key().native());
+        if (!file.sidecar) {
+            photo_left = stays;
+        }
+        if (stays) {
+            file.sidecar = photo_left && file.sidecar;
+            kept.push_back(std::move(file));
+        }
+    }
+    operation->kept = std::move(kept);
+    operation->items.insert(operation->items.end(), std::make_move_iterator(left.begin()),
+                            std::make_move_iterator(left.end()));
+    if (operation->items.empty() && operation->kept.empty()) {
+        operation.reset();
+    }
+}
+
+void add_part(std::optional<FileOperation>& operation, FileOperation part) {
+    if (!operation) {
+        operation = std::move(part);
+        return;
+    }
+    const auto append = [](auto& to, auto& from) {
+        to.insert(to.end(), std::make_move_iterator(from.begin()),
+                  std::make_move_iterator(from.end()));
+    };
+    append(operation->items, part.items);
+    append(operation->strangers, part.strangers);
+    append(operation->kept, part.kept);
+    append(operation->changed_names, part.changed_names);
+    operation->replaced += part.replaced;
+    operation->changed_names_lost += part.changed_names_lost;
 }
 
 std::vector<fs::TransferRequest> move_back(const FileOperation& operation, bool redo) {

@@ -49,6 +49,11 @@ struct KeptFile {
     bool sidecar{false};  // of the last file before it that is not one
 
     bool operator==(const KeptFile&) const = default;
+
+    // What tells it from the others of an operation: `to` may have been taken twice.
+    [[nodiscard]] const std::filesystem::path& key() const {
+        return trashed.empty() ? to : trashed;
+    }
 };
 
 // A name inside a moved folder that the disk refused.
@@ -163,6 +168,11 @@ struct TransferResult {
     // copy, move, restore: sidecars that were beside the names of photos among items before those
     // came. An undo leaves them.
     std::vector<std::filesystem::path> strangers;
+    // Of an undo or a redo: what is done, and what is gone for good, so that the next one takes
+    // only the rest. Items as source and names give them, kept files by KeptFile::key().
+    std::vector<std::filesystem::path> settled;
+    // Its sidecars whose photo went without them: from where they were to go, to where they are.
+    std::vector<PlacedItem> left;
     // erase, empty_trash: the items deleted for good (sidecars left out), and those of them that
     // were folders.
     std::vector<std::filesystem::path> erased;
