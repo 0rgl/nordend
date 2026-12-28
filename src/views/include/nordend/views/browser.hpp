@@ -1289,9 +1289,7 @@ private:
     // Opens the card for request (erase or empty_trash), adds up what it removes on a worker and
     // submits it once confirmed and added up; after runs when it is confirmed.
     void ask_erase(fs::TransferRequest request, std::string title, std::function<void()> after,
-                   std::string note = {},
-                   ConfirmDialog::Default default_button = ConfirmDialog::Default::action,
-                   bool require_gvfs_share = false);
+                   std::string note = {}, bool require_gvfs_share = false);
     // Delete asks and removes for good there: the share has no trash.
     [[nodiscard]] bool deletes_from_server(const Folder& folder) const;
     // The delete confirmed and added up goes to the transfer thread.

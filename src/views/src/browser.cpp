@@ -1813,8 +1813,7 @@ void Browser::trash() {
                     cursor_after(*target, going);
                 }
             },
-            core::tr("The share has no trash Nordend can use. This cannot be undone here."),
-            ConfirmDialog::Default::cancel, true);
+            core::tr("The share has no trash Nordend can use. This cannot be undone here."), true);
         return;
     }
     // The cursor goes on to the first entry after the last one trashed that stays (else the one
@@ -1935,8 +1934,7 @@ void Browser::empty_trash() {
 }
 
 void Browser::ask_erase(fs::TransferRequest request, std::string title, std::function<void()> after,
-                        std::string note, ConfirmDialog::Default default_button,
-                        bool require_gvfs_share) {
+                        std::string note, bool require_gvfs_share) {
     if (erase_) {
         const ConfirmDialog::Id previous = erase_->confirm_id;
         erase_.reset();
@@ -1966,7 +1964,7 @@ void Browser::ask_erase(fs::TransferRequest request, std::string title, std::fun
                 submit_erase();
             }
         },
-        std::move(card_note), default_button);
+        std::move(card_note));
     erase_ = PendingErase{.id = id,
                           .confirm_id = confirm_id,
                           .request = request,

@@ -592,7 +592,7 @@ README's [What's next](../README.md#whats-next).
     own trash (`.Trash-1000` at its top, or `.Trash/1000`): a rename, never a copy, so trashing
     is instant (1 001 items in 25 ms, `gio trash` 70 ms); where no trash can be made, the files
     stay and the status bar says why. Network shares opened through gvfs have no trash: Delete
-    there asks first, with Cancel as the default, and then deletes from the server for good;
+    there asks first, and Enter or the red Delete then deletes from the server for good;
   - other trash programs (`trash-list`, `trash-restore`, gio, file managers) see what Nordend
     trashed and restore it to its place: the `.trashinfo` files are the same as GLib's, odd
     names included;
