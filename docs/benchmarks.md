@@ -17,6 +17,21 @@ again. Newest results first in each section; the [devlog](devlog.md) tells the s
 
 ## DESIGN targets (ROADMAP 7.6)
 
+### 2026-12-28: 0.20.0 against 0.19.5
+
+Measured in the rootless podman `fedora:45` container (headless Weston, `/dev/dri`, RX 9070 XT,
+radeonsi, no D-Bus) on a folder of 200 files: `nordend-bench-start -n 20`, 3 times for each version
+in turns, and memory of 3 runs after 3.5 s.
+
+| | 0.19.5 | 0.20.0 |
+|---|---:|---:|
+| First frame shown, medians | 25.8-26.5 ms | 26.0-26.1 ms |
+| RSS | 88.7-89.1 MB | 88.9-89.0 MB |
+| Anonymous memory | 21.3 MB | 21.2 MB |
+| Threads | 21 | 21 |
+| CPU time in 2 s of idling | 0 | 0 |
+| `nordend`, stripped | 8.70 MB | 9.70 MB |
+
 ### 2026-12-23: Find Files results as a folder
 
 Measured in the rootless podman `fedora:45` container (`/dev/dri`, RX 9070 XT, radeonsi) on a tree

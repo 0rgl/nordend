@@ -1112,7 +1112,9 @@ FileChooser and portals.conf; org.freedesktop.FileManager1; org.freedesktop.Appl
 
 ## Next
 
-0.19.5 is out (files written through gvfs and kio-fuse are checked; each trashed `.xmp` stays with
+0.20.0 is out (network shares and phones in the sidebar, through gvfs; Delete on a share asks first;
+a file is not replaced through its short name on FAT),
+after 0.19.5 (files written through gvfs and kio-fuse are checked; each trashed `.xmp` stays with
 its own photo; a link does not replace the file it leads to; a memory limit for archives; shares
 that stop answering no longer block jobs, the file chooser or the sidebar; search ignores case in
 every alphabet),
