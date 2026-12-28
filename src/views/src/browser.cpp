@@ -6373,9 +6373,17 @@ void Browser::draw_pane(Pane& target, ui::Renderer& renderer, const ui::Rect& bo
     renderer.pop_clip();
 }
 
+bool Browser::info_fits() const {
+    if (is_split()) {
+        return view_width_ >= (2.0F * kMinSplitPaneWidth) + InfoPane::kMinWidth;
+    }
+    return pane().mode == Mode::columns || info_pane_.width_in(view_width_) > 0.0F;
+}
+
 void Browser::draw_view(ui::Renderer& renderer, const ui::Rect& bounds,
                         const theme::Palette& palette, ui::IconSet& icons, Clock::time_point now) {
     Tab& tab = tabs_.at(active_);
+    view_width_ = bounds.width;
     if (!tab.secondary) {
         left_pane_area_ = {};
         right_pane_area_ = {};
@@ -6387,7 +6395,7 @@ void Browser::draw_view(ui::Renderer& renderer, const ui::Rect& bounds,
         return;
     }
     float info_width = 0.0F;
-    if (info_visible_ && bounds.width >= (2.0F * kMinSplitPaneWidth) + InfoPane::kMinWidth) {
+    if (info_visible_ && info_fits()) {
         info_width = std::min(info_pane_.width(), bounds.width - (2.0F * kMinSplitPaneWidth));
         if (info_width < InfoPane::kMinWidth) {
             info_width = 0.0F;
@@ -9346,13 +9354,13 @@ void Browser::mount_image(const std::filesystem::path& image) {
     });
 }
 
-void Browser::leave_disk(const std::filesystem::path& mount_point) {
+bool Browser::leave_disk(const std::filesystem::path& mount_point) {
     // A level still being read would hold the disk open.
     sidebar_.release_under(mount_point);
     if (mount_point.empty()) {
-        return;
+        return false;
     }
-    info_pane_.forget_sum_in(mount_point);
+    const bool was_read = info_pane_.forget_sum_in(mount_point);
     pull_drag_back();
     const std::filesystem::path home =
         place_sources_.home.empty() ? std::filesystem::path{"/"} : place_sources_.home;
@@ -9385,6 +9393,26 @@ void Browser::leave_disk(const std::filesystem::path& mount_point) {
         tab.secondary_active = saved_secondary;
     }
     active_ = saved_tab;
+    return was_read;
+}
+
+void Browser::ask_disk(const DiskRequest& request, const std::string& volume, bool again,
+                       const Devices::Done& done) {
+    request(volume, [this, alive = alive_, request, volume, again, done](const std::string& error) {
+        if (!*alive) {
+            return;
+        }
+        if (!again || error != "in use") {
+            done(error);
+            return;
+        }
+        loop_.add_timer(kUnmountRetry, std::chrono::milliseconds{0},
+                        [this, alive, request, volume, done] {
+                            if (*alive) {
+                                ask_disk(request, volume, false, done);
+                            }
+                        });
+    });
 }
 
 std::vector<std::filesystem::path> Browser::disk_mounts(const fs::Place& place,
@@ -9444,25 +9472,25 @@ void Browser::unmount_place(const fs::Place& place) {
             true);
         return;
     }
+    bool was_read = false;
     for (const std::filesystem::path& mount : disk_mounts(place, false)) {
-        leave_disk(mount);
+        was_read |= leave_disk(mount);
     }
     ++operations_;
-    devices_.unmount(place.disk.volume, [this, alive = alive_,
-                                         name = place.label](const std::string& error) {
-        if (!*alive) {
-            return;
-        }
-        --operations_;
-        if (error == "in use") {
-            show_message(core::trf("“{}” is in use: close the files open from it", name), true);
-        } else if (!error.empty()) {
-            show_message(
-                core::trf("“{}” could not be unmounted: {}", name, core::tr(error.c_str())), true);
-        } else {
-            show_message(core::trf("“{}” unmounted", name), false);
-        }
-    });
+    ask_disk(
+        devices_.unmount, place.disk.volume, was_read,
+        [this, name = place.label](const std::string& error) {
+            --operations_;
+            if (error == "in use") {
+                show_message(core::trf("“{}” is in use: close the files open from it", name), true);
+            } else if (!error.empty()) {
+                show_message(
+                    core::trf("“{}” could not be unmounted: {}", name, core::tr(error.c_str())),
+                    true);
+            } else {
+                show_message(core::trf("“{}” unmounted", name), false);
+            }
+        });
 }
 
 void Browser::lock_place(const fs::Place& place) {
@@ -9475,17 +9503,15 @@ void Browser::lock_place(const fs::Place& place) {
             true);
         return;
     }
+    bool was_read = false;
     for (const std::filesystem::path& mount : disk_mounts(place, false)) {
-        leave_disk(mount);
+        was_read |= leave_disk(mount);
     }
     ++operations_;
     lock_pending_.push_back(place.disk.encrypted);
-    devices_.lock(
-        place.disk.encrypted, [this, alive = alive_, name = place.label,
-                               encrypted = place.disk.encrypted](const std::string& error) {
-            if (!*alive) {
-                return;
-            }
+    ask_disk(
+        devices_.lock, place.disk.encrypted, was_read,
+        [this, name = place.label, encrypted = place.disk.encrypted](const std::string& error) {
             --operations_;
             if (!error.empty()) {
                 keep_open();
@@ -9512,8 +9538,9 @@ void Browser::eject_place(const fs::Place& place) {
             true);
         return;
     }
+    bool was_read = false;
     for (const std::filesystem::path& mount : disk_mounts(place, true)) {
-        leave_disk(mount);
+        was_read |= leave_disk(mount);
     }
     show_message(core::trf("Ejecting “{}”…", place.label), false);
     ++operations_;
@@ -9525,27 +9552,26 @@ void Browser::eject_place(const fs::Place& place) {
     if (locks) {
         lock_pending_.push_back(pending);
     }
-    devices_.eject(place.disk.volume, [this, alive = alive_, name = place.label, pending,
-                                       image = place.disk.image](const std::string& error) {
-        if (!*alive) {
-            return;
-        }
-        --operations_;
-        if (!error.empty()) {
-            keep_open();
-        }
-        if (error == "in use") {
-            show_message(core::trf("“{}” is in use: close the files open from it", name), true);
-        } else if (!error.empty()) {
-            show_message(core::trf("“{}” could not be ejected: {}", name, core::tr(error.c_str())),
-                         true);
-        } else if (image) {
-            show_message(core::trf("“{}” unmounted", name), false);
-        } else {
-            show_message(core::trf("“{}” can be unplugged now", name), false);
-        }
-        lock_settled(pending);
-    });
+    ask_disk(
+        devices_.eject, place.disk.volume, was_read,
+        [this, name = place.label, pending, image = place.disk.image](const std::string& error) {
+            --operations_;
+            if (!error.empty()) {
+                keep_open();
+            }
+            if (error == "in use") {
+                show_message(core::trf("“{}” is in use: close the files open from it", name), true);
+            } else if (!error.empty()) {
+                show_message(
+                    core::trf("“{}” could not be ejected: {}", name, core::tr(error.c_str())),
+                    true);
+            } else if (image) {
+                show_message(core::trf("“{}” unmounted", name), false);
+            } else {
+                show_message(core::trf("“{}” can be unplugged now", name), false);
+            }
+            lock_settled(pending);
+        });
 }
 
 void Browser::pane_pointer(Pane& target, const ui::PointerEvent& event, Clock::time_point now) {

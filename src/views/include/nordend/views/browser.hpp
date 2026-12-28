@@ -343,6 +343,9 @@ public:
 
     [[nodiscard]] bool info_visible() const noexcept { return info_visible_; }
 
+    // Whether the info pane has room, shown or not.
+    [[nodiscard]] bool info_fits() const;
+
     // The sidebar (shown at start; left out when the window is too narrow for it).
     void set_sidebar_visible(bool visible);
 
@@ -1685,6 +1688,7 @@ private:
     ui::Rect left_pane_area_{};
     ui::Rect right_pane_area_{};
     ui::Rect split_info_area_{};
+    float view_width_{0.0F};  // of all panes, as last drawn
     float split_divider_x_{-1.0F};
     float split_info_edge_{-1.0F};
     bool split_divider_drag_{false};
@@ -1806,7 +1810,12 @@ private:
                                                                  bool whole_drive) const;
     // True when an active, paused or queued transfer uses one of them.
     [[nodiscard]] bool disk_busy(const fs::Place& place, bool whole_drive) const;
-    void leave_disk(const std::filesystem::path& mount_point);
+    // True when a file's SHA-256 was being added up there: it may stay open for a moment.
+    bool leave_disk(const std::filesystem::path& mount_point);
+    using DiskRequest = std::function<void(const std::string& volume, Devices::Done done)>;
+    // again: asks once more, a moment later, when the disk is in use.
+    void ask_disk(const DiskRequest& request, const std::string& volume, bool again,
+                  const Devices::Done& done);
     std::optional<std::filesystem::path> bookmarks_file_;
     std::function<void()> places_reload_;
     std::deque<BookmarkChange> bookmark_changes_;
