@@ -14,10 +14,12 @@
 #include <sys/stat.h>
 #include <system_error>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
 #include "nordend/fs/operations.hpp"
+#include "nordend/fs/transfer.hpp"
 
 namespace nordend::fs {
 
@@ -83,6 +85,9 @@ private:
     std::filesystem::path fstab_;
     std::unordered_map<std::string, bool> folders_;
 };
+
+// TransferRequest::strangers, to look them up.
+std::unordered_set<std::string> strangers_of(const TransferRequest& request);
 
 // Items of one folder, below the request's ("" for that folder itself).
 struct ItemsIn {

@@ -30,6 +30,21 @@ std::vector<fs::KeptFile> newest_first(const std::vector<fs::KeptFile>& kept) {
     return reversed;
 }
 
+namespace {
+
+// paths has path or a folder it is in.
+bool within(const std::unordered_set<std::string_view>& paths, std::string_view path) {
+    for (std::size_t end = path.size(); end != 0 && end != std::string_view::npos;
+         end = path.rfind('/', end - 1)) {
+        if (paths.contains(path.substr(0, end))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
 void leave_unfinished(std::optional<FileOperation>& operation,
                       const std::vector<std::filesystem::path>& settled,
                       std::vector<fs::PlacedItem> left) {
@@ -47,16 +62,10 @@ void leave_unfinished(std::optional<FileOperation>& operation,
     for (const fs::PlacedItem& item : operation->items) {
         folders.insert(item.to.native());
     }
-    std::erase_if(left, [&](const fs::PlacedItem& item) {
-        const std::string_view path = item.to.native();
-        for (std::size_t end = path.size(); end != 0 && end != std::string_view::npos;
-             end = path.rfind('/', end - 1)) {
-            if (folders.contains(path.substr(0, end))) {
-                return true;
-            }
-        }
-        return false;
-    });
+    std::erase_if(left,
+                  [&](const fs::PlacedItem& item) { return within(folders, item.to.native()); });
+    std::erase_if(operation->changed_names,
+                  [&](const fs::ChangedName& changed) { return within(done, changed.path); });
     std::vector<fs::KeptFile> kept;
     bool photo_left = false;
     for (fs::KeptFile& file : operation->kept) {

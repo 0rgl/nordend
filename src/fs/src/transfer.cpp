@@ -855,6 +855,7 @@ public:
           callbacks_{callbacks},
           files_{request.trash, request.trash_top, request.mount_table},
           gone_{request.fstab},
+          strangers_{strangers_of(request)},
           threads_{request.threads == 0 ? kCopiers : request.threads} {}
 
     Engine(const Engine&) = delete;
@@ -1056,7 +1057,7 @@ private:
                                                        const std::string& name) const {
         std::vector<std::string> along = sidecars.of(name);
         std::erase_if(along, [&](const std::string& sidecar) {
-            return std::ranges::contains(request_.strangers, source / sidecar);
+            return strangers_.contains((source / sidecar).native());
         });
         return along;
     }
@@ -1278,6 +1279,7 @@ private:
     std::vector<std::vector<const KeptFile*>> left_;  // of given_: the new files are gone
     ReplacedFiles files_;
     Gone gone_;
+    std::unordered_set<std::string> strangers_;
     std::vector<PlacedItem> also_placed_;  // for give_back: sidecars, and folders not complete
     TransferProgress progress_;
     std::size_t active_uploads_{0};  // state_

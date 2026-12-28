@@ -264,6 +264,7 @@ private:
 
     const TransferRequest& request_;
     Gone gone_{request_.fstab};
+    std::unordered_set<std::string> strangers_{strangers_of(request_)};
     const core::CancelToken& token_;
     const TransferCallbacks& callbacks_;
     std::filesystem::path source_;  // canonical
@@ -460,8 +461,7 @@ TransferResult Trasher::run() {
             if (S_ISREG(info->st_mode)) {
                 group.sidecars = sidecars.of(item);
                 std::erase_if(group.sidecars, [&](const std::string& sidecar) {
-                    return std::ranges::contains(request_.strangers,
-                                                 request_.source / group.path(sidecar));
+                    return strangers_.contains((request_.source / group.path(sidecar)).native());
                 });
             }
         }

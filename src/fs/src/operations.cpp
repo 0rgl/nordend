@@ -681,6 +681,14 @@ int open_to_read(int at) {
     return fd < 0 && errno == ENOENT ? openat(at, ".", flags) : fd;  // no /proc
 }
 
+std::unordered_set<std::string> strangers_of(const TransferRequest& request) {
+    std::unordered_set<std::string> strangers;
+    for (const std::filesystem::path& stranger : request.strangers) {
+        strangers.insert(stranger.native());
+    }
+    return strangers;
+}
+
 bool Gone::operator()(const std::filesystem::path& path) {
     struct stat info{};
     if (lstat(path.c_str(), &info) == 0 || errno != ENOENT) {
