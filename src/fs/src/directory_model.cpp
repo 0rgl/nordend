@@ -178,6 +178,9 @@ void DirectoryModel::start_load() {
             phone_ = result.phone;
             phone_root_ = result.phone_root;
             gvfs_share_ = result.gvfs_share;
+            if (result.cut_short) {
+                problem_ = core::tr("the server stopped responding, some files may be missing");
+            }
             loaded();
         },
         options_);

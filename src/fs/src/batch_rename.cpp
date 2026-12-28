@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <chrono>
 #include <dirent.h>
 #include <fcntl.h>
 #include <format>
@@ -148,6 +149,7 @@ std::vector<std::string> list(int dir, std::error_code& error) {
         return names;
     }
     rewinddir(stream);
+    const auto started = std::chrono::steady_clock::now();
     errno = 0;
     while (const dirent* entry = readdir(stream)) {
         const std::string_view name{entry->d_name};
@@ -155,7 +157,7 @@ std::vector<std::string> list(int dir, std::error_code& error) {
             names.emplace_back(name);
         }
     }
-    error = errno != 0 ? last_error() : std::error_code{};
+    error = errno != 0 ? last_error() : cut_listing(started, dir);
     closedir(stream);
     return names;
 }

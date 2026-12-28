@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <dirent.h>
@@ -153,6 +154,7 @@ ReadResult read_directory(const std::filesystem::path& path, const core::CancelT
     std::vector<Entry> chunk;
     chunk.reserve(chunk_size);
     std::size_t seen = 0;
+    const auto started = std::chrono::steady_clock::now();
     for (;;) {
         errno = 0;
         const dirent* item = readdir(dir.get());
@@ -161,6 +163,9 @@ ReadResult read_directory(const std::filesystem::path& path, const core::CancelT
                 result.error = {errno, std::generic_category()};
             }
             break;
+        }
+        if (seen == 0) {
+            result.cut_short = static_cast<bool>(cut_listing(started, path));
         }
         if (++seen % kCancelCheckInterval == 0 && token.cancelled()) {
             return result;

@@ -57,9 +57,13 @@ std::error_code rename_noreplace(const std::filesystem::path& from,
 // The folder's names; none, and error set, when it cannot be read to the end.
 std::vector<std::string> listing(const std::filesystem::path& directory, std::error_code& error) {
     std::vector<std::string> names;
+    const auto started = std::chrono::steady_clock::now();
     for (std::filesystem::directory_iterator it{directory, error}, end; !error && it != end;
          it.increment(error)) {
         names.push_back(it->path().filename().string());
+    }
+    if (!error) {
+        error = cut_listing(started, directory);
     }
     if (error) {
         names.clear();
@@ -688,6 +692,7 @@ std::vector<std::string> names_at(int at, std::error_code& error) {
         }
         return names;
     }
+    const auto started = std::chrono::steady_clock::now();
     errno = 0;
     while (const dirent* const entry = readdir(dir)) {
         const std::string_view name{entry->d_name};
@@ -698,6 +703,8 @@ std::vector<std::string> names_at(int at, std::error_code& error) {
     }
     if (errno != 0) {
         error = last_error();
+    } else if (const std::error_code cut = cut_listing(started, dirfd(dir))) {
+        error = cut;
     }
     closedir(dir);
     return names;
