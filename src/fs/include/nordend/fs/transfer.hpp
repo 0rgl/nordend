@@ -188,6 +188,9 @@ struct TransferCallbacks {
     // worker thread of the transfer.
     std::function<void()> wait_if_paused{};  // NOLINT(readability-redundant-member-init):
                                              // designated initializers leave it out
+    // One of the transfer's threads starts to wait for the others (false), or goes on (true). The
+    // thread it runs on is at work from the start, those that copy once they say so. Any thread.
+    std::function<void(bool)> at_work{};  // NOLINT(readability-redundant-member-init)
     // Optional direct upload for destinations that bypass FUSE writes (WebDAV via gvfs Push).
     Upload upload{};  // NOLINT(readability-redundant-member-init)
 };

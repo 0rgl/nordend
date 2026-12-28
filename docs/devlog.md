@@ -4,6 +4,28 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-28 — No sleep during transfers
+
+**Done**
+- `platform::SleepInhibitor` holds a logind lock (`Inhibit`, `sleep`, `block`) while transfers run:
+  copying, moving, compressing, extracting, deleting, the Trash and uploads to shares. Its reason
+  is a fixed text without file names.
+- `fs::TransferQueue` says when it works. It counts the threads of a transfer that are at work, and
+  a pause or a question releases the lock only when the last of them waits: an upload finishes its
+  current file first, and files already handed to the copying threads are copied while a question
+  is open. A question answered by "for the rest" does not count. Cancelling releases the lock at
+  once, even if a share does not answer.
+- The count changes when a thread starts to wait or goes on, not with every piece of data.
+- The lock is asked for after 2 s of work, so short operations never open a connection. logind ties
+  it to the descriptor, not to the bus connection, so Nordend disconnects as soon as it has the
+  answer.
+- Without logind, or when polkit refuses or no answer comes in 10 s, the transfer goes on without
+  the lock. Everything is asynchronous on the event loop and the transfer never waits for it.
+
+**Open points**
+- `systemctl suspend` fails while the lock is held, also when an idle daemon runs it. logind
+  ignores the lock when the lid is closed (`LidSwitchIgnoreInhibited=yes` is its default).
+
 ## 2026-12-28 — Large folders
 
 **Done**

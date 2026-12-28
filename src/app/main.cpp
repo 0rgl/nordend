@@ -58,6 +58,7 @@
 #include "nordend/platform/portal_config.hpp"
 #include "nordend/platform/program_output.hpp"
 #include "nordend/platform/share_session.hpp"
+#include "nordend/platform/sleep_inhibitor.hpp"
 #include "nordend/platform/systemd_mounts.hpp"
 #include "nordend/platform/udisks.hpp"
 #include "nordend/platform/usb_devices.hpp"
@@ -1249,7 +1250,14 @@ int main(int argc, char** argv) {
         std::unique_ptr<fs::PlacesWatcher> places;
         std::unique_ptr<platform::Udisks> udisks;
         std::unique_ptr<platform::SystemdMounts> systemd_mounts;
+        std::unique_ptr<platform::SleepInhibitor> sleep_inhibitor;
         if (columns) {
+            sleep_inhibitor = std::make_unique<platform::SleepInhibitor>(loop);
+            columns->set_working_handler([&sleep_inhibitor](bool working) {
+                if (sleep_inhibitor) {
+                    sleep_inhibitor->set_active(working);
+                }
+            });
             const auto show_places = [&] {
                 if (places && !places->places().empty()) {
                     std::vector<fs::Place> list =
@@ -1593,6 +1601,7 @@ int main(int argc, char** argv) {
             }
         }
         // Tear down watchers and handlers referencing columns/window before closing the window.
+        sleep_inhibitor.reset();
         app_service.reset();
         config_watcher.reset();
         scripts.reset();

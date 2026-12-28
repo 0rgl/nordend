@@ -199,6 +199,7 @@ class PacedWriter {
 public:
     using Failed = std::function<void(const std::string& where, const std::error_code& code)>;
     using Cancelled = std::function<bool()>;
+    using AtWork = std::function<void(bool)>;  // TransferCallbacks::at_work
 
     // Room for one file's bytes, given back unless the file is added.
     class Room {
@@ -226,11 +227,12 @@ public:
 
     // destination: what a disk's error is said of.
     PacedWriter(std::string destination, std::filesystem::path mount_table, Failed failed,
-                Cancelled cancelled)
+                Cancelled cancelled, AtWork at_work)
         : destination_{std::move(destination)},
           mount_table_{std::move(mount_table)},
           failed_{std::move(failed)},
-          cancelled_{std::move(cancelled)} {}
+          cancelled_{std::move(cancelled)},
+          at_work_{std::move(at_work)} {}
 
     PacedWriter(const PacedWriter&) = delete;
     PacedWriter& operator=(const PacedWriter&) = delete;
@@ -361,7 +363,13 @@ private:
                     lock.lock();
                 }
             } else if (waiting_.empty() && unwritten_ > 0 && unwritten_ + size > kInFlight) {
+                if (at_work_) {
+                    at_work_(false);  // paused copiers may hold the room
+                }
                 changed_.wait(lock);
+                if (at_work_) {
+                    at_work_(true);
+                }
             } else {
                 break;
             }
@@ -526,6 +534,7 @@ private:
     std::filesystem::path mount_table_;
     Failed failed_;
     Cancelled cancelled_;
+    AtWork at_work_;
     std::mutex mutex_;
     std::condition_variable changed_;  // a file added, written or not coming
     std::deque<Waiting> waiting_;
@@ -1062,6 +1071,17 @@ private:
     // The copiers: started at the first file handed over, stopped by the destructor.
     void hand_over(Job job);
     void wait_for_copiers();  // until every file handed over is done
+    // Asks once the files handed over have been taken, so that at_work() counts them.
+    Resolution ask(const Conflict& conflict);
+    template <class Ready>
+    void wait_for_room(std::unique_lock<std::mutex>& lock, Ready ready);
+
+    void at_work(bool on) const {
+        if (callbacks_.at_work) {
+            callbacks_.at_work(on);
+        }
+    }
+
     void copier();
     void stop_copiers();
     // Inside the folder an outermost copy is building, once its files are done: each folder
@@ -1199,7 +1219,7 @@ private:
     PacedWriter paced_{
         request_.destination.string(), request_.mount_table,
         [this](const std::string& where, const std::error_code& code) { error(where, code); },
-        [this] { return cancelled(); }};
+        [this] { return cancelled(); }, callbacks_.at_work};
 
     std::size_t threads_;
     std::mutex jobs_mutex_;
@@ -1211,6 +1231,16 @@ private:
     std::vector<std::thread> copiers_;
 };
 
+template <class Ready>
+void Engine::wait_for_room(std::unique_lock<std::mutex>& lock, Ready ready) {
+    if (ready()) {
+        return;
+    }
+    at_work(false);
+    room_.wait(lock, ready);
+    at_work(true);
+}
+
 void Engine::hand_over(Job job) {
     std::unique_lock lock{jobs_mutex_};
     if (copiers_.empty()) {
@@ -1218,7 +1248,7 @@ void Engine::hand_over(Job job) {
             copiers_.emplace_back([this] { copier(); });
         }
     }
-    room_.wait(lock, [this] { return jobs_.size() < kWaiting; });
+    wait_for_room(lock, [this] { return jobs_.size() < kWaiting; });
     jobs_.push_back(std::move(job));
     lock.unlock();
     work_.notify_one();
@@ -1226,17 +1256,37 @@ void Engine::hand_over(Job job) {
 
 void Engine::wait_for_copiers() {
     std::unique_lock lock{jobs_mutex_};
-    room_.wait(lock, [this] { return jobs_.empty() && busy_ == 0; });
+    wait_for_room(lock, [this] { return jobs_.empty() && busy_ == 0; });
+}
+
+Resolution Engine::ask(const Conflict& conflict) {
+    if (!callbacks_.resolve) {
+        return Resolution::skip;
+    }
+    {
+        std::unique_lock lock{jobs_mutex_};
+        room_.wait(lock, [this] { return jobs_.empty() || busy_ == copiers_.size(); });
+    }
+    return callbacks_.resolve(conflict);
 }
 
 void Engine::copier() {
+    bool working = false;  // kept from one file to the next
     for (;;) {
         Job job;
         {
             std::unique_lock lock{jobs_mutex_};
+            if (working && jobs_.empty()) {
+                working = false;
+                at_work(false);
+            }
             work_.wait(lock, [this] { return stopping_ || !jobs_.empty(); });
             if (jobs_.empty()) {
                 return;
+            }
+            if (!working) {
+                working = true;
+                at_work(true);
             }
             job = std::move(jobs_.front());
             jobs_.pop_front();
@@ -2309,12 +2359,10 @@ std::vector<Outcome> Engine::place_all(const std::filesystem::path& source,
             } else if (inside && folder && main_folder) {
                 resolution = Resolution::replace;  // the merge asked for goes on inside
             } else if (!group.here) {
-                resolution = callbacks_.resolve
-                                 ? callbacks_.resolve({.name = conflict_name,
-                                                       .destination = target,
-                                                       .directory = folder,
-                                                       .target_directory = there_folder})
-                                 : Resolution::skip;
+                resolution = ask({.name = conflict_name,
+                                  .destination = target,
+                                  .directory = folder,
+                                  .target_directory = there_folder});
             }
             if (resolution == Resolution::cancel) {
                 cancelled_ = true;

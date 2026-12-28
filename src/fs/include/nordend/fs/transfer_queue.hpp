@@ -47,6 +47,12 @@ public:
     // Optional upload handler forwarded to TransferCallbacks::upload for subsequent transfers.
     void set_upload_handler(TransferCallbacks::Upload upload);
 
+    // working(true) when transfers start to run, working(false) once they are done or stopped, or
+    // the last of their threads waits because of a pause or a question. Loop thread.
+    void set_working_handler(std::function<void(bool working)> working) {
+        working_changed_ = std::move(working);
+    }
+
     // Stops the transfer running (what is done stays done); the queued ones go on.
     void cancel();
 
@@ -78,14 +84,17 @@ private:
 
     void work();
     void set_paused(bool paused);
+    void update_working();
 
     core::EventLoop& loop_;
     Progress progress_;
     Ask ask_;
     Done done_;
+    std::function<void(bool)> working_changed_;
     TransferId next_id_{1};
     std::size_t pending_{0};
     bool paused_{false};
+    bool working_{false};
     std::shared_ptr<Shared> shared_;  // what the thread and the loop both touch
     std::shared_ptr<bool> alive_{std::make_shared<bool>(true)};
     std::thread thread_;  // last: started once everything else is ready

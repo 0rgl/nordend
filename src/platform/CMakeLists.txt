@@ -16,6 +16,7 @@ add_library(nordend_platform
     src/program.cpp
     src/program_output.cpp
     src/share_session.cpp
+    src/sleep_inhibitor.cpp
     src/systemd_mounts.cpp
     src/udisks.cpp
     src/usb_devices.cpp
