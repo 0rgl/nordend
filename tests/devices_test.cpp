@@ -399,6 +399,35 @@ TEST_CASE("devices: unmounting and ejecting leave the disk first, and say how it
     CHECK(f.shown() == f.disk);
 }
 
+TEST_CASE("devices: a disk whose file was being summed is asked for once more when in use") {
+    Fixture f;
+    std::ofstream{f.disk / "big"};
+    fs::resize_file(f.disk / "big", std::uint64_t{1} << 40U);
+    const auto leave = [&f](auto ask, bool summing) {
+        f.browser.open(f.disk);
+        REQUIRE(f.settle());
+        if (summing) {
+            const auto folder = f.browser.columns().focused_folder();
+            folder->select_name("big");
+            f.browser.info_pane().start_sum(*folder);
+        }
+        f.calls.clear();
+        f.answer = "in use";
+        (f.browser.*ask)(f.place(true));
+        f.loop.add_timer(100ms, 0ms, [&f] { f.answer.clear(); });
+        REQUIRE(f.settle());
+    };
+    leave(&Browser::unmount_place, true);
+    CHECK(f.calls == std::vector<std::string>{"unmount /dev/sdb1", "unmount /dev/sdb1"});
+    CHECK(f.message() == "“kinetic” unmounted");
+    leave(&Browser::eject_place, true);
+    CHECK(f.calls == std::vector<std::string>{"eject /dev/sdb1", "eject /dev/sdb1"});
+    CHECK(f.message() == "“kinetic” can be unplugged now");
+    leave(&Browser::unmount_place, false);
+    CHECK(f.calls == std::vector<std::string>{"unmount /dev/sdb1"});
+    CHECK(f.message() == "“kinetic” is in use: close the files open from it");
+}
+
 TEST_CASE("devices: Enter on an .iso mounts it and opens it; other files are opened as ever") {
     Fixture f;
     const fs::path files = f.dir.path / "files";

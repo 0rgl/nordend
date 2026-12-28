@@ -281,12 +281,13 @@ README's [What's next](../README.md#whats-next).
   network or FUSE file system (NFS, SMB, sshfs, rclone, davfs2, kio-fuse, s3fs…) are not counted at
   all ("—"), so a stuck server never holds a worker; NTFS and exFAT disks (`fuseblk`) are.
 - **A file's SHA-256** in the info pane, only when you ask for it: "Calculate" on its row, or
-  "Calculate SHA-256" in Ctrl+K. The row shows the progress and a "Cancel", then the sum with a
-  "Copy"; a click on the sum selects it for Ctrl+C. Selecting something else, hiding the pane or
-  unmounting the disk stops it. If the file changes while it is read, the pane says so and shows no
-  sum. A sum already shown goes away when its file changes. The file is read on a thread of its own,
-  so a share that stops answering holds up nothing else, and a large file leaves nothing in the page
-  cache that was not there before. Not for files inside archives.
+  "Calculate SHA-256" in Ctrl+K when the window has room for the pane. The row shows the progress
+  and a "Cancel", then the sum with a "Copy"; a click on the sum selects it for Ctrl+C. Selecting
+  something else, hiding the pane or unmounting the disk stops it. If the file changes while it is
+  read, the pane says so and shows no sum. A sum already shown goes away when its file changes. The
+  file is read on a thread of its own, so a share that stops answering holds up nothing else, and a
+  large file leaves nothing in the page cache that was not there before. Not for files inside
+  archives.
 - **Disk Usage analyzer** ("Disk Usage…" in a folder's menu, the empty space menu, a sidebar place
   or mounted disk's menu, or `Ctrl+K`): scans any local folder on parallel threads tuned to its
   storage kind (SSD/NVMe vs spinning disk), counting real allocated disk blocks (`st_blocks * 512`),

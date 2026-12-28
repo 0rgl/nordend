@@ -105,8 +105,9 @@ public:
     void start_sum(const Folder& folder);
     // Stops it, or lets go of the one known.
     void forget_sum();
-    // The same if its file is on the disk mounted there, before that is unmounted.
-    void forget_sum_in(const std::filesystem::path& mount_point);
+    // The same if its file is on the disk mounted there, before that is unmounted. True when it was
+    // being read.
+    bool forget_sum_in(const std::filesystem::path& mount_point);
 
     // "Copy" beside the sum was clicked.
     void set_copy_sum_handler(std::function<void(const std::string& sum)> copy) {

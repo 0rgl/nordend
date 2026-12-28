@@ -83,7 +83,9 @@ fs::path sparse(const fs::path& file, std::uint64_t size) {
 }
 
 // Sums file on a thread and calls meanwhile() once the first bytes are read.
-Checksum sum_while(const fs::path& file, const std::function<void(CancelToken&)>& meanwhile) {
+Checksum sum_while(
+    const fs::path& file,
+    const std::function<void(CancelToken&, const std::atomic<std::uint64_t>&)>& meanwhile) {
     std::atomic<std::uint64_t> read{0};
     CancelToken token;
     Checksum result;
@@ -91,7 +93,7 @@ Checksum sum_while(const fs::path& file, const std::function<void(CancelToken&)>
     while (read.load() == 0) {
         std::this_thread::yield();
     }
-    meanwhile(token);
+    meanwhile(token, read);
     reader.join();
     return result;
 }
@@ -153,9 +155,9 @@ struct Window {
 
     InfoPane& pane() { return browser->info_pane(); }
 
-    void draw() {
+    void draw(float width = kWidth) {
         renderer.begin_frame(kWidth, kHeight, 1.0F, {});
-        browser->draw(renderer, {0.0F, 0.0F, kWidth, kHeight}, nordend::theme::Palette{}, icons,
+        browser->draw(renderer, {0.0F, 0.0F, width, kHeight}, nordend::theme::Palette{}, icons,
                       Browser::Clock::now());
         renderer.end_frame();
     }
@@ -237,17 +239,28 @@ TEST_CASE("sha256: a file, an empty one, through a link; not a folder, a pipe or
 
 TEST_CASE("sha256: a file written to, replaced or cut while it is read gives no sum") {
     const TempDir dir;
-    constexpr std::uint64_t size = std::uint64_t{96} << 20U;
-    const fs::path file = sparse(dir.path / "big", size);
-    std::this_thread::sleep_for(20ms);  // past the clock tick of its times
+    constexpr std::uint64_t size = std::uint64_t{16} << 20U;
+    const fs::path file = dir.path / "big";
     const auto problem = [&](const std::function<void()>& change) {
-        return sum_while(file, [&](CancelToken&) { change(); }).problem;
+        for (int attempt = 0; attempt < 50; ++attempt) {
+            sparse(file, size);
+            std::this_thread::sleep_for(20ms);  // past the clock tick of its times
+            bool in_time = false;
+            const Checksum result = sum_while(file, [&](CancelToken&, const auto& read) {
+                change();
+                in_time = read.load() < size;
+            });
+            if (in_time) {
+                return result.problem;
+            }
+        }
+        return ChecksumProblem::cancelled;  // never while it was read
     };
     CHECK(problem([] {}) == ChecksumProblem::none);
     CHECK(problem([&] { std::fstream{file, std::ios::in | std::ios::out} << "x"; }) ==
           ChecksumProblem::changed);
     CHECK(problem([&] { fs::resize_file(file, size * 2); }) == ChecksumProblem::changed);
-    CHECK(problem([&] { fs::resize_file(file, size); }) == ChecksumProblem::changed);
+    CHECK(problem([&] { fs::resize_file(file, size / 2); }) == ChecksumProblem::changed);
     CHECK(problem([&] {
               const fs::path other = sparse(dir.path / "other", size);
               fs::rename(other, file);
@@ -258,7 +271,8 @@ TEST_CASE("sha256: a file written to, replaced or cut while it is read gives no 
 TEST_CASE("sha256: cancelling stops the read") {
     const TempDir dir;
     const fs::path file = sparse(dir.path / "big", std::uint64_t{1} << 40U);  // hours of reading
-    const Checksum result = sum_while(file, [](CancelToken& token) { token.cancel(); });
+    const Checksum result =
+        sum_while(file, [](CancelToken& token, const auto& /*read*/) { token.cancel(); });
     CHECK(result.problem == ChecksumProblem::cancelled);
     CHECK(result.sha256.empty());
 }
@@ -375,4 +389,47 @@ TEST_CASE("info pane: a sum under way stops with Cancel, another file, the pane 
     const auto before = std::chrono::steady_clock::now();
     w.browser.reset();
     CHECK(std::chrono::steady_clock::now() - before < 2s);
+}
+
+TEST_CASE("info pane: Ctrl+K offers the SHA-256 only where the pane has room") {
+    const auto gl = offscreen();
+    if (!gl) {
+        return;
+    }
+    Window w;
+    w.browser->set_sidebar_visible(false);
+    w.choose("abc.txt");
+    const auto calculate = [&w](float width) {
+        w.draw(width);
+        for (const nordend::views::PaletteItem& item : w.browser->palette_items()) {
+            if (item.id == "command:sha256") {
+                item.action();
+                w.draw(width);
+                return true;
+            }
+        }
+        return false;
+    };
+    w.browser->set_info_visible(false);
+    CHECK_FALSE(calculate(540.0F));
+    CHECK_FALSE(w.browser->info_visible());
+    CHECK(calculate(1000.0F));
+    CHECK(w.browser->info_visible());
+    REQUIRE(w.summed());
+    CHECK(w.pane().sum()->sha256 == kAbc);
+
+    w.browser->toggle_split();
+    REQUIRE(run_until(w.loop, [&w] { return !w.browser->loading(); }));
+    w.browser->details().folder()->select_name("abc.txt");
+    CHECK_FALSE(calculate(670.0F));
+    CHECK(calculate(690.0F));
+
+    // The columns show it anyway: the other views keep their pane hidden.
+    w.browser->toggle_split();
+    w.browser->set_info_visible(false);
+    w.browser->set_mode(Browser::Mode::columns);
+    REQUIRE(run_until(w.loop, [&w] { return !w.browser->loading(); }));
+    w.browser->columns().focused_folder()->select_name("abc.txt");
+    CHECK(calculate(540.0F));
+    CHECK_FALSE(w.browser->info_visible());
 }

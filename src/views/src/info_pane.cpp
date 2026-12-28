@@ -355,13 +355,17 @@ void InfoPane::forget_sum() {
     sum_.reset();
 }
 
-void InfoPane::forget_sum_in(const std::filesystem::path& mount_point) {
-    if (sum_) {
-        const std::filesystem::path inside = sum_->path.lexically_relative(mount_point);
-        if (!inside.empty() && *inside.begin() != "..") {
-            forget_sum();
-        }
+bool InfoPane::forget_sum_in(const std::filesystem::path& mount_point) {
+    if (!sum_) {
+        return false;
     }
+    const std::filesystem::path inside = sum_->path.lexically_relative(mount_point);
+    if (inside.empty() || *inside.begin() == "..") {
+        return false;
+    }
+    const bool was_read = sum_->running;
+    forget_sum();
+    return was_read;
 }
 
 void InfoPane::deselect_sum() {
