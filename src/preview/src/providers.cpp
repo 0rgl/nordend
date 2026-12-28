@@ -81,8 +81,8 @@ public:
     }
 
     [[nodiscard]] Content load(const Request& request,
-                               const core::CancelToken& /*cancel*/) const override {
-        return read_archive(request.path, request.types, kArchiveTopEntries);
+                               const core::CancelToken& cancel) const override {
+        return read_archive(request.path, request.types, kArchiveTopEntries, cancel);
     }
 };
 

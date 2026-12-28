@@ -739,6 +739,7 @@ public:
     void cancel_network_connect(const std::string& uri);
     void cancel_all_network_connects();
     void unmount_network_place(const fs::Place& place);
+    void ask_network_unmount(const fs::Place& place, const std::string& mp_key, bool retry);
 
     // A disk's place: mounted (then opened, when open), unmounted, or ejected (unmounted and
     // powered off, the view going home first when it shows that disk), with a message.
@@ -1488,6 +1489,7 @@ private:
     Forgotten forget_pending_;
     bool forgetting_{false};
     core::CancelToken forget_job_;
+    core::CancelToken closing_;               // cancelled when the browser goes
     std::unique_ptr<Thumbnails> thumbnails_;  // before the views that draw them
     InfoPane info_pane_;                      // the same: every view draws it
     fs::DirectoryWatcher& watcher_;

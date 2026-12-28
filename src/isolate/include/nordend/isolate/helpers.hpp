@@ -76,8 +76,10 @@ public:
     // An archive's entries, and one entry's bytes written to out, by a helper; the time allowed
     // grows with the archive (a tar.gz is inflated from its start). Thread-safe. The helper that
     // wrote an entry is ended, and out (a new, empty file) must then hold what it said.
+    // stopped, when set, is asked every kStopCheck: true ends the helper.
     [[nodiscard]] archive::Listing list_archive(const std::filesystem::path& path,
-                                                const archive::Limits& limits);
+                                                const archive::Limits& limits,
+                                                const archive::Stopped& stopped = {});
     [[nodiscard]] archive::Read read_archive_entry(const std::filesystem::path& path,
                                                    archive::Format format,
                                                    const archive::Entry& entry, int out,

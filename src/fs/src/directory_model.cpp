@@ -466,11 +466,12 @@ void DirectoryModel::load_archive() {
     refresh_running_ = true;
     refresh_job_ = pool_.submit(
         core::Priority::visible,
-        [path = path_, mime = options_.mime](const core::CancelToken& /*token*/) {
+        [path = path_, mime = options_.mime](const core::CancelToken& token) {
             Found found;
             found.where = find_archive(path);
             if (found.where) {
-                found.tree = archive_tree(found.where->archive, mime.get());
+                found.tree = archive_tree(found.where->archive, mime.get(),
+                                          [&token] { return token.cancelled(); });
                 if (const std::vector<Entry>* entries = found.tree->folder(found.where->inner)) {
                     found.entries = *entries;
                     for (Entry& entry : found.entries) {

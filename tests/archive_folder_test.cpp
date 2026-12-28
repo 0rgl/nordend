@@ -4,16 +4,19 @@
 #include "nordend/fs/archive_folder.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -21,6 +24,7 @@
 
 #include <doctest/doctest.h>
 
+#include "in_process_lister.hpp"
 #include "nordend/archive/archive.hpp"
 #include "nordend/core/event_loop.hpp"
 #include "nordend/core/worker_pool.hpp"
@@ -217,13 +221,120 @@ TEST_CASE(
     CHECK(mime->name(text->mime) == "text/plain");
 }
 
+TEST_CASE("archive folders: a listing no longer wanted ends, and its tree is not kept") {
+    const TempDir dir;
+    fs::copy_file(kArchives / "basic.zip", dir.path / "basic.zip");
+    nordend::fs::forget_archive_trees();
+
+    struct RestoreLister {
+        ~RestoreLister() { nordend::archive::set_lister(list_in_process); }
+    };
+
+    const RestoreLister restore;
+    std::atomic<int> started{0};
+    std::atomic<int> ended{0};
+    // As a slow share: it goes on until it is stopped, 20 s at most.
+    nordend::archive::set_lister([&](const fs::path& /*path*/, const nordend::archive::Limits&,
+                                     const nordend::archive::Stopped& stopped) {
+        ++started;
+        for (int i = 0; i < 2000 && !(stopped && stopped()); ++i) {
+            std::this_thread::sleep_for(10ms);
+        }
+        ++ended;
+        return Listing{.format = Format::unknown,
+                       .failure = nordend::archive::Failure::unreadable,
+                       .detail = "stopped",
+                       .entries = {}};
+    });
+    const auto begun = std::chrono::steady_clock::now();
+    const auto wait_for_start = [&](int count) {
+        while (started < count && std::chrono::steady_clock::now() - begun < 10s) {
+            std::this_thread::sleep_for(1ms);
+        }
+        REQUIRE(started == count);
+    };
+
+    SUBCASE("a preview") {
+        const nordend::core::CancelToken token;
+        auto summary = std::async(std::launch::async, [&] {
+            return nordend::preview::summarize(dir.path / "basic.zip", "application/zip",
+                                               nordend::preview::Kind::archive, nullptr, token);
+        });
+        wait_for_start(1);
+        token.cancel();
+        CHECK(summary.get().archive.has_value());
+    }
+    SUBCASE("a tar.gz over 3 GiB is not listed for the info pane") {
+        const nordend::core::CancelToken token;
+        token.cancel();  // a listing would end at once
+        const auto listed = [&](const char* name, std::string_view type, std::uintmax_t size) {
+            const fs::path archive = dir.path / name;
+            std::ofstream{archive}.flush();
+            fs::resize_file(archive, size);  // sparse
+            return nordend::preview::summarize(archive, type, nordend::preview::Kind::archive,
+                                               nullptr, token)
+                .archive.has_value();
+        };
+        constexpr std::uintmax_t kMost = std::uintmax_t{3} << 30;
+        CHECK_FALSE(listed("big.tar.gz", "application/x-compressed-tar", kMost + 1));
+        CHECK(started == 0);
+        CHECK(listed("big.zip", "application/zip", kMost + 1));
+        --started;
+        --ended;
+        CHECK(listed("most.tar.gz", "application/x-compressed-tar", kMost));
+    }
+    SUBCASE("a folder in it, with the window closed") {
+        EventLoop loop;
+        WorkerPool pool{loop, 1};
+        nordend::fs::DirectoryWatcher watcher{loop};
+        DirectoryModel model{loop, pool, watcher, nordend::fs::MimeDatabase::load(), 10ms};
+        model.open(dir.path / "basic.zip");
+        REQUIRE(run_until(loop, [&] { return started == 1; }));
+    }
+    SUBCASE("extracting here, with the window closed") {
+        EventLoop loop;
+        WorkerPool pool{loop, 1};
+        nordend::fs::DirectoryWatcher watcher{loop};
+        nordend::views::Browser browser{loop,    pool,
+                                        watcher, nordend::fs::MimeDatabase::load(),
+                                        [] {},   [](nordend::ui::CursorShape) {}};
+        browser.extract_here(dir.path / "basic.zip");
+        wait_for_start(1);
+    }
+    SUBCASE("extracting, then Stop") {
+        fs::create_directory(dir.path / "out");
+        const nordend::core::CancelToken token;
+        auto extracted = std::async(std::launch::async, [&] {
+            return nordend::fs::run_extract({.kind = nordend::fs::TransferKind::copy,
+                                             .source = dir.path / "basic.zip",
+                                             .names = {"notes.txt"},
+                                             .destination = dir.path / "out",
+                                             .force_copy = false,
+                                             .from_archive = true},
+                                            token, {});
+        });
+        wait_for_start(1);
+        token.cancel();
+        const nordend::fs::TransferResult result = extracted.get();
+        CHECK(result.cancelled);
+        CHECK(result.refused.empty());
+        CHECK(fs::is_empty(dir.path / "out"));
+    }
+    CHECK(ended == 1);
+    CHECK(std::chrono::steady_clock::now() - begun < 10s);
+
+    nordend::archive::set_lister(list_in_process);
+    CHECK(nordend::fs::archive_tree(dir.path / "basic.zip", nullptr)->failure() ==
+          nordend::archive::Failure::none);
+}
+
 TEST_CASE("archive folders: what an archive holds, for Quick Look and the info pane") {
     TempDir dir;
     fs::copy_file(kArchives / "basic.zip", dir.path / "basic.zip");
     nordend::fs::forget_archive_trees();
     const std::shared_ptr<const nordend::fs::MimeDatabase> mime = nordend::fs::MimeDatabase::load();
     const nordend::preview::Archive held =
-        nordend::preview::read_archive(dir.path / "basic.zip", mime, 2);
+        nordend::preview::read_archive(dir.path / "basic.zip", mime, 2, {});
     CHECK(held.format == Format::zip);
     CHECK(held.failure == nordend::archive::Failure::none);
     CHECK(held.totals.files == 5);
@@ -246,11 +357,11 @@ TEST_CASE("archive folders: what an archive holds, for Quick Look and the info p
 
     // Encrypted entries are counted, never opened.
     fs::copy_file(kArchives / "aes.zip", dir.path / "aes.zip");
-    CHECK(nordend::preview::read_archive(dir.path / "aes.zip", mime, 0).totals.encrypted == 1);
+    CHECK(nordend::preview::read_archive(dir.path / "aes.zip", mime, 0, {}).totals.encrypted == 1);
     // Not an archive: said.
     dir.write("fake.zip", "not a zip at all");
     const nordend::preview::Archive fake =
-        nordend::preview::read_archive(dir.path / "fake.zip", mime, 12);
+        nordend::preview::read_archive(dir.path / "fake.zip", mime, 12, {});
     CHECK(fake.failure == nordend::archive::Failure::not_archive);
     CHECK(fake.top.empty());
 }

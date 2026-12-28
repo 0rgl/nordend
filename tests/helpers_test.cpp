@@ -671,6 +671,21 @@ TEST_CASE("helpers: the helper lists and reads archives in its cage as this proc
     CHECK(helpers.running() == 1);
 }
 
+TEST_CASE("helpers: a listing no longer wanted ends its helper") {
+    isolate::HelperOptions options = fake("hang");
+    options.timeout = std::chrono::seconds{10};  // never reached: the stop comes first
+    isolate::Helpers helpers{options};
+    const fs::path archive = fs::path{NORDEND_TEST_DATA} / "archive" / "pax.tar.gz";
+    const auto start = std::chrono::steady_clock::now();
+    const nordend::archive::Listing listing = helpers.list_archive(archive, {}, [start] {
+        return std::chrono::steady_clock::now() - start > std::chrono::milliseconds{150};
+    });
+    CHECK(listing.failure == nordend::archive::Failure::unreadable);
+    CHECK(listing.detail == "stopped");
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds{2});
+    CHECK(helpers.running() == 0);
+}
+
 TEST_CASE("helpers: a sequence reads a tar.gz's entries in one helper, as this process does") {
     auto helpers = std::make_shared<isolate::Helpers>(real(2));
     const fs::path archive = fs::path{NORDEND_TEST_DATA} / "archive" / "pax.tar.gz";

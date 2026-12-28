@@ -672,7 +672,11 @@ archive::Listing listing_failure(archive::Failure failure, std::string detail) {
 }  // namespace
 
 archive::Listing Helpers::list_archive(const std::filesystem::path& path,
-                                       const archive::Limits& limits) {
+                                       const archive::Limits& limits,
+                                       const archive::Stopped& stopped) {
+    if (stopped && stopped()) {
+        return listing_failure(archive::Failure::unreadable, "stopped");  // not worth a helper
+    }
     const int file = open_regular(path);
     if (file < 0) {
         return listing_failure(archive::Failure::unreadable, errno_text());
@@ -720,7 +724,7 @@ archive::Listing Helpers::list_archive(const std::filesystem::path& path,
     std::string why;
     const std::array<int, 1> fds{file};
     const bool done = run(std::as_bytes(std::span{&message, 1}), fds, accept, why,
-                          archive_timeout(options_.timeout, file, 0));
+                          archive_timeout(options_.timeout, file, 0), false, stopped);
     ::close(file);
     if (!done) {
         return listing_failure(archive::Failure::unreadable, std::move(why));
@@ -928,10 +932,11 @@ void use_engines(const engines::Registry& registry, HelperOptions options) {
     }
     if (const engines::Engine* engine = first_showing(engines::Shows::archive)) {
         std::shared_ptr<Helpers> helpers = helpers_of(*engine);
-        archive::set_lister(
-            [helpers](const std::filesystem::path& path, const archive::Limits& limits) {
-                return helpers->list_archive(path, limits);
-            });
+        archive::set_lister([helpers](const std::filesystem::path& path,
+                                      const archive::Limits& limits,
+                                      const archive::Stopped& stopped) {
+            return helpers->list_archive(path, limits, stopped);
+        });
         archive::set_entry_reader([helpers](const std::filesystem::path& path,
                                             archive::Format format, const archive::Entry& entry,
                                             int out, std::uint64_t max_bytes) {

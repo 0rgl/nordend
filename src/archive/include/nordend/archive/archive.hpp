@@ -77,7 +77,10 @@ struct Listing {
 
 // Reading archives goes through the engine that reads them (isolate::use_engines sets these;
 // tests set in-process ones). Without one, every archive is "unavailable".
-using Lister = std::function<Listing(const std::filesystem::path& archive, const Limits& limits)>;
+// stopped, when set, is asked while the archive is read: true gives up, as unreadable.
+using Stopped = std::function<bool()>;
+using Lister = std::function<Listing(const std::filesystem::path& archive, const Limits& limits,
+                                     const Stopped& stopped)>;
 
 struct Read {
     Failure failure{Failure::none};
@@ -93,7 +96,8 @@ void set_lister(Lister lister);
 void set_entry_reader(EntryReader reader);
 
 // Thread-safe; an unreadable failure ("no engine reads archives") when none is set.
-[[nodiscard]] Listing list_archive(const std::filesystem::path& archive, const Limits& limits = {});
+[[nodiscard]] Listing list_archive(const std::filesystem::path& archive, const Limits& limits = {},
+                                   const Stopped& stopped = {});
 [[nodiscard]] Read read_archive_entry(const std::filesystem::path& archive, Format format,
                                       const Entry& entry, int out, std::uint64_t max_bytes);
 

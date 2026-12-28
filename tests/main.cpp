@@ -13,6 +13,7 @@
 
 #include <doctest/doctest.h>
 
+#include "in_process_lister.hpp"
 #include "nordend/archive/archive.hpp"
 #include "nordend/engines/engines.hpp"
 #include "nordend/formats/archive/archive.hpp"
@@ -70,19 +71,7 @@ int main(int argc, char** argv) {
     nordend::text::set_pdf_loader([](const std::filesystem::path& path) {
         return nordend::formats::document::load_pdf_info(path);
     });
-    nordend::archive::set_lister(
-        [](const std::filesystem::path& path, const nordend::archive::Limits& limits) {
-            const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-            if (fd < 0) {
-                return nordend::archive::Listing{.format = nordend::archive::Format::unknown,
-                                                 .failure = nordend::archive::Failure::unreadable,
-                                                 .detail = "it could not be opened",
-                                                 .entries = {}};
-            }
-            nordend::archive::Listing listing = nordend::formats::archive::list(fd, limits);
-            ::close(fd);
-            return listing;
-        });
+    nordend::archive::set_lister(list_in_process);
     nordend::archive::set_entry_reader(
         [](const std::filesystem::path& path, nordend::archive::Format format,
            const nordend::archive::Entry& entry, int out, std::uint64_t max_bytes) {

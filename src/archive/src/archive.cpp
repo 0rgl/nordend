@@ -44,7 +44,8 @@ void set_entry_reader(EntryReader reader) {
     current_reader = std::move(reader);
 }
 
-Listing list_archive(const std::filesystem::path& archive, const Limits& limits) {
+Listing list_archive(const std::filesystem::path& archive, const Limits& limits,
+                     const Stopped& stopped) {
     Lister lister;
     {
         const std::scoped_lock lock{engine_mutex};
@@ -56,7 +57,7 @@ Listing list_archive(const std::filesystem::path& archive, const Limits& limits)
                 .detail = kNoEngine,
                 .entries = {}};
     }
-    return lister(archive, limits);
+    return lister(archive, limits, stopped);
 }
 
 Read read_archive_entry(const std::filesystem::path& archive, Format format, const Entry& entry,

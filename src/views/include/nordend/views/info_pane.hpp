@@ -117,9 +117,10 @@ public:
 
     [[nodiscard]] bool has_toggle() const noexcept { return toggle_.width > 0.0F; }
 
-private:
-    // No summary (inside an archive: nothing to read from disk).
+    // No summary, and none being read: inside an archive, and before a share is disconnected.
     void forget_summary();
+
+private:
     // Reads path's summary unless it is the one shown or on its way (types: an archive's).
     void request(const std::filesystem::path& path, std::int64_t modified_ns, std::string mime,
                  preview::Kind kind, std::shared_ptr<const fs::MimeDatabase> types);
