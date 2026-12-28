@@ -12,7 +12,7 @@
   <a href="https://github.com/0rgl/nordend/releases/tag/v0.20.0"><img src="https://img.shields.io/badge/release-v0.20.0-2a6a9e" alt="release v0.20.0"></a>
   <img src="https://img.shields.io/badge/C%2B%2B-23-00599C?logo=cplusplus&logoColor=white" alt="C++23">
   <img src="https://img.shields.io/badge/Wayland-native-FFBC00?logo=wayland&logoColor=black" alt="Wayland native">
-  <img src="https://img.shields.io/badge/tests-1459%20%C2%B7%20ASan%20%C2%B7%20TSan-4B32C3" alt="1459 tests, ASan, TSan">
+  <img src="https://img.shields.io/badge/tests-1464%20%C2%B7%20ASan%20%C2%B7%20TSan-4B32C3" alt="1464 tests, ASan, TSan">
   <img src="https://img.shields.io/badge/fuzzed-15%20parsers-c0392b" alt="15 parsers fuzzed">
   <a href="https://github.com/0rgl/nordend/actions/workflows/ci.yml"><img src="https://github.com/0rgl/nordend/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <img src="https://img.shields.io/badge/license-MIT-3DA639" alt="MIT license">
@@ -414,7 +414,7 @@ Everything it does, area by area: [docs/features.md](docs/features.md).
 |---|---|
 | Binary | **11.6 MB** (9.70 MB stripped), x86-64 (Fedora 45, GCC 16); the decoders and the text and archive readers in `nordend-preview`, 1.75 MB, a separate caged helper; the file chooser's service `nordend-portal`, 2.21 MB, started only when an application asks |
 | Libraries | 16 direct (the helper 8, the service 6); no GTK, no Qt, no GLib |
-| Code | about 133 000 lines of C++, 83 000 of tests (1459 test cases, under ASan and TSan too) |
+| Code | about 133 000 lines of C++, 83 000 of tests (1464 test cases, under ASan and TSan too) |
 | Memory | **21 MB** of its own at start (21.2 MB anonymous); pictures are decoded in the helpers, which give their memory back after a quiet second |
 | Idle | **0 CPU**: nothing is drawn while nothing moves |
 
