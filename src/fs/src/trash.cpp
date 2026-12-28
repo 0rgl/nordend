@@ -244,6 +244,13 @@ private:
         }
     }
 
+    // TransferResult::settled.
+    void settle(const std::string& name) {
+        if (request_.undo) {
+            result_.settled.push_back(request_.source / name);
+        }
+    }
+
     void error(const std::string& where, const std::error_code& code) {
         result_.errors.push_back(std::format("{}: {}", where, code.message()));
     }
@@ -434,6 +441,9 @@ TransferResult Trasher::run() {
                 folder < 0 ? std::nullopt : status_of(item, folder);
             if (!info) {
                 error(name, folder < 0 ? unopened : last_error());
+                if (is_gone(source_ / name)) {
+                    settle(name);
+                }
                 continue;
             }
             if (within(trash_path, source_ / name)) {
@@ -482,8 +492,14 @@ TransferResult Trasher::run() {
         }
         result_.placed.push_back(name);
         result_.items.push_back({.from = source_ / name, .to = *trashed});
+        settle(name);
         for (const std::string& sidecar : group.sidecars) {
-            static_cast<void>(trash_item(group.folder, sidecar));
+            if (trash_item(group.folder, sidecar)) {
+                settle(group.path(sidecar));
+            } else if (request_.undo) {
+                const std::filesystem::path stays = request_.source / group.path(sidecar);
+                result_.left.push_back({.from = stays, .to = stays});
+            }
         }
     }
     if (!folders_.empty()) {
@@ -1002,6 +1018,12 @@ private:
         }
     }
 
+    void settle(const std::filesystem::path& item) {
+        if (request_.undo) {
+            result_.settled.push_back(item);
+        }
+    }
+
     void error(const std::string& where, const std::error_code& code) {
         result_.errors.push_back(std::format("{}: {}", where, code.message()));
     }
@@ -1145,6 +1167,9 @@ TransferResult Restorer::run() {
         const std::expected<Found, std::string> found = trash.find(item);
         if (!found) {
             result_.errors.push_back(found.error());
+            if (is_gone(item)) {
+                settle(item);
+            }
             continue;
         }
         groups.push_back({.item = *found, .sidecars = trash.sidecars(*found, request_.undo)});
@@ -1369,6 +1394,7 @@ TransferResult Restorer::run() {
             continue;  // the photo stays: its sidecars stay with it
         }
         keep_own(directory / name, group.item.directory);
+        settle(group.item.item);
         result_.placed.push_back(name);
         for (const Found& sidecar : group.sidecars) {
             const std::string to =
@@ -1376,6 +1402,9 @@ TransferResult Restorer::run() {
             const bool sidecar_taken = taken(to);
             if (placed(put_back(sidecar, directory, to, replace), sidecar_taken)) {
                 keep_own(directory / to);
+                settle(sidecar.item);
+            } else if (request_.undo) {
+                result_.left.push_back({.from = directory / to, .to = sidecar.item});
             }
         }
         result_.replaced += same_file ? 1 : 0;
@@ -1416,6 +1445,8 @@ private:
     bool swap_one(const KeptFile& file, Files sidecars);
     // The old files take free names next to those in their places, which stay.
     void keep_both(const KeptFile& file, Files sidecars);
+
+    void settle(const KeptFile& file) { result_.settled.push_back(file.key()); }
 
     void error(const KeptFile& file, const std::error_code& code) {
         result_.errors.push_back(
@@ -1495,13 +1526,22 @@ bool Swapper::swap_one(const KeptFile& file, Files sidecars) {
         if (found == InTrash::no_disk) {
             result_.errors.push_back(no_disk_text(file));
         }
-        result_.gone += found == InTrash::gone ? 1 : 0;
+        if (found == InTrash::gone) {
+            ++result_.gone;
+            settle(file);  // it stays, and its sidecars with it
+            std::ranges::for_each(sidecars, [this](const KeptFile& sidecar) { settle(sidecar); });
+        }
         if (found != InTrash::here) {
             return false;
         }
     }
     const std::optional<struct stat> there = status_of(file.to);
     if (!there && file.trashed.empty()) {
+        if (!is_gone(file.to)) {
+            error(file, std::make_error_code(std::errc::no_such_file_or_directory));
+            return false;
+        }
+        settle(file);
         return true;
     }
     if (there && !is_still(file.to, file.there)) {
@@ -1528,6 +1568,7 @@ bool Swapper::swap_one(const KeptFile& file, Files sidecars) {
         error(file, trashed.error());
         return false;
     }
+    settle(file);
     ++result_.files_done;
     if (!file.trashed.empty() && !back_) {
         back_ = file.to;
@@ -1563,11 +1604,18 @@ void Swapper::keep_both(const KeptFile& file, Files sidecars) {
     }
     back_ = folder / free;
     ++result_.files_done;
+    settle(file);
+    for (const KeptFile& sidecar : sidecars) {
+        if (!std::ranges::contains(along, &sidecar)) {
+            settle(sidecar);  // it stays with the photo it came with
+        }
+    }
     for (std::size_t i = 0; i < along.size(); ++i) {
         const std::filesystem::path place = folder / sidecar_name(names[i], name, free);
         if (const std::error_code failed = take_back(*along[i], place, false)) {
             error(*along[i], failed);
         } else {
+            settle(*along[i]);
             ++result_.files_done;
         }
     }

@@ -3248,6 +3248,8 @@ void Browser::transfer_done(fs::TransferId id, const fs::TransferRequest& reques
         done.items.insert(done.items.end(), result.items.begin(), result.items.end());
         done.strangers.insert(done.strangers.end(), result.strangers.begin(),
                               result.strangers.end());
+        done.settled.insert(done.settled.end(), result.settled.begin(), result.settled.end());
+        done.left.insert(done.left.end(), result.left.begin(), result.left.end());
         done.replaced += result.replaced;
         done.kept.insert(done.kept.end(), result.kept.begin(), result.kept.end());
         done.changed_names.insert(done.changed_names.end(), result.changed_names.begin(),
@@ -3275,6 +3277,10 @@ void Browser::transfer_done(fs::TransferId id, const fs::TransferRequest& reques
                     redo_.reset();
                     superseded_ = undoing_;
                 }
+            }
+            if (completed.purpose != Purpose::user && !superseded_) {
+                leave_unfinished(completed.purpose == Purpose::undo ? undo_ : redo_,
+                                 completed.settled, std::move(completed.left));
             }
             record({.kind = completed.kind,
                     .items = std::move(completed.items),
@@ -3959,9 +3965,10 @@ void Browser::recheck_results(const fs::TransferRequest& request,
 
 void Browser::record(FileOperation operation, Purpose purpose, bool failed) {
     // Transfers were looked at as each was done; these are not transfers.
-    if (operation.kind == FileOperation::Kind::rename ||
-        operation.kind == FileOperation::Kind::create ||
-        operation.kind == FileOperation::Kind::permissions) {
+    const bool transfer = operation.kind != FileOperation::Kind::rename &&
+                          operation.kind != FileOperation::Kind::create &&
+                          operation.kind != FileOperation::Kind::permissions;
+    if (!transfer) {
         std::vector<std::filesystem::path> changed;
         for (const fs::PlacedItem& item : operation.items) {
             changed.push_back(item.from);
@@ -3985,7 +3992,6 @@ void Browser::record(FileOperation operation, Purpose purpose, bool failed) {
         }
         if (back == 0) {
             show_message(cannot_undo(gone), false);
-            (purpose == Purpose::undo ? undo_ : redo_).reset();
             return;
         }
         // Old files came back, but no new one was there to go: nothing to do again.
@@ -4005,17 +4011,18 @@ void Browser::record(FileOperation operation, Purpose purpose, bool failed) {
             remember(std::move(operation));
             return;
         case Purpose::undo:
-            if (!superseded_) {
-                redo_ = nothing ? std::nullopt : std::optional{std::move(operation)};
-                undo_.reset();
+        case Purpose::redo: {
+            if (superseded_) {
+                break;
+            }
+            if (!transfer) {
+                (purpose == Purpose::undo ? undo_ : redo_).reset();
+            }
+            if (!nothing) {
+                add_part(purpose == Purpose::undo ? redo_ : undo_, std::move(operation));
             }
             break;
-        case Purpose::redo:
-            if (!superseded_ && !nothing) {
-                undo_ = std::move(operation);
-            }
-            redo_.reset();
-            break;
+        }
     }
     if (!failed) {  // otherwise the transfer's own message says what went wrong
         std::string message = purpose == Purpose::undo ? core::trf("Undone: {}", what)

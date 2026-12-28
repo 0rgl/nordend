@@ -71,6 +71,9 @@ inline bool sidecars_unknown(const std::error_code& unread) {
     return unread && unread != std::errc::permission_denied;
 }
 
+// path is not there, though its folder is: else its disk may only be unmounted.
+bool is_gone(const std::filesystem::path& path);
+
 // Items of one folder, below the request's ("" for that folder itself).
 struct ItemsIn {
     std::string folder;

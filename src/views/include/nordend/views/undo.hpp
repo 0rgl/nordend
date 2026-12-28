@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -40,6 +42,15 @@ struct FileOperation {
     std::vector<fs::ChangedName> changed_names{};
     std::size_t changed_names_lost{0};
 };
+
+// Leaves in operation what its undo or redo did not finish, for the next one: all but settled, and
+// left (both as in fs::TransferResult). Empty when that is nothing.
+void leave_unfinished(std::optional<FileOperation>& operation,
+                      const std::vector<std::filesystem::path>& settled,
+                      std::vector<fs::PlacedItem> left);
+
+// Adds the next part of an undo or a redo done in several.
+void add_part(std::optional<FileOperation>& operation, FileOperation part);
 
 // What takes a move's items and kept files back where they came from, under the names they had: one
 // transfer for each pair of folders, the kept files apart, in the order to run them (newest_first).

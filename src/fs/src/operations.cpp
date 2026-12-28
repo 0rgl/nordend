@@ -681,6 +681,12 @@ int open_to_read(int at) {
     return fd < 0 && errno == ENOENT ? openat(at, ".", flags) : fd;  // no /proc
 }
 
+bool is_gone(const std::filesystem::path& path) {
+    struct stat info{};
+    return lstat(path.c_str(), &info) != 0 && errno == ENOENT &&
+           lstat(path.parent_path().c_str(), &info) == 0;
+}
+
 std::vector<std::string> names_at(int at, std::error_code& error) {
     std::vector<std::string> names;
     const int fd = open_to_read(at);
