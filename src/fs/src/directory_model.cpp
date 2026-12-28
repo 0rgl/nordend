@@ -76,6 +76,26 @@ void drop_unlisted(const std::filesystem::path& path, const std::vector<std::str
     }
 }
 
+// Calls visit for every entry of listing, those left out too.
+template <class Visit>
+void visit_all(const Listing& listing, Visit visit) {
+    std::ranges::for_each(listing.entries(), visit);
+    std::ranges::for_each(listing.hidden(), visit);
+}
+
+// Those of names that listing has. The views are of names.
+template <class Names>
+std::unordered_set<std::string_view> listed_among(const Listing& listing, const Names& names) {
+    const std::unordered_set<std::string_view> wanted(names.begin(), names.end());
+    std::unordered_set<std::string_view> listed;
+    visit_all(listing, [&](const Entry& entry) {
+        if (const auto it = wanted.find(entry.name); it != wanted.end()) {
+            listed.insert(*it);
+        }
+    });
+    return listed;
+}
+
 }  // namespace
 
 DirectoryModel::DirectoryModel(core::EventLoop& loop, core::WorkerPool& pool,
@@ -96,7 +116,6 @@ void DirectoryModel::open(std::filesystem::path path) {
     path_ = std::move(path);
     search_ = search_place(path_);
     listing_.clear();
-    names_.clear();
     error_.clear();
     phone_ = false;
     phone_root_ = false;
@@ -190,7 +209,6 @@ void DirectoryModel::add_chunk(std::vector<Entry> chunk) {
     ModelChange change;
     change.added.reserve(chunk.size());
     for (const Entry& entry : chunk) {
-        names_.insert(entry.name);
         change.added.push_back(entry.name);
     }
     listing_.add(std::move(chunk));
@@ -382,15 +400,17 @@ void DirectoryModel::search_changed() {
             for (const Entry& entry : found.again.entries) {
                 seen.insert(entry.name);
             }
-            for (const std::string& name : names_) {
-                if (!seen.contains(name) && found.changed.covers(name)) {
-                    names.push_back(name);
+            visit_all(listing_, [&](const Entry& entry) {
+                if (!seen.contains(entry.name) && found.changed.covers(entry.name)) {
+                    names.push_back(entry.name);
                     entries.emplace_back(std::nullopt);
                 }
-            }
-            std::size_t listed = names_.size() - names.size();
+            });
+            const std::unordered_set<std::string_view> before = listed_among(listing_, seen);
+            std::size_t listed =
+                listing_.entries().size() + listing_.hidden().size() - names.size();
             for (Entry& entry : found.again.entries) {
-                if (!names_.contains(entry.name)) {
+                if (!before.contains(entry.name)) {
                     if (listed == kMaxSearchResults) {
                         set_truncated(true);
                         continue;
@@ -511,7 +531,6 @@ void DirectoryModel::load_archive() {
             ModelChange change;
             change.added.reserve(entries->size());
             for (const Entry& entry : *entries) {
-                names_.insert(entry.name);
                 change.added.push_back(entry.name);
             }
             listing_.add(std::move(found.entries));
@@ -632,34 +651,39 @@ void DirectoryModel::apply_trash(TrashListing listing) {
 
 ModelChange DirectoryModel::replace_all(
     std::vector<Entry> entries, const std::function<bool(const std::string& name)>& changed) {
-    std::unordered_map<std::string_view, const Entry*> listed;
+    struct Before {
+        const Entry* entry;
+        bool present{false};
+    };
+
+    std::unordered_map<std::string_view, Before> listed;
     listed.reserve(listing_.entries().size() + listing_.hidden().size());
-    for (const auto* list : {&listing_.entries(), &listing_.hidden()}) {
-        for (const Entry& entry : *list) {
-            listed.emplace(entry.name, &entry);
-        }
-    }
+    visit_all(listing_, [&listed](const Entry& entry) {
+        listed.emplace(entry.name, Before{.entry = &entry});
+    });
     ModelChange change;
     std::vector<Entry> present;
-    names_.clear();
     for (Entry& entry : entries) {
-        names_.insert(entry.name);
         const auto before = listed.find(entry.name);
         if (before == listed.end()) {
             change.added.push_back(entry.name);
             present.push_back(std::move(entry));
-        } else if ((changed && changed(entry.name)) || before->second->size != entry.size ||
-                   before->second->modified_ns != entry.modified_ns ||
-                   before->second->kind != entry.kind || before->second->mode != entry.mode) {
+            continue;
+        }
+        before->second.present = true;
+        const Entry& was = *before->second.entry;
+        if ((changed && changed(entry.name)) || was.size != entry.size ||
+            was.modified_ns != entry.modified_ns || was.kind != entry.kind ||
+            was.mode != entry.mode) {
             change.updated.push_back(entry.name);
             present.push_back(std::move(entry));
         }
     }
     std::unordered_set<std::string> gone;
-    for (const auto& [name, entry] : listed) {
-        if (!names_.contains(entry->name)) {
-            gone.insert(entry->name);
-            change.removed.push_back(entry->name);
+    for (const auto& [name, before] : listed) {
+        if (!before.present) {
+            gone.emplace(name);
+            change.removed.emplace_back(name);
         }
     }
     listing_.replace(gone, std::move(present));
@@ -686,7 +710,6 @@ void DirectoryModel::on_events(const std::vector<DirectoryEvent>& events) {
                 renames_.clear();
                 moved_away_.clear();
                 listing_.clear();
-                names_.clear();
                 notify(reset_change());
                 start_load();
                 return;
@@ -808,15 +831,15 @@ void DirectoryModel::apply(const std::vector<std::string>& names,
                            std::vector<std::optional<Entry>> entries,
                            const std::vector<std::pair<std::string, std::string>>& renames) {
     ModelChange change;
+    const std::unordered_set<std::string_view> listed = listed_among(listing_, names);
     std::unordered_set<std::string> gone;
     std::vector<Entry> present;
     for (std::size_t i = 0; i < names.size(); ++i) {
         const std::string& name = names[i];
         if (std::optional<Entry>& entry = entries[i]; entry.has_value()) {
-            (names_.contains(name) ? change.updated : change.added).push_back(name);
-            names_.insert(name);
+            (listed.contains(name) ? change.updated : change.added).push_back(name);
             present.push_back(std::move(entry.value()));
-        } else if (names_.erase(name) > 0) {
+        } else if (listed.contains(name)) {
             change.removed.push_back(name);
             gone.insert(name);
         }
@@ -851,10 +874,10 @@ void DirectoryModel::apply(const std::vector<std::string>& names,
         }
     }
     if (is_search() && !gone.empty()) {
-        const std::vector<Entry>& listed = listing_.entries();
+        const std::vector<Entry>& shown = listing_.entries();
         const auto first = std::ranges::find_if(
-            listed, [&gone](const Entry& entry) { return gone.contains(entry.name); });
-        change.gap = static_cast<std::size_t>(first - listed.begin());
+            shown, [&gone](const Entry& entry) { return gone.contains(entry.name); });
+        change.gap = static_cast<std::size_t>(first - shown.begin());
     }
     listing_.replace(gone, std::move(present));
     if (!change.added.empty() || !change.removed.empty() || !change.updated.empty() ||
@@ -881,7 +904,6 @@ void DirectoryModel::fail_with(std::error_code error, std::string problem) {
     error_ = error;
     problem_ = std::move(problem);
     listing_.clear();
-    names_.clear();
     notify(reset_change());
 }
 

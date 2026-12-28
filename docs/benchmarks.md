@@ -1310,6 +1310,20 @@ Columns, in milliseconds:
 - **+stat:** names plus type, size, date and link target for each entry, on one thread.
 - **sort:** sorting all entries by name (natural order, directories first).
 
+### 2026-12-28: no second copy of the names
+
+`DirectoryModel` on 100,000 files of 1 byte (`file_012345.txt`) in a Fedora 45 container, ext4, warm
+cache, median of 7. The heap is measured after the load; the CPU time is the loop thread's.
+
+| | before, C | after, C | before, pl_PL | after, pl_PL |
+|---|---:|---:|---:|---:|
+| heap | 24.0 MB | 16.2 MB | 33.9 MB | 26.2 MB |
+| load, CPU | 37.5 ms | 33.0 ms | 39.6 ms | 33.7 ms |
+| 1 changed file, CPU | 1.6 ms | 2.4 ms | 1.8 ms | 2.3 ms |
+| 1000 changed files, CPU | 3.6 ms | 5.3 ms | 3.5 ms | 5.3 ms |
+
+With 1000 files the heap goes from 0.26 to 0.19 MB in C.
+
 ### 2026-11-27: names sorted by the locale (#82)
 
 The generated 10k folder in a Fedora 45 container, warm cache, median of runs 2-20; `main`
