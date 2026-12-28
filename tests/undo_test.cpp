@@ -1176,5 +1176,6 @@ TEST_CASE("undo: a sidecar moved by itself does not follow a photo moved with it
     REQUIRE(moves.size() == 2);
     CHECK(moves[0].names == Names{"P.ORF.xmp"});  // the last first
     CHECK(moves[1].names == Names{"P.ORF"});
+    CHECK(moves[0].strangers.empty());
     CHECK(moves[1].strangers == std::vector<fs::path>{"/c/P.ORF.xmp"});
 }

@@ -7,12 +7,15 @@
 #include <functional>
 #include <iterator>
 #include <map>
+#include <string>
 #include <string_view>
 #include <sys/stat.h>
 #include <unordered_set>
 #include <utility>
+#include <vector>
 
 #include "nordend/core/i18n.hpp"
+#include "nordend/fs/operations.hpp"
 #include "nordend/fs/undo_batch.hpp"
 
 namespace nordend::views {
@@ -209,17 +212,27 @@ std::vector<fs::TransferRequest> move_back(const FileOperation& operation, bool 
             }
         }
     }
-    const auto stays = [&moves](const std::filesystem::path& sidecar) {
-        for (fs::TransferRequest& move : moves) {
-            if (move.source == sidecar.parent_path()) {
-                move.strangers.push_back(sidecar);
-            }
-        }
-    };
-    std::ranges::for_each(operation.strangers, stays);
+    // Sidecars that do not follow their photos, by folder.
+    std::map<std::filesystem::path, std::vector<std::string>> apart;
+    for (const std::filesystem::path& stranger : operation.strangers) {
+        apart[stranger.parent_path()].push_back(stranger.filename().string());
+    }
     for (const fs::PlacedItem& item : operation.items) {
-        if (item.to.extension() == ".xmp") {
-            stays(item.to);  // it has a place of its own to go to
+        if (item.to.extension() == ".xmp") {  // it has a place of its own to go to
+            apart[item.to.parent_path()].push_back(item.to.filename().string());
+        }
+    }
+    std::map<std::filesystem::path, fs::SidecarIndex> sidecars;
+    for (const auto& [folder, names] : apart) {
+        sidecars.emplace(folder, names);
+    }
+    for (fs::TransferRequest& move : moves) {
+        if (const auto it = sidecars.find(move.source); it != sidecars.end()) {
+            for (const std::string& name : move.names) {
+                for (const std::string& sidecar : it->second.of(name)) {
+                    move.strangers.push_back(move.source / sidecar);
+                }
+            }
         }
     }
     if (!redo) {
