@@ -132,6 +132,12 @@ skip_removable = true
 # to another program, and shares with files on the clipboard stay connected. Read live.
 disconnect_on_quit = true
 
+[notifications]
+# Show a desktop notification when a copy, move or other operation of 10 seconds or more ends, or
+# fails, and the Nordend window is not the active one. It never names files, folders or servers,
+# because it may be seen on the lock screen. Read live.
+long_operations = true
+
 [render]
 # Draw on the CPU through Mesa (llvmpipe) instead of the GPU. Slower; for machines without a
 # working GPU or when a GPU driver misbehaves. Read at start (`nordend --software` overrides it).

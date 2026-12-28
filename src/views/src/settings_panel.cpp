@@ -109,6 +109,8 @@ const char* label_of(ConfigKeyId id) {
             return core::translatable("Removable media");
         case ConfigKeyId::network_disconnect_on_quit:
             return core::translatable("Disconnect shares on quit");
+        case ConfigKeyId::notifications_long_operations:
+            return core::translatable("When a long operation ends");
         case ConfigKeyId::render_software:
             return core::translatable("Software rendering");
         case ConfigKeyId::terminal_args:
@@ -157,6 +159,9 @@ const char* section_title(std::string_view section) {
     }
     if (section == "network") {
         return core::translatable("Network");
+    }
+    if (section == "notifications") {
+        return core::translatable("Notifications");
     }
     return core::translatable("Rendering");
 }

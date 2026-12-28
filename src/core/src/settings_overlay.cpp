@@ -745,6 +745,9 @@ void apply_settings_overlay(const SettingsOverlay& overlay, Config& config) {
             case ConfigKeyId::network_disconnect_on_quit:
                 config.network.disconnect_on_quit = value.bool_value;
                 break;
+            case ConfigKeyId::notifications_long_operations:
+                config.notifications.long_operations = value.bool_value;
+                break;
             case ConfigKeyId::render_software:
                 config.render.software = value.bool_value;
                 break;
@@ -848,6 +851,9 @@ bool current_setting(const Config& config, ConfigKeyId id, SettingValue& value) 
             return true;
         case ConfigKeyId::network_disconnect_on_quit:
             value = SettingValue::from_bool(config.network.disconnect_on_quit);
+            return true;
+        case ConfigKeyId::notifications_long_operations:
+            value = SettingValue::from_bool(config.notifications.long_operations);
             return true;
         case ConfigKeyId::render_software:
             value = SettingValue::from_bool(config.render.software);

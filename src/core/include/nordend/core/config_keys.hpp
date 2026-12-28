@@ -56,6 +56,7 @@ enum class ConfigKeyId : std::uint8_t {
     thumbnails_skip,
     thumbnails_skip_removable,
     network_disconnect_on_quit,
+    notifications_long_operations,
     render_software,
     action,
     count,  // sentinel: keep last
@@ -366,6 +367,10 @@ inline constexpr std::array<ConfigKey, kConfigKeyCount> kConfigKeys{
         ConfigKeyId::network_disconnect_on_quit, "network", "disconnect_on_quit", true, true,
         core::translatable(
             "Disconnect network shares mounted by Nordend when the last window closes")),
+    ConfigKey::make_bool(
+        ConfigKeyId::notifications_long_operations, "notifications", "long_operations", true, true,
+        core::translatable("Show a notification when an operation of 10 seconds or more ends and "
+                           "the window is not active")),
     ConfigKey::make_bool(ConfigKeyId::render_software, "render", "software", false, false,
                          core::translatable("Draw on the CPU through Mesa instead of the GPU")),
     ConfigKey::make_table_array(ConfigKeyId::action, "action", true, "Custom context-menu actions"),

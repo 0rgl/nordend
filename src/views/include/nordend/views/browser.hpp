@@ -1015,6 +1015,18 @@ public:
         transfers_.set_working_handler(std::move(working));
     }
 
+    // The operations done until none was left, without those cancelled.
+    struct OperationsDone {
+        std::size_t count{0};
+        bool problems{false};  // something could not be done, or came with a warning
+        std::chrono::steady_clock::duration time{};
+    };
+
+    // Called when the last operation is done, unless all of them were cancelled.
+    void set_operations_done_handler(std::function<void(const OperationsDone&)> done) {
+        operations_done_handler_ = std::move(done);
+    }
+
     // Leaving a folder with at least this many entries (shown + hidden) schedules an idle heap
     // trim so freed listing and sort-key blocks return to the system.
     static constexpr std::size_t kLargeFolderTrimThreshold = 10000;
@@ -1369,6 +1381,7 @@ private:
                            const fs::TransferProgress& progress);
     void transfer_done(fs::TransferId id, const fs::TransferRequest& request,
                        const fs::TransferResult& result);
+    void count_operation(const fs::TransferResult& result, bool was_active);
     void sync_operations();
     [[nodiscard]] std::string transfer_summary() const;
     void set_initial_transfer_detail(std::string text);
@@ -1774,6 +1787,9 @@ private:
     };
 
     std::deque<Submitted> submitted_;
+    OperationsDone operations_done_;
+    std::chrono::steady_clock::time_point operation_started_;
+    std::function<void(const OperationsDone&)> operations_done_handler_;
     std::optional<fs::TransferId> active_transfer_;
     std::string active_detail_;
     float active_fraction_{-1.0F};
