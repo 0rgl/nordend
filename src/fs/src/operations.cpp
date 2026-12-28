@@ -702,6 +702,22 @@ bool Gone::operator()(const std::filesystem::path& path) {
     return it->second;
 }
 
+std::vector<std::string> photos_of(std::string_view xmp) {
+    constexpr std::string_view suffix = ".xmp";
+    if (!xmp.ends_with(suffix)) {
+        return {};
+    }
+    const std::string_view photo = xmp.substr(0, xmp.size() - suffix.size());
+    std::vector<std::string> photos{folded(photo)};
+    const auto [stem, extension] = split_last_extension(photo);
+    const std::size_t digits = stem.find_last_not_of("0123456789");
+    if (digits != std::string_view::npos && digits > 0 && stem[digits] == '_' &&
+        stem.size() - digits > 2) {
+        photos.push_back(folded(std::format("{}{}", stem.substr(0, digits), extension)));
+    }
+    return photos;
+}
+
 std::vector<std::string> names_at(int at, std::error_code& error) {
     std::vector<std::string> names;
     const int fd = open_to_read(at);

@@ -17,6 +17,7 @@
 #include "nordend/fs/extract.hpp"
 #include "nordend/fs/links.hpp"
 #include "nordend/fs/trash.hpp"
+#include "nordend/fs/undo_batch.hpp"
 
 namespace nordend::fs {
 namespace {
@@ -25,6 +26,32 @@ struct QueuedJob {
     TransferId id{0};
     TransferRequest request;
 };
+
+TransferResult run_one(const TransferRequest& request, const core::CancelToken& token,
+                       const TransferCallbacks& callbacks) {
+    switch (request.kind) {
+        case TransferKind::trash:
+            return run_trash(request, token, callbacks);
+        case TransferKind::restore:
+            return run_restore(request, token, callbacks);
+        case TransferKind::erase:
+        case TransferKind::empty_trash:
+            return run_erase(request, token, callbacks);
+        case TransferKind::copy:
+            // Out of an archive: extracted (0.9.0).
+            return find_archive(request.source) ? run_extract(request, token, callbacks)
+                                                : run_transfer(request, token, callbacks);
+        case TransferKind::move:
+            break;
+        case TransferKind::compress:
+            return run_compress(request, token, callbacks);
+        case TransferKind::swap:
+            return run_swap(request, token, callbacks);
+        case TransferKind::link:
+            return run_link(request, token, callbacks);
+    }
+    return run_transfer(request, token, callbacks);
+}
 
 }  // namespace
 
@@ -153,6 +180,9 @@ bool TransferQueue::cancel(TransferId id) {
         }
         dropped = std::make_shared<const TransferRequest>(std::move(it->request));
         shared_->jobs.erase(it);
+    }
+    if (dropped->batch) {
+        dropped->batch->stop();
     }
     loop_.post([this, alive = alive_, id, request = std::move(dropped)] {
         if (!*alive) {
@@ -357,35 +387,12 @@ void TransferQueue::work() {
             return resolution;
         };
 
-        TransferResult result;
-        switch (request->kind) {
-            case TransferKind::trash:
-                result = run_trash(*request, token, callbacks);
-                break;
-            case TransferKind::restore:
-                result = run_restore(*request, token, callbacks);
-                break;
-            case TransferKind::erase:
-            case TransferKind::empty_trash:
-                result = run_erase(*request, token, callbacks);
-                break;
-            case TransferKind::copy:
-                // Out of an archive: extracted (0.9.0).
-                result = find_archive(request->source) ? run_extract(*request, token, callbacks)
-                                                       : run_transfer(*request, token, callbacks);
-                break;
-            case TransferKind::move:
-                result = run_transfer(*request, token, callbacks);
-                break;
-            case TransferKind::compress:
-                result = run_compress(*request, token, callbacks);
-                break;
-            case TransferKind::swap:
-                result = run_swap(*request, token, callbacks);
-                break;
-            case TransferKind::link:
-                result = run_link(*request, token, callbacks);
-                break;
+        const auto run = [&token, &callbacks](const TransferRequest& now) {
+            return run_one(now, token, callbacks);
+        };
+        TransferResult result = request->batch ? request->batch->run(*request, run) : run(*request);
+        if (request->batch && token.cancelled()) {
+            request->batch->stop();  // also when it came too late for this one
         }
         {
             const std::scoped_lock lock{shared->mutex};

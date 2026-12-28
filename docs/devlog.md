@@ -118,6 +118,14 @@ event with the option on, 0.3 to 0.6 µs with it off.
   Escape dropped the rest. The worker reports what is done or gone for good
   (`TransferResult::settled`); anything it does not name counts as unfinished. A missing file is kept
   when its folder is missing too, or when `fstab` has a disk there that is not mounted (`Gone`).
+- The transfers of one undo share an `UndoBatch`. After Escape or a cancel none of the rest starts. A
+  file that was left keeps its place, so an older file pasted there under the same name waits with it.
+  Before, one paste from two disks could end with the files in each other's folders. The queue's thread
+  looks at this between transfers; sent one by one from the window, an operation started meanwhile could
+  get in between them.
+- An undo takes the last items first, also those that replaced nothing. A redo tells the trash which
+  files the undo swapped, so a photo gets its own sidecar back and not that of another photo with its
+  name.
 - A file that takes another's place in the trash gets a new deletion date, so a program that empties
   the trash by age does not delete it early.
 - A photo and its sidecars are undone together. An `.xmp` that only the old photo had stays with it.

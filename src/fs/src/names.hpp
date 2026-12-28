@@ -89,6 +89,10 @@ private:
 // TransferRequest::strangers, to look them up.
 std::unordered_set<std::string> strangers_of(const TransferRequest& request);
 
+// The photos whose darktable sidecar a file called xmp would be, folded: "a_01.jpg.xmp" is
+// "a_01.jpg"'s or, as a duplicate's, "a.jpg"'s. None for any other name.
+std::vector<std::string> photos_of(std::string_view xmp);
+
 // Items of one folder, below the request's ("" for that folder itself).
 struct ItemsIn {
     std::string folder;

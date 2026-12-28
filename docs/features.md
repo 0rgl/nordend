@@ -518,7 +518,8 @@ README's [What's next](../README.md#whats-next).
     ("1 replaced file cannot be brought back");
   - an undo or redo that was cancelled, skipped a question or met an error leaves the rest for the next
     Ctrl+Z or Ctrl+Shift+Z, which does not touch what is done; the part that went back can be redone
-    at once. What is gone for good is not tried again;
+    at once. Escape on a question, or cancelling, stops all that is left. An older file of the same
+    name waits until the newer one is back. What is gone for good is not tried again;
   - a permanent delete cannot be undone, and the status bar says so; what changed meanwhile
     (a file another program moved) is skipped and said;
   - an operation done while an undo or redo is on its way is what Ctrl+Z undoes next, as any

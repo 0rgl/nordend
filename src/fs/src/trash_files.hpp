@@ -2,6 +2,7 @@
 
 #include <expected>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -24,6 +25,9 @@ std::expected<TrashDir, std::error_code> ready_home_trash(const std::filesystem:
 // What relative paths in a trash's .trashinfo files start from: the top directory, or for the
 // home trash the folder it is in ($XDG_DATA_HOME).
 std::filesystem::path relative_base(const std::filesystem::path& trash);
+
+// What the .trashinfo of item, in a trash's files/, says; nullopt when there is none to read.
+std::optional<TrashInfo> info_of(const std::filesystem::path& item);
 
 // A name in a trash whose .trashinfo is written, complete, before anything goes there.
 struct TrashSlot {

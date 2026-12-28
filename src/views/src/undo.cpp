@@ -4,17 +4,22 @@
 #include <cstddef>
 #include <filesystem>
 #include <format>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <string_view>
 #include <sys/stat.h>
-#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
 #include "nordend/core/i18n.hpp"
+#include "nordend/fs/undo_batch.hpp"
 
 namespace nordend::views {
+
+std::vector<fs::PlacedItem> newest_first(const std::vector<fs::PlacedItem>& items) {
+    return {items.rbegin(), items.rend()};
+}
 
 std::vector<fs::KeptFile> newest_first(const std::vector<fs::KeptFile>& kept) {
     std::vector<fs::KeptFile> reversed;
@@ -103,32 +108,56 @@ void add_part(std::optional<FileOperation>& operation, FileOperation part) {
     operation->changed_names_lost += part.changed_names_lost;
 }
 
+namespace {
+
+template <typename File>
+std::vector<std::vector<File>> turns_of(std::vector<File> files, const auto& follows) {
+    std::vector<std::vector<File>> turns;
+    const auto beside_first = [&files](const File& file) {
+        return file.to.parent_path() == files.front().to.parent_path() &&
+               file.from.parent_path() == files.front().from.parent_path();
+    };
+    if (files.empty() || std::ranges::all_of(files, beside_first)) {
+        if (!files.empty()) {
+            turns.push_back(std::move(files));  // nearly always: names of one folder differ
+        }
+        return turns;
+    }
+    fs::PathSet from;
+    fs::PathSet to;
+    for (auto first = files.begin(); first != files.end();) {
+        const auto last = std::find_if_not(std::next(first), files.end(), follows);
+        if (turns.empty() || std::any_of(first, last, [&](const File& file) {
+                return from.meets(file.from.native()) || to.meets(file.to.native());
+            })) {
+            turns.emplace_back();
+            from = {};
+            to = {};
+        }
+        for (; first != last; ++first) {
+            from.add(first->from.native());
+            to.add(first->to.native());
+            turns.back().push_back(std::move(*first));
+        }
+    }
+    return turns;
+}
+
+}  // namespace
+
+std::vector<std::vector<fs::PlacedItem>> in_turns(std::vector<fs::PlacedItem> placed) {
+    return turns_of(std::move(placed), [](const fs::PlacedItem& /*item*/) { return false; });
+}
+
+std::vector<std::vector<fs::KeptFile>> in_turns(std::vector<fs::KeptFile> kept) {
+    return turns_of(std::move(kept), [](const fs::KeptFile& file) { return file.sidecar; });
+}
+
 std::vector<fs::TransferRequest> move_back(const FileOperation& operation, bool redo) {
     std::vector<fs::TransferRequest> moves;
     std::map<std::pair<std::filesystem::path, std::filesystem::path>, std::size_t> places;
-    std::unordered_map<std::string_view, std::size_t> move_of;  // by where an item is
-    for (const fs::PlacedItem& item : operation.items) {
-        const std::pair folders{item.to.parent_path(), item.from.parent_path()};
-        const auto [it, added] = places.try_emplace(folders, moves.size());
-        if (added) {
-            moves.push_back({.kind = fs::TransferKind::move,
-                             .source = folders.first,
-                             .names = {},
-                             .destination = folders.second,
-                             .make_destination = true});
-        }
-        fs::TransferRequest& move = moves[it->second];
-        std::string name = item.to.filename().string();
-        std::string before = item.from.filename().string();
-        if (name != before) {
-            move.new_names.emplace(name, std::move(before));
-        }
-        move.names.push_back(std::move(name));
-        move_of.emplace(item.to.native(), it->second);
-    }
-    places.clear();
-    const std::size_t items = moves.size();
-    for (const fs::KeptFile& file : newest_first(operation.kept)) {
+    std::map<std::string, std::size_t, std::less<>> move_of;  // by where an item is
+    const auto move_for = [&](const auto& file) {
         const std::pair folders{file.to.parent_path(), file.from.parent_path()};
         const auto [it, added] = places.try_emplace(folders, moves.size());
         if (added) {
@@ -138,17 +167,36 @@ std::vector<fs::TransferRequest> move_back(const FileOperation& operation, bool 
                              .destination = folders.second,
                              .make_destination = true});
         }
-        fs::TransferRequest& move = moves[it->second];
-        move.kept.push_back(file);
-        if (file.sidecar) {
-            continue;  // it follows its photo
-        }
+        return it->second;
+    };
+    const auto add_name = [](fs::TransferRequest& move, const auto& file) {
         std::string name = file.to.filename().string();
         std::string before = file.from.filename().string();
         if (name != before) {
             move.new_names.emplace(name, std::move(before));
         }
         move.names.push_back(std::move(name));
+    };
+    for (const std::vector<fs::PlacedItem>& turn : in_turns(newest_first(operation.items))) {
+        places.clear();
+        for (const fs::PlacedItem& item : turn) {
+            const std::size_t move = move_for(item);
+            add_name(moves[move], item);
+            if (!operation.changed_names.empty()) {
+                move_of.insert_or_assign(item.to.native(), move);
+            }
+        }
+    }
+    const std::size_t items = moves.size();
+    for (const std::vector<fs::KeptFile>& turn : in_turns(newest_first(operation.kept))) {
+        places.clear();
+        for (const fs::KeptFile& file : turn) {
+            fs::TransferRequest& move = moves[move_for(file)];
+            move.kept.push_back(file);
+            if (!file.sidecar) {
+                add_name(move, file);  // a sidecar follows its photo
+            }
+        }
     }
     for (const fs::ChangedName& changed : operation.changed_names) {
         std::string_view above = changed.path;
@@ -161,11 +209,17 @@ std::vector<fs::TransferRequest> move_back(const FileOperation& operation, bool 
             }
         }
     }
-    for (const std::filesystem::path& stranger : operation.strangers) {
+    const auto stays = [&moves](const std::filesystem::path& sidecar) {
         for (fs::TransferRequest& move : moves) {
-            if (move.source == stranger.parent_path()) {
-                move.strangers.push_back(stranger);
+            if (move.source == sidecar.parent_path()) {
+                move.strangers.push_back(sidecar);
             }
+        }
+    };
+    std::ranges::for_each(operation.strangers, stays);
+    for (const fs::PlacedItem& item : operation.items) {
+        if (item.to.extension() == ".xmp") {
+            stays(item.to);  // it has a place of its own to go to
         }
     }
     if (!redo) {
