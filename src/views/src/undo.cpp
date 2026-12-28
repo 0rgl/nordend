@@ -1,8 +1,10 @@
 #include "nordend/views/undo.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <filesystem>
 #include <format>
+#include <iterator>
 #include <map>
 #include <string_view>
 #include <sys/stat.h>
@@ -13,7 +15,21 @@
 
 namespace nordend::views {
 
-std::vector<fs::TransferRequest> move_back(const FileOperation& operation) {
+std::vector<fs::KeptFile> newest_first(const std::vector<fs::KeptFile>& kept) {
+    std::vector<fs::KeptFile> reversed;
+    reversed.reserve(kept.size());
+    for (auto end = kept.end(); end != kept.begin();) {
+        auto photo = std::prev(end);
+        while (photo->sidecar && photo != kept.begin()) {
+            --photo;
+        }
+        reversed.insert(reversed.end(), photo, end);
+        end = photo;
+    }
+    return reversed;
+}
+
+std::vector<fs::TransferRequest> move_back(const FileOperation& operation, bool redo) {
     std::vector<fs::TransferRequest> moves;
     std::map<std::pair<std::filesystem::path, std::filesystem::path>, std::size_t> places;
     std::unordered_map<std::string_view, std::size_t> move_of;  // by where an item is
@@ -36,6 +52,30 @@ std::vector<fs::TransferRequest> move_back(const FileOperation& operation) {
         move.names.push_back(std::move(name));
         move_of.emplace(item.to.native(), it->second);
     }
+    places.clear();
+    const std::size_t items = moves.size();
+    for (const fs::KeptFile& file : newest_first(operation.kept)) {
+        const std::pair folders{file.to.parent_path(), file.from.parent_path()};
+        const auto [it, added] = places.try_emplace(folders, moves.size());
+        if (added) {
+            moves.push_back({.kind = fs::TransferKind::move,
+                             .source = folders.first,
+                             .names = {},
+                             .destination = folders.second,
+                             .make_destination = true});
+        }
+        fs::TransferRequest& move = moves[it->second];
+        move.kept.push_back(file);
+        if (file.sidecar) {
+            continue;  // it follows its photo
+        }
+        std::string name = file.to.filename().string();
+        std::string before = file.from.filename().string();
+        if (name != before) {
+            move.new_names.emplace(name, std::move(before));
+        }
+        move.names.push_back(std::move(name));
+    }
     for (const fs::ChangedName& changed : operation.changed_names) {
         std::string_view above = changed.path;
         for (std::size_t slash = above.rfind('/'); slash != std::string_view::npos;
@@ -47,35 +87,61 @@ std::vector<fs::TransferRequest> move_back(const FileOperation& operation) {
             }
         }
     }
+    if (!redo) {
+        std::ranges::rotate(moves, moves.begin() + static_cast<std::ptrdiff_t>(items));
+    }
     return moves;
 }
 
+std::size_t replaced_files(const FileOperation& operation) {
+    std::size_t count = 0;
+    bool counted = false;  // a photo and its sidecars are one
+    for (const fs::KeptFile& file : operation.kept) {
+        counted = counted && file.sidecar;
+        if (!counted && !file.trashed.empty()) {
+            ++count;
+            counted = true;
+        }
+    }
+    return count;
+}
+
 std::string describe(const FileOperation& operation) {
-    const std::size_t count = operation.items.size() + operation.replaced;
-    const bool named = count == 1 && operation.items.size() == 1;
-    std::string what = named ? std::format("“{}”", operation.items.front().to.filename().string())
+    // A move's kept files moved too; others only traded places, which replaced_files() tells.
+    std::vector<fs::PlacedItem> items = operation.items;
+    if (operation.kind == FileOperation::Kind::move) {
+        for (const fs::KeptFile& file : operation.kept) {
+            if (!file.sidecar) {
+                items.push_back({.from = file.from, .to = file.to});
+            }
+        }
+    }
+    const std::size_t count = items.size() + operation.replaced;
+    if (count == 0) {
+        return {};
+    }
+    const bool named = count == 1 && items.size() == 1;
+    std::string what = named ? std::format("“{}”", items.front().to.filename().string())
                              : core::trnf("{} item", "{} items", count, count);
     switch (operation.kind) {
         case FileOperation::Kind::rename:
             if (named) {
-                return core::trf("“{}” is “{}” again",
-                                 operation.items.front().from.filename().string(),
-                                 operation.items.front().to.filename().string());
+                return core::trf("“{}” is “{}” again", items.front().from.filename().string(),
+                                 items.front().to.filename().string());
             }
             return core::trnf("{} item renamed", "{} items renamed", count, count);
         case FileOperation::Kind::trash:
             if (named) {
-                return core::trf("“{}” moved to the trash",
-                                 operation.items.front().from.filename().string());
+                return core::trf("“{}” moved to the trash", items.front().from.filename().string());
             }
             return core::trf("{} moved to the trash", what);
         case FileOperation::Kind::restore:
             return core::trf("{} restored", what);
         case FileOperation::Kind::copy:
         case FileOperation::Kind::move:
-            if (!operation.items.empty()) {
+            if (!items.empty()) {
                 return core::trf("{} back in {}", what,
-                                 operation.items.front().to.parent_path().filename().string());
+                                 items.front().to.parent_path().filename().string());
             }
             break;
         case FileOperation::Kind::create:

@@ -524,7 +524,7 @@ TEST_CASE("trash folder: system, unmounted automount and network mounts are not 
                                           "/var/lib/containers/overlay"});
 }
 
-TEST_CASE("trash folder: restoring with Replace counts replaced and undo refuses") {
+TEST_CASE("trash folder: restoring with Replace trades places, and undo trades back") {
     Trashes t;
     Trashes::make(t.photos / "P1.ORF", "old");
     t.trash(t.photos, {"P1.ORF"});
@@ -534,11 +534,13 @@ TEST_CASE("trash folder: restoring with Replace counts replaced and undo refuses
     const TransferResult result = restore({(files / "P1.ORF").string()}, Resolution::replace);
     CHECK(result.errors.empty());
     CHECK(result.placed == Names{"P1.ORF"});
-    CHECK(result.replaced == 1);
+    CHECK(result.replaced == 0);
     CHECK(result.items.empty());
+    REQUIRE(result.kept.size() == 1);
     CHECK(read_file(t.photos / "P1.ORF") == "old");
+    CHECK(read_file(files / "P1.ORF") == "current");
 
-    // In Browser: Ctrl+Z after Restore + Replace says the replaced file cannot be brought back.
+    // In Browser: Ctrl+Z after Restore + Replace brings the newer file back.
     Trashes::make(t.photos / "a.txt", "trashed version");
     t.trash(t.photos, {"a.txt"});
     Trashes::make(t.photos / "a.txt", "newer version");
@@ -569,12 +571,14 @@ TEST_CASE("trash folder: restoring with Replace counts replaced and undo refuses
     undo.keysym = XKB_KEY_z;
     undo.modifiers = {.ctrl = true};
     CHECK(browser.key(undo, Browser::Clock::now()));
-    CHECK(browser.status_bar().message() == "1 replaced file cannot be brought back");
-    CHECK(read_file(t.photos / "a.txt") == "trashed version");
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+    CHECK(browser.status_bar().message() == "Undone: 1 replaced file is back");
+    CHECK(read_file(t.photos / "a.txt") == "newer version");
+    CHECK(read_file(files / "a.txt") == "trashed version");
 }
 
 TEST_CASE(
-    "trash folder: restoring over an orphan sidecar names it, counts replaced and refuses a "
+    "trash folder: restoring over an orphan sidecar names it, keeps it and refuses a "
     "folder") {
     Trashes t;
     Trashes::make(t.photos / "P1.ORF", "raw");
@@ -590,12 +594,16 @@ TEST_CASE(
     REQUIRE(asked.size() == 1);
     CHECK(asked[0].name == "P1.ORF.xmp");
     CHECK_FALSE(asked[0].target_directory);
-    CHECK(replaced.replaced == 1);
+    CHECK(replaced.replaced == 0);
     CHECK(replaced.items.empty());
+    CHECK(replaced.kept.size() == 2);
+    CHECK(read_file(files / "P1.ORF.xmp") == "orphan xmp");
     CHECK(read_file(t.photos / "P1.ORF") == "raw");
     CHECK(read_file(t.photos / "P1.ORF.xmp") == "trashed xmp");
 
     // A folder taking the sidecar's name: marked target_directory and refused on Replace.
+    fs::remove(files / "P1.ORF.xmp");
+    fs::remove(t.sources.home / "info/P1.ORF.xmp.trashinfo");
     t.trash(t.photos, {"P1.ORF"});
     fs::create_directories(t.photos / "P1.ORF.xmp");
     Trashes::make(t.photos / "P1.ORF.xmp" / "keep.txt", "keep");
@@ -1144,7 +1152,8 @@ TEST_CASE("trash: restoring a link with Replace refuses when it leads to the rep
         const TransferResult r = restore({(files / "link.txt").string()}, Resolution::replace);
         CHECK(r.errors.empty());
         CHECK(r.placed == Names{"link.txt"});
-        CHECK(r.replaced == 1);
+        CHECK(r.kept.size() == 1);
+        CHECK(read_file(files / "link.txt") == "old");
         CHECK(fs::is_symlink(w / "link.txt"));
         CHECK(read_file(w / "link.txt") == "kept");
     }

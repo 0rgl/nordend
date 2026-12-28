@@ -23,6 +23,32 @@ enum class TransferKind : std::uint8_t {
     empty_trash,  // run_erase: names are trashes, everything in them goes
     compress,     // run_compress (compress.hpp): one archive of the names, in destination
     link,         // run_link (links.hpp): a symbolic link to each name, in destination
+    swap,         // run_swap (trash.hpp): TransferRequest::kept trade places with the trash
+};
+
+// A file as it was, to tell later whether the one at its path is still it. No device number: a disk
+// may get another when it is mounted again. inode 0: not known.
+struct FileId {
+    std::uint64_t inode{0};
+    std::int64_t size{0};
+    std::int64_t modified{0};  // nanoseconds
+
+    bool operator==(const FileId&) const = default;
+};
+
+// A file placed where another one was, which went to the trash of its disk; or one placed
+// together with such a file (its sidecar, or the photo of a sidecar that replaced one).
+struct KeptFile {
+    std::filesystem::path from;
+    std::filesystem::path to;
+    std::filesystem::path trashed;  // the replaced file, in the trash's files/; empty: none was
+    FileId was;                     // that file
+    // What an undo of the undo finds in its way: the file now at to (a move: the one that came
+    // back at from).
+    FileId there;
+    bool sidecar{false};  // of the last file before it that is not one
+
+    bool operator==(const KeptFile&) const = default;
 };
 
 // A name inside a moved folder that the disk refused.
@@ -60,6 +86,12 @@ struct TransferRequest {
     std::map<std::string, std::string> new_names{};  // NOLINT(readability-redundant-member-init)
     // An undo of a move: names to give back inside the items, by their paths in source.
     std::vector<ChangedName> give_back{};  // NOLINT(readability-redundant-member-init)
+    // copy, move, link: the home trash, where a file replaced on its disk goes (another disk's go
+    // to that disk's trash). Empty: replaced files are gone.
+    std::filesystem::path trash{};  // NOLINT(readability-redundant-member-init)
+    // swap: the files to swap. move: an undo or redo of one that replaced files; names are the
+    // files at KeptFile::to, taking the sidecars given here, and no others, along.
+    std::vector<KeptFile> kept{};  // NOLINT(readability-redundant-member-init)
     // How many of TransferResult::changed_names to keep. Tests lower it.
     std::size_t most_changed_names{10'000};
     // A copy out of an archive (source inside one): the items go into a new folder of this name
@@ -79,7 +111,7 @@ struct TransferRequest {
 
 // What to do with an item whose name is taken in the destination.
 enum class Resolution : std::uint8_t {
-    replace,    // the old one goes, once the new one is complete; folders are merged
+    replace,    // the old one goes (Conflict::kept: to the trash); folders are merged
     skip,       // this item stays where it is
     keep_both,  // the new one takes a free name: "P1 2.ORF", "Trip 2"
     cancel,     // stop here; what is done stays done
@@ -91,6 +123,7 @@ struct Conflict {
     bool directory{false};         // the item is a folder
     bool target_directory{false};  // the name taken is a folder's
     bool merge{true};              // folders may be merged (Replace); not when restoring
+    bool kept{false};              // a file replaced goes to the trash, else it is gone
     // Not a name taken: a question before going on (an archive that unpacks to far more than it
     // weighs); replace answers go on, anything else stops.
     std::string question{};  // NOLINT(readability-redundant-member-init): as trash_top
@@ -126,6 +159,14 @@ struct TransferResult {
     // were folders.
     std::vector<std::filesystem::path> erased;
     std::vector<std::filesystem::path> erased_folders;
+    // Files that took the place of one that went to the trash, and those placed with them: not in
+    // items.
+    std::vector<KeptFile> kept;
+    // swap, move: where replaced files came back from the trash, one for each photo and its
+    // sidecars. restore: those that replaced a file.
+    std::vector<std::filesystem::path> brought_back;
+    // swap, move: replaced files no longer in the trash; those in their place stay.
+    std::size_t gone{0};
     // Files that took the place of one that was there (the old one is gone): not in items, an
     // undo cannot bring the old one back. Inside a merged folder, items holds what the merge
     // made there, not the folder.
@@ -224,6 +265,11 @@ struct TransferCallbacks {
 // - Taken names go to callbacks.resolve, except a copy into its own folder and a name another
 //   item of the request has there (from another folder): always keep_both.
 //   A file never replaces a folder, nor a folder a file.
+// - A replaced file goes to the trash of its disk (request.trash), swapped with the new one in
+//   one step (RENAME_EXCHANGE), so its name is never missing; on exFAT and NTFS, in two. When the
+//   trash does not take it, it stays and the new one is an error. Conflict::kept is false, and a
+//   replaced file gone, where its disk has no trash: network mounts, a folder on another mount
+//   than the trash of its disk (a nested btrfs subvolume, a bind mount).
 // - Refused before anything is done: a folder into itself or below, or a copy bigger than the
 //   free space. A move into the same folder does nothing.
 // - Cancellation (token) is checked between pieces of a file and between files.

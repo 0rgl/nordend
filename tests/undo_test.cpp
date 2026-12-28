@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <functional>
 #include <memory>
@@ -321,7 +323,8 @@ TEST_CASE("undo: after a merge only what the copy made goes; what was there stay
     f.run(key(XKB_KEY_z, kCtrl));
     // The new files go to the trash; the folder and what it held before stay.
     CHECK(listing(f.album / "photos") == Names{"P2.ORF", "mine.txt"});
-    CHECK(listing(f.trash / "files") == Names{"P1.ORF", "P1.ORF.xmp"});
+    CHECK(fs::file_size(f.album / "photos" / "P2.ORF") == std::string{"album's P2"}.size());
+    CHECK(listing(f.trash / "files") == Names{"P1.ORF", "P1.ORF.xmp", "P2.ORF"});
 }
 
 TEST_CASE("undo: a move merged into a folder goes back into its own, made again") {
@@ -363,8 +366,9 @@ TEST_CASE("undo: a move merged into a folder goes back into its own, made again"
     CHECK(listing(f.album / "photos") == Names{"mine.txt"});
 }
 
-TEST_CASE("undo: replaced files are said, never brought back") {
+TEST_CASE("undo: replaced files where there is no trash are said, never brought back") {
     Fixture f;
+    f.browser.set_home_trash({});
     std::ofstream{f.album / "P2.ORF"} << "album's P2";
     nordend::views::ConflictDialog& dialog = f.browser.conflict_dialog();
     f.show(f.photos, "P2.ORF");
@@ -393,10 +397,177 @@ TEST_CASE("undo: replaced files are said, never brought back") {
     CHECK(f.press(key(XKB_KEY_r)));
     REQUIRE(f.settle());
     REQUIRE(listing(f.album) == Names{"P1.ORF", "P1.ORF.xmp", "P2.ORF"});
+    f.browser.set_home_trash(f.trash);  // for what the undo takes away
     f.run(key(XKB_KEY_z, kCtrl));
     CHECK(listing(f.album) == Names{"P2.ORF"});
     CHECK(f.message() ==
           "Undone: “P1.ORF” moved to the trash; 1 replaced file cannot be brought back");
+}
+
+TEST_CASE("undo: a paste that replaced files brings them back, and redo replaces them again") {
+    Fixture f;
+    nordend::views::ConflictDialog& dialog = f.browser.conflict_dialog();
+    const auto holds = [](const fs::path& file) {
+        std::string text;
+        std::getline(std::ifstream{file}, text);
+        return text;
+    };
+    std::ofstream{f.album / "P2.ORF"} << "album's P2";
+    const auto paste_all = [&](const KeyEvent& take) {
+        f.show(f.photos, "P1.ORF");
+        CHECK(f.press(key(XKB_KEY_a, kCtrl)));
+        CHECK(f.press(take));
+        f.show(f.album, "");
+        CHECK(f.press(key(XKB_KEY_v, kCtrl)));
+        REQUIRE(run_until(f.loop, [&] { return dialog.is_open(); }));
+        CHECK(dialog.conflict().kept);
+        CHECK(f.press(key(XKB_KEY_r)));
+        REQUIRE(f.settle());
+    };
+    const Names all{"P1.ORF", "P1.ORF.xmp", "P2.ORF"};
+
+    SUBCASE("copied") {
+        paste_all(key(XKB_KEY_c, kCtrl));
+        CHECK(listing(f.album) == all);
+        CHECK(holds(f.trash / "files/P2.ORF") == "album's P2");
+
+        f.run(key(XKB_KEY_z, kCtrl));
+        CHECK(f.message() == "Undone: “P1.ORF” moved to the trash; 1 replaced file is back");
+        CHECK(listing(f.album) == Names{"P2.ORF"});
+        CHECK(holds(f.album / "P2.ORF") == "album's P2");
+
+        f.run(key(XKB_KEY_Z, kCtrlShift));
+        CHECK(f.message() == "Redone: “P1.ORF” restored; 1 file replaced again");
+        CHECK(listing(f.album) == all);
+        CHECK(holds(f.album / "P2.ORF") == "P2.ORF");
+
+        f.run(key(XKB_KEY_z, kCtrl));
+        CHECK(holds(f.album / "P2.ORF") == "album's P2");
+    }
+    SUBCASE("moved") {
+        paste_all(key(XKB_KEY_x, kCtrl));
+        CHECK(listing(f.photos).empty());
+
+        f.run(key(XKB_KEY_z, kCtrl));
+        CHECK(f.message() == "Undone: 2 items back in photos; 1 replaced file is back");
+        CHECK(listing(f.photos) == all);
+        CHECK(holds(f.album / "P2.ORF") == "album's P2");
+        CHECK(listing(f.trash / "files").empty());
+
+        f.run(key(XKB_KEY_Z, kCtrlShift));
+        CHECK(f.message() == "Redone: 2 items back in album; 1 file replaced again");
+        CHECK(listing(f.album) == all);
+        CHECK(holds(f.trash / "files/P2.ORF") == "album's P2");
+    }
+    SUBCASE("the trash emptied before the undo") {
+        paste_all(key(XKB_KEY_c, kCtrl));
+        fs::remove_all(f.trash);
+        f.run(key(XKB_KEY_z, kCtrl));
+        CHECK(f.message() ==
+              "Undone: “P1.ORF” moved to the trash; 1 replaced file cannot be brought back");
+        CHECK(holds(f.album / "P2.ORF") == "P2.ORF");
+    }
+}
+
+TEST_CASE("undo: one paste that replaced a name twice is undone from the newest") {
+    for (const bool there : {true, false}) {
+        for (const bool move : {false, true}) {
+            CAPTURE(there);
+            CAPTURE(move);
+            Fixture f;
+            nordend::views::ConflictDialog& dialog = f.browser.conflict_dialog();
+            const auto holds = [](const fs::path& file) {
+                std::string text;
+                std::getline(std::ifstream{file}, text);
+                return text;
+            };
+            // Through a link, a folder is a request of its own, as one on another disk is.
+            fs::create_directories(f.root / "real");
+            const fs::path other = f.root / "other";
+            fs::create_directory_symlink(f.root / "real", other);
+            std::ofstream{other / "P2.ORF"} << "other's P2";
+            if (there) {
+                std::ofstream{f.album / "P2.ORF"} << "album's P2";
+            }
+            const std::string files =
+                std::format("{}\nfile://{}\nfile://{}", move ? "cut" : "copy",
+                            (f.photos / "P2.ORF").string(), (other / "P2.ORF").string());
+            f.browser.set_system_clipboard(
+                {.offer = [](const auto& /*formats*/) {},
+                 .clear = [] {},
+                 .owned = [] { return false; },
+                 .generation = [] { return std::uint64_t{1}; },
+                 .types = [] { return Names{"x-special/gnome-copied-files"}; },
+                 .read = [&](const std::string& /*type*/,
+                             const auto& done) { f.loop.post([done, files] { done(files); }); }});
+            f.show(f.album, "");
+            CHECK(f.press(key(XKB_KEY_v, kCtrl)));
+            const auto answer = [&] {
+                while (
+                    run_until(f.loop, [&] { return dialog.is_open() || !f.browser.loading(); }) &&
+                    dialog.is_open()) {
+                    CHECK(f.press(key(XKB_KEY_r)));
+                }
+            };
+            answer();
+            REQUIRE(f.settle());
+            CHECK(holds(f.album / "P2.ORF") == "other's P2");
+
+            f.browser.undo();
+            REQUIRE(f.settle());
+            CHECK_FALSE(dialog.is_open());
+            CHECK(holds(f.album / "P2.ORF") == (there ? "album's P2" : ""));
+            if (move) {
+                CHECK(holds(f.photos / "P2.ORF") == "P2.ORF");
+                CHECK(holds(other / "P2.ORF") == "other's P2");
+            }
+
+            f.browser.redo();
+            REQUIRE(f.settle());
+            CHECK_FALSE(dialog.is_open());
+            CHECK(holds(f.album / "P2.ORF") == "other's P2");
+
+            f.browser.undo();
+            REQUIRE(f.settle());
+            CHECK(holds(f.album / "P2.ORF") == (there ? "album's P2" : ""));
+        }
+    }
+}
+
+TEST_CASE("undo: a replaced file whose new one is gone comes back, with nothing to redo") {
+    Fixture f;
+    std::ofstream{f.album / "P2.ORF"} << "album's P2";
+    f.show(f.photos, "P2.ORF");
+    CHECK(f.press(key(XKB_KEY_c, kCtrl)));
+    f.show(f.album, "");
+    CHECK(f.press(key(XKB_KEY_v, kCtrl)));
+    REQUIRE(run_until(f.loop, [&] { return f.browser.conflict_dialog().is_open(); }));
+    CHECK(f.press(key(XKB_KEY_r)));
+    REQUIRE(f.settle());
+    fs::remove(f.album / "P2.ORF");
+    f.run(key(XKB_KEY_z, kCtrl));
+    CHECK(f.message() == "Undone: 1 replaced file is back");
+    CHECK(fs::file_size(f.album / "P2.ORF") == std::string{"album's P2"}.size());
+    CHECK(f.press(key(XKB_KEY_Z, kCtrlShift)));
+    CHECK(f.message() == "Nothing to redo");
+    CHECK(listing(f.album) == Names{"P2.ORF"});
+}
+
+TEST_CASE("undo: only replaced files, and the trash emptied: said once") {
+    Fixture f;
+    std::ofstream{f.album / "P2.ORF"} << "album's P2";
+    f.show(f.photos, "P2.ORF");
+    CHECK(f.press(key(XKB_KEY_c, kCtrl)));
+    f.show(f.album, "");
+    CHECK(f.press(key(XKB_KEY_v, kCtrl)));
+    REQUIRE(run_until(f.loop, [&] { return f.browser.conflict_dialog().is_open(); }));
+    CHECK(f.press(key(XKB_KEY_r)));
+    REQUIRE(f.settle());
+    fs::remove_all(f.trash);
+    f.run(key(XKB_KEY_z, kCtrl));
+    CHECK(f.message() == "1 replaced file cannot be brought back");
+    CHECK(f.press(key(XKB_KEY_z, kCtrl)));
+    CHECK(f.message() == "Nothing to undo");
 }
 
 TEST_CASE("undo: Delete is undone by restoring; a permanent delete cannot be") {
@@ -521,7 +692,7 @@ TEST_CASE("undo: what the messages say") {
                                     .replaced = 1}) == "2 items restored");
 }
 
-TEST_CASE("undo: undoing with Replace reports the replaced item instead of 0 items") {
+TEST_CASE("undo: undoing with Replace says what came back; the newer file is in the trash") {
     Fixture f;
     nordend::views::ConflictDialog& dialog = f.browser.conflict_dialog();
 
@@ -535,7 +706,8 @@ TEST_CASE("undo: undoing with Replace reports the replaced item instead of 0 ite
     REQUIRE(run_until(f.loop, [&] { return dialog.is_open(); }));
     CHECK(f.press(key(XKB_KEY_r)));  // Replace
     REQUIRE(f.settle());
-    CHECK(f.message() == "Undone: 1 item restored");
+    CHECK(f.message() == "Undone: 1 replaced file is back");
+    CHECK(listing(f.trash / "files") == Names{"P2.ORF"});
 
     // Move back replacing a newer file with the same name.
     f.show(f.photos, "P2.ORF");
@@ -549,7 +721,8 @@ TEST_CASE("undo: undoing with Replace reports the replaced item instead of 0 ite
     REQUIRE(run_until(f.loop, [&] { return dialog.is_open(); }));
     CHECK(f.press(key(XKB_KEY_r)));  // Replace
     REQUIRE(f.settle());
-    CHECK(f.message() == "Undone: 1 item");
+    CHECK(f.message() == "Undone: “P2.ORF” back in photos");
+    CHECK(listing(f.trash / "files") == Names{"P2.2.ORF", "P2.ORF"});
 }
 
 TEST_CASE("undo: redo after an undo that only replaced files refuses cleanly and does not wedge") {
@@ -560,7 +733,8 @@ TEST_CASE("undo: redo after an undo that only replaced files refuses cleanly and
     f.run(key(XKB_KEY_v, kCtrl));
     REQUIRE(listing(f.album) == Names{"P2.ORF"});
 
-    // Put a new file at the original place, then undo with Replace.
+    // Put a new file at the original place, then undo with Replace, where there is no trash.
+    f.browser.set_home_trash({});
     std::ofstream{f.photos / "P2.ORF"} << "replacement";
     CHECK(f.press(key(XKB_KEY_z, kCtrl)));
     REQUIRE(run_until(f.loop, [&f] { return f.browser.conflict_dialog().is_open(); }));

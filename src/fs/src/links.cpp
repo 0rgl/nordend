@@ -3,6 +3,7 @@
 #include <cerrno>
 #include <fcntl.h>
 #include <format>
+#include <functional>
 #include <optional>
 #include <string>
 #include <sys/stat.h>
@@ -17,6 +18,7 @@
 #include "nordend/fs/measure.hpp"
 #include "nordend/fs/operations.hpp"
 #include "nordend/fs/places.hpp"
+#include "replaced.hpp"
 
 namespace nordend::fs {
 namespace {
@@ -80,9 +82,11 @@ std::string make_free(int folder, const std::filesystem::path& contents, std::st
 }
 
 // A link holding contents put in place of name in folder: made under a hidden name first, then
-// renamed over the old entry, so name is never missing. Nothing is left behind on failure.
-std::error_code replace_with_link(int folder, const std::filesystem::path& contents,
-                                  const std::string& name) {
+// put in the place of the old entry, so name is never missing. Nothing is left behind on failure.
+// keep: how the old entry goes to the trash, if it does.
+std::error_code replace_with_link(
+    int folder, const std::filesystem::path& contents, const std::string& name,
+    const std::function<std::error_code(const std::string& temporary)>& keep) {
     std::string temporary;
     for (int number = 1;; ++number) {
         if (number > kTries) {
@@ -96,12 +100,16 @@ std::error_code replace_with_link(int folder, const std::filesystem::path& conte
             return last_error();
         }
     }
-    if (renameat(folder, temporary.c_str(), folder, name.c_str()) != 0) {
-        const std::error_code error = last_error();
-        unlinkat(folder, temporary.c_str(), 0);
-        return error;
+    std::error_code error;
+    if (keep) {
+        error = keep(temporary);
+    } else if (renameat(folder, temporary.c_str(), folder, name.c_str()) != 0) {
+        error = last_error();
     }
-    return {};
+    if (error) {
+        unlinkat(folder, temporary.c_str(), 0);
+    }
+    return error;
 }
 
 // Follows path (from start when relative) as the kernel would; true if any step is the entry
@@ -306,6 +314,9 @@ TransferResult run_link(const TransferRequest& request, const core::CancelToken&
     pins.pin(request.source);
     pins.pin_entries(request.source, request.names);
 
+    ReplacedFiles replaced_files{request.trash, request.trash_top, request.mount_table};
+    const bool keeps = replaced_files.keeps(request.destination);
+
     TransferProgress progress;
     progress.files_total = request.names.size();
     const auto report = [&] {
@@ -350,7 +361,8 @@ TransferResult run_link(const TransferRequest& request, const core::CancelToken&
                                                   .destination = request.destination,
                                                   .directory = false,
                                                   .target_directory = S_ISDIR(there.st_mode),
-                                                  .merge = false})
+                                                  .merge = false,
+                                                  .kept = keeps})
                              : Resolution::skip;
         }
         if (resolution == Resolution::cancel) {
@@ -379,12 +391,35 @@ TransferResult run_link(const TransferRequest& request, const core::CancelToken&
                     core::trf("{}: the link leads to what it would replace", base));
                 continue;
             }
-            if (const std::error_code error = replace_with_link(folder.get(), contents, base)) {
+            std::vector<KeptFile> kept;  // empty when the old one left meanwhile
+            const auto keep = [&](const std::string& temporary) -> std::error_code {
+                std::expected<KeptFile, std::error_code> put =
+                    replaced_files.put(request.destination / temporary, request.destination / base);
+                if (!put) {
+                    return put.error();
+                }
+                if (!put->trashed.empty()) {
+                    put->from = item;
+                    put->there = id_of(put->to);
+                    kept.push_back(std::move(*put));
+                }
+                return {};
+            };
+            const std::error_code error = replace_with_link(
+                folder.get(), contents, base,
+                keeps ? keep : std::function<std::error_code(const std::string&)>{});
+            if (error) {
                 result.errors.push_back(std::format("{}: {}", base, error.message()));
                 continue;
             }
             made = base;
-            ++result.replaced;  // the old one is gone: an undo cannot bring it back
+            if (!keeps) {
+                ++result.replaced;  // the old one is gone: an undo cannot bring it back
+            } else if (kept.empty()) {
+                result.items.push_back({.from = item, .to = request.destination / made});
+            } else {
+                add_kept(result, kept);
+            }
         } else {
             // The name itself, or for Keep both the numbers from 2 up; a number taken meanwhile is
             // skipped.

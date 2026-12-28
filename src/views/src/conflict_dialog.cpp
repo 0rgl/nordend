@@ -153,7 +153,9 @@ void ConflictDialog::draw(ui::Renderer& renderer, const ui::Rect& bounds,
     renderer.draw_text(core::trf("“{}” is already in {}", conflict_.name, destination_), left, y,
                        kTitleSize, palette.on_surface, room, ui::Ellipsis::middle);
     y += 30.0F;
-    const char* note = core::tr("Replace keeps the new one; the old one goes once it is complete.");
+    const char* note = conflict_.kept
+                           ? core::tr("Replace keeps the new one; the old one goes to the trash.")
+                           : core::tr("Replace deletes the old one for good: it cannot be undone.");
     if (!can_replace()) {
         note = conflict_.directory == conflict_.target_directory
                    ? core::tr("A folder is not replaced: keep both or skip.")

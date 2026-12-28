@@ -473,12 +473,17 @@ README's [What's next](../README.md#whats-next).
     travel with their photo, even under a new name;
   - cut files fade until pasted (Escape keeps them where they are);
   - a taken name asks on a card: Replace (the new file is written to disk first, so the
-    old one stays if that fails), Skip, Keep both ("P1 2.ORF", sidecars included), for this one or
+    old one stays if that fails, and the old one goes to the trash of its disk, whatever its
+    size), Skip, Keep both ("P1 2.ORF", sidecars included), for this one or
     for the rest; a taken darktable sidecar name is asked about by that name and counts as replaced
     for undo; a folder with that name is never replaced; for two
     folders Merge: their files put together, each file whose name is taken there asked on the
     same card (a photo with its sidecars, folders inside merged without a question; a Merge for
     the rest never answers for the files); pasting into the same folder keeps both by itself;
+  - Replace trades the two files in one step, so the name is never missing (on exFAT and NTFS,
+    for a moment). Where a disk has no trash (network mounts, a nested btrfs subvolume, a disk
+    where none can be made) the card says that Replace deletes the old one for good; when the
+    trash is there but does not take the file, nothing is replaced and the status bar says why;
   - refused before anything moves: a folder into itself, or more than the free space.
 - **Undo** (Ctrl+Z, in any view and in Quick Look) the last operation on files, and redo it
   (Ctrl+Shift+Z):
@@ -492,8 +497,13 @@ README's [What's next](../README.md#whats-next).
   - copies and new folders or files go to the trash, never deleted, so even an undo can be
     undone; a new folder only while it is empty, a new file only while it is as it was made;
   - after a merge only what the copy or move put there that was not there goes (a move's files
-    go back, their folder made again if the move took it away); a replaced file's old contents
-    are gone, and the undo says how many ("1 replaced file cannot be brought back");
+    go back, their folder made again if the move took it away);
+  - a replaced file comes back from the trash and the new one takes its place there, or goes back
+    where a move took it from ("1 replaced file is back"); redo replaces it again. A file changed
+    since is asked about. If the new file is gone, the old one still comes back. If its disk is not
+    mounted, the undo says so and can be tried again. One no longer in the trash, or replaced on a
+    disk without one, cannot come back: the new file stays, and the undo says how many
+    ("1 replaced file cannot be brought back");
   - a permanent delete cannot be undone, and the status bar says so; what changed meanwhile
     (a file another program moved) is skipped and said;
   - an operation done while an undo or redo is on its way is what Ctrl+Z undoes next, as any
@@ -541,8 +551,8 @@ README's [What's next](../README.md#whats-next).
     Quick Look work as anywhere else; it follows what other programs trash or restore, live;
   - Restore (right click) puts things back where they were, makes their folder again if it is
     gone, asks on the card when the name is taken (a folder is never merged), and brings a
-    photo's darktable sidecars back with it; a file replaced by a restore cannot be brought back by
-    Ctrl+Z, and the status bar says how many. Never to another disk, and no folder is made for a
+    photo's darktable sidecars back with it; a file replaced by a restore takes its place in the
+    trash, and Ctrl+Z trades them back. Never to another disk, and no folder is made for a
     restore that cannot happen: an entry whose relative path climbs off its disk with `..`,
     which the Trash Specification does not allow, is listed, marked "off its disk" in the info
     pane, and can be deleted but not restored (issue #66);

@@ -1212,6 +1212,7 @@ private:
     void compress_done(const fs::TransferRequest& request, const fs::TransferResult& result);
     void links_done(const fs::TransferRequest& request, const fs::TransferResult& result);
     void restore_done(const fs::TransferResult& result);
+    void swap_done(const fs::TransferResult& result);
     // Ctrl+V has something to paste: what was taken here, or another window's or program's files.
     [[nodiscard]] bool can_paste() const;
     // Pastes files read from the system clipboard (at generation) into destination.
@@ -1238,9 +1239,11 @@ private:
     void with_sources(const std::vector<std::filesystem::path>& paths,
                       const std::filesystem::path& base,
                       std::function<void(std::vector<fs::SourceItems>)> then);
-    // Moves paths to the trash as one operation of purpose.
+    // Moves paths to the trash, and swaps kept with it, as one operation of purpose.
     void trash_paths(const std::vector<std::filesystem::path>& paths, Purpose purpose,
-                     const std::filesystem::path& base = {});
+                     const std::filesystem::path& base = {},
+                     const std::vector<fs::KeptFile>& kept = {});
+    void submit_swap(const std::vector<fs::KeptFile>& kept, std::uint64_t batch);
 
     // The regular files among the targets (what "Allow Running as Program" changes), and
     // whether every one of them may run already. Offered (files not empty) only when it means
@@ -1803,6 +1806,7 @@ private:
         std::size_t pending{0};
         std::vector<fs::PlacedItem> items;
         std::size_t replaced{0};
+        std::vector<fs::KeptFile> kept{};
         std::vector<fs::ChangedName> changed_names{};
         std::size_t changed_names_lost{0};
         bool failed{false};   // something could not be done, or it was stopped
@@ -1816,6 +1820,8 @@ private:
     bool undoing_{false};                // an undo or redo on its way
     bool superseded_{false};             // an operation done meanwhile is what Ctrl+Z undoes
     std::size_t undo_replaced_{0};       // the undo on its way left these replaced files
+    std::size_t undo_back_{0};           // it brought these back
+    std::size_t undo_gone_{0};           // these are no longer in the trash
     std::size_t undo_names_left_{0};     // and these names it could not give back
     std::filesystem::path home_trash_;
     std::vector<std::filesystem::path> extra_trashes_;
@@ -1843,6 +1849,7 @@ private:
     // The card it was given on asked about a folder: a Merge for the rest merges folders, and
     // never replaces the files met inside them (those are asked), nor a Replace merges.
     bool for_the_rest_folder_{false};
+    bool for_the_rest_kept_{false};  // the replaced files go to the trash
 
     // The delete the card asks about.
     struct PendingErase {
