@@ -4,6 +4,14 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-28 — Large folders
+
+**Done**
+- `DirectoryModel` kept a set with a copy of every name in the folder, only to tell an added entry
+  from an updated one. It now looks the changed names up in the listing.
+- In a folder of 100,000 files the model takes 16.2 MB instead of 24.0 MB. Applying one changed file
+  there takes 0.7 ms longer, because the lookup goes through the whole listing.
+
 ## 2026-12-28 — Nordend 0.20.0
 
 **Done**

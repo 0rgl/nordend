@@ -204,7 +204,6 @@ private:
 
     std::filesystem::path path_;
     Listing listing_;
-    std::unordered_set<std::string> names_;  // what is in the listing
     std::error_code error_;
     bool loading_{false};
     bool writable_{true};

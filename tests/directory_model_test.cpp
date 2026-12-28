@@ -150,6 +150,23 @@ TEST_CASE("model: create, write, delete, mkdir") {
     CHECK(names(f.model) == std::vector<std::string>{"folder", "keep.txt"});
 }
 
+TEST_CASE("model: a hidden entry left out is still known when it changes or goes") {
+    Fixture f;
+    f.dir.write(".hidden", "1");
+    f.model.set_filter(false, {});
+    f.open();
+
+    f.dir.write(".hidden", "longer");
+    f.settle([&] { return !f.changes.empty() && f.model.listing().hidden().front().size == 6; });
+    CHECK(f.all(&ModelChange::updated) == std::vector<std::string>{".hidden"});
+    CHECK(f.all(&ModelChange::added).empty());
+
+    f.changes.clear();
+    std::filesystem::remove(f.dir.path / ".hidden");
+    f.settle([&] { return f.model.listing().hidden().empty(); });
+    CHECK(f.all(&ModelChange::removed) == std::vector<std::string>{".hidden"});
+}
+
 TEST_CASE("model: renames inside the directory, and moves in and out") {
     Fixture f;
     f.dir.write("old.txt", "x");
