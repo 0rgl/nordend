@@ -15,13 +15,16 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
   entries on a solid-state disk, up to three idle workers now help. 100,000 files are listed in
   33 ms instead of 91 ms with a warm cache, and in 81 ms instead of 266 ms with a cold one.
 - Chunks that reach the loop thread while it is busy are merged into the list as one.
+- Loading 10,000 entries or more now asks for the idle `malloc_trim` that leaving such a folder
+  already did. Two seconds after opening 100,000 files, Nordend holds 33.6 MB of anonymous memory
+  instead of 49.7 MB.
 
 **Decisions**
 - The plan was to list the names first and fill in the details later. Entries stay complete instead:
-  Rename, the permissions menu, the file chooser's filter and thumbnails all use an entry's details,
-  and with a warm cache four threads are about as fast as skipping them.
-- The thread reading the names never waits for a free worker. It fills every chunk itself until a
-  worker joins, and those left waiting after that.
+  Rename, the permissions menu, the file chooser's filter and thumbnails all use them, and with a
+  warm cache four threads are about as fast as leaving the details for later.
+- The thread reading the names never waits for a free worker. Until one joins, it reads the details
+  itself, and later it takes the chunks no worker has taken.
 - Spinning disks, network shares, FUSE and disks of unknown kind are read by one thread, as before.
 - A link or a mount point may lead to a share that does not answer. The helping workers leave both to
   the thread reading the names, which reads them last, so such a share holds one worker at most.
@@ -31,6 +34,8 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 **Open points**
 - With a cold cache, listing the names alone would still be two to three times faster.
 - Reading a spinning disk with several threads was not measured.
+
+---
 
 ## 2026-12-28 — Nordend 0.20.0
 

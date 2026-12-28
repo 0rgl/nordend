@@ -432,6 +432,10 @@ std::unique_ptr<Pane> Browser::make_pane(const Pane* from) {
         });
         view.set_folder_load_handler([this, alive = alive_](const std::shared_ptr<Folder>& folder) {
             if (*alive && folder) {
+                if (folder->entries().size() + folder->hidden_count() >=
+                    kLargeFolderTrimThreshold) {
+                    idle_trim_.request();  // the buffers the list grew through
+                }
                 on_folder_settled(folder);
             }
         });
