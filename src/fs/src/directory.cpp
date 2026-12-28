@@ -147,6 +147,7 @@ ReadResult read_directory(const std::filesystem::path& path, const core::CancelT
     const std::string mounts = read_proc_file(options.mount_table);
     result.phone = is_phone_path(mounts, path);
     result.phone_root = result.phone && is_phone_root(mounts, path);
+    result.gvfs_share = is_gvfs_share_path(mounts, path);
     result.writable = !result.phone && faccessat(dir_fd, ".", W_OK, AT_EACCESS) == 0;
     std::size_t chunk_size = std::max<std::size_t>(options.first_chunk, 1);
     std::vector<Entry> chunk;

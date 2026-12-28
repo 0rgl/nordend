@@ -175,7 +175,9 @@ std::vector<PaletteItem> Browser::palette_items() {
         }
     }
     if (!names.empty() && !in_trash && !on_phone) {
-        command(Command::trash, "trash", core::tr("Move to Trash"));
+        command(Command::trash, "trash",
+                deletes_from_server(*folder) ? core::tr("Delete from Server…")
+                                             : core::tr("Move to Trash"));
     }
     if (!names.empty() && !on_phone) {
         command(Command::erase, "erase", core::tr("Delete Permanently…"));
