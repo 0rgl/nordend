@@ -162,6 +162,8 @@ msgstr "Garder les miniatures des supports amovibles en mémoire uniquement"
 msgid ""
 "Disconnect network shares mounted by Nordend when the last window closes"
 msgstr ""
+"Déconnecte les partages réseau connectés par Nordend à la fermeture de la "
+"dernière fenêtre"
 
 #: src/core/include/nordend/core/config_keys.hpp:370
 msgid "Draw on the CPU through Mesa instead of the GPU"
@@ -1782,25 +1784,22 @@ msgid "Only files on this computer can be pasted"
 msgstr "Seuls les fichiers de cet ordinateur peuvent être collés"
 
 #: src/views/src/browser.cpp:1801
-#, fuzzy, c++-format
-#| msgid "Delete “{}” permanently?"
+#, c++-format
 msgid "Delete “{}” from the server?"
-msgstr "Supprimer « {} » définitivement ?"
+msgstr "Supprimer « {} » du serveur ?"
 
 #: src/views/src/browser.cpp:1802
-#, fuzzy, c++-format
-#| msgid "Delete {} items permanently?"
-#| msgid_plural "Delete {} items permanently?"
+#, c++-format
 msgid "Delete {} items from the server?"
 msgid_plural "Delete {} items from the server?"
-msgstr[0] "Supprimer {} élément définitivement ?"
-msgstr[1] "Supprimer {} éléments définitivement ?"
+msgstr[0] "Supprimer {} élément du serveur ?"
+msgstr[1] "Supprimer {} éléments du serveur ?"
 
 #: src/views/src/browser.cpp:1816
-#, fuzzy
-#| msgid "Nothing goes to the trash: this cannot be undone."
 msgid "The share has no trash Nordend can use. This cannot be undone here."
-msgstr "Rien n’ira à la corbeille : cette action est irréversible."
+msgstr ""
+"Le partage n’a pas de corbeille utilisable par Nordend. Cette action ne peut "
+"pas être annulée ici."
 
 #: src/views/src/browser.cpp:1867 src/views/src/browser.cpp:3651
 #: src/views/src/browser.cpp:7374 src/views/src/file_finder.cpp:255
@@ -1869,7 +1868,7 @@ msgstr "Vider"
 
 #: src/views/src/browser.cpp:1991
 msgid "No longer on a network share: nothing was deleted"
-msgstr ""
+msgstr "L’emplacement n’est plus sur un partage réseau : rien n’a été supprimé"
 
 #: src/views/src/browser.cpp:2028
 #, c++-format
@@ -2596,10 +2595,8 @@ msgid "Batch Rename…"
 msgstr "Renommer par lot…"
 
 #: src/views/src/browser.cpp:4672 src/views/src/browser_palette.cpp:252
-#, fuzzy
-#| msgid "Delete Permanently…"
 msgid "Delete from Server…"
-msgstr "Supprimer définitivement…"
+msgstr "Supprimer du serveur…"
 
 #: src/views/src/browser.cpp:4673 src/views/src/browser_palette.cpp:253
 #: src/views/src/disk_usage_panel.cpp:1001
@@ -2730,14 +2727,8 @@ msgid "{} does not exist"
 msgstr "{} n’existe pas"
 
 #: src/views/src/browser.cpp:7209
-#, fuzzy
-#| msgid ""
-#| "Write an address as smb://server/share, sftp://user@server/folder or "
-#| "nextcloud://user@server"
 msgid "smb://server/share, sftp://…, nextcloud://user@server"
-msgstr ""
-"Saisissez une adresse comme smb://server/share, sftp://user@server/folder ou "
-"nextcloud://user@server"
+msgstr "smb://server/share, sftp://…, nextcloud://user@server"
 
 #: src/views/src/browser.cpp:7429
 #, c++-format
@@ -3281,10 +3272,8 @@ msgid "Go to Path…"
 msgstr "Aller au chemin…"
 
 #: src/views/src/browser_palette.cpp:196
-#, fuzzy
-#| msgid "Delete Permanently…"
 msgid "Connect to Server…"
-msgstr "Supprimer définitivement…"
+msgstr "Se connecter à un serveur…"
 
 #: src/views/src/browser_palette.cpp:200
 msgid "Go to Parent Folder"
@@ -3491,10 +3480,9 @@ msgid "Disconnect {}"
 msgstr "Déconnecter {}"
 
 #: src/views/src/browser_palette.cpp:416
-#, fuzzy, c++-format
-#| msgid "Remove from Sidebar"
+#, c++-format
 msgid "Remove {} from Sidebar"
-msgstr "Retirer du panneau latéral"
+msgstr "Retirer {} du panneau latéral"
 
 #: src/views/src/browser_palette.cpp:421
 #, c++-format
@@ -4327,7 +4315,7 @@ msgstr "Supports amovibles"
 
 #: src/views/src/settings_panel.cpp:111
 msgid "Disconnect shares on quit"
-msgstr ""
+msgstr "Déconnecter les partages en quittant"
 
 #: src/views/src/settings_panel.cpp:113
 msgid "Software rendering"
@@ -4374,7 +4362,7 @@ msgstr "Miniatures"
 
 #: src/views/src/settings_panel.cpp:159
 msgid "Network"
-msgstr ""
+msgstr "Réseau"
 
 #: src/views/src/settings_panel.cpp:161
 msgid "Rendering"
