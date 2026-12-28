@@ -1773,3 +1773,563 @@ TEST_CASE("drop: a move is never finished as moved, and bookmarks offer copy onl
     CHECK(f.dnd.taken.back());
     CHECK(listing(f.album) == Names{"copy.txt", "note.txt"});
 }
+
+namespace {
+
+using Point = std::pair<float, float>;
+
+// A drag held over things that open. The times are short; what they do is the same.
+struct HoverFixture : Fixture {
+    static constexpr std::chrono::milliseconds kRest{60};
+    static constexpr std::chrono::milliseconds kSettle{80};
+
+    HoverFixture() {
+        browser.set_drag_times({.rest = kRest, .settle = kSettle});
+        browser.set_open_on_drag(true);
+        fs::create_directories(album / "deep" / "deeper");
+        fs::create_directories(album / "other");
+    }
+
+    void move(Point at) {
+        browser.drop_event({.kind = DropEvent::Kind::motion, .x = at.first, .y = at.second});
+    }
+
+    void drop(Point at) {
+        browser.drop_event({.kind = DropEvent::Kind::drop, .x = at.first, .y = at.second});
+        browser.drag_ended(true);
+        REQUIRE(settle());
+    }
+
+    void wait(std::chrono::milliseconds time) {
+        const auto until = Browser::Clock::now() + time;
+        run_until(loop, [&] { return Browser::Clock::now() >= until; });
+    }
+
+    [[nodiscard]] fs::path shown() {
+        return browser.mode() == Browser::Mode::grid ? browser.grid().folder()->path()
+               : browser.mode() == Browser::Mode::details
+                   ? browser.details().folder()->path()
+                   : browser.columns().focused_folder()->path();
+    }
+
+    // Rests on a point until folder is shown; not drawn since.
+    void rest(Point at, const fs::path& folder) {
+        move(at);
+        REQUIRE(run_until(loop, [&] { return shown() == folder; }));
+    }
+
+    // Loaded and drawn at rest.
+    void arrive() {
+        REQUIRE(run_until(loop, [this] {
+            draw();
+            return !browser.loading() && !browser.animating();
+        }));
+        draw();
+    }
+
+    // The pointer is let settle in what opened, then the ordinary targets are back.
+    void land(Point from) {
+        arrive();
+        wait(kSettle + 20ms);
+        move({from.first + 30.0F, from.second});
+    }
+
+    void drag_foreign(const fs::path& file) {
+        dnd.types = {"text/uri-list"};
+        dnd.source_actions = nordend::ui::kDndCopy;
+        dnd.action = nordend::ui::kDndCopy;
+        dnd.data = "file://" + file.string() + "\r\n";
+    }
+
+    [[nodiscard]] Point crumb(const fs::path& folder) {
+        for (float y = 0.0F; y < 90.0F; y += 4.0F) {
+            for (float x = 0.0F; x < kWidth; x += 4.0F) {
+                if (browser.breadcrumb().path_at(x, y) == folder) {
+                    return {x + 4.0F, y + 2.0F};
+                }
+            }
+        }
+        FAIL("no step for " << folder);
+        return {};
+    }
+
+    [[nodiscard]] Point place(const fs::path& path) {
+        for (float y = 0.0F; y < kHeight; y += 3.0F) {
+            if (const nordend::fs::Place* found = browser.sidebar().place_under(40.0F, y);
+                found != nullptr && found->path == path) {
+                return {40.0F, y + 6.0F};
+            }
+        }
+        FAIL("no place for " << path);
+        return {};
+    }
+};
+
+constexpr std::array kModes{Browser::Mode::details, Browser::Mode::grid, Browser::Mode::columns};
+
+}  // namespace
+
+TEST_CASE("open on drag: a drop as the folder opens, loads or has just come goes into it") {
+    for (const Browser::Mode mode : kModes) {
+        CAPTURE(static_cast<int>(mode));
+        for (const int moment : {0, 1, 2, 3, 4}) {
+            CAPTURE(moment);
+            HoverFixture f;
+            if (!f.gl) {
+                return;
+            }
+            std::ofstream{f.root / "x.txt"} << "x";
+            f.show(f.root, mode);
+            f.drag(f.root, "x.txt");
+            Point at = f.point_of(f.root, "album");
+            if (moment == 0) {
+                f.move(at);  // before it opens
+            } else {
+                f.rest(at, f.album);
+            }
+            if (moment == 2) {
+                f.draw();  // drawn while it may still load
+            }
+            if (moment >= 3) {
+                f.arrive();
+            }
+            if (moment == 4) {  // the hand moves as it lets go, over an entry that has just come
+                f.browser.drop_event({.kind = DropEvent::Kind::motion,
+                                      .x = f.point_of(f.album, "other").first,
+                                      .y = f.point_of(f.album, "other").second});
+                at = f.point_of(f.album, "other");
+            }
+            CHECK(f.dnd.accepted);
+            f.drop(at);
+            CHECK(listing(f.album) == Names{"deep", "other", "x.txt"});
+            CHECK(listing(f.album / "deep") == Names{"deeper"});
+            CHECK(listing(f.album / "other").empty());
+            CHECK_FALSE(fs::exists(f.root / "x.txt"));
+        }
+    }
+}
+
+TEST_CASE("open on drag: time alone or a move alone never changes where the drop goes") {
+    HoverFixture f;
+    if (!f.gl) {
+        return;
+    }
+    f.show(f.root, Browser::Mode::details);
+    f.drag_foreign(f.photos / "P1.ORF");
+    const Point at = f.point_of(f.root, "album");
+    f.rest(at, f.album);
+    f.arrive();
+    f.wait(HoverFixture::kSettle * 3);  // long, without moving
+    CHECK(f.browser.drop_mark().covers(f.album));
+    CHECK(f.shown() == f.album);  // and nothing opens further under a still pointer
+    f.move({at.first + 5.0F, at.second});
+    CHECK(f.browser.drop_mark().covers(f.album));
+    // Out of the folder opened, nothing takes it until it has settled.
+    f.browser.drop_event({.kind = DropEvent::Kind::leave});
+    REQUIRE(f.shown() == f.root);
+    f.draw();
+    f.rest(at, f.album);
+    f.arrive();
+    f.move(f.place(f.album));
+    CHECK_FALSE(f.dnd.accepted);
+
+    // Both: the ordinary targets are back, by themselves once the time is up.
+    const Point deep = f.point_of(f.album, "deep");
+    f.move({deep.first + 1.0F, deep.second});
+    REQUIRE(run_until(f.loop, [&] {
+        return f.browser.drop_mark().name == "deep" || f.browser.drop_mark().name.empty();
+    }));
+    f.wait(HoverFixture::kSettle);
+    f.move(f.point_of(f.album, "other"));
+    CHECK(f.browser.drop_mark().name == "other");
+    f.drop(f.point_of(f.album, "other"));
+    CHECK(listing(f.album / "other") == Names{"P1.ORF", "P1.ORF.xmp"});
+    CHECK(f.shown() == f.album);  // where the file went
+}
+
+TEST_CASE("open on drag: what is marked takes the drop, though the list changed under it") {
+    HoverFixture f;
+    if (!f.gl) {
+        return;
+    }
+    std::ofstream{f.root / "x.txt"} << "x";
+    f.show(f.root, Browser::Mode::details);
+    f.drag(f.root, "x.txt");
+    const Point first = f.point_of(f.root, "album");
+    f.rest(first, f.album);
+    f.land(first);
+    const Point other = f.point_of(f.album, "other");
+    f.move(other);
+    REQUIRE(f.browser.drop_mark().name == "other");
+    // A folder that sorts before it comes: another entry is under the still pointer.
+    fs::create_directories(f.album / "aaa");
+    REQUIRE(run_until(f.loop, [&] { return f.browser.details().folder()->entries().size() == 3; }));
+    f.draw();
+    CHECK(f.browser.drop_mark().name == "other");
+    REQUIRE(f.hit(other.first, other.second));
+    CHECK(f.point_of(f.album, "other") != other);
+    SUBCASE("dropped") {
+        f.drop(other);
+        CHECK(listing(f.album / "other") == Names{"x.txt"});
+        CHECK(listing(f.album / "deep") == Names{"deeper"});
+        CHECK(listing(f.album / "aaa").empty());
+    }
+    SUBCASE("or sorted the other way, and held: what is not marked does not open") {
+        f.browser.details().sort_by(nordend::views::DetailsView::Field::name);
+        f.draw();
+        f.wait(HoverFixture::kRest * 3);
+        CHECK((f.shown() == f.album || f.shown() == f.album / "other"));
+    }
+}
+
+TEST_CASE("open on drag: another folder shown under a still pointer takes nothing") {
+    HoverFixture f;
+    if (!f.gl) {
+        return;
+    }
+    std::ofstream{f.root / "x.txt"} << "x";
+    f.show(f.root, Browser::Mode::details);
+    f.drag(f.root, "x.txt");
+    const Point at = f.point_of(f.root, "album");
+    f.move(at);
+    REQUIRE(f.browser.drop_mark().name == "album");
+    f.show(f.photos, Browser::Mode::details);
+    f.drop(at);
+    CHECK(fs::exists(f.root / "x.txt"));
+    CHECK(listing(f.album) == Names{"deep", "other"});
+    CHECK(listing(f.photos) == Names{"P1.ORF", "P1.ORF.xmp", "P2.ORF"});
+}
+
+TEST_CASE("open on drag: a list that scrolls at its edge marks what comes under the pointer") {
+    for (const Browser::Mode mode : kModes) {
+        CAPTURE(static_cast<int>(mode));
+        HoverFixture f;
+        if (!f.gl) {
+            return;
+        }
+        for (int i = 100; i < 400; ++i) {
+            fs::create_directories(f.album / std::to_string(i));
+        }
+        f.show(f.album, mode);
+        f.browser.set_open_on_drag(false);
+        f.drag_foreign(f.photos / "P1.ORF");
+        // The lowest folder drawn: the edge that scrolls.
+        std::optional<Point> low;
+        for (float y = kHeight; y > 0.0F && !low; y -= 2.0F) {
+            for (float x = 0.0F; x < kWidth && !low; x += 5.0F) {
+                if (const auto found = f.hit(x, y); found && found->entry && found->on_item) {
+                    low = {x, y};
+                }
+            }
+        }
+        REQUIRE(low);
+        const Point at = low.value_or(Point{});
+        f.move(at);
+        const std::string first = f.browser.drop_mark().name;
+        REQUIRE_FALSE(first.empty());
+        CHECK(run_until(f.loop, [&] {
+            f.draw();
+            const std::string& now = f.browser.drop_mark().name;
+            return !now.empty() && now != first;
+        }));
+        f.browser.drop_event({.kind = DropEvent::Kind::leave});
+    }
+}
+
+TEST_CASE("open on drag: the folder opened goes before the drop: nothing is lost") {
+    HoverFixture f;
+    if (!f.gl) {
+        return;
+    }
+    std::ofstream{f.root / "x.txt"} << "x";
+    f.show(f.root, Browser::Mode::details);
+    const Point at = f.point_of(f.root, "album");
+    f.drag(f.root, "x.txt");
+    f.rest(at, f.album);
+    f.arrive();
+    SUBCASE("deleted") {
+        fs::remove_all(f.album);
+        f.drop(at);
+        CHECK_FALSE(fs::exists(f.album));
+    }
+    SUBCASE("its device unplugged: back first, and the drop goes nowhere") {
+        const std::vector<nordend::fs::Place> without = f.browser.sidebar().places();
+        std::vector<nordend::fs::Place> with = without;
+        with.push_back({.section = nordend::fs::Place::Section::drives,
+                        .label = "Phone",
+                        .path = f.album,
+                        .icon = "phone",
+                        .disk = {},
+                        .network = {.uri = "mtp://phone/", .mounted = true}});
+        with.back().network.mount_point = f.album;
+        f.browser.set_places(with);
+        f.move(at);
+        REQUIRE(f.shown() == f.album);
+        f.browser.set_places(without);
+        CHECK(f.shown() == f.root);
+        f.arrive();
+        SUBCASE("under a still pointer") { f.drop(at); }
+        SUBCASE("or over another folder at once") {
+            const Point sub = f.point_of(f.root, "sub");
+            f.move(sub);
+            CHECK_FALSE(f.dnd.accepted);
+            f.drop(sub);
+        }
+        CHECK(listing(f.album) == Names{"deep", "other"});
+        CHECK(listing(f.root / "sub") == Names{"inner"});
+    }
+    CHECK(fs::exists(f.root / "x.txt"));
+}
+
+TEST_CASE("open on drag: Ctrl copies and Shift moves, as held at the drop") {
+    for (const bool copy : {true, false}) {
+        CAPTURE(copy);
+        HoverFixture f;
+        if (!f.gl) {
+            return;
+        }
+        std::ofstream{f.root / "x.txt"} << "x";
+        f.show(f.root, Browser::Mode::details);
+        const Point at = f.point_of(f.root, "album");
+        f.drag(f.root, "x.txt");
+        f.dnd.modifiers = {.ctrl = !copy, .shift = copy};  // the other one until it has opened
+        f.rest(at, f.album);
+        f.arrive();
+        f.dnd.modifiers = {.ctrl = copy, .shift = !copy};
+        f.drop(at);
+        CHECK(fs::exists(f.album / "x.txt"));
+        CHECK(fs::exists(f.root / "x.txt") == copy);
+    }
+}
+
+TEST_CASE("open on drag: giving up brings back the folder, the selection and the history") {
+    for (const Browser::Mode mode : kModes) {
+        CAPTURE(static_cast<int>(mode));
+        for (const int how : {0, 1, 2}) {
+            CAPTURE(how);
+            HoverFixture f;
+            if (!f.gl) {
+                return;
+            }
+            if (mode == Browser::Mode::columns) {
+                f.browser.reveal(f.root, f.photos / "P2.ORF");
+                REQUIRE(f.settle());
+            } else {
+                f.show(f.root, mode);
+            }
+            const fs::path before = f.shown();
+            const std::size_t columns = f.browser.columns().column_count();
+            const std::size_t steps = f.browser.history().size();
+            const std::string dragged = mode == Browser::Mode::columns ? "P1.ORF" : "sub";
+            const fs::path from = mode == Browser::Mode::columns ? f.photos : f.root;
+            CHECK(f.browser.key(key(XKB_KEY_a, {.ctrl = true}), Browser::Clock::now()));
+            f.draw();
+            const Names chosen = f.selected(from);
+            REQUIRE(chosen.size() == 3);
+            const std::size_t in_order = f.browser.columns().focus();
+            if (mode != Browser::Mode::columns) {
+                // The selection holds album, which is dragged then: another program's file.
+                f.drag_foreign(f.photos / "P1.ORF");
+            } else {
+                f.drag(from, dragged);
+            }
+            const Point album = f.point_of(f.root, "album");
+            f.rest(album, f.album);
+            f.land(album);
+            const Point deep = f.point_of(f.album, "deep");
+            f.rest(deep, f.album / "deep");  // and one further
+            f.arrive();
+            if (how == 0 && f.browser.dragging()) {
+                CHECK(f.browser.key(key(XKB_KEY_Escape), Browser::Clock::now()));
+                CHECK(f.dnd.cancelled == 1);
+            } else if (how == 1 && f.browser.dragging()) {
+                f.browser.drop_event({.kind = DropEvent::Kind::leave});
+                CHECK(f.shown() == f.album / "deep");  // it may come back
+                f.browser.drag_ended(true);            // into another program
+            } else {
+                f.browser.drop_event({.kind = DropEvent::Kind::leave});
+                f.browser.drag_ended();
+            }
+            f.arrive();
+            CHECK(f.shown() == before);
+            CHECK(f.browser.columns().column_count() == columns);
+            CHECK(f.browser.columns().focus() == in_order);
+            CHECK(f.selected(from) == chosen);
+            CHECK(f.browser.history().size() == std::max(steps, 1UZ));
+            CHECK(f.browser.drop_mark().directory.empty());
+            CHECK(listing(f.root) == Names{"album", "photos", "sub"});
+        }
+    }
+}
+
+TEST_CASE("open on drag: from the sidebar and the breadcrumb, and back from there") {
+    HoverFixture f;
+    if (!f.gl) {
+        return;
+    }
+    f.show(f.photos, Browser::Mode::details);
+    f.drag(f.photos, "P2.ORF");
+    f.rest(f.place(f.album), f.album);
+    f.land(f.place(f.album));
+    CHECK(f.shown() == f.album);
+    f.browser.drag_ended();
+    CHECK(f.shown() == f.photos);
+    f.draw();
+
+    // A step up, then into a folder beside: dropped there, the view stays.
+    f.drag(f.photos, "P2.ORF");
+    const Point step = f.crumb(f.root);
+    f.rest(step, f.root);
+    f.land(step);
+    f.move(f.point_of(f.root, "sub"));
+    CHECK(f.browser.drop_mark().name == "sub");
+    f.drop(f.point_of(f.root, "sub"));
+    CHECK(listing(f.root / "sub") == Names{"P2.ORF", "inner"});
+    CHECK(f.shown() == f.root);
+    CHECK(f.browser.history().back().folder == f.root);
+
+    // Dropped on a place: the file goes there, the view back to where it was.
+    f.show(f.photos, Browser::Mode::details);
+    f.drag(f.photos, "P1.ORF");
+    const Point up = f.crumb(f.root);
+    f.rest(up, f.root);
+    f.land(up);
+    f.move(f.place(f.album));
+    f.drop(f.place(f.album));
+    CHECK(fs::exists(f.album / "P1.ORF"));
+    CHECK(f.shown() == f.photos);
+}
+
+TEST_CASE("open on drag: a tab shows its folder, which takes nothing until it has settled") {
+    HoverFixture f;
+    if (!f.gl) {
+        return;
+    }
+    f.show(f.album, Browser::Mode::details);
+    f.browser.open_tab(f.photos, true);
+    REQUIRE(f.settle());
+    REQUIRE(f.browser.active_tab() == 1);
+    const auto tab = [&f](std::size_t index) {
+        const nordend::ui::Rect& rect = f.browser.tab_bar().tab_rects().at(index);
+        return Point{rect.x + 20.0F, rect.y + (rect.height / 2.0F)};
+    };
+    f.drag(f.photos, "P1.ORF");
+    f.move(tab(0));
+    REQUIRE(run_until(f.loop, [&] { return f.browser.active_tab() == 0; }));
+    f.arrive();
+    CHECK_FALSE(f.dnd.accepted);
+    f.move(f.point_of(f.album, "deep"));  // too soon
+    CHECK_FALSE(f.dnd.accepted);
+    f.wait(HoverFixture::kSettle + 20ms);
+    CHECK(f.browser.drop_mark().name == "deep");
+    SUBCASE("dropped") {
+        f.drop(f.point_of(f.album, "deep"));
+        CHECK(listing(f.album / "deep") == Names{"P1.ORF", "P1.ORF.xmp", "deeper"});
+        CHECK(f.browser.active_tab() == 0);
+    }
+    SUBCASE("given up") {
+        CHECK(f.browser.key(key(XKB_KEY_Escape), Browser::Clock::now()));
+        CHECK(f.browser.active_tab() == 1);
+        CHECK(f.shown() == f.photos);
+    }
+}
+
+TEST_CASE("open on drag: in the other pane of a split tab; giving up brings the focus back") {
+    HoverFixture f;
+    if (!f.gl) {
+        return;
+    }
+    f.show(f.photos, Browser::Mode::details);
+    f.browser.open_in_other_pane(f.root);
+    REQUIRE(f.settle());
+    REQUIRE_FALSE(f.browser.secondary_active());
+    f.drag(f.photos, "P1.ORF");
+    f.browser.switch_pane();  // to find the point in the other pane
+    f.draw();
+    const Point album = f.point_of(f.root, "album");
+    f.browser.switch_pane();
+    f.draw();
+    f.move(album);
+    REQUIRE(run_until(f.loop, [&] { return f.browser.secondary_active(); }));
+    CHECK(f.shown() == f.album);
+    f.arrive();
+    SUBCASE("given up") {
+        f.browser.drag_ended();
+        CHECK_FALSE(f.browser.secondary_active());
+        CHECK(f.shown() == f.photos);
+        f.browser.switch_pane();
+        CHECK(f.shown() == f.root);
+    }
+    SUBCASE("dropped") {
+        f.drop(album);
+        CHECK(fs::exists(f.album / "P1.ORF"));
+        CHECK(f.shown() == f.album);
+        f.browser.switch_pane();
+        CHECK(f.shown() == f.photos);
+    }
+}
+
+TEST_CASE("open on drag: not the dragged folder, the trash, an archive or an automount") {
+    HoverFixture f;
+    if (!f.gl) {
+        return;
+    }
+    fs::copy_file(fs::path{NORDEND_TEST_DATA} / "archive" / "basic.zip", f.root / "basic.zip");
+    f.show(f.root, Browser::Mode::details);
+    const auto stays = [&f](Point at) {
+        f.move(at);
+        f.wait(HoverFixture::kRest * 4);
+        CHECK(f.shown() == f.root);
+    };
+    f.drag(f.root, "album");
+    stays(f.point_of(f.root, "album"));
+    stays(f.place(f.album));  // the same folder, from the sidebar
+    stays(f.place(nordend::fs::trash_path()));
+    stays(f.point_of(f.root, "basic.zip"));
+    stays(f.point_of(f.root, ""));
+
+    // An automount not set off yet, by the mount table alone.
+    const fs::path mounts = f.dir.path / "mountinfo";
+    std::ofstream{mounts} << "1 0 0:1 / / rw - btrfs /dev/a rw\n2 1 0:2 / " + f.photos.string() +
+                                 " rw - autofs systemd-1 rw\n";
+    f.browser.set_mountinfo(mounts);
+    stays(f.point_of(f.root, "photos"));
+
+    // Off, nothing opens; on again it does.
+    f.browser.set_mountinfo("/proc/self/mountinfo");
+    f.browser.set_open_on_drag(false);
+    f.move(f.point_of(f.root, ""));
+    stays(f.point_of(f.root, "photos"));
+    f.browser.set_open_on_drag(true);
+    f.move(f.point_of(f.root, ""));
+    f.rest(f.point_of(f.root, "photos"), f.photos);
+}
+
+TEST_CASE("open on drag: passing over folders opens none; a name being typed is left alone") {
+    HoverFixture f;
+    if (!f.gl) {
+        return;
+    }
+    f.show(f.root, Browser::Mode::details);
+    f.drag_foreign(f.photos / "P1.ORF");
+    for (int i = 0; i < 8; ++i) {
+        f.move(f.point_of(f.root, i % 2 == 0 ? "album" : "sub"));
+        f.wait(HoverFixture::kRest / 3);
+    }
+    CHECK(f.shown() == f.root);
+    f.browser.drop_event({.kind = DropEvent::Kind::leave});
+    f.wait(HoverFixture::kRest * 3);
+    CHECK(f.shown() == f.root);
+
+    f.browser.details().folder()->select_name("sub");
+    f.browser.start_rename();
+    REQUIRE(run_until(f.loop, [&] { return f.browser.name_editor().active(); }));
+    f.draw();
+    f.move(f.point_of(f.root, "album"));
+    f.wait(HoverFixture::kRest * 4);
+    CHECK(f.shown() == f.root);
+    CHECK(f.browser.name_editor().active());
+    f.browser.drop_event({.kind = DropEvent::Kind::leave});
+    CHECK(f.browser.name_editor().active());
+    CHECK(fs::exists(f.root / "sub"));
+}

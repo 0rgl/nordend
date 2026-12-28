@@ -4,6 +4,41 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-28 — Folders open while dragging
+
+**Done**
+- A drag held for a second over a folder (list, grid, columns), a tab, a mounted place or a step of
+  the breadcrumb opens it (`browser_drag.cpp`). One timer, only while a drag is over something that
+  can open.
+- After an opening the drop target is the opened folder as a whole. The ordinary targets come back
+  once the view is loaded and drawn at rest for 400 ms and the pointer has moved 24 px. After a tab
+  there is no target until then.
+- A drop takes the marked target. Before, it looked again under the pointer, so a list that changed
+  between the last motion and the drop could send the files into another folder. If another folder is
+  shown there by then, the drop goes nowhere. A list that scrolls at its edge moves the mark only
+  when it did scroll.
+- Whether a folder answers is checked on the thread of its mount (`DirectoryWatcher::probe`): the
+  mount table first, so an automount is not set off, then `open(O_DIRECTORY)`.
+- Giving up brings back the pane that was put aside (list, grid) or the columns the drag closed
+  (`ColumnView::undo_opened`), with their selection, scroll position and history. After a drop in a
+  view, that pane stays where it is. After a drop on the sidebar or the breadcrumb, the view goes
+  back.
+- A disk or share that goes away during a drag also brings the view back, and nothing takes the drop
+  until it has settled.
+- `[view] open_on_drag` in `config.toml` and Settings, on by default, read live.
+- Tests in `drag_drop_test.cpp` ("open on drag"): drops at each moment of an opening, lists that
+  change under the pointer, folders deleted and devices unplugged, Ctrl and Shift, going back.
+
+**Decisions**
+- The Trash never opens: files dropped on it are trashed, as before.
+- Another program's drag that leaves the window goes back at once, because nothing tells whether it
+  has ended. Nordend's own drag keeps the opened folder until it ends.
+
+**Measured** (container, 5000 folders shown, 20 000 motion events of a drag): 0.7 to 1.1 µs per
+event with the option on, 0.3 to 0.6 µs with it off.
+
+---
+
 ## 2026-12-28 — SHA-256 in the info pane
 
 **Done**
@@ -16,7 +51,8 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
   a dead share holds no worker and does not delay closing the window.
 - `cold_chunks()` moved out of the copy engine: both now drop from the page cache only the 8 MiB
   chunks that were not cached before.
-- Tests: the FIPS 180-4 examples, files changed, replaced, cut and deleted during the read, cancelling.
+- Tests: the FIPS 180-4 examples, files changed, replaced, cut and deleted during the read,
+  cancelling.
 
 **Decisions**
 - wuffs, already in `third_party/`, has SHA-256, so there is no new dependency. It runs at about

@@ -39,6 +39,7 @@ enum class ConfigKeyId : std::uint8_t {
     view_scrollbar_always_visible,
     view_alternate_rows,
     view_split_view,
+    view_open_on_drag,
     syntax_keyword,
     syntax_type,
     syntax_string,
@@ -330,6 +331,9 @@ inline constexpr std::array<ConfigKey, kConfigKeyCount> kConfigKeys{
                          core::translatable("Tint every other row in the details view")),
     ConfigKey::make_bool(ConfigKeyId::view_split_view, "view", "split_view", false, true,
                          core::translatable("Open new tabs and windows with two panes")),
+    ConfigKey::make_bool(
+        ConfigKeyId::view_open_on_drag, "view", "open_on_drag", true, true,
+        core::translatable("Open a folder when dragged files rest on it for a second")),
     ConfigKey::make_color(ConfigKeyId::syntax_keyword, "syntax", "keyword", true,
                           core::translatable("Syntax colour for keywords")),
     ConfigKey::make_color(ConfigKeyId::syntax_type, "syntax", "type", true,

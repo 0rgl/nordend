@@ -709,6 +709,9 @@ void apply_settings_overlay(const SettingsOverlay& overlay, Config& config) {
             case ConfigKeyId::view_split_view:
                 config.view.split_view = value.bool_value;
                 break;
+            case ConfigKeyId::view_open_on_drag:
+                config.view.open_on_drag = value.bool_value;
+                break;
             case ConfigKeyId::syntax_keyword:
                 config.syntax.colours.at(0) = value.color_value;
                 break;
@@ -824,6 +827,9 @@ bool current_setting(const Config& config, ConfigKeyId id, SettingValue& value) 
             return true;
         case ConfigKeyId::view_split_view:
             value = SettingValue::from_bool(config.view.split_view);
+            return true;
+        case ConfigKeyId::view_open_on_drag:
+            value = SettingValue::from_bool(config.view.open_on_drag);
             return true;
         case ConfigKeyId::syntax_keyword:
             return colour(config.syntax.colours.at(0));

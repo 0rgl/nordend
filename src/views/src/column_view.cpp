@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <cmath>
 #include <format>
+#include <iterator>
 #include <limits>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -123,6 +125,7 @@ void ColumnView::open(std::shared_ptr<Folder> folder) {
     reveal_.clear();
     adopt_.reset();
     suspended_ = false;
+    aside_.reset();
     columns_.clear();
     focus_ = 0;
     resizing_.reset();
@@ -154,6 +157,72 @@ bool ColumnView::focus_folder(const std::filesystem::path& directory) {
         }
     }
     return false;
+}
+
+void ColumnView::open_beside(const std::filesystem::path& directory, const std::string& name) {
+    const auto at = std::ranges::find_if(columns_, [&directory](const Slot& slot) {
+        return slot.column->folder().path() == directory;
+    });
+    if (at == columns_.end()) {
+        return;
+    }
+    const auto index = static_cast<std::size_t>(at - columns_.begin());
+    if (!aside_) {
+        aside_ = Aside{.live = columns_.size(),
+                       .closed = {},
+                       .chosen = {},
+                       .focus = focus_,
+                       .offset = scroller_.offset()};
+    }
+    Folder& folder = at->column->folder();
+    if (index < aside_->live) {
+        const fs::Entry* const cursor = folder.cursor_entry();
+        aside_->chosen.push_back({.folder = at->column->shared_folder(),
+                                  .selected = folder.selected_names(),
+                                  .cursor = cursor == nullptr ? std::string{} : cursor->name,
+                                  .offset = at->column->scroller().offset()});
+    }
+    truncate(index + 1);
+    folder.select_name(name);
+    sync_after(index);  // also when it was selected already
+    if (index + 1 < columns_.size()) {
+        focus_on(index + 1);
+    }
+}
+
+void ColumnView::undo_opened() {
+    if (!aside_) {
+        return;
+    }
+    Aside aside = std::move(*aside_);
+    aside_.reset();
+    reveal_.clear();
+    adopt_.reset();
+    truncate(aside.live);
+    const bool suspended = std::exchange(suspended_, true);  // the columns come back below
+    for (const Aside::Chosen& chosen : aside.chosen | std::views::reverse) {
+        if (chosen.cursor.empty()) {
+            chosen.folder->set_cursor(std::nullopt);
+        }
+        chosen.folder->select_band(chosen.selected, {});
+        if (!chosen.cursor.empty()) {
+            chosen.folder->place_cursor(chosen.cursor, chosen.cursor);
+        }
+        for (const Slot& slot : columns_) {
+            if (slot.column->shared_folder() == chosen.folder) {
+                slot.column->scroller().jump_to(chosen.offset);
+            }
+        }
+    }
+    suspended_ = suspended;
+    std::ranges::move(aside.closed, std::back_inserter(columns_));
+    for (std::size_t i = 0; i < columns_.size() && !suspended_; ++i) {
+        sync_after(i);  // what changed meanwhile
+    }
+    focus_ = std::min(aside.focus, columns_.size() - 1);
+    shift_ = aside.offset - scroller_.offset();  // once their width is known
+    reveal_focus_ = false;
+    redraw_();
 }
 
 std::shared_ptr<Folder> ColumnView::focused_folder() const {
@@ -283,6 +352,13 @@ void ColumnView::truncate(std::size_t count) {
     if (count >= columns_.size()) {
         return;
     }
+    if (aside_ && count < aside_->live) {
+        const auto first = columns_.begin() + static_cast<std::ptrdiff_t>(count);
+        const auto last = columns_.begin() + static_cast<std::ptrdiff_t>(aside_->live);
+        aside_->closed.insert(aside_->closed.begin(), std::make_move_iterator(first),
+                              std::make_move_iterator(last));
+        aside_->live = count;
+    }
     columns_.erase(columns_.begin() + static_cast<std::ptrdiff_t>(count), columns_.end());
     focus_ = std::min(focus_, count - 1);
     if (resizing_ && *resizing_ >= count) {
@@ -334,6 +410,10 @@ void ColumnView::go_left() {
     }
     columns_.front().column->folder().set_cursor(std::nullopt);
     columns_.insert(columns_.begin(), Slot{.column = make_column(parent)});
+    if (aside_) {
+        ++aside_->live;
+        ++aside_->focus;
+    }
     if (resizing_) {
         ++*resizing_;
     }

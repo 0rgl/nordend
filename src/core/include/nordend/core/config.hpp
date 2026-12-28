@@ -95,6 +95,7 @@ struct Config {
             config_key(ConfigKeyId::view_scrollbar_always_visible).default_bool;
         bool alternate_rows = config_key(ConfigKeyId::view_alternate_rows).default_bool;
         bool split_view = config_key(ConfigKeyId::view_split_view).default_bool;
+        bool open_on_drag = config_key(ConfigKeyId::view_open_on_drag).default_bool;
     };
 
     struct Syntax {

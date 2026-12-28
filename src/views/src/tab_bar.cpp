@@ -218,6 +218,14 @@ std::optional<TabBar::Hit> TabBar::hit(float x, float y) const {
     return std::nullopt;
 }
 
+std::optional<std::size_t> TabBar::tab_at(float x, float y) const {
+    const std::optional<Hit> over = hit(x, y);
+    if (!over || (over->part != Part::tab && over->part != Part::close)) {
+        return std::nullopt;
+    }
+    return over->index;
+}
+
 bool TabBar::clickable_at(float x, float y) const {
     const std::optional<Hit> over = hit(x, y);
     return over && (over->part != Part::add || can_add_);

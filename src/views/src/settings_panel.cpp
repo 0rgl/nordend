@@ -85,6 +85,8 @@ const char* label_of(ConfigKeyId id) {
             return core::translatable("Alternating row colours");
         case ConfigKeyId::view_split_view:
             return core::translatable("Always use split view");
+        case ConfigKeyId::view_open_on_drag:
+            return core::translatable("Open folders while dragging");
         case ConfigKeyId::syntax_keyword:
             return core::translatable("Keywords");
         case ConfigKeyId::syntax_type:

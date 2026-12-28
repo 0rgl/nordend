@@ -59,6 +59,9 @@ public:
     // A tab, its ×, the number or a usable + is there.
     [[nodiscard]] bool clickable_at(float x, float y) const;
 
+    // The tab at a point, its × included.
+    [[nodiscard]] std::optional<std::size_t> tab_at(float x, float y) const;
+
     void pointer(const ui::PointerEvent& event, Clock::time_point now);
 
     [[nodiscard]] bool animating() const noexcept { return scroller_.animating(); }

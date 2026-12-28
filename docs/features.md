@@ -534,7 +534,18 @@ README's [What's next](../README.md#whats-next).
   JPEG XL, TIFF), a web address or selected text as "Dropped text.txt"; files win when a drag
   offers both, a taken name gets a number, Ctrl+Z trashes the new file, and Nordend never fetches
   an address. Up to 64 MiB, not into the trash. Near the top or bottom of a list the drag scrolls
-  it. Opening a folder by hovering over it comes later.
+  it.
+- **Folders open while dragging:** files held still for a second over a folder, a tab, a place or a
+  drive in the sidebar, or a step of the path open it, so they can be dropped deeper in. This also
+  works for files dragged from other programs. A drop just after that goes into the folder that
+  opened, never into something that appeared under the pointer: folders inside take a drop once the
+  view has loaded, stood still for 0.4 s and the pointer has moved. After a tab opened this way,
+  nothing takes a drop until then. The highlighted folder is always the one that gets the files,
+  also when the list changes under the pointer. Escape or a drop elsewhere goes back to the folder,
+  selection, scroll position and history from before. The Trash, archives, disks and shares that are
+  not mounted, automounts not yet used and the dragged folder itself do not open. A share that does
+  not answer does not open and holds nothing up. `[view] open_on_drag` and Settings turn it off,
+  live.
 - **The system clipboard**, with other programs:
   - files copied or cut in Nordend paste in other programs: a file manager, Firefox (an upload, a
     message), a terminal or an editor (their paths); Nordend offers them as

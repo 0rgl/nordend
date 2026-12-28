@@ -394,6 +394,11 @@ void Browser::for_each_pane(const Fn& fn) {
             fn(*tab.secondary);
         }
     }
+    for (const LeftPane& left : hover_.left) {
+        if (left.pane) {
+            fn(*left.pane);
+        }
+    }
 }
 
 void Browser::sync_pane_info(Tab& tab) noexcept {
@@ -4343,6 +4348,7 @@ Browser::~Browser() {
     quit_confirm_.close();
     forget_job_.cancel();
     sidebar_space_job_.cancel();
+    stop_hover();
     loop_.remove(auto_scroll_timer_);
     loop_.remove(band_timer_);
 }
@@ -6347,6 +6353,7 @@ void Browser::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme::
     if (thumbnails_) {
         thumbnails_->end_frame();
     }
+    settle_landing();
 }
 
 void Browser::draw_pane(Pane& target, ui::Renderer& renderer, const ui::Rect& bounds,
@@ -7486,6 +7493,7 @@ void Browser::drag_ended(bool dropped) {
     drag_.reset();
     show_drop_target(std::nullopt);
     stop_auto_scroll();
+    end_hover(std::nullopt);
 }
 
 void Browser::draw_drag_icon(ui::Renderer& renderer, const ui::Rect& bounds,
@@ -7571,6 +7579,7 @@ std::string Browser::refusal(const std::filesystem::path& folder,
 }
 
 void Browser::show_drop_target(const std::optional<DropTarget>& target) {
+    drop_to_ = target;
     DropMark mark = target ? target->mark : DropMark{};
     if (mark.directory != drop_mark_.directory || mark.name != drop_mark_.name) {
         drop_mark_ = std::move(mark);
@@ -7581,104 +7590,135 @@ void Browser::show_drop_target(const std::optional<DropTarget>& target) {
     breadcrumb_.set_drop_target(target ? target->crumb : std::nullopt);
 }
 
+Browser::Carried Browser::carried() const {
+    const std::vector<std::string> types = dnd_.types ? dnd_.types() : std::vector<std::string>{};
+    Carried with{.files = std::ranges::find(types, kUriList) != types.end(),
+                 .content = drag_ ? std::nullopt : drop_content(types),
+                 .own = {}};
+    if (drag_) {
+        for (const std::string& name : drag_->names) {
+            with.own.push_back(drag_->directory / name);
+        }
+    }
+    return with;
+}
+
+std::optional<Browser::DropTarget> Browser::allowed_target(const Carried& with) {
+    std::optional<DropTarget> target =
+        hover_.landing ? landing_target() : drop_target_at(drop_x_, drop_y_);
+    if (drag_) {
+        if (target && (target->bookmark ? !drag_->folders_only
+                                        : !refusal(target->folder, with.own).empty())) {
+            target.reset();  // not there: nothing would happen, or it cannot be
+        }
+    } else if (!with.files &&
+               (!with.content || (target && (target->bookmark || fs::is_trash(target->folder))))) {
+        target.reset();  // a picture or text becomes a file: not in the trash nor the sidebar
+    }
+    return target;
+}
+
 void Browser::drop_event(const ui::DropEvent& event) {
     idle_trim_.note_activity();
     using Kind = ui::DropEvent::Kind;
+    const bool moved = event.x != drop_x_ || event.y != drop_y_;
     drop_x_ = event.x;
     drop_y_ = event.y;
     if (event.kind == Kind::leave) {
         show_drop_target(std::nullopt);
         stop_auto_scroll();
+        stop_hover();
+        if (!drag_) {
+            end_hover(std::nullopt);  // the other program's drag may be over: nothing says so
+        }
         return;
     }
-    std::optional<DropTarget> target = drop_target_at(event.x, event.y);
-    const std::vector<std::string> types = dnd_.types ? dnd_.types() : std::vector<std::string>{};
-    const bool files = std::ranges::find(types, kUriList) != types.end();
-    const std::optional<DropContent> content = drag_ ? std::nullopt : drop_content(types);
-    std::vector<std::filesystem::path> own;
-    const bool from_archive = drag_ && drag_->from_archive;
+    if (event.kind != Kind::drop) {
+        move_drag();
+        return;
+    }
+    Carried with = carried();
+    // What is marked takes it, also when the list has changed under a still pointer.
+    std::optional<DropTarget> target = moved ? allowed_target(with) : drop_to_;
+    if (!moved && target && !hover_.landing && !target->mark.directory.empty()) {
+        const std::optional<ViewHit> hit = view_hit(drop_x_, drop_y_);
+        if (!hit || hit->folder->path() != target->mark.directory) {
+            target.reset();  // another folder is shown there now
+        }
+    }
+    show_drop_target(std::nullopt);
+    stop_auto_scroll();
+    end_hover(target);
     if (drag_) {
-        for (const std::string& name : drag_->names) {
-            own.push_back(drag_->directory / name);
+        drag_->self_dropped = true;
+        if (dnd_.finish) {
+            const bool move = dnd_.action && dnd_.action() == ui::kDndMove;
+            dnd_.finish(event.drop, !move);
         }
-        if (target &&
-            (target->bookmark ? !drag_->folders_only : !refusal(target->folder, own).empty())) {
-            target.reset();  // not there: nothing would happen, or it cannot be
-        }
-    } else if (!files &&
-               (!content || (target && (target->bookmark || fs::is_trash(target->folder))))) {
-        target.reset();  // a picture or text becomes a file: not in the trash nor the sidebar
-    }
-    if (event.kind == Kind::drop) {
-        show_drop_target(std::nullopt);
-        stop_auto_scroll();
-        if (drag_) {
-            drag_->self_dropped = true;
-            if (dnd_.finish) {
-                const bool move = dnd_.action && dnd_.action() == ui::kDndMove;
-                dnd_.finish(event.drop, !move);
+        if (target && target->bookmark) {
+            add_to_sidebar(std::move(with.own));
+        } else if (target) {
+            if (drag_->from_archive && fs::is_trash(target->folder)) {
+                show_message(core::tr(kArchiveReadOnly), false);
+            } else if (drag_->from_archive) {
+                transfer_paths(target->folder, with.own, false, std::nullopt, true);
+            } else {
+                drop_paths(target->folder, std::move(with.own), drag_->directory, false);
             }
-            if (target && target->bookmark) {
-                add_to_sidebar(std::move(own));
-            } else if (target) {
-                if (from_archive && fs::is_trash(target->folder)) {
-                    show_message(core::tr(kArchiveReadOnly), false);
-                } else if (from_archive) {
-                    transfer_paths(target->folder, own, false, std::nullopt, true);
-                } else {
-                    drop_paths(target->folder, std::move(own), drag_->directory, false);
-                }
-            }
-            return;
         }
-        if (!target || !dnd_.read || !dnd_.finish) {
-            return;
-        }
-        const ForeignDrop drop{.number = event.drop,
-                               .folder = target->folder,
-                               .move = dnd_.action && dnd_.action() == ui::kDndMove};
-        if (!files) {
-            drop_without_files(drop, content, {}, 0);
-            return;
-        }
-        ++operations_;
-        dnd_.read(drop.number, std::string{kUriList},
-                  [this, alive = alive_, drop, bookmark = target->bookmark,
-                   content](const std::optional<std::string>& data) {
-                      if (!*alive) {
-                          return;
-                      }
-                      --operations_;
-                      if (!data) {
-                          end_drop(drop, false);
-                          show_message(core::tr("Nothing could be read from the drop"), false);
-                          return;
-                      }
-                      ClipboardFiles dropped = parse_uri_list(*data);
-                      if (dropped.paths.empty()) {
-                          drop_without_files(drop, bookmark ? std::nullopt : content,
-                                             bookmark ? std::vector<std::string>{} : dropped.web,
-                                             dropped.refused);
-                          return;
-                      }
-                      end_drop(drop, true);
-                      if (bookmark) {
-                          add_to_sidebar(std::move(dropped.paths));
-                      } else {
-                          drop_paths(drop.folder, std::move(dropped.paths), {}, drop.move);
-                      }
-                  });
         return;
     }
+    if (!target || !dnd_.read || !dnd_.finish) {
+        return;
+    }
+    const ForeignDrop drop{.number = event.drop,
+                           .folder = target->folder,
+                           .move = dnd_.action && dnd_.action() == ui::kDndMove};
+    if (!with.files) {
+        drop_without_files(drop, with.content, {}, 0);
+        return;
+    }
+    ++operations_;
+    dnd_.read(drop.number, std::string{kUriList},
+              [this, alive = alive_, drop, bookmark = target->bookmark,
+               content = with.content](const std::optional<std::string>& data) {
+                  if (!*alive) {
+                      return;
+                  }
+                  --operations_;
+                  if (!data) {
+                      end_drop(drop, false);
+                      show_message(core::tr("Nothing could be read from the drop"), false);
+                      return;
+                  }
+                  ClipboardFiles dropped = parse_uri_list(*data);
+                  if (dropped.paths.empty()) {
+                      drop_without_files(drop, bookmark ? std::nullopt : content,
+                                         bookmark ? std::vector<std::string>{} : dropped.web,
+                                         dropped.refused);
+                      return;
+                  }
+                  end_drop(drop, true);
+                  if (bookmark) {
+                      add_to_sidebar(std::move(dropped.paths));
+                  } else {
+                      drop_paths(drop.folder, std::move(dropped.paths), {}, drop.move);
+                  }
+              });
+}
+
+void Browser::move_drag() {
+    const Carried with = carried();
+    const std::optional<DropTarget> target = allowed_target(with);
     show_drop_target(target);
     if (dnd_.accept) {
         if (!target) {
             dnd_.accept(std::nullopt, 0, 0);
         } else if (drag_) {
             dnd_.accept(std::string{kUriList}, ui::kDndCopy, ui::kDndCopy);  // decided at the drop
-        } else if (!files && content) {
+        } else if (!with.files && with.content) {
             // Copied only: a program that saw it moved could take its text back.
-            dnd_.accept(content->type, ui::kDndCopy, ui::kDndCopy);
+            dnd_.accept(with.content->type, ui::kDndCopy, ui::kDndCopy);
         } else if (target->bookmark) {
             dnd_.accept(std::string{kUriList}, ui::kDndCopy, ui::kDndCopy);
         } else {
@@ -7689,16 +7729,19 @@ void Browser::drop_event(const ui::DropEvent& event) {
     }
     // Near the top or the bottom of the view, it scrolls (excluding the shared info pane).
     float notches = 0.0F;
-    const bool in_panes = is_split() ? (left_pane_area_.contains(event.x, event.y) ||
-                                        right_pane_area_.contains(event.x, event.y))
-                                     : (event.x >= view_area_.x && event.x < view_area_.right());
+    const bool in_panes = is_split() ? (left_pane_area_.contains(drop_x_, drop_y_) ||
+                                        right_pane_area_.contains(drop_x_, drop_y_))
+                                     : (drop_x_ >= view_area_.x && drop_x_ < view_area_.right());
     if (in_panes) {
-        if (event.y >= view_area_.y && event.y < view_area_.y + kAutoScrollEdge) {
+        if (drop_y_ >= view_area_.y && drop_y_ < view_area_.y + kAutoScrollEdge) {
             notches = -0.3F;
-        } else if (event.y < view_area_.bottom() &&
-                   event.y >= view_area_.bottom() - kAutoScrollEdge) {
+        } else if (drop_y_ < view_area_.bottom() &&
+                   drop_y_ >= view_area_.bottom() - kAutoScrollEdge) {
             notches = 0.3F;
         }
+    }
+    if (hover_.landing) {
+        notches = 0.0F;  // what is under the pointer stays there
     }
     auto_scroll_ = notches;
     if (notches == 0.0F) {
@@ -7708,6 +7751,7 @@ void Browser::drop_event(const ui::DropEvent& event) {
             loop_.add_timer(std::chrono::milliseconds{0}, std::chrono::milliseconds{40},
                             [this] { scroll_near_edge(); });
     }
+    follow_hover();
 }
 
 std::optional<Browser::DropContent> Browser::drop_content(const std::vector<std::string>& types) {
@@ -7865,6 +7909,12 @@ void Browser::drop_saved(const std::filesystem::path& folder, const fs::Saved& s
 }
 
 void Browser::scroll_near_edge() {
+    // Only after a scroll of the same list: whatever else changes, the mark stays.
+    const std::optional<ListOffset> before = std::exchange(auto_scroll_at_, list_offset());
+    if (before && auto_scroll_at_ && before->folder == auto_scroll_at_->folder &&
+        before->offset != auto_scroll_at_->offset) {
+        move_drag();
+    }
     if (auto_scroll_ == 0.0F) {
         stop_auto_scroll();
         return;
@@ -7892,6 +7942,7 @@ void Browser::scroll_near_edge() {
 }
 
 void Browser::stop_auto_scroll() {
+    auto_scroll_at_.reset();
     auto_scroll_ = 0.0F;
     loop_.remove(auto_scroll_timer_);
     auto_scroll_timer_ = 0;
@@ -8794,6 +8845,7 @@ void Browser::mark_share_disconnected(const std::filesystem::path& mount_point,
     if (mount_point.empty()) {
         return;
     }
+    pull_drag_back();
     const std::filesystem::path normal_mp = normalize_dir(mount_point);
     const std::string message = core::trf("“{}” was disconnected", label);
     const auto disconnect_if_inside = [&](Folder* folder) {
@@ -8833,6 +8885,7 @@ void Browser::leave_unplugged_device(const std::filesystem::path& mount_point) {
     if (normal_mp.empty()) {
         return;
     }
+    pull_drag_back();
     const bool any_on_mount = std::ranges::any_of(tabs_, [&](const Tab& tab) {
         return pane_on_mount(*tab.primary, normal_mp) ||
                (tab.secondary && pane_on_mount(*tab.secondary, normal_mp));
@@ -9300,6 +9353,7 @@ void Browser::leave_disk(const std::filesystem::path& mount_point) {
         return;
     }
     info_pane_.forget_sum_in(mount_point);
+    pull_drag_back();
     const std::filesystem::path home =
         place_sources_.home.empty() ? std::filesystem::path{"/"} : place_sources_.home;
     const std::size_t saved_tab = active_;
