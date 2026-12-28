@@ -1,0 +1,39 @@
+name: Feature request
+description: Something Nordend does not do yet.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do, and what stops you?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What Nordend should do
+      description: How you would use it, for example the key, the menu entry or the setting.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Copying, moving, renaming or Trash
+        - Previews and thumbnails
+        - Archives
+        - Network shares, phones and drives
+        - File chooser in other applications
+        - Views, search, keyboard or settings
+        - Installing or building
+        - Something else
+    validations:
+      required: true
+  - type: checkboxes
+    id: code
+    attributes:
+      label: Code
+      options:
+        - label: I would like to write it, once we agree here on how it should work.
