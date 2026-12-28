@@ -492,6 +492,8 @@ flowchart LR
 - **Checked on every change:** the tests run in CI with GCC, clang and ASan + UBSan; TSan and
   clang-tidy before every merge; the parsers under the fuzzer before a release.
 
+To report a security problem, see [SECURITY.md](SECURITY.md).
+
 ## Setting it up
 
 With nordend-setup, `nordend-setup configure` does the first two for you.
