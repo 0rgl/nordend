@@ -4,6 +4,23 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-28 — Short names on FAT
+
+**Done**
+- On FAT, "Program Notes.txt" also answers to a short name, "PROGRA~1.TXT". Copying or moving a file
+  really called "PROGRA~1.TXT" there asked about a file that the folder does not show, and Replace
+  wrote over "Program Notes.txt". A folder "PROGRA~1" was merged into "Program Files", without a
+  question when that was inside another merged folder.
+- `fs::is_other_short_name()` finds such names: the name has the 8.3 shape and is taken, but the
+  folder's listing does not have it in any case. The folder is listed only for names of that shape,
+  and only on FAT, NTFS, FUSE and SMB.
+- Copies, moves, links and restores from Trash give the item a number, as Keep both does. The save
+  window refuses the name.
+- On FAT, exFAT and NTFS a file with such a name is copied after the ones before it, because one of
+  them may get that short name.
+
+---
+
 ## 2026-12-28 — Disconnecting network shares on quit
 
 **Done**

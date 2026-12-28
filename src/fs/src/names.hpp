@@ -117,6 +117,10 @@ private:
     int last_{-1};
 };
 
+// statfs f_type of the kernel's two NTFS drivers, not in linux/magic.h.
+inline constexpr std::uint64_t kNtfsMagic = 0x5346544eULL;
+inline constexpr std::uint64_t kNtfs3Magic = 0x7366746eULL;
+
 // A file system whose names follow Windows' rules. fuseblk is ntfs-3g or exfat-fuse.
 bool windows_names(std::string_view mount_type);
 

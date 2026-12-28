@@ -428,6 +428,9 @@ README's [What's next](../README.md#whats-next).
     the source folder has the new name, a number is added ("02_11 2"). Of names that differ only
     in case, the first stays and the others get a number ("a 2.txt" next to "A.txt"). darktable
     sidecars are renamed with their photo. The status bar says how many names changed;
+  - on FAT "PROGRA~1.TXT" can be the short name of "Program Notes.txt". An item with such a name
+    never replaces that file and is not merged into that folder: it gets a number
+    ("PROGRA~1 2.TXT"). The save window refuses the name;
   - moving off another disk (an SD card, a USB drive) deletes the original only after its copy is
     flushed to disk, and only if the file has not changed in the meantime;
   - a file is never moved onto itself, even if its folder is reached by two paths (a share mounted

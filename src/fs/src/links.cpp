@@ -344,7 +344,7 @@ TransferResult run_link(const TransferRequest& request, const core::CancelToken&
         struct stat there{};
         const bool taken = fstatat(folder.get(), base.c_str(), &there, AT_SYMLINK_NOFOLLOW) == 0;
         Resolution resolution = Resolution::keep_both;
-        if (taken && !own_folder) {
+        if (taken && !own_folder && !is_other_short_name(request.destination, base)) {
             resolution = callbacks.resolve
                              ? callbacks.resolve({.name = base,
                                                   .destination = request.destination,

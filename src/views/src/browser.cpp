@@ -10377,6 +10377,9 @@ void Browser::save_pick() {
             if (!out.target_is_dir) {
                 out.target_exists =
                     std::filesystem::exists(std::filesystem::symlink_status(target, error));
+                if (fs::is_other_short_name(folder_path, final_name)) {
+                    out.refused = core::trf("{} already exists", final_name);
+                }
             }
             return out;
         },
@@ -10556,6 +10559,10 @@ void Browser::save_files_into(const std::filesystem::path& folder) {
                 if ((std::filesystem::is_symlink(st) || std::filesystem::exists(st)) &&
                     fs::is_phone_path(mounts, target)) {
                     out.refused = fs::phone_read_only_text();
+                    return out;
+                }
+                if (fs::is_other_short_name(folder, name)) {
+                    out.refused = core::trf("{} already exists", name);
                     return out;
                 }
                 if (std::filesystem::exists(st)) {

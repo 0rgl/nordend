@@ -29,6 +29,13 @@ namespace nordend::fs {
 // ASCII case aside. name.size() when it has none: no dot, or only a leading one (".bashrc").
 [[nodiscard]] std::size_t extension_start(std::string_view name) noexcept;
 
+// Whether name has the shape of a short 8.3 name: "PROGRA~1.TXT".
+[[nodiscard]] bool may_be_short_name(std::string_view name) noexcept;
+
+// Whether name in folder leads to an entry listed under another one: on FAT "PROGRA~1.TXT" is also
+// "Program Notes.txt", and replacing it would replace that file.
+[[nodiscard]] bool is_other_short_name(const std::filesystem::path& folder, std::string_view name);
+
 // A default name in the user's language ("New Folder", "Archive"): english when the catalog's
 // translation could not name an entry here (a /, "..", nothing), so no catalog leads elsewhere.
 [[nodiscard]] std::string default_name(std::string_view translated, std::string_view english);

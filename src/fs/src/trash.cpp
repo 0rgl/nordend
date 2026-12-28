@@ -1317,8 +1317,11 @@ TransferResult Restorer::run() {
                 }
             }
         }
-        if (conflict && !own && in_own_dir(directory)) {
-            own = true;
+        if (conflict && !own) {
+            own = in_own_dir(directory) || is_other_short_name(directory, name) ||
+                  std::ranges::any_of(sidecar_names, [&](const std::string& sidecar) {
+                      return is_other_short_name(directory, sidecar_name(sidecar, original, name));
+                  });
         }
         bool replace = false;
         if (own) {
