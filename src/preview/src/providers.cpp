@@ -26,6 +26,7 @@ public:
             picture::load_picture({.path = request.path,
                                    .max_width = request.width,
                                    .max_height = request.height,
+                                   .font = is_font(request.mime),
                                    .jumps_queue = request.shown,
                                    .stopped = [&cancel] { return cancel.cancelled(); },
                                    .mime = request.mime});

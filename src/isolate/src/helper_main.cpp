@@ -37,6 +37,7 @@
 #include "nordend/formats/archive/archive.hpp"
 #include "nordend/formats/document/document.hpp"
 #include "nordend/formats/document/pdf.hpp"
+#include "nordend/formats/font.hpp"
 #include "nordend/formats/formats.hpp"
 #include "nordend/formats/text/markdown.hpp"
 #include "nordend/formats/text/read.hpp"
@@ -95,7 +96,9 @@ void answer_picture(int socket, int file, const protocol::Request& request, int 
     using Clock = std::chrono::steady_clock;
     const Clock::time_point started = Clock::now();
     const picture::Loaded loaded =
-        nordend::formats::make_picture(file, request.max_width, request.max_height);
+        request.kind == protocol::Kind::font
+            ? nordend::formats::font_specimen(file, request.max_width, request.max_height)
+            : nordend::formats::make_picture(file, request.max_width, request.max_height);
     const Clock::time_point made = Clock::now();
     protocol::Response response;
     response.failure = static_cast<std::uint8_t>(loaded.failure);
@@ -114,7 +117,9 @@ void answer_picture(int socket, int file, const protocol::Request& request, int 
             response.height = loaded.image.height;
         }
     }
-    const std::string_view detail = std::string_view{loaded.detail}.substr(0, protocol::kMaxDetail);
+    const std::string_view detail =
+        std::string_view{loaded.specimen_caption.empty() ? loaded.detail : loaded.specimen_caption}
+            .substr(0, protocol::kMaxDetail);
     response.detail_length = static_cast<std::uint16_t>(detail.size());
     std::array<std::byte, sizeof(protocol::Response) + protocol::kMaxDetail> bytes{};
     std::memcpy(bytes.data(), &response, sizeof(response));
@@ -381,7 +386,8 @@ bool answer(int socket, const protocol::Packet& packet, int traced) {
             answer_photo_info(socket, file);
         } else if (request.kind == protocol::Kind::pdf_info) {
             answer_pdf_info(socket, file);
-        } else if (request.kind == protocol::Kind::picture) {
+        } else if (request.kind == protocol::Kind::picture ||
+                   request.kind == protocol::Kind::font) {
             answer_picture(socket, file, request, traced);
         } else {
             understood = false;

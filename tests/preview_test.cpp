@@ -72,6 +72,9 @@ TEST_CASE("preview: the provider for a type") {
         return preview::provider_for(*mime, mime->find(type))
             .load({.path = path, .mime = type, .width = 0, .height = 0, .types = mime}, token);
     };
+    for (const auto type : {"font/ttf", "font/otf"}) {
+        CHECK(preview::provider_for(*mime, mime->find(type)).kind() == preview::Kind::image);
+    }
     const fs::path json = write(dir.path / "a.json", "{\n\t\"a\": 1\n}\n");
     const preview::Content text = content_of("application/json", json);
     REQUIRE(std::holds_alternative<preview::Text>(text));

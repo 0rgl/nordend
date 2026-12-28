@@ -277,7 +277,8 @@ const ui::Texture* QuickLook::held_texture() const {
 }
 
 Thumbnails::Ready QuickLook::peek_thumbnail(const fs::Entry& entry) const {
-    if (prepared_ == nullptr || !folder_ || folder_->is_archive()) {
+    if (prepared_ == nullptr || !folder_ || folder_->is_archive() ||
+        preview::is_font(mime_->name(folder_->mime_of(entry)))) {
         return {};
     }
     const Thumbnails::Ready ready =
@@ -679,7 +680,8 @@ QuickLook::Slot& QuickLook::ensure(const fs::Entry& entry, bool current, bool sk
     // The first stage of an image, while the sharp one is made: the thumbnail, usually cached
     // already.
     if (current && slot.kind == preview::Kind::image && thumbnails_ && !folder_->is_archive() &&
-        !slot.content && !slot.thumbnail_job && !slot.thumbnail_done && !slot.thumbnail_pixels &&
+        !preview::is_font(mime_->name(folder_->mime_of(entry))) && !slot.content &&
+        !slot.thumbnail_job && !slot.thumbnail_done && !slot.thumbnail_pixels &&
         !slot.thumbnail_texture) {
         if (skip_thumbnail) {
             slot.thumbnail_done = true;
@@ -1632,6 +1634,9 @@ void QuickLook::draw_image(ui::Renderer& renderer, const ui::Rect& area,
         slot.image_texture ? slot.image_texture.get() : slot.thumbnail_texture.get();
 
     std::string caption{entry.file_name()};
+    if (loaded != nullptr && !loaded->specimen_caption.empty()) {
+        caption = loaded->specimen_caption + "   " + caption;
+    }
     if (loaded != nullptr && loaded->full_width > 0) {
         caption += std::format("   {} × {}", loaded->full_width, loaded->full_height);
     }
@@ -1672,7 +1677,14 @@ void QuickLook::draw_image(ui::Renderer& renderer, const ui::Rect& area,
         icons.draw(renderer, fs::icon_name(*mime_, typed), x, y, kCardIcon,
                    palette.on_surface_variant.with_alpha(fade));
         if (loaded != nullptr && !loaded->error().empty()) {
-            draw_centered(renderer, translated(loaded->error()), area, y + kCardIcon + 16.0F, 13.0F,
+            const auto type = mime_->name(typed.mime);
+            const auto message =
+                preview::is_font(type) && loaded->failure != picture::Failure::unavailable
+                    ? (loaded->failure == picture::Failure::too_large
+                           ? core::tr("This font file is too large to show")
+                           : core::tr("Could not read this font"))
+                    : translated(loaded->error());
+            draw_centered(renderer, message, area, y + kCardIcon + 16.0F, 13.0F,
                           palette.error.with_alpha(fade));
         }
     }

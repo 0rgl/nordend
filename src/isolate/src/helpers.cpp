@@ -29,6 +29,7 @@
 #include "nordend/core/i18n.hpp"
 #include "nordend/core/log.hpp"
 #include "nordend/core/spawn.hpp"
+#include "nordend/core/utf8.hpp"
 #include "protocol.hpp"
 
 extern char** environ;  // NOLINT(readability-redundant-declaration): POSIX, not in a header
@@ -449,10 +450,11 @@ picture::Loaded Helpers::load(const picture::LoadRequest& request) {
         ++large_;
     }
     const Turn turn{large ? this : nullptr};
-    const protocol::Request message{.magic = protocol::kRequestMagic,
-                                    .kind = protocol::Kind::picture,
-                                    .max_width = request.max_width,
-                                    .max_height = request.max_height};
+    const protocol::Request message{
+        .magic = protocol::kRequestMagic,
+        .kind = request.font ? protocol::Kind::font : protocol::Kind::picture,
+        .max_width = request.max_width,
+        .max_height = request.max_height};
     picture::Loaded result;
     const auto accept = [&](protocol::Packet& reply, std::string& why) {
         protocol::Response response;
@@ -486,6 +488,17 @@ picture::Loaded Helpers::load(const picture::LoadRequest& request) {
                                  reply.bytes.data() + sizeof(response)),
                              response.detail_length);
         if (result.failure == picture::Failure::none) {
+            if (request.font && core::valid_utf8(result.detail)) {
+                for (std::size_t at = 0; at < result.detail.size();) {
+                    const auto c = core::next_utf8_codepoint(result.detail, at);
+                    if (c < 32 || (c >= 127 && c <= 159) || (c >= 0x2028 && c <= 0x202e) ||
+                        (c >= 0x2066 && c <= 0x2069)) {
+                        result.detail.clear();
+                        break;
+                    }
+                }
+                result.specimen_caption = std::move(result.detail);
+            }
             std::optional<picture::Image> pixels =
                 reply.fds[0] >= 0 ? read_pixels(reply.fds[0], response.width, response.height,
                                                 request.max_width, request.max_height)

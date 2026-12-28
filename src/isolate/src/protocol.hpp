@@ -53,6 +53,7 @@ enum class Kind : std::uint32_t {  // NOLINT(performance-enum-size)
     archive_list = 3,              // an archive's entries (ArchiveListRequest)
     archive_read = 4,  // one entry's bytes, into a second descriptor (ArchiveReadRequest)
     pdf_info = 5,      // a PDF's metadata (PdfInfo)
+    font = 6,          // bounded specimen, with family, style and version in the response detail
 };
 
 struct Request {

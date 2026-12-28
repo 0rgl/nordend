@@ -25,6 +25,10 @@
 // provider made.
 namespace nordend::preview {
 
+[[nodiscard]] inline bool is_font(std::string_view mime) noexcept {
+    return mime == "font/ttf" || mime == "font/otf";
+}
+
 // The beginning of a text file, ready to draw line by line (read by the base engine).
 using Text = text::Text;
 
