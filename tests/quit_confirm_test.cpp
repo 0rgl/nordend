@@ -18,10 +18,10 @@
 
 #include <doctest/doctest.h>
 
+#include "in_process_lister.hpp"
 #include "nordend/archive/archive.hpp"
 #include "nordend/core/event_loop.hpp"
 #include "nordend/core/worker_pool.hpp"
-#include "nordend/formats/archive/archive.hpp"
 #include "nordend/fs/directory_watcher.hpp"
 #include "nordend/fs/extract.hpp"
 #include "nordend/fs/mime.hpp"
@@ -1013,26 +1013,12 @@ TEST_CASE("browser: archive extraction question queues behind delete confirmatio
     std::ofstream{dir.path / "bomb.tar.gz"} << "tiny-pack!";
 
     struct RestoreLister {
-        ~RestoreLister() {
-            nordend::archive::set_lister(
-                [](const fs::path& path, const nordend::archive::Limits& limits) {
-                    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-                    if (fd < 0) {
-                        return nordend::archive::Listing{
-                            .format = nordend::archive::Format::unknown,
-                            .failure = nordend::archive::Failure::unreadable,
-                            .detail = "it could not be opened",
-                            .entries = {}};
-                    }
-                    nordend::archive::Listing listing = nordend::formats::archive::list(fd, limits);
-                    ::close(fd);
-                    return listing;
-                });
-        }
+        ~RestoreLister() { nordend::archive::set_lister(list_in_process); }
     };
 
     const RestoreLister restore_lister;
-    nordend::archive::set_lister([](const fs::path& /*path*/, const nordend::archive::Limits&) {
+    nordend::archive::set_lister([](const fs::path& /*path*/, const nordend::archive::Limits&,
+                                    const nordend::archive::Stopped&) {
         nordend::archive::Entry big;
         big.path = "big.bin";
         big.type = nordend::archive::Type::file;

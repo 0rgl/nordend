@@ -9,8 +9,10 @@
 namespace nordend::preview {
 
 Archive read_archive(const std::filesystem::path& path,
-                     const std::shared_ptr<const fs::MimeDatabase>& types, std::size_t top) {
-    const std::shared_ptr<const fs::ArchiveTree> tree = fs::archive_tree(path, types.get());
+                     const std::shared_ptr<const fs::MimeDatabase>& types, std::size_t top,
+                     const core::CancelToken& cancel) {
+    const std::shared_ptr<const fs::ArchiveTree> tree =
+        fs::archive_tree(path, types.get(), [&cancel] { return cancel.cancelled(); });
     Archive out;
     out.format = tree->format();
     out.failure = tree->failure();

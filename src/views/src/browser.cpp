@@ -64,6 +64,7 @@ std::optional<fs::Saved> unmounted_drop(const std::filesystem::path& folder) {
 constexpr std::string_view kArchiveDrag = "application/x-nordend-archive-drag";
 
 constexpr float kSplitGrab = 4.0F;
+constexpr std::chrono::milliseconds kUnmountRetry{500};
 constexpr float kMinSplitPaneWidth = 220.0F;
 constexpr float kActivePaneBarHeight = 2.0F;
 
@@ -4102,6 +4103,7 @@ Browser::~Browser() {
         network_.set_cleanups_changed({});
     }
     cancel_all_network_connects();
+    closing_.cancel();
     pick_ask_job_.cancel();
     erase_.reset();
     pending_exit_ = nullptr;
@@ -7112,8 +7114,8 @@ core::CancelToken Browser::list_for_entry(const std::filesystem::path& folder,
             if (read.error == std::errc::not_a_directory && !token.cancelled()) {
                 // The path goes through a file: an archive's folder, as the model opens it.
                 if (const std::optional<fs::ArchiveLocation> where = fs::find_archive(folder)) {
-                    const std::shared_ptr<const fs::ArchiveTree> tree =
-                        fs::archive_tree(where->archive, mime.get());
+                    const std::shared_ptr<const fs::ArchiveTree> tree = fs::archive_tree(
+                        where->archive, mime.get(), [&token] { return token.cancelled(); });
                     if (const std::vector<fs::Entry>* inside = tree->folder(where->inner)) {
                         entries.assign(inside->begin(), inside->end());
                     } else {
@@ -8400,12 +8402,27 @@ void Browser::unmount_network_place(const fs::Place& place) {
     for (const std::filesystem::path& mount : disk_mounts(place, false)) {
         leave_disk(mount);
     }
+    info_pane_.forget_summary();
     ++operations_;
+    ask_network_unmount(place, mp.string(), true);
+}
+
+void Browser::ask_network_unmount(const fs::Place& place, const std::string& mp_key, bool retry) {
     network_.unmount(
         place.network.dbus_id, place.network.object_path,
-        [this, alive = alive_, name = place.label,
-         mp_key = mp.string()](const NetworkShares::Error& error) {
+        [this, alive = alive_, place, name = place.label, mp_key,
+         retry](const NetworkShares::Error& error) {
             if (!*alive) {
+                return;
+            }
+            if (retry && error.kind == NetworkShares::ErrorKind::busy) {
+                // The reads just cancelled may still hold their files for a moment.
+                loop_.add_timer(kUnmountRetry, std::chrono::milliseconds{0},
+                                [this, alive, place, mp_key] {
+                                    if (*alive) {
+                                        ask_network_unmount(place, mp_key, false);
+                                    }
+                                });
                 return;
             }
             --operations_;
@@ -8702,10 +8719,10 @@ void Browser::extract_here(const std::filesystem::path& archive) {
     ++operations_;
     pool_.submit(
         core::Priority::visible,
-        [archive, mime = mime_](const core::CancelToken& /*token*/) {
+        [archive, mime = mime_, closing = closing_](const core::CancelToken& /*token*/) {
             std::vector<std::string> names;
             const std::shared_ptr<const fs::ArchiveTree> tree =
-                fs::archive_tree(archive, mime.get());
+                fs::archive_tree(archive, mime.get(), [&closing] { return closing.cancelled(); });
             if (const std::vector<fs::Entry>* top = tree->folder(""); top != nullptr) {
                 for (const fs::Entry& entry : *top) {
                     names.push_back(entry.name);

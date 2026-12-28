@@ -1,11 +1,33 @@
+#include <cstdint>
+#include <filesystem>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 
+#include "nordend/fs/measure.hpp"
 #include "nordend/picture/load.hpp"
 #include "nordend/preview/preview.hpp"
 
 namespace nordend::preview {
+namespace {
+
+constexpr std::uintmax_t kMostTarGzBytes = std::uintmax_t{3} << 30;
+
+// Listed by itself when selected: not on a network share, and not a large tar.gz, which is
+// inflated whole to be listed.
+bool listed_at_once(const std::filesystem::path& path, std::string_view mime) {
+    if (mime == "application/x-compressed-tar") {
+        std::error_code error;
+        const std::uintmax_t size = std::filesystem::file_size(path, error);
+        if (!error && size > kMostTarGzBytes) {
+            return false;
+        }
+    }
+    return !fs::is_remote(path);
+}
+
+}  // namespace
 
 Summary summarize(const std::filesystem::path& path, std::string_view mime, Kind kind,
                   const std::shared_ptr<const fs::MimeDatabase>& types,
@@ -26,7 +48,9 @@ Summary summarize(const std::filesystem::path& path, std::string_view mime, Kind
             summary.text = std::move(loaded.text);
         }
     } else if (kind == Kind::archive) {
-        summary.archive = read_archive(path, types, 0);
+        if (listed_at_once(path, mime)) {
+            summary.archive = read_archive(path, types, 0, cancel);
+        }
     } else if (kind == Kind::pdf) {
         summary.pdf = text::load_pdf_info(path);
     }

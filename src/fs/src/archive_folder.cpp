@@ -386,7 +386,8 @@ std::vector<Kept> kept;  // newest last; guarded by kept_mutex
 }  // namespace
 
 std::shared_ptr<const ArchiveTree> archive_tree(const std::filesystem::path& archive,
-                                                const MimeDatabase* mime) {
+                                                const MimeDatabase* mime,
+                                                const archive::Stopped& stopped) {
     struct stat info{};
     if (::stat(archive.c_str(), &info) != 0 || !S_ISREG(info.st_mode)) {
         return std::make_shared<const ArchiveTree>(
@@ -414,7 +415,8 @@ std::shared_ptr<const ArchiveTree> archive_tree(const std::filesystem::path& arc
     if (own_name.size() > 3 && own_name.ends_with(".gz")) {
         own_name.resize(own_name.size() - 3);
     }
-    auto tree = std::make_shared<const ArchiveTree>(archive::list_archive(archive), own_name, mime);
+    auto tree = std::make_shared<const ArchiveTree>(archive::list_archive(archive, {}, stopped),
+                                                    own_name, mime);
     if (tree->failure() == archive::Failure::none) {
         const std::scoped_lock lock{kept_mutex};
         std::erase_if(

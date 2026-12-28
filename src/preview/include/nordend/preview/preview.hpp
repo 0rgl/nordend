@@ -108,7 +108,7 @@ public:
 // Blocking: the engine lists it (the tree is kept, as for browsing it).
 [[nodiscard]] Archive read_archive(const std::filesystem::path& path,
                                    const std::shared_ptr<const fs::MimeDatabase>& types,
-                                   std::size_t top);
+                                   std::size_t top, const core::CancelToken& cancel);
 
 // Fills in placeholder document headings (Slide N, Sheet N) with translated text and heading spans.
 void resolve_headings(Text& text);
@@ -128,7 +128,8 @@ struct Summary {
 inline constexpr std::size_t kSummaryLines = 40;
 
 // Reads it for an entry of type mime whose provider makes kind (types: as for Request). Blocking:
-// call it on a worker.
+// call it on a worker. An archive on a network share, or a tar.gz over 3 GiB, is not
+// listed: it can take minutes.
 [[nodiscard]] Summary summarize(const std::filesystem::path& path, std::string_view mime, Kind kind,
                                 const std::shared_ptr<const fs::MimeDatabase>& types,
                                 const core::CancelToken& cancel);

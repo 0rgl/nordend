@@ -109,9 +109,10 @@ private:
 // The tree of the archive file, listed by the engine; the last few are kept while their files are
 // unchanged, each for the mime database it was typed with (asked without one, any kept tree will
 // do: extracting needs no types, and a tar.gz is not inflated again to list it) (blocking: workers
-// only). Never null: a failure is in the tree's failure().
+// only). Never null: a failure is in the tree's failure(), also once stopped says to give up.
 [[nodiscard]] std::shared_ptr<const ArchiveTree> archive_tree(const std::filesystem::path& archive,
-                                                              const MimeDatabase* mime);
+                                                              const MimeDatabase* mime,
+                                                              const archive::Stopped& stopped = {});
 
 // Forgets the kept trees (tests).
 void forget_archive_trees();

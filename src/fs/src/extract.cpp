@@ -265,7 +265,11 @@ public:
             result_.refused = core::tr("Not inside an archive");
             return std::move(result_);
         }
-        tree_ = archive_tree(where->archive, nullptr);
+        tree_ = archive_tree(where->archive, nullptr, [this] { return token_.cancelled(); });
+        if (token_.cancelled()) {
+            result_.cancelled = true;
+            return std::move(result_);
+        }
         if (tree_->failure() != archive::Failure::none && tree_->folder("") != nullptr &&
             tree_->folder("")->empty()) {
             result_.refused =

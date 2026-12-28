@@ -715,9 +715,10 @@ TEST_CASE(
     daemon.unmount_error_name = std::string{kGioBusy};
     daemon.unmount_error_msg = "Target is busy";
     browser->unmount_network_place(browser->sidebar().places().at(1));
-    REQUIRE(run_until(loop, [&] { return daemon.unmount_calls == 1; }));
+    REQUIRE(run_until(loop, [&] { return daemon.unmount_calls == 2; }));  // asked once more
     REQUIRE(run_until(
         loop, [&] { return browser->status_bar().message().find("in use") != std::string::npos; }));
+    CHECK(daemon.unmount_calls == 2);
     // Leave moved the tab out of share_dir before calling unmount.
     CHECK(browser->grid().folder()->path() != share_dir);
 
