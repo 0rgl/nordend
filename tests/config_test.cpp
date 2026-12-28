@@ -855,7 +855,7 @@ TEST_CASE("config keys table matches config.example.toml and Config defaults") {
     }
     CHECK(example_keys.size() == table.size());
     CHECK(table.size() == static_cast<std::size_t>(ConfigKeyId::count));
-    CHECK(config_section_count() == 13);
+    CHECK(config_section_count() == 14);
 
     // Entries belonging to the same section form one contiguous block.
     std::set<std::string_view> finished_sections;
@@ -1097,6 +1097,12 @@ TEST_CASE("config keys table matches config.example.toml and Config defaults") {
             case ConfigKeyId::network_disconnect_on_quit:
                 CHECK(defaults.network.disconnect_on_quit == key.default_bool);
                 CHECK(example.network.disconnect_on_quit == key.default_bool);
+                CHECK_FALSE(key.optional);
+                CHECK(key.live);
+                break;
+            case ConfigKeyId::notifications_long_operations:
+                CHECK(defaults.notifications.long_operations == key.default_bool);
+                CHECK(example.notifications.long_operations == key.default_bool);
                 CHECK_FALSE(key.optional);
                 CHECK(key.live);
                 break;
@@ -1965,5 +1971,26 @@ TEST_CASE("config: [network] disconnect_on_quit defaults true and overrides live
 
     SettingValue current;
     REQUIRE(current_setting(applied, ConfigKeyId::network_disconnect_on_quit, current));
+    CHECK(current == SettingValue::from_bool(false));
+}
+
+TEST_CASE("config: [notifications] long_operations defaults true and overrides live") {
+    const Config defaults;
+    CHECK(defaults.notifications.long_operations);
+
+    const ConfigResult parsed =
+        parse_config("[notifications]\nlong_operations = false\n", "config.toml");
+    CHECK(parsed.problems.empty());
+    CHECK_FALSE(parsed.config.notifications.long_operations);
+
+    SettingsOverlay overlay;
+    REQUIRE(
+        overlay.set(ConfigKeyId::notifications_long_operations, SettingValue::from_bool(false)));
+    Config applied;
+    apply_settings_overlay(overlay, applied);
+    CHECK_FALSE(applied.notifications.long_operations);
+
+    SettingValue current;
+    REQUIRE(current_setting(applied, ConfigKeyId::notifications_long_operations, current));
     CHECK(current == SettingValue::from_bool(false));
 }

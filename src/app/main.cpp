@@ -53,6 +53,7 @@
 #include "nordend/platform/desktop_entry.hpp"
 #include "nordend/platform/file_manager_config.hpp"
 #include "nordend/platform/gvfs.hpp"
+#include "nordend/platform/notifier.hpp"
 #include "nordend/platform/opener.hpp"
 #include "nordend/platform/portal.hpp"
 #include "nordend/platform/portal_config.hpp"
@@ -485,6 +486,24 @@ int check_config(const std::filesystem::path& path, const core::ConfigResult& re
     return result.problems.empty() ? 0 : 1;
 }
 
+// How long operations take before their end is worth a notification.
+constexpr std::chrono::seconds kLongOperation{10};
+
+// Without names of files, folders or servers: it may be seen on the lock screen.
+platform::Notification done_notification(const views::Browser::OperationsDone& operations) {
+    const std::size_t count = operations.count;
+    if (operations.problems) {
+        return {
+            .summary = core::trnf("File operation finished, but needs a look",
+                                  "{} file operations finished, some need a look", count, count),
+            .body = core::tr("Open Nordend to see what happened."),
+            .error = true};
+    }
+    return {.summary =
+                core::trnf("File operation finished", "{} file operations finished", count, count),
+            .body = {}};
+}
+
 // The frames the scrollbars want to fade out (views::ScrollBar::set_wake()): one timer, for the
 // earliest, while it lives.
 class ScrollBarWake {
@@ -767,6 +786,7 @@ int main(int argc, char** argv) {
         ui::Window& window = *window_owner;
         platform::ShareSession share_session{!pick && !test_scene};
         bool disconnect_on_quit = config.network.disconnect_on_quit;
+        bool notify_long_operations = config.notifications.long_operations;
         const auto keep_share_for_entries = [&](const std::filesystem::path& directory,
                                                 const std::vector<fs::Entry>& files) {
             std::vector<std::filesystem::path> paths;
@@ -940,6 +960,7 @@ int main(int argc, char** argv) {
         };
         const auto apply_config = [&](const core::Config& fresh) {
             disconnect_on_quit = fresh.network.disconnect_on_quit;
+            notify_long_operations = fresh.notifications.long_operations;
             window.set_background_opacity(fresh.window.background_opacity);
             window.set_corner_radius(static_cast<float>(fresh.window.corner_radius));
             window.set_zoom(fresh.font.zoom());
@@ -1251,6 +1272,7 @@ int main(int argc, char** argv) {
         std::unique_ptr<platform::Udisks> udisks;
         std::unique_ptr<platform::SystemdMounts> systemd_mounts;
         std::unique_ptr<platform::SleepInhibitor> sleep_inhibitor;
+        platform::Notifier notifier{loop};
         if (columns) {
             sleep_inhibitor = std::make_unique<platform::SleepInhibitor>(loop);
             columns->set_working_handler([&sleep_inhibitor](bool working) {
@@ -1258,6 +1280,13 @@ int main(int argc, char** argv) {
                     sleep_inhibitor->set_active(working);
                 }
             });
+            columns->set_operations_done_handler(
+                [&](const views::Browser::OperationsDone& operations) {
+                    if (notify_long_operations && !window.state().activated &&
+                        operations.time >= kLongOperation) {
+                        notifier.show(done_notification(operations));
+                    }
+                });
             const auto show_places = [&] {
                 if (places && !places->places().empty()) {
                     std::vector<fs::Place> list =
@@ -1289,8 +1318,12 @@ int main(int argc, char** argv) {
                 loop, pool, fs::PlaceSources::from_environment(), show_places);
             udisks = std::make_unique<platform::Udisks>(loop, show_places);
             usb_devices = std::make_unique<platform::UsbDevices>(loop, pool, show_places);
-            window.set_activated_handler([&usb_devices](bool activated) {
-                if (activated && usb_devices) {
+            window.set_activated_handler([&usb_devices, &notifier](bool activated) {
+                if (!activated) {
+                    return;
+                }
+                notifier.close();
+                if (usb_devices) {
                     usb_devices->recheck_gone();
                 }
             });
@@ -1615,6 +1648,7 @@ int main(int argc, char** argv) {
         gvfs.reset();
         window_owner.reset();
         wl_display_flush(display.native());
+        notifier.finish(std::chrono::milliseconds{500});
         if (settings_in_flight) {
             // Waits while the pool writes it; writing it again is harmless and keeps the order.
             const std::scoped_lock lock{settings_in_flight->mutex};

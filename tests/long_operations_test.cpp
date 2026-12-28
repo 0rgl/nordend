@@ -1,16 +1,18 @@
-// The sleep lock held while transfers run: a private dbus-daemon and a logind of our own, never the
-// system's.
+// The sleep lock held while transfers run and the notification after them: a private dbus-daemon
+// with a logind and a notification server of our own, never the system's.
 
 #include <array>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <fcntl.h>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -24,21 +26,27 @@
 #include <unistd.h>
 #include <utility>
 #include <vector>
+#include <xkbcommon/xkbcommon-keysyms.h>
 
 #include <doctest/doctest.h>
 
 #include "nordend/core/event_loop.hpp"
 #include "nordend/core/worker_pool.hpp"
+#include "nordend/fs/directory_watcher.hpp"
+#include "nordend/fs/mime.hpp"
 #include "nordend/fs/transfer.hpp"
 #include "nordend/fs/transfer_queue.hpp"
 #include "nordend/platform/dbus/address.hpp"
 #include "nordend/platform/dbus/connection.hpp"
 #include "nordend/platform/dbus/object_server.hpp"
+#include "nordend/platform/dbus/properties.hpp"
 #include "nordend/platform/dbus/reader.hpp"
 #include "nordend/platform/dbus/unique_fd.hpp"
 #include "nordend/platform/dbus/writer.hpp"
 #include "nordend/platform/dbus_loop.hpp"
+#include "nordend/platform/notifier.hpp"
 #include "nordend/platform/sleep_inhibitor.hpp"
+#include "nordend/views/browser.hpp"
 #include "private_bus.hpp"
 #include "temp_dir.hpp"
 
@@ -54,9 +62,11 @@ using nordend::fs::TransferQueue;
 using nordend::fs::TransferRequest;
 using nordend::fs::TransferResult;
 using nordend::platform::DbusLoop;
+using nordend::platform::Notifier;
 using nordend::platform::SleepInhibitor;
 using nordend::test::PrivateBus;
 using nordend::test::TempDir;
+using nordend::views::Browser;
 
 namespace {
 
@@ -195,6 +205,84 @@ private:
     std::vector<std::string> arguments_;
     std::vector<dbus::UniqueFd> locks_;
     std::optional<dbus::MethodReply> kept_;
+};
+
+struct Notified {
+    std::string app;
+    std::uint32_t replaces{0};
+    std::string icon;
+    std::string summary;
+    std::string body;
+    std::map<std::string, std::string> hints;
+    std::int32_t timeout{0};
+};
+
+class FakeNotifications {
+public:
+    FakeNotifications(EventLoop& loop, const dbus::Address& address) {
+        auto created = dbus::Connection::connect(address);
+        REQUIRE(created.has_value());
+        connection_ = std::move(*created);
+        const auto owned =
+            dbus::request_name(*connection_, "org.freedesktop.Notifications",
+                               dbus::kRequestNameDoNotQueue, dbus::Connection::Clock::now() + 5s);
+        REQUIRE(owned.has_value());
+        bus_ = std::make_unique<DbusLoop>(loop, *connection_, "fake-notifications");
+        server_ = std::make_unique<dbus::ObjectServer>(*connection_, [this] { bus_->sync(); });
+        REQUIRE(server_
+                    ->add_interface("/org/freedesktop/Notifications",
+                                    {.name = "org.freedesktop.Notifications",
+                                     .methods = {{.name = "Notify",
+                                                  .in_args = {{"app_name", "s"},
+                                                              {"replaces_id", "u"},
+                                                              {"app_icon", "s"},
+                                                              {"summary", "s"},
+                                                              {"body", "s"},
+                                                              {"actions", "as"},
+                                                              {"hints", "a{sv}"},
+                                                              {"expire_timeout", "i"}},
+                                                  .out_args = {{"id", "u"}},
+                                                  .handler =
+                                                      [this](const dbus::ReceivedMessage& message,
+                                                             dbus::MethodReply reply) {
+                                                          notify(message, std::move(reply));
+                                                      }}}})
+                    .has_value());
+    }
+
+    [[nodiscard]] const std::vector<Notified>& shown() const { return shown_; }
+
+private:
+    void notify(const dbus::ReceivedMessage& message, dbus::MethodReply reply) {
+        dbus::Reader reader = message.reader();
+        Notified got;
+        got.app = std::string{reader.string().value()};
+        got.replaces = reader.uint32().value();
+        got.icon = std::string{reader.string().value()};
+        got.summary = std::string{reader.string().value()};
+        got.body = std::string{reader.string().value()};
+        REQUIRE(reader.enter_array().has_value());
+        CHECK(reader.at_end());
+        REQUIRE(reader.leave().has_value());
+        REQUIRE(dbus::read_properties(
+                    reader,
+                    [&](std::string_view key,
+                        dbus::VariantReader& value) -> std::expected<void, dbus::Error> {
+                        CHECK(value.read_string(got.hints[std::string{key}]).value());
+                        return {};
+                    })
+                    .has_value());
+        got.timeout = reader.int32().value();
+        shown_.push_back(std::move(got));
+        dbus::Writer body;
+        REQUIRE(body.uint32(static_cast<std::uint32_t>(shown_.size())).has_value());
+        CHECK(reply.reply(body).has_value());
+    }
+
+    std::unique_ptr<dbus::Connection> connection_;
+    std::unique_ptr<DbusLoop> bus_;
+    std::unique_ptr<dbus::ObjectServer> server_;
+    std::vector<Notified> shown_;
 };
 
 std::size_t open_descriptors() {
@@ -574,4 +662,175 @@ TEST_CASE("sleep lock: held only while work goes on") {
         }
     }
     CHECK(open_descriptors() == descriptors);
+}
+
+TEST_CASE("notifications: shown over one connection, kept until closed") {
+    const std::size_t descriptors = open_descriptors();
+    {
+        const TempDir dir;
+        const fs::path socket = dir.path / "bus";
+        const PrivateBus daemon{socket};
+        if (!daemon.running()) {
+            MESSAGE("no dbus-daemon: skipped");
+            return;
+        }
+        const dbus::Address address = address_of(socket);
+        EventLoop loop;
+
+        SUBCASE("shown") {
+            const FakeNotifications server{loop, address};
+            Notifier notifier{loop, address};
+            CHECK_FALSE(notifier.connected());
+            notifier.show({.summary = "Done", .body = {}});
+            notifier.show({.summary = "Failed", .body = "Why", .error = true});
+            REQUIRE(run_until(loop, [&] { return server.shown().size() == 2; }));
+            const Notified& first = server.shown().front();
+            CHECK(first.app == "Nordend");
+            CHECK(first.replaces == 0);
+            CHECK(first.icon == "nordend");
+            CHECK(first.summary == "Done");
+            CHECK(first.body.empty());
+            CHECK(first.timeout == -1);
+            CHECK(first.hints ==
+                  std::map<std::string, std::string>{{"category", "transfer.complete"},
+                                                     {"desktop-entry", "nordend"}});
+            CHECK(server.shown().back().body == "Why");
+            CHECK(server.shown().back().hints.at("category") == "transfer.error");
+
+            run_for(loop, 10ms);
+            CHECK(notifier.connected());
+            notifier.close();
+            CHECK_FALSE(notifier.connected());
+            notifier.show({.summary = "Again", .body = {}});
+            CHECK(run_until(loop, [&] { return server.shown().size() == 3; }));
+        }
+
+        SUBCASE("what is on its way when the program ends is sent first") {
+            EventLoop server_loop;
+            const FakeNotifications server{server_loop, address};
+            std::thread serving{[&] { server_loop.run(); }};
+            Notifier notifier{loop, address};
+            notifier.show({.summary = "Done", .body = {}});
+            notifier.finish(5s);
+            server_loop.post([&] { server_loop.quit(0); });
+            serving.join();
+            CHECK(server.shown().size() == 1);
+            CHECK_FALSE(notifier.connected());
+        }
+
+        SUBCASE("a server that does not answer holds the end up only for the time given") {
+            Notifier notifier{loop, address};
+            const auto start = std::chrono::steady_clock::now();
+            notifier.finish(5s);  // nothing on its way
+            CHECK(std::chrono::steady_clock::now() - start < 1s);
+            const FakeNotifications server{loop, address};  // its loop does not run
+            notifier.show({.summary = "Done", .body = {}});
+            notifier.finish(50ms);
+            CHECK(std::chrono::steady_clock::now() - start < 2s);
+            CHECK_FALSE(notifier.connected());
+        }
+
+        SUBCASE("no server, and no bus") {
+            Notifier notifier{loop, address};
+            notifier.show({.summary = "Done", .body = {}});
+            run_for(loop, 20ms);
+            Notifier nowhere{loop, address_of(dir.path / "missing")};
+            nowhere.show({.summary = "Done", .body = {}});
+            CHECK_FALSE(nowhere.connected());
+        }
+    }
+    CHECK(open_descriptors() == descriptors);
+}
+
+TEST_CASE("browser: operations are reported when the last one is done, unless cancelled") {
+    const TempDir dir;
+    const fs::path from = dir.path / "from";
+    const fs::path to = dir.path / "to";
+    fs::create_directories(from);
+    fs::create_directories(to);
+    std::ofstream{from / "a.txt"} << "new";
+    std::ofstream{from / "b.txt"} << "new";
+    std::ofstream{to / "a.txt"} << "old";
+
+    EventLoop loop;
+    nordend::core::WorkerPool pool{loop, 2};
+    nordend::fs::DirectoryWatcher watcher{loop};
+    Browser browser{
+        loop,    pool,
+        watcher, nordend::fs::MimeDatabase::load(),
+        [] {},   [](nordend::ui::CursorShape) {},
+    };
+    browser.set_home_trash(dir.path / "Trash");
+    std::vector<Browser::OperationsDone> reported;
+    browser.set_operations_done_handler(
+        [&](const Browser::OperationsDone& done) { reported.push_back(done); });
+    const auto show = [&](const fs::path& folder) {
+        browser.open(folder);
+        browser.set_mode(Browser::Mode::details);
+        REQUIRE(run_until(loop, [&] {
+            return browser.details().folder() && browser.details().folder()->path() == folder &&
+                   !browser.details().folder()->model().loading();
+        }));
+    };
+    const auto copy = [&](const char* name) {
+        show(from);
+        browser.details().folder()->select_name(name);
+        browser.take_selection(false);
+        show(to);
+        browser.paste();
+    };
+    const auto idle = [&] { return browser.transfers_pending() == 0; };
+
+    SUBCASE("two operations, one report") {
+        copy("a.txt");  // waits for an answer
+        REQUIRE(run_until(loop, [&] { return browser.conflict_dialog().is_open(); }));
+        run_for(loop, 30ms);
+        copy("b.txt");
+        CHECK(reported.empty());
+        nordend::ui::KeyEvent enter;
+        enter.keysym = XKB_KEY_Return;
+        CHECK(browser.key(enter, Browser::Clock::now()));
+        REQUIRE(run_until(loop, idle));
+        REQUIRE(reported.size() == 1);
+        CHECK(reported.front().count == 2);
+        CHECK_FALSE(reported.front().problems);
+        CHECK(reported.front().time >= 30ms);
+    }
+
+    SUBCASE("cancelled: nothing") {
+        copy("a.txt");
+        REQUIRE(run_until(loop, [&] { return browser.conflict_dialog().is_open(); }));
+        browser.cancel_transfer();
+        REQUIRE(run_until(loop, idle));
+        CHECK(reported.empty());
+    }
+
+    SUBCASE("done with a warning") {
+        std::ofstream{from / "empty.jpg"};
+        const fs::path table = dir.path / "mountinfo";
+        std::ofstream{table} << std::format(
+            "42 1 0:999 / {} rw - fuse.simple-mtpfs simple-mtpfs rw\n", from.string());
+        browser.set_mountinfo(table);
+        copy("empty.jpg");
+        REQUIRE(run_until(loop, idle));
+        REQUIRE(reported.size() == 1);
+        CHECK(reported.front().problems);
+        browser.open_operations();
+        const auto& recent = browser.operations_panel().snapshot().recent;
+        REQUIRE(recent.size() == 1);
+        CHECK(recent.front().status.contains("empty.jpg"));
+    }
+
+    SUBCASE("failed") {
+        show(from);
+        browser.details().folder()->select_name("b.txt");
+        browser.take_selection(false);
+        show(to);
+        fs::remove(from / "b.txt");
+        browser.paste();
+        REQUIRE(run_until(loop, idle));
+        REQUIRE(reported.size() == 1);
+        CHECK(reported.front().count == 1);
+        CHECK(reported.front().problems);
+    }
 }

@@ -147,6 +147,12 @@ struct Config {
         bool disconnect_on_quit{config_key(ConfigKeyId::network_disconnect_on_quit).default_bool};
     };
 
+    struct Notifications {
+        // A desktop notification when a long operation ends while the window is not active.
+        // Followed live.
+        bool long_operations{config_key(ConfigKeyId::notifications_long_operations).default_bool};
+    };
+
     struct Render {
         // Draw on the CPU through Mesa (llvmpipe) instead of the GPU; slower, for machines
         // without a working GPU or when a GPU driver misbehaves. Read at start.
@@ -186,6 +192,7 @@ struct Config {
     Sidebar sidebar;
     Thumbnails thumbnails;
     Network network;
+    Notifications notifications;
     Render render;
     std::vector<Action> actions;  // in the file's order; a broken one is left out
 };

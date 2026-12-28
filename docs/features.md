@@ -398,6 +398,13 @@ README's [What's next](../README.md#whats-next).
     Nordend takes a sleep lock from logind, and gives it back when the work is done or stopped, or
     when a pause or a question has stopped the last file being copied. Closing the lid still suspends, unless logind is set up to
     respect sleep locks there too. Without logind nothing changes;
+  - when operations took 10 seconds or more and the window is not the active one, a desktop
+    notification says that they finished, and whether something needs a look (an error or a
+    warning). It names no files, folders or servers, because it may be seen on the lock screen,
+    and nothing is shown after a cancel.
+    Several operations in the queue get one notification, after the last. `[notifications]
+    long_operations = false` (read live, and in Settings as "When a long operation ends") turns
+    it off;
   - nothing half-copied ever carries a real name: each file is written under a hidden temporary
     name and renamed when complete, and a folder is built whole the same way. Stopping leaves
     nothing behind. A folder moved to another disk is removed from the old place only once it is
@@ -1119,7 +1126,7 @@ freedesktop thumbnails, shared-mime-info, MIME applications associations, Deskto
 base and user directories, GTK bookmarks; Wayland xdg-shell, xdg-decoration, fractional-scale,
 viewporter, cursor-shape, xdg-activation, xdg-foreign and xdg-dialog; xdg-desktop-portal's
 FileChooser and portals.conf; org.freedesktop.FileManager1; org.freedesktop.Application;
-logind's inhibitor locks.
+logind's inhibitor locks; Desktop Notifications.
 
 ## Next
 

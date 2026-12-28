@@ -1513,6 +1513,9 @@ void Browser::submit(fs::TransferRequest request, std::uint64_t batch,
             item_names = request.names;
         }
     }
+    if (transfers_.pending() == 0) {
+        operation_started_ = std::chrono::steady_clock::now();
+    }
     const fs::TransferId id = transfers_.submit(std::move(request));
     submitted_.push_back({.id = id,
                           .batch = batch,
@@ -3185,6 +3188,9 @@ void Browser::transfer_done(fs::TransferId id, const fs::TransferRequest& reques
     } else if (!result.errors.empty()) {
         finished.status = result.errors.front();
         finished.error = true;
+    } else if (!result.warnings.empty()) {
+        finished.status = result.warnings.front();
+        finished.error = true;
     } else {
         finished.status = core::tr("Done");
     }
@@ -3193,6 +3199,7 @@ void Browser::transfer_done(fs::TransferId id, const fs::TransferRequest& reques
         recent_operations_.pop_back();
     }
     const bool was_active = !active_transfer_ || *active_transfer_ == id;
+    count_operation(result, was_active);
     if (was_active) {
         active_transfer_.reset();
         active_detail_.clear();
@@ -3265,6 +3272,25 @@ void Browser::transfer_done(fs::TransferId id, const fs::TransferRequest& reques
     }
     sync_operations();
     sync_quit_confirm();
+}
+
+void Browser::count_operation(const fs::TransferResult& result, bool was_active) {
+    const auto now = std::chrono::steady_clock::now();
+    if (!result.cancelled) {
+        ++operations_done_.count;
+        operations_done_.problems = operations_done_.problems || !result.errors.empty() ||
+                                    !result.refused.empty() || !result.warnings.empty();
+        operations_done_.time += now - operation_started_;
+    }
+    if (was_active) {
+        operation_started_ = now;  // the next one's
+    }
+    if (transfers_.pending() == 0) {
+        const OperationsDone done = std::exchange(operations_done_, {});
+        if (done.count > 0 && operations_done_handler_) {
+            operations_done_handler_(done);
+        }
+    }
 }
 
 void Browser::forget_thumbnails(Forgotten forgotten) {

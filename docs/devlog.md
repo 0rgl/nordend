@@ -4,6 +4,30 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-28 — Notifications after long operations
+
+**Done**
+- `platform::Notifier` shows a desktop notification (`org.freedesktop.Notifications.Notify`) when
+  the queue is done, its operations took 10 s or more, and the window is not active. Until now the
+  end of an operation showed only in the status bar and the operations card.
+- One notification for the whole queue: "File operation finished" or "3 file operations finished".
+  After an error or a warning it says that something needs a look and to open Nordend. No names of
+  files, folders or servers. Cancelled operations are not counted, nor is their time.
+- The operations card shows a warning (such as a phone that gave a wrong size) in place of "Done".
+- `[notifications] long_operations = true` (read live) in `config.toml`, `config.example.toml` and
+  the Settings panel.
+- The session bus is contacted for the first notification. The connection then stays open until the
+  window is active again, because GNOME Shell removes a notification when its sender leaves the
+  bus. Nothing wakes up for it meanwhile.
+- When Nordend quits by itself after the last transfer, the window closes first and the program
+  waits up to 0.5 s until the notification is delivered. It does not wait when none is on its way.
+
+**Open points**
+- A click on the notification does nothing of its own: it has no action to bring the window forward.
+- GNOME Shell still removes a notification when Nordend quits, because the sender is gone.
+
+---
+
 ## 2026-12-28 — No sleep during transfers
 
 **Done**
@@ -25,6 +49,8 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 **Open points**
 - `systemctl suspend` fails while the lock is held, also when an idle daemon runs it. logind
   ignores the lock when the lid is closed (`LidSwitchIgnoreInhibited=yes` is its default).
+
+---
 
 ## 2026-12-28 — Large folders
 
