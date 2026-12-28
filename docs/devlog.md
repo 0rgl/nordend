@@ -7,8 +7,9 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 ## 2026-12-28 — Nordend 0.20.0
 
 **Done**
-- 0.20.0 released: network shares and phones through gvfs (#320 to #336) and short names on FAT
-  (#338). Version, spec, Debian changelog, nordend-setup, README, CHANGELOG and features.md updated.
+- 0.20.0 released: network shares and phones through gvfs (#320 to #336), short names on FAT (#338)
+  and folders cut short by a silent server (#340). Version, spec, Debian changelog, nordend-setup,
+  README, CHANGELOG and features.md updated.
 
 **Next**
 - 0.21.0: faster large folders, undoing Replace, notifications for long operations.
