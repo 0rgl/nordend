@@ -81,8 +81,9 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 **Done**
 - Delete on a gvfs network share opens the permanent-delete card. Before, it failed because the
-  share has no trash. Cancel is the default, so Enter and a held Delete remove nothing.
-- After Delete is clicked, the files go the same way as with Shift+Delete.
+  share has no trash. Enter confirms the card, as after Shift+Delete; a held Delete or a held
+  Enter does not.
+- Once confirmed, the files go the same way as with Shift+Delete.
 - The share is recognized from the mount table, without asking the server, and once more before
   deleting, in case a link leads elsewhere by then.
 

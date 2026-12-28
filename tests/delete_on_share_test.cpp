@@ -211,7 +211,7 @@ struct ShareFixture {
 
 }  // namespace
 
-TEST_CASE("share delete: card instead of trash error, Enter/Escape/repeat keep, Delete removes") {
+TEST_CASE("share delete: card instead of trash error, Escape and held keys keep, Enter removes") {
     ShareFixture f;
     f.show(f.sftp, "report.pdf");
     ConfirmDialog& card = f.browser->confirm_dialog();
@@ -220,8 +220,8 @@ TEST_CASE("share delete: card instead of trash error, Enter/Escape/repeat keep, 
     REQUIRE(card.is_open());
     CHECK(card.title() == "Delete “report.pdf” from the server?");
     CHECK(card.note() == "The share has no trash Nordend can use. This cannot be undone here.");
-    CHECK(card.default_button() == ConfirmDialog::Default::cancel);
-    CHECK(card.action_label() == "Delete");
+    CHECK(card.default_button() == ConfirmDialog::Default::action);
+    CHECK(card.action_label() == "Delete   ↵");
     REQUIRE(f.settle());
 
     // Repeated Delete and a second Delete neither confirm nor dismiss the card.
@@ -231,25 +231,21 @@ TEST_CASE("share delete: card instead of trash error, Enter/Escape/repeat keep, 
     CHECK(card.is_open());
     CHECK(fs::exists(f.sftp / "report.pdf"));
 
-    // Enter cancels when Default::cancel is set; nothing is deleted.
-    CHECK(f.press(key(XKB_KEY_Return)));
-    CHECK_FALSE(card.is_open());
-    REQUIRE(f.settle());
-    CHECK(fs::exists(f.sftp / "report.pdf"));
+    // A held Enter does not confirm.
+    CHECK(f.press(key(XKB_KEY_Return, {}, true)));
+    CHECK(card.is_open());
 
-    // Escape cancels too; nothing is deleted.
-    CHECK(f.press(key(XKB_KEY_Delete)));
-    REQUIRE(card.is_open());
+    // Escape cancels; nothing is deleted.
     CHECK(f.press(key(XKB_KEY_Escape)));
     CHECK_FALSE(card.is_open());
     REQUIRE(f.settle());
     CHECK(fs::exists(f.sftp / "report.pdf"));
 
-    // Explicit click on Delete removes the file without using the trash.
+    // Enter removes the file without using the trash.
     CHECK(f.press(key(XKB_KEY_Delete)));
     REQUIRE(card.is_open());
     REQUIRE(f.settle());
-    card.confirm();
+    CHECK(f.press(key(XKB_KEY_Return)));
     CHECK_FALSE(card.is_open());
     REQUIRE(f.settle());
     CHECK_FALSE(fs::exists(f.sftp / "report.pdf"));
@@ -273,7 +269,7 @@ TEST_CASE("share delete: all seven gvfs network share types open the server dele
         REQUIRE(card.is_open());
         CHECK(card.title() == "Delete “item.txt” from the server?");
         CHECK(card.note() == "The share has no trash Nordend can use. This cannot be undone here.");
-        CHECK(card.default_button() == ConfirmDialog::Default::cancel);
+        CHECK(card.default_button() == ConfirmDialog::Default::action);
         CHECK(f.press(key(XKB_KEY_Escape)));
         REQUIRE(f.settle());
         CHECK(fs::exists(share / "item.txt"));
@@ -289,7 +285,7 @@ TEST_CASE("share delete: folder, multiple items, and darktable sidecar") {
     CHECK(f.press(key(XKB_KEY_Delete)));
     REQUIRE(card.is_open());
     CHECK(card.title() == "Delete “docs” from the server?");
-    CHECK(card.default_button() == ConfirmDialog::Default::cancel);
+    CHECK(card.default_button() == ConfirmDialog::Default::action);
     REQUIRE(f.settle());
     CHECK(card.detail().contains("3 files and folders in all"));
     card.confirm();
@@ -308,15 +304,15 @@ TEST_CASE("share delete: folder, multiple items, and darktable sidecar") {
     CHECK_FALSE(fs::exists(f.sftp / "P1.ORF"));
     CHECK_FALSE(fs::exists(f.sftp / "P1.ORF.xmp"));
 
-    // Several selected files: plural title, Enter does not delete, explicit Delete removes both.
+    // Several selected files: plural title, Escape keeps them, the Delete button removes both.
     const std::shared_ptr<Folder> folder = f.show(f.sftp, "keep.txt");
     folder->select_all();
     REQUIRE(folder->selected_count() == 2);
     CHECK(f.press(key(XKB_KEY_Delete)));
     REQUIRE(card.is_open());
     CHECK(card.title() == "Delete 2 items from the server?");
-    CHECK(card.default_button() == ConfirmDialog::Default::cancel);
-    CHECK(f.press(key(XKB_KEY_Return)));
+    CHECK(card.default_button() == ConfirmDialog::Default::action);
+    CHECK(f.press(key(XKB_KEY_Escape)));
     CHECK_FALSE(card.is_open());
     REQUIRE(f.settle());
     CHECK(fs::exists(f.sftp / "keep.txt"));
@@ -357,7 +353,7 @@ TEST_CASE("share delete: local symlink to share goes to trash; file opened throu
     CHECK(f.press(key(XKB_KEY_Delete)));
     REQUIRE(card.is_open());
     CHECK(card.title() == "Delete “report.pdf” from the server?");
-    CHECK(card.default_button() == ConfirmDialog::Default::cancel);
+    CHECK(card.default_button() == ConfirmDialog::Default::action);
     REQUIRE(f.settle());
     card.confirm();
     REQUIRE(f.settle());
@@ -383,7 +379,7 @@ TEST_CASE("share delete: search results of a folder on a share") {
     CHECK(f.press(key(XKB_KEY_Delete)));
     REQUIRE(card.is_open());
     CHECK(card.title() == "Delete “a.txt” from the server?");
-    CHECK(card.default_button() == ConfirmDialog::Default::cancel);
+    CHECK(card.default_button() == ConfirmDialog::Default::action);
     REQUIRE(f.settle());
     f.browser->confirm_dialog().confirm();
     REQUIRE(f.settle());
@@ -414,7 +410,7 @@ TEST_CASE("share delete: menu, palette, Quick Look, and all views") {
     menu_action();
     REQUIRE(card.is_open());
     CHECK(card.title() == "Delete “sheet.ods” from the server?");
-    CHECK(card.default_button() == ConfirmDialog::Default::cancel);
+    CHECK(card.default_button() == ConfirmDialog::Default::action);
     CHECK(f.press(key(XKB_KEY_Escape)));
     REQUIRE(f.settle());
 
@@ -437,29 +433,29 @@ TEST_CASE("share delete: menu, palette, Quick Look, and all views") {
         CHECK(f.press(key(XKB_KEY_Delete)));
         REQUIRE(card.is_open());
         CHECK(card.title() == "Delete “sheet.ods” from the server?");
-        CHECK(card.default_button() == ConfirmDialog::Default::cancel);
+        CHECK(card.default_button() == ConfirmDialog::Default::action);
         CHECK(f.press(key(XKB_KEY_Escape)));
         REQUIRE(f.settle());
     }
 
-    // Quick Look on a share: Delete opens the card; Enter/repeat keep; explicit Delete removes.
+    // Quick Look on a share: Delete opens the card; a held Delete and Escape keep; Enter removes.
     f.show(f.sftp, "report.pdf");
     CHECK(f.press(key(XKB_KEY_space)));
     REQUIRE(f.browser->quick_look().is_open());
     CHECK(f.press(key(XKB_KEY_Delete)));
     REQUIRE(card.is_open());
     CHECK(card.title() == "Delete “report.pdf” from the server?");
-    CHECK(card.default_button() == ConfirmDialog::Default::cancel);
+    CHECK(card.default_button() == ConfirmDialog::Default::action);
     CHECK(f.press(key(XKB_KEY_Delete, {}, true)));
     CHECK(card.is_open());
-    CHECK(f.press(key(XKB_KEY_Return)));
+    CHECK(f.press(key(XKB_KEY_Escape)));
     CHECK_FALSE(card.is_open());
     CHECK(fs::exists(f.sftp / "report.pdf"));
 
     CHECK(f.press(key(XKB_KEY_Delete)));
     REQUIRE(card.is_open());
     REQUIRE(f.settle());
-    card.confirm();
+    CHECK(f.press(key(XKB_KEY_Return)));
     REQUIRE(f.settle());
     CHECK_FALSE(fs::exists(f.sftp / "report.pdf"));
     CHECK(fs::exists(f.sftp / "keep.txt"));
