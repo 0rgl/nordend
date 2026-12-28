@@ -11,6 +11,26 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
   from an updated one. It now looks the changed names up in the listing.
 - In a folder of 100,000 files the model takes 16.2 MB instead of 24.0 MB. Applying one changed file
   there takes 0.7 ms longer, because the lookup goes through the whole listing.
+- `read_directory()` asked for the size, date and permissions of one file after another. Past 1024
+  entries on a solid-state disk, up to three idle workers now help. 100,000 files are listed in
+  33 ms instead of 91 ms with a warm cache, and in 81 ms instead of 266 ms with a cold one.
+- Chunks that reach the loop thread while it is busy are merged into the list as one.
+
+**Decisions**
+- The plan was to list the names first and fill in the details later. Entries stay complete instead:
+  Rename, the permissions menu, the file chooser's filter and thumbnails all use an entry's details,
+  and with a warm cache four threads are about as fast as skipping them.
+- The thread reading the names never waits for a free worker. It fills every chunk itself until a
+  worker joins, and those left waiting after that.
+- Spinning disks, network shares, FUSE and disks of unknown kind are read by one thread, as before.
+- A link or a mount point may lead to a share that does not answer. The helping workers leave both to
+  the thread reading the names, which reads them last, so such a share holds one worker at most.
+- Where one thread reads, it still asks for each file's details right after its name. FUSE sends the
+  details along with the names only while something asks for them.
+
+**Open points**
+- With a cold cache, listing the names alone would still be two to three times faster.
+- Reading a spinning disk with several threads was not measured.
 
 ## 2026-12-28 — Nordend 0.20.0
 

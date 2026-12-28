@@ -1,11 +1,17 @@
 #include "nordend/fs/directory.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <format>
+#include <future>
+#include <map>
+#include <mutex>
+#include <set>
 #include <string>
 #include <sys/stat.h>
+#include <thread>
 #include <vector>
 
 #include <doctest/doctest.h>
@@ -182,6 +188,167 @@ TEST_CASE("read_subfolders: a cancelled read gives nothing") {
     CHECK(read.more == 0);
 }
 
+namespace {
+
+nordend::fs::StorageKind solid(const std::filesystem::path& /*path*/) {
+    return nordend::fs::StorageKind::solid_state;
+}
+
+nordend::fs::StorageKind spinning(const std::filesystem::path& /*path*/) {
+    return nordend::fs::StorageKind::spinning;
+}
+
+struct ManyFiles {
+    static constexpr std::size_t kCount = 600;
+
+    ManyFiles() {
+        for (std::size_t i = 0; i < kCount; ++i) {
+            dir.write(std::format("f{}", i), std::string(i % 7, 'x'));
+        }
+    }
+
+    TempDir dir;
+    EventLoop loop;
+    WorkerPool pool{loop, 4};
+    std::thread::id caller{std::this_thread::get_id()};
+    ReadOptions options{
+        .first_chunk = 16, .max_chunk = 32, .pool = &pool, .share_after = 16, .storage = solid};
+};
+
+}  // namespace
+
+TEST_CASE("read_directory: several threads deliver every entry once, with its details") {
+    ManyFiles f;
+    std::mutex mutex;
+    std::set<std::thread::id> threads;
+    std::map<std::string, std::uint64_t> sizes;
+    const ReadResult result =
+        read_directory(f.dir.path, CancelToken{}, f.options, [&](const std::vector<Entry>& chunk) {
+            std::unique_lock lock{mutex};
+            threads.insert(std::this_thread::get_id());
+            for (const Entry& entry : chunk) {
+                CHECK(sizes.emplace(entry.name, entry.size).second);
+                CHECK(entry.kind == EntryKind::file);
+                CHECK_FALSE(entry.sort_key.empty());
+            }
+            const bool alone = threads.size() == 1;
+            lock.unlock();
+            if (alone) {
+                std::this_thread::sleep_for(20ms);  // time for a worker to join
+            }
+        });
+    CHECK_FALSE(result.error);
+    CHECK(threads.size() > 1);
+    CHECK(result.count == ManyFiles::kCount);
+    REQUIRE(sizes.size() == ManyFiles::kCount);
+    for (std::size_t i = 0; i < ManyFiles::kCount; ++i) {
+        CHECK(sizes.at(std::format("f{}", i)) == i % 7);
+    }
+}
+
+TEST_CASE("read_directory: links and mount points are left to the calling thread") {
+    ManyFiles f;
+    f.dir.write("target", "12345");
+    for (std::size_t i = 0; i < 200; ++i) {
+        std::filesystem::create_symlink("target", f.dir.path / std::format("link{}", i));
+    }
+    std::filesystem::create_symlink("absent", f.dir.path / "dangling");
+    std::filesystem::create_directory(f.dir.path / "share");
+    f.options.mount_table = f.dir.path / "target";
+    f.dir.write("target", std::format("1 0 0:9 / {} rw - fuse.sshfs host rw\n",
+                                      std::filesystem::canonical(f.dir.path / "share").string()));
+    const std::uint64_t target_size = std::filesystem::file_size(f.dir.path / "target");
+    std::mutex mutex;
+    std::set<std::thread::id> threads;
+    std::size_t links = 0;
+    std::set<std::string> names;
+    std::vector<std::string> elsewhere;
+    const ReadResult result =
+        read_directory(f.dir.path, CancelToken{}, f.options, [&](const std::vector<Entry>& chunk) {
+            bool alone = false;
+            {
+                const std::scoped_lock lock{mutex};
+                threads.insert(std::this_thread::get_id());
+                alone = threads.size() == 1;
+                for (const Entry& entry : chunk) {
+                    CHECK(names.insert(entry.name).second);
+                    if ((entry.is_link || entry.name == "share") &&
+                        std::this_thread::get_id() != f.caller) {
+                        elsewhere.push_back(entry.name);
+                    }
+                    if (entry.name.starts_with("link")) {
+                        ++links;
+                        CHECK(entry.is_link);
+                        CHECK(entry.kind == EntryKind::file);
+                        CHECK(entry.size == target_size);
+                    }
+                    if (entry.name == "dangling") {
+                        CHECK(entry.kind == EntryKind::other);
+                    }
+                }
+            }
+            if (alone) {
+                std::this_thread::sleep_for(20ms);  // time for a worker to join
+            }
+        });
+    CHECK(threads.size() > 1);
+    CHECK(elsewhere.empty());
+    CHECK(links == 200);
+    CHECK(names.contains("share"));
+    CHECK(names.size() == ManyFiles::kCount + 203);
+    CHECK(result.count == names.size());
+}
+
+TEST_CASE("read_directory: a pool with no free worker does not hold it up") {
+    ManyFiles f;
+    std::promise<void> release;
+    const std::shared_future<void> released = release.get_future().share();
+    for (std::size_t i = 0; i < f.pool.thread_count(); ++i) {
+        f.pool.assist(nordend::core::Priority::visible, CancelToken{},
+                      [released] { released.wait(); });
+    }
+    std::size_t delivered = 0;
+    const ReadResult result =
+        read_directory(f.dir.path, CancelToken{}, f.options,
+                       [&](const std::vector<Entry>& chunk) { delivered += chunk.size(); });
+    release.set_value();
+    CHECK(delivered == ManyFiles::kCount);
+    CHECK(result.count == ManyFiles::kCount);
+}
+
+TEST_CASE("read_directory: one thread on a spinning disk") {
+    ManyFiles f;
+    f.options.storage = spinning;
+    std::size_t elsewhere = 0;
+    std::size_t delivered = 0;
+    read_directory(f.dir.path, CancelToken{}, f.options, [&](const std::vector<Entry>& chunk) {
+        delivered += chunk.size();
+        elsewhere += std::this_thread::get_id() == f.caller ? 0U : 1U;
+    });
+    CHECK(delivered == ManyFiles::kCount);
+    CHECK(elsewhere == 0);
+}
+
+TEST_CASE("read_directory: nothing is delivered after a cancelled shared read returns") {
+    ManyFiles f;
+    for (int round = 0; round < 20; ++round) {
+        const CancelToken token;
+        std::atomic<bool> returned{false};
+        std::atomic<std::size_t> late{0};
+        std::atomic<std::size_t> delivered{0};
+        read_directory(f.dir.path, token, f.options, [&](const std::vector<Entry>& chunk) {
+            late += returned ? 1U : 0U;
+            delivered += chunk.size();
+            if (delivered > 100) {
+                token.cancel();
+            }
+        });
+        returned = true;
+        CHECK(late == 0);
+        CHECK(delivered < ManyFiles::kCount);
+    }
+}
+
 TEST_CASE("load_directory: chunks on the loop thread, then done, into a sorted Listing") {
     const TempDir dir;
     for (int i = 0; i < 300; ++i) {
@@ -211,7 +378,8 @@ TEST_CASE("load_directory: chunks on the loop thread, then done, into a sorted L
         {.first_chunk = 16, .max_chunk = 64});
     CHECK(loop.run() == 0);
     CHECK(done_after_chunks);
-    CHECK(chunks == 6);  // 16 32 64 64 64 60
+    CHECK(chunks >= 1);
+    CHECK(chunks <= 6);  // 16 32 64 64 64 60, those that waited together joined
     CHECK(listing.entries().front().name == "IMG_0.ORF");
     CHECK(listing.entries().back().name == "IMG_299.ORF");
 }

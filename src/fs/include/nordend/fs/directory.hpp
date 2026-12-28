@@ -12,6 +12,7 @@
 #include "nordend/core/worker_pool.hpp"
 #include "nordend/fs/entry.hpp"
 #include "nordend/fs/mime.hpp"
+#include "nordend/fs/storage_kind.hpp"
 
 namespace nordend::fs {
 
@@ -30,6 +31,11 @@ struct ReadOptions {
     std::filesystem::path fstab{"/etc/fstab"};
     // Mount table used to recognize read-only phone and camera mounts.
     std::filesystem::path mount_table{"/proc/self/mountinfo"};
+    // Set by load_directory: past share_after entries on a solid-state disk, idle workers read
+    // details too. on_chunk is then called from several threads at once, in any order.
+    core::WorkerPool* pool{nullptr};
+    std::size_t share_after{1024};
+    StorageKind (*storage)(const std::filesystem::path& path){storage_kind};  // tests: another
 };
 
 struct ReadResult {
@@ -46,8 +52,9 @@ struct ReadResult {
 };
 
 // Reads a directory on the calling thread (blocking: workers only), "." and ".." excluded, in
-// on-disk order. Each entry is stat'ed; one that vanishes meanwhile is skipped. Stops early,
-// without delivering the partial chunk, when token is cancelled.
+// on-disk order. Each entry is stat'ed before it is delivered; one that vanishes meanwhile is
+// skipped. Stops early, without delivering the partial chunk, when token is cancelled. on_chunk
+// is not called after it returns.
 ReadResult read_directory(const std::filesystem::path& path, const core::CancelToken& token,
                           const ReadOptions& options,
                           const std::function<void(std::vector<Entry> chunk)>& on_chunk);
@@ -75,7 +82,8 @@ struct Subfolders {
 Subfolders read_subfolders(const std::filesystem::path& path, const core::CancelToken& token,
                            std::size_t limit);
 
-// read_directory on a worker: on_chunk and on_done run on the loop thread, in order. Cancel the
+// read_directory on a worker: on_chunk and on_done run on the loop thread, on_done last; chunks
+// that wait for the loop together come as one. Cancel the
 // returned token to stop; nothing more is delivered after that.
 core::CancelToken load_directory(core::WorkerPool& pool, std::filesystem::path path,
                                  std::function<void(std::vector<Entry> chunk)> on_chunk,

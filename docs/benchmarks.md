@@ -1310,6 +1310,26 @@ Columns, in milliseconds:
 - **+stat:** names plus type, size, date and link target for each entry, on one thread.
 - **sort:** sorting all entries by name (natural order, directories first).
 
+### 2026-12-28: details read by several threads
+
+`load_directory()` into a sorted `Listing` on files of 1 byte in a Fedora 45 container, 8 worker
+threads, ext4 on NVMe, C locale. Median of 21 runs with a warm cache and 5 with a cold one, where the
+container's page and inode caches were reclaimed before each run (not a full `drop_caches`).
+
+| files | one thread, warm | shared, warm | one thread, cold | shared, cold |
+|---|---:|---:|---:|---:|
+| 1,000 | 0.67 ms | 0.67 ms | 2.3 ms | 2.3 ms |
+| 10,000 | 6.6 ms | 4.8 ms | 25.2 ms | 16.6 ms |
+| 100,000 | 90.9 ms | 32.9 ms | 266 ms | 81 ms |
+
+- Sharing starts after 1024 entries. Started after 128, it saves 0.1 ms with 1,000 files.
+- With 7 of the 8 workers busy, 100,000 files take 92 ms, the same as one thread; with 5 busy, 37 ms.
+- CPU time goes from 121 to 129 ms with a warm cache and from 299 to 318 ms with a cold one.
+
+Nordend from its start in a folder of 100,000 files, headless Weston at 2560×1440, warm cache, median
+of 7: the last change on screen comes after 65 ms instead of 137 ms. The first frame stays at 26-28 ms.
+With 100 files nothing changes.
+
 ### 2026-12-28: no second copy of the names
 
 `DirectoryModel` on 100,000 files of 1 byte (`file_012345.txt`) in a Fedora 45 container, ext4, warm
