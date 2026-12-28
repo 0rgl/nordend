@@ -3,8 +3,8 @@
 # (LoadRequest, Loaded, the loader). No parser of outside files: those are in formats/, run by
 # the isolated helper.
 
-# wuffs (third_party/wuffs): PNG, JPEG and GIF, memory-safe by construction. Compiled on its own,
-# without our warnings.
+# wuffs (third_party/wuffs): PNG, JPEG, GIF and SHA-256 (src/fs), memory-safe by construction.
+# Compiled on its own, without our warnings.
 add_library(nordend_wuffs STATIC src/wuffs_impl.cpp)
 target_include_directories(nordend_wuffs SYSTEM PUBLIC ${PROJECT_SOURCE_DIR}/third_party/wuffs)
 target_compile_options(nordend_wuffs PRIVATE -w)

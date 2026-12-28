@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -11,7 +12,9 @@
 
 #include "nordend/core/event_loop.hpp"
 #include "nordend/core/worker_pool.hpp"
+#include "nordend/fs/checksum.hpp"
 #include "nordend/fs/measure.hpp"
+#include "nordend/fs/probe_lanes.hpp"
 #include "nordend/preview/preview.hpp"
 #include "nordend/theme/palette.hpp"
 #include "nordend/ui/geometry.hpp"
@@ -36,6 +39,9 @@ namespace nordend::views {
 // read on a worker. A folder's size (or a selection's with folders in it) is added up on a
 // worker too, once the cursor rests (kMeasureDelay), showing the sum as it grows; moving on
 // cancels it.
+//
+// One file's SHA-256 is added up only when asked for ("Calculate"), and stops when the pane shows
+// something else, or nothing.
 //
 // Loop thread only. Draw it while drawing (thumbnail textures are made then).
 class InfoPane {
@@ -67,7 +73,8 @@ public:
     void draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme::Palette& palette,
               ui::IconSet& icons, const Folder& folder, Clock::time_point now);
 
-    // A click at (x, y): true when the pane took it ("More details").
+    // A click at (x, y): true when the pane took it ("More details", the SHA-256's links; on the
+    // sum itself, it selects it).
     bool click(float x, float y);
 
     // A wheel or touchpad scroll: true when it was over the pane, which scrolls when its content
@@ -78,11 +85,55 @@ public:
 
     [[nodiscard]] bool expanded() const noexcept { return expanded_; }
 
-    // "More details" is there, as last drawn.
-    [[nodiscard]] bool clickable_at(float x, float y) const { return toggle_.contains(x, y); }
+    // "More details" or a link of the SHA-256's is there, as last drawn.
+    [[nodiscard]] bool clickable_at(float x, float y) const {
+        return toggle_.contains(x, y) || sum_link_.contains(x, y);
+    }
 
     // Before a frame: what it drew is gone unless it is drawn again (a view without the pane).
-    void forget_layout() noexcept { toggle_ = {}; }
+    void forget_layout() noexcept {
+        toggle_ = sum_link_ = sum_text_ = {};
+        sum_shown_ = false;
+    }
+
+    // After the frame: a sum whose file it did not show stops.
+    void end_frame();
+
+    // folder's selection is one regular file on a disk, whose SHA-256 can be added up.
+    [[nodiscard]] static bool can_sum(const Folder& folder);
+    // Starts adding up the SHA-256 of that file, unless it is under way or known.
+    void start_sum(const Folder& folder);
+    // Stops it, or lets go of the one known.
+    void forget_sum();
+    // The same if its file is on the disk mounted there, before that is unmounted.
+    void forget_sum_in(const std::filesystem::path& mount_point);
+
+    // "Copy" beside the sum was clicked.
+    void set_copy_sum_handler(std::function<void(const std::string& sum)> copy) {
+        copy_sum_ = std::move(copy);
+    }
+
+    // The sum, while it is selected; else empty.
+    [[nodiscard]] std::string selected_sum() const {
+        return sum_ && sum_->selected ? sum_->result.sha256 : std::string{};
+    }
+
+    void deselect_sum();
+
+    // The sum's outcome; nullptr while there is none (tests).
+    [[nodiscard]] const fs::Checksum* sum() const noexcept {
+        return sum_ && !sum_->running ? &sum_->result : nullptr;
+    }
+
+    // Whether the file is open and being read for the sum (tests).
+    [[nodiscard]] bool sum_reading() const noexcept {
+        return sum_ && sum_->running && *sum_->read > 0;
+    }
+
+    // "Calculate", "Cancel" or "Copy", and the sum's digits, as last drawn (tests).
+    [[nodiscard]] const ui::Rect& sum_link_rect() const noexcept { return sum_link_; }
+
+    [[nodiscard]] const ui::Rect& sum_text_rect() const noexcept { return sum_text_; }
 
     // The width the user gave it (dragging its edge in the grid or the details).
     [[nodiscard]] float width() const noexcept { return width_; }
@@ -98,7 +149,8 @@ public:
 
     // What it shows is still being read, a folder's size included (snapshots, tests).
     [[nodiscard]] bool loading() const noexcept {
-        return job_.has_value() || size_timer_ != 0 || size_job_.has_value();
+        return job_.has_value() || size_timer_ != 0 || size_job_.has_value() ||
+               (sum_ && sum_->running);
     }
 
     // What was read about the entry shown last; nullptr before it arrives (tests).
@@ -117,7 +169,8 @@ public:
 
     [[nodiscard]] bool has_toggle() const noexcept { return toggle_.width > 0.0F; }
 
-    // No summary, and none being read: inside an archive, and before a share is disconnected.
+    // No summary or sum, and none being read: inside an archive, and before a share is
+    // disconnected.
     void forget_summary();
 
 private:
@@ -132,6 +185,27 @@ private:
     // The "Size" row of a folder: what is known so far.
     [[nodiscard]] std::string size_text() const;
 
+    // The SHA-256 asked for: of which file, as listed then.
+    struct Sum {
+        std::filesystem::path path;
+        std::uint64_t size{0};
+        std::int64_t modified_ns{0};
+        bool running{true};
+        bool selected{false};
+        std::shared_ptr<std::atomic<std::uint64_t>> read;
+        std::uint64_t percent{0};  // as last drawn
+        core::CancelToken token;
+        core::EventLoop::SourceId timer{0};  // redraws the progress
+        fs::Checksum result;
+    };
+
+    struct Writer;
+
+    void start_sum(std::filesystem::path path, const fs::Entry& entry);
+    void sum_done(fs::Checksum result);
+    void draw_sum(Writer& out, const theme::Palette& palette, const std::filesystem::path& path,
+                  const fs::Entry& entry);
+
     core::EventLoop& loop_;
     core::WorkerPool& pool_;
     Thumbnails* thumbnails_;
@@ -145,6 +219,16 @@ private:
     std::optional<core::CancelToken> size_job_;
     std::optional<fs::Tally> size_;  // so far
     bool size_done_{false};
+    std::optional<Sum> sum_;
+    // A thread of its own, only while a sum is read: a file takes as long as it takes, and one on
+    // a dead share must not hold a worker or the window.
+    std::unique_ptr<fs::ProbeLanes> sum_thread_;
+    std::function<void(const std::string&)> copy_sum_;
+    std::filesystem::path sum_path_;  // the file "Calculate" is for, as last drawn
+    fs::Entry sum_entry_;
+    bool sum_shown_{false};
+    ui::Rect sum_link_{};
+    ui::Rect sum_text_{};
     bool expanded_{false};
     float width_{kWidth};
     ui::Rect bounds_{};  // as last drawn

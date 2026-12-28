@@ -34,6 +34,12 @@ constexpr float kLineHeight = 15.0F;
 constexpr float kPagePadding = 8.0F;
 constexpr std::size_t kPageLines = 14;  // at most, under the name
 
+constexpr std::chrono::milliseconds kSumProgress{100};
+
+std::uint64_t sum_percent(std::uint64_t read, std::uint64_t size) {
+    return size == 0 ? 100 : std::min<std::uint64_t>(read / ((size / 100) + 1), 100);
+}
+
 std::string items_of(std::size_t count) { return core::trnf("{} item", "{} items", count, count); }
 
 std::string folders_of(std::size_t count) {
@@ -67,8 +73,10 @@ std::string rating_of(int rating) {
     return stars;
 }
 
+}  // namespace
+
 // Lays the pane out top to bottom: one column of centered content.
-class Writer {
+struct InfoPane::Writer {
 public:
     Writer(ui::Renderer& renderer, const ui::Rect& bounds, const theme::Palette& palette)
         : renderer_{renderer},
@@ -123,6 +131,43 @@ public:
         y_ += kRowHeight;
     }
 
+    // The same row with text to click at the right; where that was drawn.
+    ui::Rect link_row(std::string_view label, std::string_view text) {
+        renderer_.draw_text(label, left_, y_, kTextSize, palette_.on_surface_variant);
+        const float w = text_width(renderer_, text, kTextSize);
+        const float x = left_ + width_ - w;
+        renderer_.draw_text(text, x, y_, kTextSize, palette_.primary);
+        const ui::Rect link{x - 8.0F, y_ - 4.0F, w + 16.0F, kRowHeight};
+        y_ += kRowHeight;
+        return link;
+    }
+
+    // A SHA-256 in full, in lines of 32 or 16 digits; where they were drawn.
+    ui::Rect digits(std::string_view sum, bool selected) {
+        const auto width_of = [&](std::size_t count) {
+            return renderer_.fonts()
+                       .layout(sum.substr(0, count), kSmallSize, renderer_.scale(), 0.0F,
+                               ui::Ellipsis::end, ui::Typeface::monospace)
+                       .width /
+                   renderer_.scale();
+        };
+        const std::size_t per_line = width_of(32) <= width_ ? 32 : 16;
+        const float w = width_of(per_line);
+        const ui::Rect area{left_ + width_ - w, y_, w,
+                            kLineHeight * static_cast<float>(sum.size() / per_line)};
+        if (selected) {
+            renderer_.fill_rect(area, palette_.primary.with_alpha(0.3F));
+        }
+        for (std::size_t at = 0; at < sum.size(); at += per_line) {
+            renderer_.draw_text(sum.substr(at, per_line), area.x, y_, kSmallSize,
+                                palette_.on_surface, 0.0F, ui::Ellipsis::end,
+                                ui::Typeface::monospace);
+            y_ += kLineHeight;
+        }
+        y_ += kRowHeight - kLineHeight;
+        return area;
+    }
+
 private:
     ui::Renderer& renderer_;
     const theme::Palette& palette_;
@@ -131,14 +176,13 @@ private:
     float y_;
 };
 
-}  // namespace
-
 InfoPane::InfoPane(core::EventLoop& loop, core::WorkerPool& pool, Thumbnails* thumbnails,
                    std::function<void()> redraw)
     : loop_{loop}, pool_{pool}, thumbnails_{thumbnails}, redraw_{std::move(redraw)} {}
 
 InfoPane::~InfoPane() {
     *alive_ = false;
+    forget_sum();
     if (job_) {
         job_->cancel();
     }
@@ -183,6 +227,24 @@ bool InfoPane::scroll(const ui::PointerEvent& event, Clock::time_point now) {
 }
 
 bool InfoPane::click(float x, float y) {
+    if (sum_link_.contains(x, y)) {
+        if (sum_ && sum_->running) {
+            forget_sum();
+        } else if (sum_ && !sum_->result.sha256.empty()) {
+            if (copy_sum_) {
+                copy_sum_(sum_->result.sha256);
+            }
+        } else {
+            start_sum(sum_path_, sum_entry_);
+        }
+        redraw_();
+        return true;
+    }
+    if (sum_text_.contains(x, y) && sum_) {
+        sum_->selected = true;
+        redraw_();
+        return true;
+    }
     if (toggle_.width <= 0.0F || x < toggle_.x || x >= toggle_.right() || y < toggle_.y ||
         y >= toggle_.bottom()) {
         return false;
@@ -221,7 +283,134 @@ void InfoPane::request(const std::filesystem::path& path, std::int64_t modified_
         });
 }
 
+void InfoPane::end_frame() {
+    if (!sum_shown_) {
+        forget_sum();
+    }
+}
+
+bool InfoPane::can_sum(const Folder& folder) {
+    const fs::Entry* const single = folder.single_selection();
+    return single != nullptr && single->kind == fs::EntryKind::file && !folder.is_archive();
+}
+
+void InfoPane::start_sum(const Folder& folder) {
+    if (can_sum(folder)) {
+        const fs::Entry& entry = *folder.single_selection();
+        start_sum(folder.path_of(entry), entry);
+    }
+}
+
+void InfoPane::start_sum(std::filesystem::path path, const fs::Entry& entry) {
+    if (sum_ && sum_->path == path && (sum_->running || !sum_->result.sha256.empty())) {
+        return;
+    }
+    forget_sum();
+    Sum& sum = sum_.emplace();
+    sum.path = std::move(path);
+    sum.size = entry.size;
+    sum.modified_ns = entry.modified_ns;
+    sum.read = std::make_shared<std::atomic<std::uint64_t>>(0);
+    sum_thread_ = std::make_unique<fs::ProbeLanes>(loop_, "/proc/self/mountinfo",
+                                                   std::chrono::milliseconds{0});
+    sum.token = sum_thread_->submit(
+        sum.path,
+        [path = sum.path, read = sum.read](const core::CancelToken& token) {
+            return fs::sha256_of(path, token, *read);
+        },
+        [this, alive = alive_](fs::Checksum result) {
+            if (*alive) {
+                sum_done(std::move(result));
+            }
+        });
+    sum.timer = loop_.add_timer(kSumProgress, kSumProgress, [this] {
+        if (sum_ && sum_percent(*sum_->read, sum_->size) != sum_->percent) {
+            redraw_();
+        }
+    });
+    redraw_();
+}
+
+void InfoPane::sum_done(fs::Checksum result) {
+    if (!sum_ || !sum_->running) {
+        return;
+    }
+    sum_->running = false;
+    sum_->result = std::move(result);
+    sum_->token.cancel();
+    loop_.remove(sum_->timer);
+    sum_thread_.reset();
+    redraw_();
+}
+
+void InfoPane::forget_sum() {
+    if (!sum_) {
+        return;
+    }
+    sum_->token.cancel();
+    if (sum_->running) {
+        loop_.remove(sum_->timer);
+    }
+    sum_thread_.reset();
+    sum_.reset();
+}
+
+void InfoPane::forget_sum_in(const std::filesystem::path& mount_point) {
+    if (sum_) {
+        const std::filesystem::path inside = sum_->path.lexically_relative(mount_point);
+        if (!inside.empty() && *inside.begin() != "..") {
+            forget_sum();
+        }
+    }
+}
+
+void InfoPane::deselect_sum() {
+    if (sum_ && sum_->selected) {
+        sum_->selected = false;
+        redraw_();
+    }
+}
+
+void InfoPane::draw_sum(Writer& out, const theme::Palette& palette,
+                        const std::filesystem::path& path, const fs::Entry& entry) {
+    if (sum_ && sum_->path != path) {
+        forget_sum();
+    }
+    if (sum_ && (sum_->size != entry.size || sum_->modified_ns != entry.modified_ns)) {
+        if (sum_->running) {
+            sum_done({.sha256 = {}, .problem = fs::ChecksumProblem::changed, .error = {}});
+        } else if (!sum_->result.sha256.empty()) {
+            forget_sum();  // of what the file was
+        }
+    }
+    sum_shown_ = true;
+    sum_path_ = path;
+    sum_entry_ = entry;
+    constexpr std::string_view label = "SHA-256";
+    if (!sum_) {
+        sum_link_ = out.link_row(label, core::tr("Calculate"));
+        return;
+    }
+    if (sum_->running) {
+        sum_->percent = sum_percent(*sum_->read, sum_->size);
+        sum_link_ =
+            out.link_row(label, std::format("{}%  ·  {}", sum_->percent, core::tr("Cancel")));
+        return;
+    }
+    if (!sum_->result.sha256.empty()) {
+        sum_link_ = out.link_row(label, core::tr("Copy"));
+        sum_text_ = out.digits(sum_->result.sha256, sum_->selected);
+        return;
+    }
+    sum_link_ = out.link_row(label, core::tr("Try Again"));
+    out.centered(sum_->result.problem == fs::ChecksumProblem::changed
+                     ? std::string{core::tr("The file changed while it was read")}
+                     : core::trf("The file cannot be read: {}", sum_->result.error.message()),
+                 kSmallSize, palette.error, 20.0F);
+}
+
 void InfoPane::forget_summary() {
+    forget_sum();
     key_.clear();
     summary_.reset();
     if (job_) {
@@ -298,7 +487,7 @@ std::string InfoPane::size_text() const {
 
 void InfoPane::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme::Palette& palette,
                     ui::IconSet& icons, const Folder& folder, Clock::time_point now) {
-    toggle_ = {};
+    toggle_ = sum_link_ = sum_text_ = {};
     shown_name_.clear();
     shown_icon_.clear();
     bounds_ = bounds;
@@ -561,6 +750,9 @@ void InfoPane::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme:
             std::ranges::replace(deleted, 'T', ' ');
             out.row(core::tr("Deleted"), deleted);
         }
+    }
+    if (can_sum(folder)) {
+        draw_sum(out, palette, path, *single);
     }
 
     // The shot.
