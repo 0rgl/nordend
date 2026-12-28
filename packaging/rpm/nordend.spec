@@ -19,7 +19,7 @@
 %endif
 
 Name:           nordend
-Version:        0.19.5
+Version:        0.20.0
 Release:        1%{?dist}
 Summary:        Native Wayland file manager
 
@@ -166,6 +166,11 @@ test -x %{_vpath_builddir}/tests/nordend-tests
 %{_datadir}/zsh/site-functions/_nordend
 
 %changelog
+* Mon Dec 28 2026 0rgl <30941756+0rgl@users.noreply.github.com> - 0.20.0-1
+- Network shares (Samba, SFTP, FTP, WebDAV) and phones in the sidebar,
+  through gvfs; Delete on a share asks first; a file is not replaced
+  through its short name on FAT
+
 * Sat Dec 26 2026 0rgl <30941756+0rgl@users.noreply.github.com> - 0.19.5-1
 - Files written to gvfs and kio-fuse folders are checked; a trashed .xmp
   stays with its own photo; a link does not replace the file it leads

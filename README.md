@@ -9,11 +9,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/0rgl/nordend/releases/tag/v0.19.5"><img src="https://img.shields.io/badge/release-v0.19.5-2a6a9e" alt="release v0.19.5"></a>
+  <a href="https://github.com/0rgl/nordend/releases/tag/v0.20.0"><img src="https://img.shields.io/badge/release-v0.20.0-2a6a9e" alt="release v0.20.0"></a>
   <img src="https://img.shields.io/badge/C%2B%2B-23-00599C?logo=cplusplus&logoColor=white" alt="C++23">
   <img src="https://img.shields.io/badge/Wayland-native-FFBC00?logo=wayland&logoColor=black" alt="Wayland native">
-  <img src="https://img.shields.io/badge/tests-1352%20%C2%B7%20ASan%20%C2%B7%20TSan-4B32C3" alt="1352 tests, ASan, TSan">
-  <img src="https://img.shields.io/badge/fuzzed-14%20parsers-c0392b" alt="14 parsers fuzzed">
+  <img src="https://img.shields.io/badge/tests-1459%20%C2%B7%20ASan%20%C2%B7%20TSan-4B32C3" alt="1459 tests, ASan, TSan">
+  <img src="https://img.shields.io/badge/fuzzed-15%20parsers-c0392b" alt="15 parsers fuzzed">
   <a href="https://github.com/0rgl/nordend/actions/workflows/ci.yml"><img src="https://github.com/0rgl/nordend/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <img src="https://img.shields.io/badge/license-MIT-3DA639" alt="MIT license">
 </p>
@@ -25,11 +25,10 @@
 </p>
 
 > [!NOTE]
-> **Latest update · Nordend 0.19.5**
+> **Latest update · Nordend 0.20.0**
 >
-> **Fixes for files, the Trash, network shares, archives and search.** Files written to network
-> shares through gvfs are checked. Each `.xmp` in the Trash stays with its own photo. Search
-> ignores case in every alphabet.
+> **Network shares and phones in the sidebar.** Samba, SFTP, FTP, WebDAV and Nextcloud open through
+> gvfs. Files on a phone or camera plugged in over USB can be opened and copied to the computer.
 > [Install it](#install).
 
 ## Install
@@ -52,7 +51,7 @@ Nordend needs 14): the script says so.
 Download it, read it, run it:
 
 ```sh
-curl -fLO https://raw.githubusercontent.com/0rgl/nordend/v0.19.5/scripts/nordend-setup
+curl -fLO https://raw.githubusercontent.com/0rgl/nordend/v0.20.0/scripts/nordend-setup
 less nordend-setup
 sh nordend-setup           # asks what to do; or: sh nordend-setup install
 ```
@@ -177,7 +176,7 @@ cp -r /tmp/nordend/packaging/void/nordend srcpkgs/
 sudo xbps-install -R hostdir/binpkgs nordend
 ```
 
-The package is the latest release, **0.19.5**. What `main` gains after it comes with the next
+The package is the latest release, **0.20.0**. What `main` gains after it comes with the next
 release; to have it at once, build from source.
 
 </details>
@@ -269,7 +268,7 @@ command and it shows where things stand and asks what to do, or name the command
 A new release, for example:
 
 ```sh
-nordend-setup check     # ✓ Nordend 0.19.5 is out: nordend-setup update
+nordend-setup check     # ✓ Nordend 0.20.0 is out: nordend-setup update
 nordend-setup update    # builds and installs it; your settings stay
 ```
 
@@ -290,8 +289,8 @@ Nix is left to it: nordend-setup stops rather than install a second copy.
 | **26 ms** to the first frame (warm start, headless Weston) | Files from outside are read in a **caged helper**: seccomp and landlock, no files, no network, no programs |
 | A 10 000-file folder: first entries in **0.17 ms**, all in **6.0 ms** | A broken or hostile file costs **at most its preview** |
 | Quick Look on a 3200x2400 photo in **52 ms** (raw ORF ~102 ms on earlier hardware) | **Nothing is ever overwritten** without asking, nothing half-copied under a real name |
-| Copies **twice as fast as `cp`**, on eight threads | **10 parsers and the rename rules fuzzed**; every change tested under ASan and TSan |
-| **5.9 MB**, **21 MB** of memory, **0 CPU** while nothing moves | Never goes online by itself; never runs a program you did not allow |
+| Copies **twice as fast as `cp`**, on eight threads | **15 parsers and the rename rules fuzzed**; every change tested under ASan and TSan |
+| **9.7 MB**, **21 MB** of memory, **0 CPU** while nothing moves | Never goes online by itself; never runs a program you did not allow |
 
 Nordend talks to the compositor directly, with **no toolkit at all**: text, icons, scrolling and
 animations come from its own renderer. It follows your desktop's theme by itself, live, and can
@@ -331,6 +330,10 @@ method behind it ([Speed](#speed)), and each safety guarantee with how it is kep
   through udisks2 (mount, unmount, eject, unlock and lock LUKS), places and disks reordered or
   hidden from their menu or `config.toml`, and a folder tree if you want one
   (`[sidebar] tree = true`)
+- Network shares (Samba, SFTP, FTP, WebDAV, Nextcloud) through gvfs: opened from a bookmark, or by
+  typing the address in <kbd>Ctrl</kbd>+<kbd>L</kbd>
+- Phones and cameras plugged in over USB, through gvfs: open files on them and copy them to the
+  computer
 - Type a path (<kbd>Ctrl</kbd>+<kbd>L</kbd>): <kbd>Tab</kbd> completes folder names, red when
   nothing matches
 - Type the start of a name in a folder and the cursor goes to it
@@ -409,10 +412,10 @@ Everything it does, area by area: [docs/features.md](docs/features.md).
 
 | | |
 |---|---|
-| Binary | **7.50 MB** (6.39 MB stripped), x86-64 (Fedora 45, GCC 16); the decoders and the text and archive readers in `nordend-preview`, 1.37 MB, a separate caged helper; the file chooser's service `nordend-portal`, 0.35 MB, started only when an application asks |
-| Libraries | 17 direct (the helper 8, the service 4); no GTK, no Qt, no GLib |
-| Code | about 80 600 lines of C++, 35 000 of tests (894 test cases, under ASan and TSan too) |
-| Memory | **21 MB** of its own at start (20.5 MB anonymous); pictures are decoded in the helpers, which give their memory back after a quiet second |
+| Binary | **11.6 MB** (9.70 MB stripped), x86-64 (Fedora 45, GCC 16); the decoders and the text and archive readers in `nordend-preview`, 1.75 MB, a separate caged helper; the file chooser's service `nordend-portal`, 2.21 MB, started only when an application asks |
+| Libraries | 16 direct (the helper 8, the service 6); no GTK, no Qt, no GLib |
+| Code | about 133 000 lines of C++, 83 000 of tests (1459 test cases, under ASan and TSan too) |
+| Memory | **21 MB** of its own at start (21.2 MB anonymous); pictures are decoded in the helpers, which give their memory back after a quiet second |
 | Idle | **0 CPU**: nothing is drawn while nothing moves |
 
 The design's four targets (Ryzen 7 9800X3D, RX 9070 XT, Samsung 9100 PRO NVMe, Fedora 45
@@ -488,7 +491,8 @@ flowchart LR
   chose, and archive bombs are asked about.
 - **Nothing runs by surprise.** Enter on a script opens it as text; a program that may not run yet
   is asked about first.
-- **Nothing goes online.** Nordend makes no network connection of its own.
+- **Nothing goes online by itself.** Nordend makes no network connection of its own. gvfs connects
+  to a network share when you open it.
 - **Checked on every change:** the tests run in CI with GCC, clang and ASan + UBSan; TSan and
   clang-tidy before every merge; the parsers under the fuzzer before a release.
 
@@ -578,9 +582,9 @@ The latest three; every release is in [CHANGELOG.md](CHANGELOG.md):
 
 | Version | What it brought |
 |---|---|
+| [0.20.0](https://github.com/0rgl/nordend/releases/tag/v0.20.0), 2026-12-28 | Network shares (Samba, SFTP, FTP, WebDAV, Nextcloud) in the sidebar, through gvfs, opened from a bookmark or by address (#321 to #325, #333), which dMopp asked for in #7; phones and cameras in DRIVES, to open files and copy them to the computer (#320, #327, #332), from Bradly7412's #298; Delete on a share asks first (#330); a file is no longer replaced through its short name on FAT (#338); signed packages for Arch (#317) |
 | [0.19.5](https://github.com/0rgl/nordend/releases/tag/v0.19.5), 2026-12-26 | Files written through gvfs, for example to WebDAV, are checked; each trashed `.xmp` stays with its own photo; a link does not replace the file it leads to; two versions of a file restored together are both kept (#313, #315); archives with more than 256 levels of folders are not opened (#309, #310); shares that do not answer no longer block jobs, the file chooser or the sidebar (#311); search ignores case in every alphabet, and smaller fixes (#312) |
 | [0.19.2](https://github.com/0rgl/nordend/releases/tag/v0.19.2), 2026-12-24 | File commands act only on the file shown in Quick Look, a dropped move no longer lets the other program delete the originals, Replace writes the new file to the disk first, and a disk in use cannot be ejected (#303); nine smaller fixes for renames, copies, archives, Redo and the save dialog (#304) |
-| [0.19.1](https://github.com/0rgl/nordend/releases/tag/v0.19.1), 2026-12-23 | Files are no longer lost when moved between two paths to the same folder, changed during a move, trashed while Empty Trash is asking, or edited after opening from an archive (#299); only copies to and from phones and gvfs or kio-fuse folders, from Bradly7412's #298 (#300); an option to open every tab in split view (#297) |
 
 ## What's next
 
@@ -588,8 +592,6 @@ Nordend stays a native C++ file manager without GTK or Qt, at home on any Waylan
 feature goes in only if Nordend stays as light, safe and fast as it is. Coming, roughly in this
 order:
 
-- **Network shares** in the sidebar (Samba, SFTP, FTP, WebDAV, through gvfs when it runs)
-- **Phones and cameras** over MTP, copying files from them first
 - **Previews, one family at a time**: other common formats one by one (SVG, AVIF, fonts, audio
   tags); more archive formats (7z, xz, zstd)
 - Colour labels and star ratings of your own, not tied to any raw editor
