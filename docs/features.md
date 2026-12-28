@@ -591,7 +591,8 @@ README's [What's next](../README.md#whats-next).
   - files on the home's disk go to `~/.local/share/Trash`, files on other disks to that disk's
     own trash (`.Trash-1000` at its top, or `.Trash/1000`): a rename, never a copy, so trashing
     is instant (1 001 items in 25 ms, `gio trash` 70 ms); where no trash can be made, the files
-    stay and the status bar says why;
+    stay and the status bar says why. Network shares opened through gvfs have no trash: Delete
+    there asks first, with Cancel as the default, and then deletes from the server for good;
   - other trash programs (`trash-list`, `trash-restore`, gio, file managers) see what Nordend
     trashed and restore it to its place: the `.trashinfo` files are the same as GLib's, odd
     names included;
@@ -707,7 +708,8 @@ README's [What's next](../README.md#whats-next).
   A share is also opened by typing its address in the header (Ctrl+L): `smb://server/share`,
   `sftp://user@server/folder`, `davs://…`. For Nextcloud, `nextcloud://user@server` is enough, with
   the folder it is installed in after the server if it has one. The share is listed in NETWORK while
-  it is connected; "Add to Sidebar" or Ctrl+D in one of its folders bookmarks the address.
+  it is connected; "Add to Sidebar" or Ctrl+D in one of its folders bookmarks the address. Delete
+  ("Delete from Server…" in the menu) asks first, because the share has no trash Nordend can use.
 - **Phones and cameras:** a phone (MTP) or camera (PTP) plugged in over USB appears in **DRIVES**,
   dimmed until you click it. The click connects it through gvfs and opens it; the icon on its row
   cancels or disconnects. You can open files there and copy them to the computer, but not write,

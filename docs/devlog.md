@@ -4,6 +4,21 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-28 — Delete on network shares
+
+**Done**
+- Delete on a gvfs network share opens the permanent-delete card. Before, it failed because the
+  share has no trash. Cancel is the default, so Enter and a held Delete remove nothing.
+- After Delete is clicked, the files go the same way as with Shift+Delete.
+- The share is recognized from the mount table, without asking the server, and once more before
+  deleting, in case a link leads elsewhere by then.
+
+**Decisions**
+- A link on a local disk goes to the trash, even when it leads to a share.
+- Search results never mix a share with other disks, because a search stays on one file system.
+
+---
+
 ## 2026-12-28 — Strip invented execute bits from gvfs shares
 
 **Done**
