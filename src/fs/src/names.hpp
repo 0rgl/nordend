@@ -71,8 +71,18 @@ inline bool sidecars_unknown(const std::error_code& unread) {
     return unread && unread != std::errc::permission_denied;
 }
 
-// path is not there, though its folder is: else its disk may only be unmounted.
-bool is_gone(const std::filesystem::path& path);
+// Tells a file that is gone for good from one whose disk is not mounted now: its folder is there,
+// and not in place of a mount that fstab has (missing_mount()). Each folder is looked at once.
+class Gone {
+public:
+    explicit Gone(std::filesystem::path fstab) : fstab_{std::move(fstab)} {}
+
+    bool operator()(const std::filesystem::path& path);
+
+private:
+    std::filesystem::path fstab_;
+    std::unordered_map<std::string, bool> folders_;
+};
 
 // Items of one folder, below the request's ("" for that folder itself).
 struct ItemsIn {
