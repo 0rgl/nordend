@@ -40,6 +40,8 @@ struct TransferQueue::Shared {
     std::uint64_t question{0};
     bool asking{false};
     bool ask_posted{false};
+    std::atomic<bool> asked{false};  // the question is on screen
+    std::atomic<int> at_work{0};     // threads of the running transfer that wait for nothing
     std::optional<Resolution> answer;
     TransferCallbacks::Upload upload;
 };
@@ -94,6 +96,7 @@ void TransferQueue::cancel() {
         }
     }
     shared_->wake.notify_all();
+    update_working();
 }
 
 void TransferQueue::cancel_all() {
@@ -112,6 +115,7 @@ void TransferQueue::cancel_all() {
         shared_->jobs.clear();
     }
     shared_->wake.notify_all();
+    update_working();
     for (QueuedJob& job : dropped) {
         auto request = std::make_shared<const TransferRequest>(std::move(job.request));
         loop_.post([this, alive = alive_, id = job.id, request = std::move(request)] {
@@ -131,14 +135,16 @@ void TransferQueue::cancel_all() {
 bool TransferQueue::cancel(TransferId id) {
     std::shared_ptr<const TransferRequest> dropped;
     {
-        const std::scoped_lock lock{shared_->mutex};
+        std::unique_lock lock{shared_->mutex};
         if (shared_->running_id == id) {
             shared_->current.cancel();
             if (shared_->asking) {
                 shared_->answer = Resolution::cancel;
                 shared_->asking = false;
             }
+            lock.unlock();
             shared_->wake.notify_all();
+            update_working();
             return true;
         }
         const auto it = std::ranges::find(shared_->jobs, id, &QueuedJob::id);
@@ -172,9 +178,29 @@ void TransferQueue::set_paused(bool paused) {
     paused_ = paused;
     {
         const std::scoped_lock lock{shared_->mutex};
-        shared_->paused.store(paused, std::memory_order_release);
+        shared_->paused.store(paused);
     }
     shared_->wake.notify_all();
+    update_working();
+}
+
+void TransferQueue::update_working() {
+    bool working = false;
+    {
+        const std::scoped_lock lock{shared_->mutex};
+        if (shared_->running_id == 0) {
+            working = !shared_->jobs.empty() && !shared_->paused.load();  // the next one starts
+        } else if (!shared_->current.cancelled()) {
+            working = shared_->at_work.load() > 0 || (!shared_->paused.load() && !shared_->asked);
+        }
+    }
+    if (working_ == working) {
+        return;
+    }
+    working_ = working;
+    if (working_changed_) {
+        working_changed_(working);
+    }
 }
 
 void TransferQueue::pause() {
@@ -200,6 +226,21 @@ bool TransferQueue::awaiting_answer() const {
 
 void TransferQueue::work() {
     const std::shared_ptr<Shared> shared = shared_;
+    const auto post_working = [this] {
+        loop_.post([this, alive = alive_] {
+            if (*alive) {
+                update_working();
+            }
+        });
+    };
+    const auto at_work = [shared, post_working](bool on) {
+        const int before = shared->at_work.fetch_add(on ? 1 : -1);
+        // Told only when it matters: threads also run out of files while the next are looked at.
+        if (before == (on ? 0 : 1) && (shared->paused.load() || shared->asked.load())) {
+            post_working();
+        }
+    };
+    bool ran = false;
     for (;;) {
         core::CancelToken token;
         TransferId id = 0;
@@ -207,10 +248,14 @@ void TransferQueue::work() {
         TransferCallbacks::Upload upload;
         {
             std::unique_lock lock{shared->mutex};
-            shared->wake.wait(lock, [&] {
+            const auto ready = [&] {
                 return shared->stopping ||
                        (!shared->jobs.empty() && !shared->paused.load(std::memory_order_relaxed));
-            });
+            };
+            if (ran && !ready()) {
+                post_working();
+            }
+            shared->wake.wait(lock, ready);
             if (shared->stopping) {
                 return;
             }
@@ -220,8 +265,11 @@ void TransferQueue::work() {
             shared->jobs.pop_front();
             shared->running_id = id;
             shared->current = token;
+            shared->at_work = 1;
             upload = shared->upload;
         }
+        ran = true;
+        post_working();
 
         auto last = std::chrono::steady_clock::now() - kProgressInterval;
         bool last_uploading = false;
@@ -240,17 +288,23 @@ void TransferQueue::work() {
                 }
             });
         };
-        callbacks.wait_if_paused = [shared, token] {
-            if (!shared->paused.load(std::memory_order_acquire)) {
+        callbacks.at_work = at_work;
+        callbacks.wait_if_paused = [shared, token, at_work] {
+            if (!shared->paused.load(std::memory_order_acquire) || token.cancelled()) {
                 return;
             }
-            std::unique_lock lock{shared->mutex};
-            shared->wake.wait(lock, [&] {
-                return !shared->paused.load(std::memory_order_relaxed) || shared->stopping ||
-                       token.cancelled();
-            });
+            at_work(false);
+            {
+                std::unique_lock lock{shared->mutex};
+                shared->wake.wait(lock, [&] {
+                    return !shared->paused.load(std::memory_order_relaxed) || shared->stopping ||
+                           token.cancelled();
+                });
+            }
+            at_work(true);
         };
         callbacks.resolve = [&](const Conflict& conflict) {
+            at_work(false);
             std::uint64_t question = 0;
             {
                 const std::scoped_lock lock{shared->mutex};
@@ -280,16 +334,26 @@ void TransferQueue::work() {
                     }
                     shared->wake.notify_all();
                 });
+                {
+                    // An answer given for the rest comes at once: nobody was asked.
+                    const std::scoped_lock lock{shared->mutex};
+                    shared->asked = shared->asking && shared->question == question;
+                }
+                update_working();
             });
             std::unique_lock lock{shared->mutex};
             shared->ask_posted = true;
             shared->wake.wait(lock, [&] { return shared->answer.has_value() || shared->stopping; });
+            at_work(true);
             if (shared->stopping) {
                 shared->asking = false;
                 return Resolution::cancel;
             }
             const Resolution resolution = *shared->answer;
             shared->answer.reset();
+            if (shared->asked.exchange(false)) {
+                post_working();
+            }
             return resolution;
         };
 
@@ -324,6 +388,7 @@ void TransferQueue::work() {
             const std::scoped_lock lock{shared->mutex};
             shared->running_id = 0;
             shared->current = {};
+            shared->asked = false;
         }
         loop_.post([this, alive = alive_, id, request, result = std::move(result)] {
             if (!*alive) {

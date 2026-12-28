@@ -1010,6 +1010,11 @@ public:
 
     [[nodiscard]] std::size_t transfers_pending() const noexcept { return transfers_.pending(); }
 
+    // See fs::TransferQueue::set_working_handler().
+    void set_working_handler(std::function<void(bool working)> working) {
+        transfers_.set_working_handler(std::move(working));
+    }
+
     // Leaving a folder with at least this many entries (shown + hidden) schedules an idle heap
     // trim so freed listing and sort-key blocks return to the system.
     static constexpr std::size_t kLargeFolderTrimThreshold = 10000;

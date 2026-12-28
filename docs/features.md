@@ -394,6 +394,10 @@ README's [What's next](../README.md#whats-next).
     showing the same live summary as the status bar; both Enter and Escape cancel and leave the
     transfers running, only clicking "Stop and Quit" cancels them and exits, and if the transfers
     finish on their own while the prompt is open Nordend quits automatically;
+  - the computer does not go to sleep in the middle of a transfer: after two seconds of work
+    Nordend takes a sleep lock from logind, and gives it back when the work is done or stopped, or
+    when a pause or a question has stopped the last file being copied. Closing the lid still suspends, unless logind is set up to
+    respect sleep locks there too. Without logind nothing changes;
   - nothing half-copied ever carries a real name: each file is written under a hidden temporary
     name and renamed when complete, and a folder is built whole the same way. Stopping leaves
     nothing behind. A folder moved to another disk is removed from the old place only once it is
@@ -1114,7 +1118,8 @@ waits for them), so a grid of 100 MP photos peaks at about 1.2 GB in the helpers
 freedesktop thumbnails, shared-mime-info, MIME applications associations, Desktop Entry, XDG
 base and user directories, GTK bookmarks; Wayland xdg-shell, xdg-decoration, fractional-scale,
 viewporter, cursor-shape, xdg-activation, xdg-foreign and xdg-dialog; xdg-desktop-portal's
-FileChooser and portals.conf; org.freedesktop.FileManager1; org.freedesktop.Application.
+FileChooser and portals.conf; org.freedesktop.FileManager1; org.freedesktop.Application;
+logind's inhibitor locks.
 
 ## Next
 
