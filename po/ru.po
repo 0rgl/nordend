@@ -163,6 +163,7 @@ msgstr "Хранить миниатюры со съёмных носителей
 msgid ""
 "Disconnect network shares mounted by Nordend when the last window closes"
 msgstr ""
+"Отключает сетевые папки, подключённые Nordend, при закрытии последнего окна"
 
 #: src/core/include/nordend/core/config_keys.hpp:370
 msgid "Draw on the CPU through Mesa instead of the GPU"
@@ -1809,26 +1810,22 @@ msgid "Only files on this computer can be pasted"
 msgstr "Вставить можно только файлы с этого компьютера"
 
 #: src/views/src/browser.cpp:1801
-#, fuzzy, c++-format
-#| msgid "Delete “{}” permanently?"
+#, c++-format
 msgid "Delete “{}” from the server?"
-msgstr "Удалить «{}» навсегда?"
+msgstr "Удалить «{}» с сервера?"
 
 #: src/views/src/browser.cpp:1802
-#, fuzzy, c++-format
-#| msgid "Delete {} items permanently?"
-#| msgid_plural "Delete {} items permanently?"
+#, c++-format
 msgid "Delete {} items from the server?"
 msgid_plural "Delete {} items from the server?"
-msgstr[0] "Удалить навсегда {} элемент?"
-msgstr[1] "Удалить навсегда {} элемента?"
-msgstr[2] "Удалить навсегда {} элементов?"
+msgstr[0] "Удалить {} элемент с сервера?"
+msgstr[1] "Удалить {} элемента с сервера?"
+msgstr[2] "Удалить {} элементов с сервера?"
 
 #: src/views/src/browser.cpp:1816
-#, fuzzy
-#| msgid "Nothing goes to the trash: this cannot be undone."
 msgid "The share has no trash Nordend can use. This cannot be undone here."
-msgstr "Ничего не попадает в корзину: это нельзя отменить."
+msgstr ""
+"В этой папке нет корзины, доступной Nordend. Здесь это нельзя отменить."
 
 #: src/views/src/browser.cpp:1867 src/views/src/browser.cpp:3651
 #: src/views/src/browser.cpp:7374 src/views/src/file_finder.cpp:255
@@ -1901,7 +1898,7 @@ msgstr "Очистить"
 
 #: src/views/src/browser.cpp:1991
 msgid "No longer on a network share: nothing was deleted"
-msgstr ""
+msgstr "Это больше не сетевая папка: ничего не удалено"
 
 #: src/views/src/browser.cpp:2028
 #, c++-format
@@ -2644,10 +2641,8 @@ msgid "Batch Rename…"
 msgstr "Массовое переименование…"
 
 #: src/views/src/browser.cpp:4672 src/views/src/browser_palette.cpp:252
-#, fuzzy
-#| msgid "Delete Permanently…"
 msgid "Delete from Server…"
-msgstr "Удалить навсегда…"
+msgstr "Удалить с сервера…"
 
 #: src/views/src/browser.cpp:4673 src/views/src/browser_palette.cpp:253
 #: src/views/src/disk_usage_panel.cpp:1001
@@ -2782,14 +2777,8 @@ msgid "{} does not exist"
 msgstr "{} не существует"
 
 #: src/views/src/browser.cpp:7209
-#, fuzzy
-#| msgid ""
-#| "Write an address as smb://server/share, sftp://user@server/folder or "
-#| "nextcloud://user@server"
 msgid "smb://server/share, sftp://…, nextcloud://user@server"
-msgstr ""
-"Введите адрес в виде smb://server/share, sftp://user@server/folder или "
-"nextcloud://user@server"
+msgstr "smb://server/share, sftp://…, nextcloud://user@server"
 
 #: src/views/src/browser.cpp:7429
 #, c++-format
@@ -3325,10 +3314,8 @@ msgid "Go to Path…"
 msgstr "Перейти по пути…"
 
 #: src/views/src/browser_palette.cpp:196
-#, fuzzy
-#| msgid "Delete Permanently…"
 msgid "Connect to Server…"
-msgstr "Удалить навсегда…"
+msgstr "Подключиться к серверу…"
 
 #: src/views/src/browser_palette.cpp:200
 msgid "Go to Parent Folder"
@@ -3535,10 +3522,9 @@ msgid "Disconnect {}"
 msgstr "Отключить {}"
 
 #: src/views/src/browser_palette.cpp:416
-#, fuzzy, c++-format
-#| msgid "Remove from Sidebar"
+#, c++-format
 msgid "Remove {} from Sidebar"
-msgstr "Убрать из боковой панели"
+msgstr "Убрать {} из боковой панели"
 
 #: src/views/src/browser_palette.cpp:421
 #, c++-format
@@ -4383,7 +4369,7 @@ msgstr "Съёмные носители"
 
 #: src/views/src/settings_panel.cpp:111
 msgid "Disconnect shares on quit"
-msgstr ""
+msgstr "Отключать сетевые папки при выходе"
 
 #: src/views/src/settings_panel.cpp:113
 msgid "Software rendering"
@@ -4430,7 +4416,7 @@ msgstr "Миниатюры"
 
 #: src/views/src/settings_panel.cpp:159
 msgid "Network"
-msgstr ""
+msgstr "Сеть"
 
 #: src/views/src/settings_panel.cpp:161
 msgid "Rendering"
