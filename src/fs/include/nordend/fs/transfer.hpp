@@ -134,6 +134,7 @@ struct Conflict {
     bool target_directory{false};  // the name taken is a folder's
     bool merge{true};              // folders may be merged (Replace); not when restoring
     bool kept{false};              // a file replaced goes to the trash, else it is gone
+    bool leaves_empty{false};      // an undo: replace trashes the file, nothing takes its place
     // Not a name taken: a question before going on (an archive that unpacks to far more than it
     // weighs); replace answers go on, anything else stops.
     std::string question{};  // NOLINT(readability-redundant-member-init): as trash_top

@@ -132,6 +132,22 @@ void ConflictDialog::pointer(const ui::PointerEvent& event) {
     }
 }
 
+const char* ConflictDialog::note() const {
+    if (!can_replace()) {
+        return conflict_.directory == conflict_.target_directory
+                   ? core::tr("A folder is not replaced: keep both or skip.")
+                   : core::tr("A file and a folder cannot replace each other.");
+    }
+    if (conflict_.directory) {
+        return core::tr("Merge joins the folders; a file with the same name is asked about.");
+    }
+    if (conflict_.leaves_empty) {
+        return core::tr("Replace moves it to the trash; nothing takes its place.");
+    }
+    return conflict_.kept ? core::tr("Replace keeps the new one; the old one goes to the trash.")
+                          : core::tr("Replace deletes the old one for good: it cannot be undone.");
+}
+
 void ConflictDialog::draw(ui::Renderer& renderer, const ui::Rect& bounds,
                           const theme::Palette& palette) {
     if (!is_open()) {
@@ -153,17 +169,7 @@ void ConflictDialog::draw(ui::Renderer& renderer, const ui::Rect& bounds,
     renderer.draw_text(core::trf("“{}” is already in {}", conflict_.name, destination_), left, y,
                        kTitleSize, palette.on_surface, room, ui::Ellipsis::middle);
     y += 30.0F;
-    const char* note = conflict_.kept
-                           ? core::tr("Replace keeps the new one; the old one goes to the trash.")
-                           : core::tr("Replace deletes the old one for good: it cannot be undone.");
-    if (!can_replace()) {
-        note = conflict_.directory == conflict_.target_directory
-                   ? core::tr("A folder is not replaced: keep both or skip.")
-                   : core::tr("A file and a folder cannot replace each other.");
-    } else if (conflict_.directory) {
-        note = core::tr("Merge joins the folders; a file with the same name is asked about.");
-    }
-    renderer.draw_text(note, left, y, kTextSize, palette.on_surface_variant, room);
+    renderer.draw_text(note(), left, y, kTextSize, palette.on_surface_variant, room);
     y += 30.0F;
 
     // "The same for the rest", then the buttons, right-aligned.

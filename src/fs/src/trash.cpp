@@ -1551,7 +1551,8 @@ bool Swapper::swap_one(const KeptFile& file, Files sidecars) {
                                                      .directory = false,
                                                      .target_directory = S_ISDIR(there->st_mode),
                                                      .merge = false,
-                                                     .kept = true})
+                                                     .kept = true,
+                                                     .leaves_empty = file.trashed.empty()})
                                : Resolution::skip;
         result_.cancelled = resolution == Resolution::cancel;
         if (resolution == Resolution::keep_both && !file.trashed.empty()) {

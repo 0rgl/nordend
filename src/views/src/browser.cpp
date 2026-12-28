@@ -3064,21 +3064,24 @@ void Browser::ask(const fs::Conflict& conflict, std::function<void(fs::Resolutio
         (*for_the_rest_ != fs::Resolution::replace ||
          (conflict.directory == conflict.target_directory &&
           conflict.directory == for_the_rest_folder_ && (!conflict.directory || conflict.merge) &&
-          (conflict.directory || conflict.kept || !for_the_rest_kept_)))) {
+          (conflict.directory || conflict.kept || !for_the_rest_kept_) &&
+          (!conflict.leaves_empty || for_the_rest_empty_)))) {
         answer(*for_the_rest_);
         return;
     }
     copy_started_.reset();  // the time spent on the question does not count in the rate
-    conflict_.open(conflict, conflict.destination.filename().string(),
-                   [this, folder = conflict.directory, kept = conflict.kept,
-                    answer = std::move(answer)](fs::Resolution resolution, bool rest) {
-                       if (rest) {
-                           for_the_rest_ = resolution;
-                           for_the_rest_folder_ = folder;
-                           for_the_rest_kept_ = kept;
-                       }
-                       answer(resolution);
-                   });
+    conflict_.open(
+        conflict, conflict.destination.filename().string(),
+        [this, folder = conflict.directory, kept = conflict.kept, empty = conflict.leaves_empty,
+         answer = std::move(answer)](fs::Resolution resolution, bool rest) {
+            if (rest) {
+                for_the_rest_ = resolution;
+                for_the_rest_folder_ = folder;
+                for_the_rest_kept_ = kept;
+                for_the_rest_empty_ = empty;
+            }
+            answer(resolution);
+        });
 }
 
 namespace {
