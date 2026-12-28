@@ -860,7 +860,10 @@ public:
     // The darktable sidecars that go with item (a regular file) when it leaves the trash: each
     // sidecar belongs to at most one photo (closest DeletionDate, tie broken by files/ name).
     // undo: only those trashed with it. A photo is trashed first, so an older one is not its.
-    [[nodiscard]] std::vector<Found> sidecars(const Found& item, bool undo = false) {
+    // strangers: neither photos nor sidecars here.
+    [[nodiscard]] std::vector<Found> sidecars(
+        const Found& item, bool undo = false,
+        const std::unordered_set<std::string>& strangers = {}) {
         std::vector<Found> sidecars;
         if (!item.regular) {
             return sidecars;
@@ -878,7 +881,7 @@ public:
         std::vector<std::size_t> photos;
         if (const auto pit = by_original_.find(item.info.original); pit != by_original_.end()) {
             for (const std::size_t idx : pit->second) {
-                if (found_[idx].regular) {
+                if (found_[idx].regular && !strangers.contains(found_[idx].item.native())) {
                     photos.push_back(idx);
                 }
             }
@@ -898,9 +901,11 @@ public:
                 continue;
             }
             std::vector<std::size_t> xmps = xit->second;
-            if (undo && item.has_deleted) {
+            if (undo) {
                 std::erase_if(xmps, [&](std::size_t xmp) {
-                    return found_[xmp].has_deleted && found_[xmp].deleted_s < item.deleted_s;
+                    return strangers.contains(found_[xmp].item.native()) ||
+                           (item.has_deleted && found_[xmp].has_deleted &&
+                            found_[xmp].deleted_s < item.deleted_s);
                 });
             }
             if (photos.size() == 1 && xmps.size() == 1) {
@@ -1039,6 +1044,7 @@ private:
 
     const TransferRequest& request_;
     Gone gone_{request_.fstab};
+    std::unordered_set<std::string> strangers_{strangers_of(request_)};
     const core::CancelToken& token_;
     const TransferCallbacks& callbacks_;
     std::map<std::filesystem::path, Trashed> trashes_;
@@ -1174,7 +1180,8 @@ TransferResult Restorer::run() {
             }
             continue;
         }
-        groups.push_back({.item = *found, .sidecars = trash.sidecars(*found, request_.undo)});
+        groups.push_back(
+            {.item = *found, .sidecars = trash.sidecars(*found, request_.undo, strangers_)});
     }
     // A sidecar picked along with its photo goes with it.
     std::set<std::filesystem::path> following;
@@ -1664,6 +1671,13 @@ std::filesystem::path relative_base(const std::filesystem::path& trash) {
         return trash.parent_path().parent_path();
     }
     return trash.parent_path();
+}
+
+std::optional<TrashInfo> info_of(const std::filesystem::path& item) {
+    const std::filesystem::path trash = item.parent_path().parent_path();
+    const std::string file = item.filename().string() + std::string{kInfoSuffix};
+    return parse_trash_info(core::read_text_file(trash / "info" / file, kMaxInfoBytes).text,
+                            relative_base(trash));
 }
 
 std::expected<TrashSlot, std::error_code> take_slot(const TrashDir& trash,

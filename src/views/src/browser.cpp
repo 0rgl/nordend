@@ -1352,12 +1352,14 @@ void Browser::paste() {
 
 std::uint64_t Browser::open_batch(Purpose purpose, FileOperation::Kind kind) {
     const std::uint64_t id = ++batch_ids_;
-    batches_.emplace(id, Batch{.purpose = purpose,
-                               .kind = kind,
-                               .pending = 0,
-                               .items = {},
-                               .failed = false,
-                               .no_undo = false});
+    batches_.emplace(
+        id, Batch{.purpose = purpose,
+                  .kind = kind,
+                  .pending = 0,
+                  .items = {},
+                  .failed = false,
+                  .no_undo = false,
+                  .undo = purpose == Purpose::user ? nullptr : std::make_shared<fs::UndoBatch>()});
     return id;
 }
 
@@ -1515,7 +1517,8 @@ void Browser::submit(fs::TransferRequest request, std::uint64_t batch,
     request.trash = home_trash_;
     if (const auto it = batches_.find(batch); it != batches_.end()) {
         ++it->second.pending;
-        request.undo = it->second.purpose != Purpose::user;
+        request.batch = it->second.undo;
+        request.undo = request.batch != nullptr;
     }
     std::string title = transfer_title(request);
     std::vector<std::filesystem::path> paths = transfer_paths_of(request);
@@ -1581,7 +1584,7 @@ void Browser::transfer_paths(const std::filesystem::path& destination,
                              const std::vector<std::filesystem::path>& paths, bool move,
                              std::optional<std::uint64_t> empty_clipboard, bool from_archive,
                              const std::filesystem::path& base) {
-    with_sources(paths, base,
+    with_sources({paths}, base,
                  [this, destination, move, empty_clipboard,
                   from_archive](std::vector<fs::SourceItems> sources) {
                      // One operation for Ctrl+Z.
@@ -1602,9 +1605,10 @@ void Browser::transfer_paths(const std::filesystem::path& destination,
                  });
 }
 
-void Browser::with_sources(const std::vector<std::filesystem::path>& paths,
+void Browser::with_sources(std::vector<std::vector<std::filesystem::path>> turns,
                            const std::filesystem::path& base,
                            std::function<void(std::vector<fs::SourceItems>)> then) {
+    const std::vector<std::filesystem::path>& paths = turns.front();
     if (!base.empty()) {
         fs::SourceItems items{.folder = base, .names = {}};
         const std::size_t skip = (base / "").native().size();
@@ -1618,7 +1622,7 @@ void Browser::with_sources(const std::vector<std::filesystem::path>& paths,
         const std::string_view text = path.native();
         return text.substr(0, text.rfind('/') + 1);
     };
-    if (std::ranges::all_of(paths, [&](const std::filesystem::path& path) {
+    if (turns.size() == 1 && std::ranges::all_of(paths, [&](const std::filesystem::path& path) {
             return folder_of(path) == folder_of(paths.front());
         })) {
         std::vector<fs::SourceItems> one;
@@ -1631,7 +1635,13 @@ void Browser::with_sources(const std::vector<std::filesystem::path>& paths,
     ++operations_;
     pool_.submit(
         core::Priority::visible,
-        [paths](const core::CancelToken& /*token*/) { return fs::by_disk(paths); },
+        [turns = std::move(turns)](const core::CancelToken& /*token*/) {
+            std::vector<fs::SourceItems> sources;
+            for (const std::vector<std::filesystem::path>& turn : turns) {
+                std::ranges::move(fs::by_disk(turn), std::back_inserter(sources));
+            }
+            return sources;
+        },
         [this, alive = alive_, then = std::move(then)](std::vector<fs::SourceItems> sources) {
             if (*alive) {
                 --operations_;
@@ -3189,14 +3199,7 @@ void Browser::transfer_progress(fs::TransferId id, const fs::TransferRequest& re
     sync_quit_confirm();
 }
 
-void Browser::transfer_done(fs::TransferId id, const fs::TransferRequest& request,
-                            const fs::TransferResult& result) {
-    Submitted submitted;
-    if (const auto it = std::ranges::find(submitted_, id, &Submitted::id); it != submitted_.end()) {
-        submitted = std::move(*it);
-        submitted_.erase(it);
-    }
-    std::string title = submitted.title.empty() ? transfer_title(request) : submitted.title;
+void Browser::remember_finished(std::string title, const fs::TransferResult& result) {
     FinishedOperation finished{.title = std::move(title), .status = {}, .error = false};
     if (!result.refused.empty()) {
         finished.status = result.refused;
@@ -3218,6 +3221,19 @@ void Browser::transfer_done(fs::TransferId id, const fs::TransferRequest& reques
     recent_operations_.push_front(std::move(finished));
     if (recent_operations_.size() > kMaxRecentOperations) {
         recent_operations_.pop_back();
+    }
+}
+
+void Browser::transfer_done(fs::TransferId id, const fs::TransferRequest& request,
+                            const fs::TransferResult& result) {
+    Submitted submitted;
+    if (const auto it = std::ranges::find(submitted_, id, &Submitted::id); it != submitted_.end()) {
+        submitted = std::move(*it);
+        submitted_.erase(it);
+    }
+    if (!result.not_run) {
+        remember_finished(
+            submitted.title.empty() ? transfer_title(request) : std::move(submitted.title), result);
     }
     const bool was_active = !active_transfer_ || *active_transfer_ == id;
     count_operation(result, was_active);
@@ -3311,7 +3327,7 @@ void Browser::transfer_done(fs::TransferId id, const fs::TransferRequest& reques
 
 void Browser::count_operation(const fs::TransferResult& result, bool was_active) {
     const auto now = std::chrono::steady_clock::now();
-    if (!result.cancelled) {
+    if (!result.cancelled && !result.not_run) {
         ++operations_done_.count;
         operations_done_.problems = operations_done_.problems || !result.errors.empty() ||
                                     !result.refused.empty() || !result.warnings.empty();
@@ -3428,6 +3444,9 @@ void Browser::report_done(const fs::TransferRequest& request, const fs::Transfer
     conflict_.close();
     if (transfers_.pending() == 0) {
         status_bar_.set_transfer(std::nullopt);
+    }
+    if (result.not_run) {
+        return;  // the one that was stopped, or left a file, said so
     }
     if (request.kind == fs::TransferKind::trash) {
         trash_done(result);
@@ -4173,59 +4192,76 @@ void Browser::ask_to_run(const std::filesystem::path& program,
     redraw_();
 }
 
-void Browser::trash_paths(const std::vector<std::filesystem::path>& paths, Purpose purpose,
-                          const std::filesystem::path& base, const std::vector<fs::KeptFile>& kept,
-                          const std::vector<std::filesystem::path>& strangers) {
-    if (paths.empty() && kept.empty()) {
-        return;
-    }
-    if (purpose != Purpose::user) {
-        undoing_ = true;
-    }
+void Browser::trash_paths(std::vector<std::filesystem::path> paths, Purpose purpose,
+                          const std::filesystem::path& base) {
     if (paths.empty()) {
-        submit_swap(kept, open_batch(purpose, FileOperation::Kind::trash));
         return;
     }
-    with_sources(
-        paths, base, [this, purpose, kept, strangers](std::vector<fs::SourceItems> sources) {
-            if (sources.empty() && kept.empty()) {
-                if (purpose != Purpose::user) {
-                    undoing_ = false;
-                }
-                return;
-            }
-            const std::uint64_t batch = open_batch(purpose, FileOperation::Kind::trash);
-            submit_swap(kept, batch);  // before the items: it may have replaced one of them
-            for (auto& [source, names] : sources) {
-                submit({.kind = fs::TransferKind::trash,
-                        .source = source,
-                        .names = std::move(names),
-                        .destination = home_trash_,
-                        .force_copy = false,
-                        .strangers = strangers},
-                       batch);
-            }
-        });
+    undoing_ = undoing_ || purpose != Purpose::user;
+    with_sources({std::move(paths)}, base, [this, purpose](std::vector<fs::SourceItems> sources) {
+        const std::uint64_t batch = open_batch(purpose, FileOperation::Kind::trash);
+        submit_trash(std::move(sources), {}, batch);
+    });
+}
+
+void Browser::trash_placed(const FileOperation& operation, Purpose purpose) {
+    if (operation.items.empty() && operation.kept.empty()) {
+        return;
+    }
+    undoing_ = true;
+    std::vector<std::vector<std::filesystem::path>> turns;
+    for (const std::vector<fs::PlacedItem>& turn : in_turns(newest_first(operation.items))) {
+        std::vector<std::filesystem::path>& paths = turns.emplace_back();
+        paths.reserve(turn.size());
+        for (const fs::PlacedItem& item : turn) {
+            paths.push_back(item.to);
+        }
+    }
+    if (turns.empty()) {
+        submit_swap(operation.kept, open_batch(purpose, FileOperation::Kind::trash));
+        return;
+    }
+    with_sources(std::move(turns), {},
+                 [this, purpose, kept = operation.kept,
+                  strangers = operation.strangers](std::vector<fs::SourceItems> sources) {
+                     if (sources.empty() && kept.empty()) {
+                         undoing_ = false;
+                         return;
+                     }
+                     const std::uint64_t batch = open_batch(purpose, FileOperation::Kind::trash);
+                     submit_swap(kept,
+                                 batch);  // before the items: it may have replaced one of them
+                     submit_trash(std::move(sources), strangers, batch);
+                 });
+}
+
+void Browser::submit_trash(std::vector<fs::SourceItems> sources,
+                           const std::vector<std::filesystem::path>& strangers,
+                           std::uint64_t batch) {
+    for (auto& [source, names] : sources) {
+        submit({.kind = fs::TransferKind::trash,
+                .source = source,
+                .names = std::move(names),
+                .destination = home_trash_,
+                .force_copy = false,
+                .strangers = strangers},
+               batch);
+    }
 }
 
 void Browser::submit_swap(const std::vector<fs::KeptFile>& kept, std::uint64_t batch) {
-    if (!kept.empty()) {
+    for (std::vector<fs::KeptFile>& turn : in_turns(newest_first(kept))) {
         submit({.kind = fs::TransferKind::swap,
                 .source = {},
                 .names = {},
                 .destination = {},
-                .kept = newest_first(kept)},
+                .kept = std::move(turn)},
                batch);
     }
 }
 
 void Browser::start_inverse(const FileOperation& operation, Purpose purpose) {
     superseded_ = false;
-    std::vector<std::filesystem::path> placed;
-    placed.reserve(operation.items.size());
-    for (const fs::PlacedItem& item : operation.items) {
-        placed.push_back(item.to);
-    }
     switch (operation.kind) {
         case FileOperation::Kind::erase:
             show_message(core::tr("A permanent delete cannot be undone"), false);
@@ -4310,25 +4346,36 @@ void Browser::start_inverse(const FileOperation& operation, Purpose purpose) {
         case FileOperation::Kind::copy:
         case FileOperation::Kind::restore:
             // Copies go to the trash: an undo can be undone.
-            trash_paths(placed, purpose, {}, operation.kept, operation.strangers);
+            trash_placed(operation, purpose);
             return;
         case FileOperation::Kind::trash: {
-            if (placed.empty() && operation.kept.empty()) {
+            if (operation.items.empty() && operation.kept.empty()) {
                 return;
             }
             const std::uint64_t batch = open_batch(purpose, FileOperation::Kind::restore);
             undoing_ = true;
-            std::vector<std::string> paths;
-            paths.reserve(placed.size());
-            for (const std::filesystem::path& path : placed) {
-                paths.push_back(path.string());
+            std::vector<std::filesystem::path> swapped;
+            for (const std::optional<FileOperation>* const part : {&undo_, &redo_}) {
+                for (const fs::KeptFile& file :
+                     *part ? (*part)->kept : std::vector<fs::KeptFile>{}) {
+                    if (!file.trashed.empty()) {
+                        swapped.push_back(file.trashed);
+                    }
+                }
             }
-            if (!paths.empty()) {
+            for (const std::vector<fs::PlacedItem>& turn :
+                 in_turns(newest_first(operation.items))) {
+                std::vector<std::string> paths;
+                paths.reserve(turn.size());
+                for (const fs::PlacedItem& item : turn) {
+                    paths.push_back(item.to.string());
+                }
                 submit({.kind = fs::TransferKind::restore,
                         .source = fs::trash_path(),
                         .names = std::move(paths),
                         .destination = {},
-                        .force_copy = false},
+                        .force_copy = false,
+                        .strangers = swapped},
                        batch);
             }
             submit_swap(operation.kept, batch);  // after the items: it may replace one again

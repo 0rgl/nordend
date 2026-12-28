@@ -53,14 +53,21 @@ void leave_unfinished(std::optional<FileOperation>& operation,
 void add_part(std::optional<FileOperation>& operation, FileOperation part);
 
 // What takes a move's items and kept files back where they came from, under the names they had: one
-// transfer for each pair of folders, the kept files apart, in the order to run them (newest_first).
+// transfer for each pair of folders, the kept files apart, in the order to run them: the last
+// placed first, in turns.
 [[nodiscard]] std::vector<fs::TransferRequest> move_back(const FileOperation& operation,
                                                          bool redo = false);
+
+// placed in turns, run one after another: in none is a file under the name of another of them, or
+// in a folder that is one. The queue looks at what is left between them (fs::UndoBatch).
+[[nodiscard]] std::vector<std::vector<fs::PlacedItem>> in_turns(std::vector<fs::PlacedItem> placed);
+[[nodiscard]] std::vector<std::vector<fs::KeptFile>> in_turns(std::vector<fs::KeptFile> kept);
 
 // kept, the last photo first, each followed by its sidecars. One paste from two disks may replace
 // one name twice: undone in the order it was done, files would end in each other's places. An undo
 // also swaps kept before it takes the items away, a redo after it brought them.
 [[nodiscard]] std::vector<fs::KeptFile> newest_first(const std::vector<fs::KeptFile>& kept);
+[[nodiscard]] std::vector<fs::PlacedItem> newest_first(const std::vector<fs::PlacedItem>& items);
 
 // How many files it replaced that went to the trash, a photo and its sidecars counted once.
 [[nodiscard]] std::size_t replaced_files(const FileOperation& operation);

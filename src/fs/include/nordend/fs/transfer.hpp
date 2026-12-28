@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -64,6 +65,8 @@ struct ChangedName {
     bool operator==(const ChangedName&) const = default;
 };
 
+class UndoBatch;  // undo_batch.hpp
+
 struct TransferRequest {
     TransferKind kind{TransferKind::copy};
     std::filesystem::path source;  // the folder the items are in
@@ -99,8 +102,10 @@ struct TransferRequest {
     std::vector<KeptFile> kept{};  // NOLINT(readability-redundant-member-init)
     // An undo or a redo. restore: a sidecar trashed before its photo went stays in the trash.
     bool undo{false};
+    std::shared_ptr<UndoBatch> batch{};  // of that undo; the queue runs the request through it
     // move, trash: sidecars that stay when their photo goes (TransferResult::strangers), as source
     // and names put together give them.
+    // restore: files in the trash that have nothing to do with names: the undo swaps them.
     std::vector<std::filesystem::path> strangers{};  // NOLINT(readability-redundant-member-init)
     // How many of TransferResult::changed_names to keep. Tests lower it.
     std::size_t most_changed_names{10'000};
@@ -174,6 +179,8 @@ struct TransferResult {
     std::vector<std::filesystem::path> settled;
     // Its sidecars whose photo went without them: from where they were to go, to where they are.
     std::vector<PlacedItem> left;
+    // An undo's request that did not start: UndoBatch.
+    bool not_run{false};
     // erase, empty_trash: the items deleted for good (sidecars left out), and those of them that
     // were folders.
     std::vector<std::filesystem::path> erased;

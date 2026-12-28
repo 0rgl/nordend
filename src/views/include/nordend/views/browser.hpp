@@ -28,6 +28,7 @@
 #include "nordend/fs/places.hpp"
 #include "nordend/fs/scripts.hpp"
 #include "nordend/fs/transfer_queue.hpp"
+#include "nordend/fs/undo_batch.hpp"
 #include "nordend/theme/palette.hpp"
 #include "nordend/ui/clipboard.hpp"
 #include "nordend/ui/geometry.hpp"
@@ -1332,16 +1333,18 @@ private:
     // Starts the inverse of operation, for an undo or a redo.
     void start_inverse(const FileOperation& operation, Purpose purpose);
     // Calls then at once for paths in one folder, or picked below base (empty: not known), else
-    // after a worker looked up their disks.
-    void with_sources(const std::vector<std::filesystem::path>& paths,
+    // after a worker looked up their disks. Those of a turn come after those before it
+    // (in_turns()).
+    void with_sources(std::vector<std::vector<std::filesystem::path>> turns,
                       const std::filesystem::path& base,
                       std::function<void(std::vector<fs::SourceItems>)> then);
-    // Moves paths to the trash, and swaps kept with it, as one operation of purpose; strangers
-    // stay.
-    void trash_paths(const std::vector<std::filesystem::path>& paths, Purpose purpose,
-                     const std::filesystem::path& base = {},
-                     const std::vector<fs::KeptFile>& kept = {},
-                     const std::vector<std::filesystem::path>& strangers = {});
+    // Moves paths to the trash as one operation of purpose.
+    void trash_paths(std::vector<std::filesystem::path> paths, Purpose purpose,
+                     const std::filesystem::path& base = {});
+    // Undoes a copy or a restore: swaps what replaced a file with it, and trashes the rest.
+    void trash_placed(const FileOperation& operation, Purpose purpose);
+    void submit_trash(std::vector<fs::SourceItems> sources,
+                      const std::vector<std::filesystem::path>& strangers, std::uint64_t batch);
     void submit_swap(const std::vector<fs::KeptFile>& kept, std::uint64_t batch);
 
     // The regular files among the targets (what "Allow Running as Program" changes), and
@@ -1483,6 +1486,8 @@ private:
                            const fs::TransferProgress& progress);
     void transfer_done(fs::TransferId id, const fs::TransferRequest& request,
                        const fs::TransferResult& result);
+    // For the operations card.
+    void remember_finished(std::string title, const fs::TransferResult& result);
     void count_operation(const fs::TransferResult& result, bool was_active);
     void sync_operations();
     [[nodiscard]] std::string transfer_summary() const;
@@ -1924,6 +1929,7 @@ private:
         std::size_t changed_names_lost{0};
         bool failed{false};   // something could not be done, or it was stopped
         bool no_undo{false};  // copied onto an rclone mount (TransferResult::no_undo)
+        std::shared_ptr<fs::UndoBatch> undo{};  // of an undo or a redo
     };
 
     std::map<std::uint64_t, Batch> batches_;

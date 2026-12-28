@@ -28,6 +28,7 @@ add_library(nordend_fs
     src/transfer.cpp
     src/transfer_queue.cpp
     src/trash.cpp
+    src/undo_batch.cpp
     src/walk.cpp)
 add_library(nordend::fs ALIAS nordend_fs)
 

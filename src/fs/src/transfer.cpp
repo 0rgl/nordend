@@ -623,24 +623,6 @@ std::string numbered(const std::string& name, bool folder, int number) {
     return std::format("{} {}{}", name.substr(0, start), number, name.substr(start));
 }
 
-// The photos whose darktable sidecar a file called xmp would be, folded: "a_01.jpg.xmp" is
-// "a_01.jpg"'s or, as a duplicate's, "a.jpg"'s. None for any other name.
-std::vector<std::string> photos_of(std::string_view xmp) {
-    constexpr std::string_view suffix = ".xmp";
-    if (!xmp.ends_with(suffix)) {
-        return {};
-    }
-    const std::string_view photo = xmp.substr(0, xmp.size() - suffix.size());
-    std::vector<std::string> photos{folded(photo)};
-    const auto [stem, extension] = split_last_extension(photo);
-    const std::size_t digits = stem.find_last_not_of("0123456789");
-    if (digits != std::string_view::npos && digits > 0 && stem[digits] == '_' &&
-        stem.size() - digits > 2) {
-        photos.push_back(folded(std::format("{}{}", stem.substr(0, digits), extension)));
-    }
-    return photos;
-}
-
 // Numbers free for a photo but not for its sidecars, before those are numbered on their own.
 constexpr int kMostTogether = 100;
 

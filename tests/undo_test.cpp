@@ -22,6 +22,7 @@
 #include "nordend/fs/mime.hpp"
 #include "nordend/fs/transfer_queue.hpp"
 #include "nordend/fs/trash.hpp"
+#include "nordend/fs/undo_batch.hpp"
 #include "nordend/views/browser.hpp"
 #include "nordend/views/conflict_dialog.hpp"
 #include "rename_probe.hpp"
@@ -989,6 +990,91 @@ TEST_CASE("undo: the question says when nothing takes the place of a file change
     CHECK(text_in(f.trash / "files/P1.ORF.xmp") == "mine too");
 }
 
+namespace {
+
+// name in the photos and in other/ pasted into the album at once, as from two disks: the second
+// replaces the first.
+fs::path paste_two(Fixture& f, bool move, const std::string& name = "P2.ORF") {
+    fs::create_directories(f.root / "real");
+    const fs::path other = f.root / "other";
+    fs::create_directory_symlink(f.root / "real", other);
+    write(other / name, "other's");
+    const std::string files = std::format("{}\nfile://{}\nfile://{}", move ? "cut" : "copy",
+                                          (f.photos / name).string(), (other / name).string());
+    f.browser.set_system_clipboard(
+        {.offer = [](const auto& /*formats*/) {},
+         .clear = [] {},
+         .owned = [] { return false; },
+         .generation = [] { return std::uint64_t{1}; },
+         .types = [] { return Names{"x-special/gnome-copied-files"}; },
+         .read = [&f, files](const std::string& /*type*/,
+                             const auto& done) { f.loop.post([done, files] { done(files); }); }});
+    f.show(f.album, "");
+    CHECK(f.press(key(XKB_KEY_v, kCtrl)));
+    answer_all(f, XKB_KEY_r);
+    REQUIRE(text_in(f.album / name) == "other's");
+    return other;
+}
+
+}  // namespace
+
+TEST_CASE("undo: of two files pasted under one name, the older waits for the newer") {
+    for (const bool there : {false, true}) {
+        for (const bool move : {false, true}) {
+            for (const bool skip : {false, true}) {
+                CAPTURE(there);
+                CAPTURE(move);
+                CAPTURE(skip);
+                const xkb_keysym_t leave = skip ? XKB_KEY_s : XKB_KEY_Escape;
+                Fixture f;
+                if (there) {
+                    write(f.album / "P2.ORF", "old");
+                }
+                const std::string old = there ? "old" : "";
+                const fs::path other = paste_two(f, move);
+                write(move ? other / "P2.ORF" : f.album / "P2.ORF", "mine");
+                const std::string newest = move ? "other's" : "mine";
+
+                CHECK(f.press(key(XKB_KEY_z, kCtrl)));
+                CHECK(answer_all(f, leave) == 1);
+                CHECK(text_in(f.album / "P2.ORF") == newest);
+                CHECK(text_in(f.photos / "P2.ORF") == (move ? "" : "P2.ORF"));
+                CHECK(f.press(key(XKB_KEY_z, kCtrl)));
+                CHECK(answer_all(f, XKB_KEY_r) == 1);
+                CHECK(text_in(f.album / "P2.ORF") == old);
+                CHECK(text_in(f.photos / "P2.ORF") == "P2.ORF");
+                CHECK_FALSE(f.browser.last_operation().has_value());
+
+                write(f.album / "P2.ORF", "in the way");
+                CHECK(f.press(key(XKB_KEY_Z, kCtrlShift)));
+                CHECK(answer_all(f, leave) == 1);
+                CHECK(text_in(f.album / "P2.ORF") == "in the way");
+                CHECK(text_in(f.photos / "P2.ORF") == "P2.ORF");
+                CHECK(f.press(key(XKB_KEY_Z, kCtrlShift)));
+                CHECK(answer_all(f, XKB_KEY_r) == 1);
+                CHECK(text_in(f.album / "P2.ORF") == newest);
+                CHECK_FALSE(f.browser.undone_operation().has_value());
+            }
+        }
+    }
+}
+
+TEST_CASE("undo: Escape on a question stops all of it") {
+    Fixture f;
+    write(f.album / "P2.ORF", "old");
+    paste(f, {"P1.ORF", "P2.ORF"}, false);
+    CHECK(answer_all(f, XKB_KEY_r) == 1);
+    write(f.album / "P2.ORF", "mine");
+    CHECK(f.press(key(XKB_KEY_z, kCtrl)));
+    CHECK(answer_all(f, XKB_KEY_Escape) == 1);
+    CHECK(listing(f.album) == Names{"P1.ORF", "P1.ORF.xmp", "P2.ORF"});
+    CHECK_FALSE(f.browser.undone_operation().has_value());
+    CHECK(f.press(key(XKB_KEY_z, kCtrl)));
+    CHECK(answer_all(f, XKB_KEY_r) == 1);
+    CHECK(listing(f.album) == Names{"P2.ORF"});
+    CHECK(text_in(f.album / "P2.ORF") == "old");
+}
+
 TEST_CASE("undo: a file on a disk that is not mounted is not gone for good") {
     using nordend::fs::TransferKind;
     const TempDir dir;
@@ -1019,6 +1105,17 @@ TEST_CASE("undo: a file on a disk that is not mounted is not gone for good") {
     }
 }
 
+TEST_CASE("undo: a sidecar comes back with its photo when another photo had the same name") {
+    Fixture f;
+    paste_two(f, false, "P1.ORF");
+    REQUIRE(listing(f.album) == Names{"P1.ORF", "P1.ORF.xmp"});
+    f.run(key(XKB_KEY_z, kCtrl));
+    CHECK(listing(f.album).empty());
+    f.run(key(XKB_KEY_Z, kCtrlShift));
+    CHECK(listing(f.album) == Names{"P1.ORF", "P1.ORF.xmp"});
+    CHECK(text_in(f.album / "P1.ORF") == "other's");
+}
+
 TEST_CASE("undo: names to give back go with the folder that went back") {
     std::optional<FileOperation> undo{
         {.kind = FileOperation::Kind::move,
@@ -1030,4 +1127,54 @@ TEST_CASE("undo: names to give back go with the folder that went back") {
     REQUIRE(undo.has_value());
     REQUIRE(undo->changed_names.size() == 1);
     CHECK(undo->changed_names.front().path == "/b/D/x_y");
+}
+
+TEST_CASE("undo: cancelling a transfer of it that waits stops those after it") {
+    using namespace nordend::fs;
+    const TempDir dir;
+    for (const char* const folder : {"from", "to"}) {
+        fs::create_directories(dir.path / folder);
+    }
+    for (const char* const file : {"from/a", "from/b", "from/c", "to/a"}) {
+        write(dir.path / file, file);
+    }
+    EventLoop loop;
+    TransferId waiting = 0;
+    std::vector<TransferResult> results;
+    TransferQueue queue{loop,
+                        {},
+                        [&](const Conflict&, const std::function<void(Resolution)>& answer) {
+                            CHECK(queue.cancel(waiting));
+                            answer(Resolution::replace);
+                        },
+                        [&](TransferId, const TransferRequest&, const TransferResult& result) {
+                            results.push_back(result);
+                        }};
+    const auto batch = std::make_shared<UndoBatch>();
+    const auto move = [&](const char* name) {
+        return queue.submit({.kind = TransferKind::move,
+                             .source = dir.path / "from",
+                             .names = {name},
+                             .destination = dir.path / "to",
+                             .undo = true,
+                             .batch = batch});
+    };
+    move("a");
+    waiting = move("b");
+    move("c");
+    REQUIRE(run_until(loop, [&] { return results.size() == 3; }));
+    CHECK(text_in(dir.path / "to/a") == "from/a");
+    CHECK(listing(dir.path / "from") == Names{"b", "c"});
+}
+
+TEST_CASE("undo: a sidecar moved by itself does not follow a photo moved with it") {
+    const std::vector<nordend::fs::TransferRequest> moves =
+        nordend::views::move_back({.kind = FileOperation::Kind::move,
+                                   .items = {{.from = "/a/P.ORF", .to = "/c/P.ORF"},
+                                             {.from = "/b/P.ORF.xmp", .to = "/c/P.ORF.xmp"}},
+                                   .modes = {}});
+    REQUIRE(moves.size() == 2);
+    CHECK(moves[0].names == Names{"P.ORF.xmp"});  // the last first
+    CHECK(moves[1].names == Names{"P.ORF"});
+    CHECK(moves[1].strangers == std::vector<fs::path>{"/c/P.ORF.xmp"});
 }
