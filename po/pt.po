@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Nordend\n"
 "Report-Msgid-Bugs-To: https://github.com/0rgl/nordend/issues\n"
-"POT-Creation-Date: 2026-12-27 16:54+0100\n"
+"POT-Creation-Date: 2026-12-28 01:30+0100\n"
 "PO-Revision-Date: 2026-11-30 13:51+0100\n"
 "Last-Translator: Nordend\n"
 "Language-Team: Nordend\n"
@@ -38,11 +38,11 @@ msgstr "Escolher ficheiros"
 msgid "Choose a File"
 msgstr "Escolher um ficheiro"
 
-#: src/app/main.cpp:1128
+#: src/app/main.cpp:1129
 msgid "Choose Folder"
 msgstr "Escolher pasta"
 
-#: src/app/main.cpp:1131
+#: src/app/main.cpp:1132
 msgid "The folder chooser could not start"
 msgstr "Não foi possível iniciar o seletor de pastas"
 
@@ -568,7 +568,7 @@ msgstr "as suas pastas estão aninhadas mais fundo do que o Nordend lista"
 msgid "its list is too large"
 msgstr "a lista é demasiado grande"
 
-#: src/fs/src/archive_folder.cpp:395 src/fs/src/extract.cpp:780
+#: src/fs/src/archive_folder.cpp:396 src/fs/src/extract.cpp:784
 msgid "it could not be read"
 msgstr "não foi possível lê-lo"
 
@@ -644,7 +644,7 @@ msgstr "{}: foi alterado durante a compressão"
 msgid "No name for the archive"
 msgstr "Falta um nome para o arquivo"
 
-#: src/fs/src/compress.cpp:318 src/views/src/browser.cpp:4334
+#: src/fs/src/compress.cpp:318 src/views/src/browser.cpp:4428
 #, c++-format
 msgid "Cannot make a file in {}: {}"
 msgstr "Não é possível criar um ficheiro em {}: {}"
@@ -653,7 +653,7 @@ msgstr "Não é possível criar um ficheiro em {}: {}"
 msgid "Nothing to put in the archive"
 msgstr "Nada para incluir no arquivo"
 
-#: src/fs/src/compress.cpp:456 src/fs/src/extract.cpp:653
+#: src/fs/src/compress.cpp:456 src/fs/src/extract.cpp:657
 msgid "not a file, left out"
 msgstr "não é um ficheiro, omitido"
 
@@ -676,16 +676,16 @@ msgstr "Não há nada montado em {}: {} não está montado"
 msgid "more files match, the nearest are shown"
 msgstr "há mais ficheiros que correspondem, são mostrados os mais próximos"
 
-#: src/fs/src/directory_model.cpp:496
+#: src/fs/src/directory_model.cpp:497
 msgid "no such folder in the archive"
 msgstr "essa pasta não existe no arquivo"
 
-#: src/fs/src/directory_model.cpp:502 src/views/src/archive_text.cpp:47
+#: src/fs/src/directory_model.cpp:503 src/views/src/archive_text.cpp:47
 #, c++-format
 msgid "damaged: {}"
 msgstr "danificado: {}"
 
-#: src/fs/src/directory_model.cpp:504 src/views/src/archive_text.cpp:50
+#: src/fs/src/directory_model.cpp:505 src/views/src/archive_text.cpp:50
 #, c++-format
 msgid "{} entry with unsafe names left out"
 msgid_plural "{} entries with unsafe names left out"
@@ -710,68 +710,68 @@ msgstr "{}: tem um disco montado dentro"
 msgid "Not inside an archive"
 msgstr "Não está dentro de um arquivo"
 
-#: src/fs/src/extract.cpp:272 src/views/src/browser.cpp:8726
+#: src/fs/src/extract.cpp:276 src/views/src/browser.cpp:9002
 #, c++-format
 msgid "The archive cannot be read: {}"
 msgstr "Não é possível ler o arquivo: {}"
 
-#: src/fs/src/extract.cpp:276 src/views/include/nordend/views/browser.hpp:759
+#: src/fs/src/extract.cpp:280 src/views/include/nordend/views/browser.hpp:764
 msgid "Nothing inside an archive can be changed"
 msgstr "Nada dentro de um arquivo pode ser alterado"
 
-#: src/fs/src/extract.cpp:286
+#: src/fs/src/extract.cpp:290
 #, c++-format
 msgid "the archive is damaged: {}"
 msgstr "o arquivo está danificado: {}"
 
-#: src/fs/src/extract.cpp:340 src/fs/src/extract.cpp:356
+#: src/fs/src/extract.cpp:344 src/fs/src/extract.cpp:360
 #, c++-format
 msgid "{}: not in the archive"
 msgstr "{}: não está no arquivo"
 
-#: src/fs/src/extract.cpp:539
+#: src/fs/src/extract.cpp:543
 #, c++-format
 msgid "It unpacks to {} from {}: {} times its size."
 msgstr "Descomprime para {} a partir de {}: {} vezes o seu tamanho."
 
-#: src/fs/src/extract.cpp:570
+#: src/fs/src/extract.cpp:574
 msgid "No free name for the extraction's folder"
 msgstr "Não há nome livre para a pasta da extração"
 
-#: src/fs/src/extract.cpp:627 src/fs/src/extract.cpp:706
+#: src/fs/src/extract.cpp:631 src/fs/src/extract.cpp:710
 msgid "a link leading outside, left out"
 msgstr "uma ligação que aponta para fora, omitida"
 
-#: src/fs/src/extract.cpp:639
+#: src/fs/src/extract.cpp:643
 msgid "a link to a file not extracted, left out"
 msgstr "uma ligação para um ficheiro não extraído, omitida"
 
-#: src/fs/src/extract.cpp:707
+#: src/fs/src/extract.cpp:711
 msgid "a link to nothing extracted, left out"
 msgstr "uma ligação para algo não extraído, omitida"
 
-#: src/fs/src/extract.cpp:736 src/fs/src/extract.cpp:787
+#: src/fs/src/extract.cpp:740 src/fs/src/extract.cpp:791
 msgid "not the size the archive says, left out"
 msgstr "não tem o tamanho que o arquivo indica, omitido"
 
-#: src/fs/src/extract.cpp:747
+#: src/fs/src/extract.cpp:751
 msgid "encrypted, left out"
 msgstr "cifrado, omitido"
 
-#: src/fs/src/extract.cpp:751
+#: src/fs/src/extract.cpp:755
 msgid "compressed in a way not read yet, left out"
 msgstr "comprimido de uma forma ainda não suportada, omitido"
 
-#: src/fs/src/extract.cpp:1002 src/fs/src/extract.cpp:1018
+#: src/fs/src/extract.cpp:1006 src/fs/src/extract.cpp:1022
 #, c++-format
 msgid "No folder to extract into: {}"
 msgstr "Não há pasta onde extrair: {}"
 
-#: src/fs/src/extract.cpp:1003
+#: src/fs/src/extract.cpp:1007
 msgid "HOME is not set"
 msgstr "HOME não está definido"
 
-#: src/fs/src/extract.cpp:1031
+#: src/fs/src/extract.cpp:1035
 msgid "It unpacks to far more than the archive weighs: not opened"
 msgstr "Descomprime para muito mais do que o arquivo pesa: não foi aberto"
 
@@ -816,9 +816,9 @@ msgid "The name is too long ({} bytes at most)"
 msgstr "O nome é demasiado longo ({} bytes no máximo)"
 
 #: src/fs/src/operations.cpp:1019 src/fs/src/operations.cpp:1032
-#: src/views/src/browser.cpp:3316 src/views/src/browser.cpp:3806
-#: src/views/src/browser.cpp:3809 src/views/src/browser.cpp:3813
-#: src/views/src/browser.cpp:5065 src/views/src/browser.cpp:5115
+#: src/views/src/browser.cpp:3409 src/views/src/browser.cpp:3899
+#: src/views/src/browser.cpp:3902 src/views/src/browser.cpp:3906
+#: src/views/src/browser.cpp:5159 src/views/src/browser.cpp:5209
 #, c++-format
 msgid "{}; {}"
 msgstr "{}; {}"
@@ -861,12 +861,12 @@ msgstr "{} em {}"
 msgid "{} is not mounted at {}: nothing was written there"
 msgstr "{} não está montado em {}: nada foi escrito aí"
 
-#: src/fs/src/places.cpp:1516 src/views/src/browser.cpp:1034
+#: src/fs/src/places.cpp:1516 src/views/src/browser.cpp:1063
 msgid "Home"
 msgstr "Pasta pessoal"
 
 #: src/fs/src/places.cpp:1546 src/views/src/breadcrumb.cpp:38
-#: src/views/src/browser.cpp:1028 src/views/src/info_pane.cpp:496
+#: src/views/src/browser.cpp:1057 src/views/src/info_pane.cpp:496
 msgid "Trash"
 msgstr "Lixo"
 
@@ -1098,7 +1098,7 @@ msgstr "o auxiliar de pré-visualização demorou mais de {} ms"
 msgid "the preview helper stopped"
 msgstr "o auxiliar de pré-visualização parou"
 
-#: src/isolate/src/helpers.cpp:345 src/isolate/src/helpers.cpp:794
+#: src/isolate/src/helpers.cpp:345 src/isolate/src/helpers.cpp:798
 msgid "the preview helper could not start"
 msgstr "o auxiliar de pré-visualização não conseguiu iniciar"
 
@@ -1118,8 +1118,8 @@ msgstr "o auxiliar de pré-visualização não conseguiu preparar a sua sandbox"
 #: src/isolate/src/helpers.cpp:450 src/isolate/src/helpers.cpp:456
 #: src/isolate/src/helpers.cpp:511 src/isolate/src/helpers.cpp:538
 #: src/isolate/src/helpers.cpp:567 src/isolate/src/helpers.cpp:582
-#: src/isolate/src/helpers.cpp:688 src/isolate/src/helpers.cpp:698
-#: src/isolate/src/helpers.cpp:738 src/isolate/src/helpers.cpp:746
+#: src/isolate/src/helpers.cpp:692 src/isolate/src/helpers.cpp:702
+#: src/isolate/src/helpers.cpp:742 src/isolate/src/helpers.cpp:750
 msgid "the preview helper said something else"
 msgstr "o auxiliar de pré-visualização respondeu outra coisa"
 
@@ -1131,11 +1131,11 @@ msgstr "os píxeis do auxiliar de pré-visualização estão incorretos"
 msgid "the preview helper's text is wrong"
 msgstr "o texto do auxiliar de pré-visualização está incorreto"
 
-#: src/isolate/src/helpers.cpp:713
+#: src/isolate/src/helpers.cpp:717
 msgid "the preview helper's list is wrong"
 msgstr "a lista do auxiliar de pré-visualização está incorreta"
 
-#: src/isolate/src/helpers.cpp:873
+#: src/isolate/src/helpers.cpp:877
 msgid "not the size the archive says"
 msgstr "não tem o tamanho que o arquivo indica"
 
@@ -1222,7 +1222,7 @@ msgstr "O módulo do gvfs para {} não está instalado"
 
 #: src/platform/src/gvfs.cpp:455 src/platform/src/gvfs.cpp:518
 #: src/platform/src/gvfs.cpp:1616 src/platform/src/gvfs.cpp:3274
-#: src/views/src/browser.cpp:3086
+#: src/views/src/browser.cpp:3170
 msgid "Cancelled"
 msgstr "Cancelado"
 
@@ -1439,11 +1439,11 @@ msgstr "já não existe"
 msgid "wrong passphrase"
 msgstr "frase-passe incorreta"
 
-#: src/platform/src/usb_devices.cpp:380 src/views/src/info_pane.cpp:570
+#: src/platform/src/usb_devices.cpp:623 src/views/src/info_pane.cpp:570
 msgid "Camera"
 msgstr "Câmara"
 
-#: src/platform/src/usb_devices.cpp:380
+#: src/platform/src/usb_devices.cpp:623
 msgid "Phone"
 msgstr "Telemóvel"
 
@@ -1483,14 +1483,14 @@ msgid "no engine reads PDF metadata"
 msgstr "nenhum motor lê metadados PDF"
 
 #: src/views/include/nordend/views/confirm_dialog.hpp:44
-#: src/views/src/browser.cpp:1910
+#: src/views/src/browser.cpp:1939
 msgid "Nothing goes to the trash: this cannot be undone."
 msgstr "Nada vai para o Lixo: não é possível anular."
 
 #: src/views/include/nordend/views/pick_bar.hpp:111
-#: src/views/src/browser.cpp:2047 src/views/src/browser.cpp:2230
-#: src/views/src/browser.cpp:4385 src/views/src/browser.cpp:4789
-#: src/views/src/browser.cpp:9700 src/views/src/browser_palette.cpp:87
+#: src/views/src/browser.cpp:2076 src/views/src/browser.cpp:2259
+#: src/views/src/browser.cpp:4479 src/views/src/browser.cpp:4883
+#: src/views/src/browser.cpp:9979 src/views/src/browser_palette.cpp:87
 #: src/views/src/pick_bar.cpp:50
 msgid "Open"
 msgstr "Abrir"
@@ -1536,257 +1536,257 @@ msgstr "só de leitura"
 msgid "Results for “{}”"
 msgstr "Resultados para “{}”"
 
-#: src/views/src/browser.cpp:103 src/views/src/browser.cpp:8750
+#: src/views/src/browser.cpp:104 src/views/src/browser.cpp:9026
 msgid "Getting ready to extract…"
 msgstr "A preparar para extrair…"
 
-#: src/views/src/browser.cpp:105
+#: src/views/src/browser.cpp:106
 msgid "Getting ready to copy…"
 msgstr "A preparar para copiar…"
 
-#: src/views/src/browser.cpp:105
+#: src/views/src/browser.cpp:106
 msgid "Getting ready to move…"
 msgstr "A preparar para mover…"
 
-#: src/views/src/browser.cpp:111
+#: src/views/src/browser.cpp:112
 #, c++-format
 msgid "Getting ready to extract {} item…"
 msgid_plural "Getting ready to extract {} items…"
 msgstr[0] "A preparar para extrair {} item…"
 msgstr[1] "A preparar para extrair {} itens…"
 
-#: src/views/src/browser.cpp:114
+#: src/views/src/browser.cpp:115
 #, c++-format
 msgid "Getting ready to move {} item…"
 msgid_plural "Getting ready to move {} items…"
 msgstr[0] "A preparar para mover {} item…"
 msgstr[1] "A preparar para mover {} itens…"
 
-#: src/views/src/browser.cpp:116
+#: src/views/src/browser.cpp:117
 #, c++-format
 msgid "Getting ready to copy {} item…"
 msgid_plural "Getting ready to copy {} items…"
 msgstr[0] "A preparar para copiar {} item…"
 msgstr[1] "A preparar para copiar {} itens…"
 
-#: src/views/src/browser.cpp:124
+#: src/views/src/browser.cpp:125
 #, c++-format
 msgid "Extracting {} file · {} of {}"
 msgid_plural "Extracting {} files · {} of {}"
 msgstr[0] "A extrair {} ficheiro · {} de {}"
 msgstr[1] "A extrair {} ficheiros · {} de {}"
 
-#: src/views/src/browser.cpp:127
+#: src/views/src/browser.cpp:128
 #, c++-format
 msgid "Moving {} file · {} of {}"
 msgid_plural "Moving {} files · {} of {}"
 msgstr[0] "A mover {} ficheiro · {} de {}"
 msgstr[1] "A mover {} ficheiros · {} de {}"
 
-#: src/views/src/browser.cpp:129
+#: src/views/src/browser.cpp:130
 #, c++-format
 msgid "Copying {} file · {} of {}"
 msgid_plural "Copying {} files · {} of {}"
 msgstr[0] "A copiar {} ficheiro · {} de {}"
 msgstr[1] "A copiar {} ficheiros · {} de {}"
 
-#: src/views/src/browser.cpp:136
+#: src/views/src/browser.cpp:137
 #, c++-format
 msgid "Extracted {} file"
 msgid_plural "Extracted {} files"
 msgstr[0] "Extraído {} ficheiro"
 msgstr[1] "Extraídos {} ficheiros"
 
-#: src/views/src/browser.cpp:138
+#: src/views/src/browser.cpp:139
 #, c++-format
 msgid "Moved {} file"
 msgid_plural "Moved {} files"
 msgstr[0] "Movido {} ficheiro"
 msgstr[1] "Movidos {} ficheiros"
 
-#: src/views/src/browser.cpp:139
+#: src/views/src/browser.cpp:140
 #, c++-format
 msgid "Copied {} file"
 msgid_plural "Copied {} files"
 msgstr[0] "Copiado {} ficheiro"
 msgstr[1] "Copiados {} ficheiros"
 
-#: src/views/src/browser.cpp:269
+#: src/views/src/browser.cpp:270
 #, c++-format
 msgid "Copied path “{}”"
 msgstr "Caminho “{}” copiado"
 
-#: src/views/src/browser.cpp:665
+#: src/views/src/browser.cpp:694
 #, c++-format
 msgid "A window can have at most {} tab"
 msgid_plural "A window can have at most {} tabs"
 msgstr[0] "Uma janela pode ter no máximo {} separador"
 msgstr[1] "Uma janela pode ter no máximo {} separadores"
 
-#: src/views/src/browser.cpp:719
+#: src/views/src/browser.cpp:748
 #, c++-format
 msgid "Opened “{}” in a new tab"
 msgstr "“{}” aberto num novo separador"
 
-#: src/views/src/browser.cpp:734
+#: src/views/src/browser.cpp:763
 #, c++-format
 msgid "Opened {} folders in new tabs"
 msgid_plural "Opened {} folders in new tabs"
 msgstr[0] "{} pasta aberta num novo separador"
 msgstr[1] "{} pastas abertas em novos separadores"
 
-#: src/views/src/browser.cpp:913
+#: src/views/src/browser.cpp:942
 msgid "No closed tab to reopen"
 msgstr "Não há nenhum separador fechado para reabrir"
 
-#: src/views/src/browser.cpp:932 src/views/src/browser.cpp:5338
+#: src/views/src/browser.cpp:961 src/views/src/browser.cpp:5432
 #, c++-format
 msgid "{} no longer exists"
 msgstr "{} já não existe"
 
-#: src/views/src/browser.cpp:1165
+#: src/views/src/browser.cpp:1194
 #, c++-format
 msgid "Ctrl+V extracts “{}” where you want them"
 msgstr "Ctrl+V extrai “{}” onde pretender"
 
-#: src/views/src/browser.cpp:1167
+#: src/views/src/browser.cpp:1196
 #, c++-format
 msgid "Ctrl+V moves “{}” where you want them"
 msgstr "Ctrl+V move “{}” para onde pretender"
 
-#: src/views/src/browser.cpp:1169
+#: src/views/src/browser.cpp:1198
 #, c++-format
 msgid "Ctrl+V copies “{}” where you want them"
 msgstr "Ctrl+V copia “{}” para onde pretender"
 
-#: src/views/src/browser.cpp:1172
+#: src/views/src/browser.cpp:1201
 #, c++-format
 msgid "Ctrl+V extracts {} item where you want them"
 msgid_plural "Ctrl+V extracts {} items where you want them"
 msgstr[0] "Ctrl+V extrai {} item onde pretender"
 msgstr[1] "Ctrl+V extrai {} itens onde pretender"
 
-#: src/views/src/browser.cpp:1175
+#: src/views/src/browser.cpp:1204
 #, c++-format
 msgid "Ctrl+V moves {} item where you want them"
 msgid_plural "Ctrl+V moves {} items where you want them"
 msgstr[0] "Ctrl+V move {} item para onde pretender"
 msgstr[1] "Ctrl+V move {} itens para onde pretender"
 
-#: src/views/src/browser.cpp:1178
+#: src/views/src/browser.cpp:1207
 #, c++-format
 msgid "Ctrl+V copies {} item where you want them"
 msgid_plural "Ctrl+V copies {} items where you want them"
 msgstr[0] "Ctrl+V copia {} item para onde pretender"
 msgstr[1] "Ctrl+V copia {} itens para onde pretender"
 
-#: src/views/src/browser.cpp:1191
+#: src/views/src/browser.cpp:1220
 #, c++-format
 msgid "Copied {} character"
 msgid_plural "Copied {} characters"
 msgstr[0] "{} carácter copiado"
 msgstr[1] "{} carateres copiados"
 
-#: src/views/src/browser.cpp:1193
+#: src/views/src/browser.cpp:1222
 #, c++-format
 msgid "Copied {} line"
 msgid_plural "Copied {} lines"
 msgstr[0] "{} linha copiada"
 msgstr[1] "{} linhas copiadas"
 
-#: src/views/src/browser.cpp:1217 src/views/src/browser.cpp:1227
+#: src/views/src/browser.cpp:1246 src/views/src/browser.cpp:1256
 #, c++-format
 msgid "Copied {}"
 msgstr "Copiado: {}"
 
-#: src/views/src/browser.cpp:1218
+#: src/views/src/browser.cpp:1247
 #, c++-format
 msgid "Copied {} path"
 msgid_plural "Copied {} paths"
 msgstr[0] "{} caminho copiado"
 msgstr[1] "{} caminhos copiados"
 
-#: src/views/src/browser.cpp:1261
+#: src/views/src/browser.cpp:1290
 msgid "The clipboard could not be read"
 msgstr "Não foi possível ler a área de transferência"
 
-#: src/views/src/browser.cpp:1285 src/views/src/browser.cpp:1520
+#: src/views/src/browser.cpp:1314 src/views/src/browser.cpp:1549
 msgid "The clipboard holds no files"
 msgstr "A área de transferência não contém ficheiros"
 
-#: src/views/src/browser.cpp:1290
+#: src/views/src/browser.cpp:1319
 msgid "Nothing to paste: Ctrl+C or Ctrl+X first"
 msgstr "Nada para colar: primeiro Ctrl+C ou Ctrl+X"
 
-#: src/views/src/browser.cpp:1334
+#: src/views/src/browser.cpp:1363
 #, c++-format
 msgid "Extracting {} item → {}"
 msgid_plural "Extracting {} items → {}"
 msgstr[0] "A extrair {} item → {}"
 msgstr[1] "A extrair {} itens → {}"
 
-#: src/views/src/browser.cpp:1336
+#: src/views/src/browser.cpp:1365
 #, c++-format
 msgid "Copying {} item → {}"
 msgid_plural "Copying {} items → {}"
 msgstr[0] "A copiar {} item → {}"
 msgstr[1] "A copiar {} itens → {}"
 
-#: src/views/src/browser.cpp:1339
+#: src/views/src/browser.cpp:1368
 #, c++-format
 msgid "Moving {} item → {}"
 msgid_plural "Moving {} items → {}"
 msgstr[0] "A mover {} item → {}"
 msgstr[1] "A mover {} itens → {}"
 
-#: src/views/src/browser.cpp:1342
+#: src/views/src/browser.cpp:1371
 #, c++-format
 msgid "Moving {} item to Trash"
 msgid_plural "Moving {} items to Trash"
 msgstr[0] "A mover {} item para o lixo"
 msgstr[1] "A mover {} itens para o lixo"
 
-#: src/views/src/browser.cpp:1344
+#: src/views/src/browser.cpp:1373
 #, c++-format
 msgid "Restoring {} item"
 msgid_plural "Restoring {} items"
 msgstr[0] "A restaurar {} item"
 msgstr[1] "A restaurar {} itens"
 
-#: src/views/src/browser.cpp:1346
+#: src/views/src/browser.cpp:1375
 #, c++-format
 msgid "Deleting {} item"
 msgid_plural "Deleting {} items"
 msgstr[0] "A eliminar {} item"
 msgstr[1] "A eliminar {} itens"
 
-#: src/views/src/browser.cpp:1348
+#: src/views/src/browser.cpp:1377
 msgid "Emptying Trash"
 msgstr "A esvaziar o lixo"
 
-#: src/views/src/browser.cpp:1350
+#: src/views/src/browser.cpp:1379
 #, c++-format
 msgid "Compressing into “{}”"
 msgstr "A comprimir em “{}”"
 
-#: src/views/src/browser.cpp:1352
+#: src/views/src/browser.cpp:1381
 #, c++-format
 msgid "Creating {} link → {}"
 msgid_plural "Creating {} links → {}"
 msgstr[0] "A criar {} ligação → {}"
 msgstr[1] "A criar {} ligações → {}"
 
-#: src/views/src/browser.cpp:1519
+#: src/views/src/browser.cpp:1548
 msgid "Only files on this computer can be pasted"
 msgstr "Só é possível colar ficheiros deste computador"
 
-#: src/views/src/browser.cpp:1760
+#: src/views/src/browser.cpp:1789
 #, fuzzy, c++-format
 #| msgid "Delete “{}” permanently?"
 msgid "Delete “{}” from the server?"
 msgstr "Eliminar “{}” permanentemente?"
 
-#: src/views/src/browser.cpp:1761
+#: src/views/src/browser.cpp:1790
 #, fuzzy, c++-format
 #| msgid "Delete {} items permanently?"
 #| msgid_plural "Delete {} items permanently?"
@@ -1795,14 +1795,14 @@ msgid_plural "Delete {} items from the server?"
 msgstr[0] "Eliminar {} item permanentemente?"
 msgstr[1] "Eliminar {} itens permanentemente?"
 
-#: src/views/src/browser.cpp:1775
+#: src/views/src/browser.cpp:1804
 #, fuzzy
 #| msgid "Nothing goes to the trash: this cannot be undone."
 msgid "The share has no trash Nordend can use. This cannot be undone here."
 msgstr "Nada vai para o Lixo: não é possível anular."
 
-#: src/views/src/browser.cpp:1826 src/views/src/browser.cpp:3546
-#: src/views/src/browser.cpp:7246 src/views/src/file_finder.cpp:255
+#: src/views/src/browser.cpp:1855 src/views/src/browser.cpp:3639
+#: src/views/src/browser.cpp:7340 src/views/src/file_finder.cpp:255
 #: src/views/src/info_pane.cpp:37 src/views/src/status_bar.cpp:70
 #: src/views/src/undo.cpp:57
 #, c++-format
@@ -1811,242 +1811,243 @@ msgid_plural "{} items"
 msgstr[0] "{} item"
 msgstr[1] "{} itens"
 
-#: src/views/src/browser.cpp:1828
+#: src/views/src/browser.cpp:1857
 msgid "With its darktable sidecar"
 msgstr "Com o respetivo ficheiro auxiliar do darktable"
 
-#: src/views/src/browser.cpp:1829
+#: src/views/src/browser.cpp:1858
 msgid "With 1 darktable sidecar"
 msgstr "Com 1 ficheiro auxiliar do darktable"
 
-#: src/views/src/browser.cpp:1831
+#: src/views/src/browser.cpp:1860
 #, c++-format
 msgid "With {} darktable sidecars"
 msgstr "Com {} ficheiros auxiliares do darktable"
 
-#: src/views/src/browser.cpp:1835
+#: src/views/src/browser.cpp:1864
 #, c++-format
 msgid "{} files and folders in all"
 msgid_plural "{} files and folders in all"
 msgstr[0] "No total: {} ficheiros e pastas"
 msgstr[1] "No total: {} ficheiros e pastas"
 
-#: src/views/src/browser.cpp:1839
+#: src/views/src/browser.cpp:1868
 #, c++-format
 msgid "{} stays, a disk is mounted in it"
 msgid_plural "{} stay, disks are mounted in them"
 msgstr[0] "{} fica, tem um disco montado dentro"
 msgstr[1] "{} ficam, têm discos montados dentro"
 
-#: src/views/src/browser.cpp:1861
+#: src/views/src/browser.cpp:1890
 #, c++-format
 msgid "Delete “{}” permanently?"
 msgstr "Eliminar “{}” permanentemente?"
 
-#: src/views/src/browser.cpp:1862
+#: src/views/src/browser.cpp:1891
 #, c++-format
 msgid "Delete {} items permanently?"
 msgid_plural "Delete {} items permanently?"
 msgstr[0] "Eliminar {} item permanentemente?"
 msgstr[1] "Eliminar {} itens permanentemente?"
 
-#: src/views/src/browser.cpp:1893
+#: src/views/src/browser.cpp:1922
 msgid "Empty the trash?"
 msgstr "Esvaziar o Lixo?"
 
-#: src/views/src/browser.cpp:1913
+#: src/views/src/browser.cpp:1942
 msgid "Adding up the size…"
 msgstr "A calcular o tamanho…"
 
-#: src/views/src/browser.cpp:1914
+#: src/views/src/browser.cpp:1943
 msgid "Delete"
 msgstr "Eliminar"
 
-#: src/views/src/browser.cpp:1914
+#: src/views/src/browser.cpp:1943
 msgid "Empty"
 msgstr "Esvaziar"
 
-#: src/views/src/browser.cpp:1950
+#: src/views/src/browser.cpp:1979
 msgid "No longer on a network share: nothing was deleted"
 msgstr ""
 
-#: src/views/src/browser.cpp:1987
+#: src/views/src/browser.cpp:2016
 #, c++-format
 msgid "“{}” cannot be deleted: a disk is mounted there. Unmount it first."
 msgstr ""
 "Não é possível eliminar “{}”: há um disco montado aí. Desmonte-o primeiro."
 
-#: src/views/src/browser.cpp:1990
+#: src/views/src/browser.cpp:2019
 #, c++-format
 msgid "“{}” cannot be deleted: a disk is mounted in it ({}). Unmount it first."
 msgstr ""
 "Não é possível eliminar “{}”: tem um disco montado dentro ({}). Desmonte-o "
 "primeiro."
 
-#: src/views/src/browser.cpp:2001
+#: src/views/src/browser.cpp:2030
 msgid "The trash is empty already"
 msgstr "O Lixo já está vazio"
 
-#: src/views/src/browser.cpp:2003
+#: src/views/src/browser.cpp:2032
 msgid "Nothing to delete"
 msgstr "Nada para eliminar"
 
-#: src/views/src/browser.cpp:2032 src/views/src/browser.cpp:3003
+#: src/views/src/browser.cpp:2061 src/views/src/browser.cpp:3087
 msgid "Getting ready to empty the trash…"
 msgstr "A preparar para esvaziar o Lixo…"
 
-#: src/views/src/browser.cpp:2033 src/views/src/browser.cpp:3004
+#: src/views/src/browser.cpp:2062 src/views/src/browser.cpp:3088
 msgid "Getting ready to delete…"
 msgstr "A preparar para eliminar…"
 
-#: src/views/src/browser.cpp:2054 src/views/src/browser.cpp:2237
-#: src/views/src/browser.cpp:4484 src/views/src/browser_palette.cpp:113
+#: src/views/src/browser.cpp:2083 src/views/src/browser.cpp:2266
+#: src/views/src/browser.cpp:4578 src/views/src/browser_palette.cpp:113
 msgid "Open in New Tab"
 msgid_plural "Open in New Tabs"
 msgstr[0] "Abrir num novo separador"
 msgstr[1] "Abrir em novos separadores"
 
-#: src/views/src/browser.cpp:2068 src/views/src/browser.cpp:2251
+#: src/views/src/browser.cpp:2097 src/views/src/browser.cpp:2280
 #: src/views/src/operations_panel.cpp:399
 #: src/views/src/operations_panel.cpp:421 src/views/src/pick_bar.cpp:131
 #: src/views/src/pick_bar.cpp:220 src/views/src/rename_panel.cpp:586
 msgid "Cancel"
 msgstr "Cancelar"
 
-#: src/views/src/browser.cpp:2074 src/views/src/browser.cpp:2257
+#: src/views/src/browser.cpp:2103 src/views/src/browser.cpp:2286
 msgid "Disconnect"
 msgstr "Desligar"
 
-#: src/views/src/browser.cpp:2091
+#: src/views/src/browser.cpp:2120
 msgid "Mount"
 msgstr "Montar"
 
-#: src/views/src/browser.cpp:2091
+#: src/views/src/browser.cpp:2120
 msgid "Unlock…"
 msgstr "Desbloquear…"
 
-#: src/views/src/browser.cpp:2098
+#: src/views/src/browser.cpp:2127
 msgid "Unmount"
 msgstr "Desmontar"
 
-#: src/views/src/browser.cpp:2106
+#: src/views/src/browser.cpp:2135
 msgid "Lock"
 msgstr "Bloquear"
 
-#: src/views/src/browser.cpp:2113
+#: src/views/src/browser.cpp:2142
 msgid "Eject"
 msgstr "Ejetar"
 
-#: src/views/src/browser.cpp:2121 src/views/src/browser.cpp:2201
-#: src/views/src/browser.cpp:4502 src/views/src/browser.cpp:4675
+#: src/views/src/browser.cpp:2150 src/views/src/browser.cpp:2230
+#: src/views/src/browser.cpp:4596 src/views/src/browser.cpp:4769
 #: src/views/src/browser_palette.cpp:216
 msgid "Disk Usage…"
 msgstr "Utilização do disco…"
 
-#: src/views/src/browser.cpp:2145 src/views/src/browser.cpp:2282
-#: src/views/src/browser.cpp:4561 src/views/src/browser_palette.cpp:166
+#: src/views/src/browser.cpp:2174 src/views/src/browser.cpp:2311
+#: src/views/src/browser.cpp:4655 src/views/src/browser_palette.cpp:166
 msgid "Rename…"
 msgstr "Renomear…"
 
-#: src/views/src/browser.cpp:2152
+#: src/views/src/browser.cpp:2181
 msgid "Choose Folder…"
 msgstr "Escolher pasta…"
 
-#: src/views/src/browser.cpp:2164 src/views/src/browser.cpp:2288
-#: src/views/src/browser.cpp:2661
+#: src/views/src/browser.cpp:2193 src/views/src/browser.cpp:2317
+#: src/views/src/browser.cpp:2745
 msgid "Move Up"
 msgstr "Mover para cima"
 
-#: src/views/src/browser.cpp:2172 src/views/src/browser.cpp:2296
-#: src/views/src/browser.cpp:2669
+#: src/views/src/browser.cpp:2201 src/views/src/browser.cpp:2325
+#: src/views/src/browser.cpp:2753
 msgid "Move Down"
 msgstr "Mover para baixo"
 
-#: src/views/src/browser.cpp:2179 src/views/src/browser.cpp:2303
+#: src/views/src/browser.cpp:2208 src/views/src/browser.cpp:2332
 msgid "Remove from Sidebar"
 msgstr "Remover do painel lateral"
 
-#: src/views/src/browser.cpp:2194 src/views/src/browser.cpp:4818
+#: src/views/src/browser.cpp:2223 src/views/src/browser.cpp:4912
 #: src/views/src/browser_palette.cpp:188
 msgid "Empty Trash…"
 msgstr "Esvaziar Lixo…"
 
-#: src/views/src/browser.cpp:2264
+#: src/views/src/browser.cpp:2293
 msgid "Copy Address"
 msgstr "Copiar endereço"
 
-#: src/views/src/browser.cpp:2267
+#: src/views/src/browser.cpp:2296
 msgid "Address copied"
 msgstr "Endereço copiado"
 
-#: src/views/src/browser.cpp:2273 src/views/src/browser.cpp:4497
-#: src/views/src/browser.cpp:4653 src/views/src/browser_palette.cpp:213
+#: src/views/src/browser.cpp:2302 src/views/src/browser.cpp:4591
+#: src/views/src/browser.cpp:4747 src/views/src/browser_palette.cpp:213
 msgid "Add to Sidebar"
 msgstr "Adicionar ao painel lateral"
 
-#: src/views/src/browser.cpp:2370 src/views/src/browser.cpp:8493
+#: src/views/src/browser.cpp:2421 src/views/src/browser.cpp:2429
+#: src/views/src/browser.cpp:8616 src/views/src/browser.cpp:8630
 #, c++-format
 msgid "“{}” was disconnected"
 msgstr "“{}” foi desligado"
 
-#: src/views/src/browser.cpp:2409
+#: src/views/src/browser.cpp:2493
 #, c++-format
 msgid "“{}” could not be read: {}"
 msgstr "Não foi possível ler “{}”: {}"
 
-#: src/views/src/browser.cpp:2411
+#: src/views/src/browser.cpp:2495
 #, c++-format
 msgid "“{}” leads back to a folder above it"
 msgstr "“{}” regressa a uma pasta acima dela"
 
-#: src/views/src/browser.cpp:2611
+#: src/views/src/browser.cpp:2695
 #, c++-format
 msgid "The menu hides at most {} places in a section"
 msgstr "O menu oculta no máximo {} locais numa secção"
 
-#: src/views/src/browser.cpp:2619
+#: src/views/src/browser.cpp:2703
 #, c++-format
 msgid "“{}” hidden: Ctrl+K, Show in Sidebar brings it back"
 msgstr "“{}” oculto: Ctrl+K, “Mostrar no painel lateral” repõe-o"
 
-#: src/views/src/browser.cpp:2636
+#: src/views/src/browser.cpp:2720
 #, c++-format
 msgid "“{}” stays hidden: config.toml's [sidebar] hides it"
 msgstr "“{}” continua oculto: [sidebar] em config.toml oculta-o"
 
-#: src/views/src/browser.cpp:2676
+#: src/views/src/browser.cpp:2760
 msgid "Hide from Sidebar"
 msgstr "Ocultar do painel lateral"
 
-#: src/views/src/browser.cpp:2747 src/views/src/browser.cpp:2914
+#: src/views/src/browser.cpp:2831 src/views/src/browser.cpp:2998
 msgid "Pausing after current file"
 msgstr "Pausa após o ficheiro atual"
 
-#: src/views/src/browser.cpp:2748 src/views/src/browser.cpp:2915
+#: src/views/src/browser.cpp:2832 src/views/src/browser.cpp:2999
 #, c++-format
 msgid "Pausing after current file · {}"
 msgstr "Pausa após o ficheiro atual · {}"
 
-#: src/views/src/browser.cpp:2750 src/views/src/browser.cpp:2917
+#: src/views/src/browser.cpp:2834 src/views/src/browser.cpp:3001
 #: src/views/src/operations_panel.cpp:384
 msgid "Paused"
 msgstr "Em pausa"
 
-#: src/views/src/browser.cpp:2750 src/views/src/browser.cpp:2918
+#: src/views/src/browser.cpp:2834 src/views/src/browser.cpp:3002
 #, c++-format
 msgid "Paused · {}"
 msgstr "Em pausa · {}"
 
-#: src/views/src/browser.cpp:2754
+#: src/views/src/browser.cpp:2838
 #, c++-format
 msgid " · {} more waiting"
 msgstr " · mais {} em espera"
 
-#: src/views/src/browser.cpp:2823
+#: src/views/src/browser.cpp:2907
 msgid "If you quit now, the disk may stay unlocked."
 msgstr "Se sair agora, o disco pode ficar desbloqueado."
 
-#: src/views/src/browser.cpp:2825
+#: src/views/src/browser.cpp:2909
 msgid "If you quit now, the unfinished temporary file may stay on the server."
 msgid_plural ""
 "If you quit now, unfinished temporary files may stay on the server."
@@ -2055,7 +2056,7 @@ msgstr[0] ""
 msgstr[1] ""
 "Se sair agora, os ficheiros temporários inacabados podem ficar no servidor."
 
-#: src/views/src/browser.cpp:2830
+#: src/views/src/browser.cpp:2914
 msgid ""
 "Files already done stay where they went; an unfinished temporary file may "
 "stay on the server."
@@ -2063,41 +2064,41 @@ msgstr ""
 "Os ficheiros já concluídos ficam no destino; um ficheiro temporário "
 "inacabado pode ficar no servidor."
 
-#: src/views/src/browser.cpp:2834
+#: src/views/src/browser.cpp:2918
 msgid ""
 "Files already done stay where they went; the one in progress is not kept."
 msgstr ""
 "Os ficheiros já concluídos ficam onde foram colocados; o que está em curso "
 "não é mantido."
 
-#: src/views/src/browser.cpp:2838 src/views/src/browser_palette.cpp:384
+#: src/views/src/browser.cpp:2922 src/views/src/browser_palette.cpp:384
 #: src/views/src/shortcuts.cpp:148
 msgid "Quit"
 msgstr "Sair"
 
-#: src/views/src/browser.cpp:2838
+#: src/views/src/browser.cpp:2922
 msgid "Stop and Quit"
 msgstr "Parar e sair"
 
-#: src/views/src/browser.cpp:2862
+#: src/views/src/browser.cpp:2946
 #, c++-format
 msgid "Stop the transfer and quit?"
 msgid_plural "Stop {} transfers and quit?"
 msgstr[0] "Parar a transferência e sair?"
 msgstr[1] "Parar {} transferências e sair?"
 
-#: src/views/src/browser.cpp:2867
+#: src/views/src/browser.cpp:2951
 #, c++-format
 msgid "Quit while a cancelled upload is being cleaned up?"
 msgid_plural "Quit while {} cancelled uploads are being cleaned up?"
 msgstr[0] "Sair enquanto um envio cancelado está a ser limpo?"
 msgstr[1] "Sair enquanto {} envios cancelados estão a ser limpos?"
 
-#: src/views/src/browser.cpp:2871
+#: src/views/src/browser.cpp:2955
 msgid "Quit while a disk is being unlocked or locked?"
 msgstr "Sair enquanto um disco está a ser desbloqueado ou bloqueado?"
 
-#: src/views/src/browser.cpp:2881
+#: src/views/src/browser.cpp:2965
 #, c++-format
 msgid ""
 "The server is still receiving {} cancelled file, which will be removed when "
@@ -2112,99 +2113,99 @@ msgstr[1] ""
 "O servidor ainda está a receber {} ficheiros cancelados, que serão removidos "
 "no fim."
 
-#: src/views/src/browser.cpp:2939
+#: src/views/src/browser.cpp:3023
 msgid "Extract"
 msgstr "Extrair"
 
-#: src/views/src/browser.cpp:2939
+#: src/views/src/browser.cpp:3023
 #, c++-format
 msgid "Extract “{}”?"
 msgstr "Extrair “{}”?"
 
-#: src/views/src/browser.cpp:2943
+#: src/views/src/browser.cpp:3027
 msgid "Archives made to fill a disk look like this; Shift+Esc stops it."
 msgstr ""
 "Assim são os arquivos feitos para encher um disco; Shift+Esc interrompe-o."
 
-#: src/views/src/browser.cpp:2971
+#: src/views/src/browser.cpp:3055
 #, c++-format
 msgid "{} s"
 msgstr "{} s"
 
-#: src/views/src/browser.cpp:2974
+#: src/views/src/browser.cpp:3058
 #, c++-format
 msgid "{} min"
 msgstr "{} min"
 
-#: src/views/src/browser.cpp:2976
+#: src/views/src/browser.cpp:3060
 #, c++-format
 msgid "{} h {} min"
 msgstr "{} h {} min"
 
-#: src/views/src/browser.cpp:2992
+#: src/views/src/browser.cpp:3076
 #, c++-format
 msgid "Restoring {} of {} items"
 msgstr "A restaurar {} de {} itens"
 
-#: src/views/src/browser.cpp:2997
+#: src/views/src/browser.cpp:3081
 #, c++-format
 msgid "Moving {} of {} items to the trash"
 msgstr "A mover {} de {} itens para o Lixo"
 
-#: src/views/src/browser.cpp:3010
+#: src/views/src/browser.cpp:3094
 #, c++-format
 msgid "Emptying the trash: {} of {} files and folders"
 msgstr "A esvaziar o Lixo: {} de {} ficheiros e pastas"
 
-#: src/views/src/browser.cpp:3012
+#: src/views/src/browser.cpp:3096
 #, c++-format
 msgid "Deleting {} of {} files and folders"
 msgstr "A eliminar {} de {} ficheiros e pastas"
 
-#: src/views/src/browser.cpp:3022
+#: src/views/src/browser.cpp:3106
 #, c++-format
 msgid "Getting ready to compress {} item…"
 msgid_plural "Getting ready to compress {} items…"
 msgstr[0] "A preparar para comprimir {} item…"
 msgstr[1] "A preparar para comprimir {} itens…"
 
-#: src/views/src/browser.cpp:3024
+#: src/views/src/browser.cpp:3108
 #, c++-format
 msgid "Compressing {} file into “{}” · {} of {}"
 msgid_plural "Compressing {} files into “{}” · {} of {}"
 msgstr[0] "A comprimir {} ficheiro para “{}” · {} de {}"
 msgstr[1] "A comprimir {} ficheiros para “{}” · {} de {}"
 
-#: src/views/src/browser.cpp:3032
+#: src/views/src/browser.cpp:3116
 #, c++-format
 msgid "Making {} of {} links"
 msgstr "A criar {} de {} ligações"
 
-#: src/views/src/browser.cpp:3050
+#: src/views/src/browser.cpp:3134
 #, c++-format
 msgid " · {}/s · {} left"
 msgstr " · {}/s · faltam {}"
 
-#: src/views/src/browser.cpp:3058
+#: src/views/src/browser.cpp:3142
 #, c++-format
 msgid "Moving {} of {} items"
 msgstr "A mover {} de {} itens"
 
-#: src/views/src/browser.cpp:3085
+#: src/views/src/browser.cpp:3169
 msgid "Cancelled; server still receiving file, will remove when finished"
 msgstr ""
 "Cancelado; o servidor ainda está a receber o ficheiro, que será removido no "
 "fim"
 
-#: src/views/src/browser.cpp:3091
+#: src/views/src/browser.cpp:3175
 msgid "Done"
 msgstr "Concluído"
 
-#: src/views/src/browser.cpp:3280
+#: src/views/src/browser.cpp:3373
 msgid "Stopped: nothing extracted"
 msgstr "Interrompido: nada extraído"
 
-#: src/views/src/browser.cpp:3284
+#: src/views/src/browser.cpp:3377
 msgid ""
 "Stopped; the server is still receiving the file, which will be removed when "
 "it finishes"
@@ -2212,7 +2213,7 @@ msgstr ""
 "Interrompido; o servidor ainda está a receber o ficheiro, que será removido "
 "no fim"
 
-#: src/views/src/browser.cpp:3287
+#: src/views/src/browser.cpp:3380
 #, c++-format
 msgid ""
 "Stopped: {} file copied so far; the server is still receiving the current "
@@ -2227,441 +2228,441 @@ msgstr[1] ""
 "Interrompido: {} ficheiros copiados até agora; o servidor ainda está a "
 "receber o ficheiro atual, que será removido no fim"
 
-#: src/views/src/browser.cpp:3293
+#: src/views/src/browser.cpp:3386
 #, c++-format
 msgid "Stopped: {} file copied so far"
 msgid_plural "Stopped: {} files copied so far"
 msgstr[0] "Interrompido: {} ficheiro copiado até agora"
 msgstr[1] "Interrompido: {} ficheiros copiados até agora"
 
-#: src/views/src/browser.cpp:3295
+#: src/views/src/browser.cpp:3388
 #, c++-format
 msgid "Stopped: {} file moved so far"
 msgid_plural "Stopped: {} files moved so far"
 msgstr[0] "Interrompido: {} ficheiro movido até agora"
 msgstr[1] "Interrompido: {} ficheiros movidos até agora"
 
-#: src/views/src/browser.cpp:3298
+#: src/views/src/browser.cpp:3391
 #, c++-format
 msgid "{}; {} could not be: {}"
 msgstr "{}; erros: {} ({})"
 
-#: src/views/src/browser.cpp:3302 src/views/src/browser.cpp:3390
+#: src/views/src/browser.cpp:3395 src/views/src/browser.cpp:3483
 msgid "Nothing to do: every name was skipped"
 msgstr "Nada a fazer: todos os nomes foram ignorados"
 
-#: src/views/src/browser.cpp:3304
+#: src/views/src/browser.cpp:3397
 #, c++-format
 msgid "{} ({})"
 msgstr "{} ({})"
 
-#: src/views/src/browser.cpp:3310
+#: src/views/src/browser.cpp:3403
 #, c++-format
 msgid "{} · {} name changed to one the disk accepts"
 msgid_plural "{} · {} names changed to ones the disk accepts"
 msgstr[0] "{} · {} nome alterado para um que o disco aceita"
 msgstr[1] "{} · {} nomes alterados para outros que o disco aceita"
 
-#: src/views/src/browser.cpp:3317
+#: src/views/src/browser.cpp:3410
 #, c++-format
 msgid "{}; {} ({} more to check)"
 msgid_plural "{}; {} ({} more to check)"
 msgstr[0] "{}; {} (mais {} por verificar)"
 msgstr[1] "{}; {} (mais {} por verificar)"
 
-#: src/views/src/browser.cpp:3345
+#: src/views/src/browser.cpp:3438
 msgid "Stopped: no archive made"
 msgstr "Interrompido: nenhum arquivo criado"
 
-#: src/views/src/browser.cpp:3358
+#: src/views/src/browser.cpp:3451
 #, c++-format
 msgid "Made “{}”; {} left out: {}"
 msgstr "Criado “{}”; omitidos: {} ({})"
 
-#: src/views/src/browser.cpp:3362
+#: src/views/src/browser.cpp:3455
 #, c++-format
 msgid "Compressed {} file into “{}”"
 msgid_plural "Compressed {} files into “{}”"
 msgstr[0] "Comprimido {} ficheiro para “{}”"
 msgstr[1] "Comprimidos {} ficheiros para “{}”"
 
-#: src/views/src/browser.cpp:3382
+#: src/views/src/browser.cpp:3475
 #, c++-format
 msgid "Stopped: {} link made so far"
 msgid_plural "Stopped: {} links made so far"
 msgstr[0] "Interrompido: {} ligação criada até agora"
 msgstr[1] "Interrompido: {} ligações criadas até agora"
 
-#: src/views/src/browser.cpp:3386
+#: src/views/src/browser.cpp:3479
 #, c++-format
 msgid "Made {} link; {} could not be: {}"
 msgid_plural "Made {} links; {} could not be: {}"
 msgstr[0] "{} ligação criada; erros: {} ({})"
 msgstr[1] "{} ligações criadas; erros: {} ({})"
 
-#: src/views/src/browser.cpp:3392
+#: src/views/src/browser.cpp:3485
 #, c++-format
 msgid "Made {} link"
 msgid_plural "Made {} links"
 msgstr[0] "{} ligação criada"
 msgstr[1] "{} ligações criadas"
 
-#: src/views/src/browser.cpp:3430
+#: src/views/src/browser.cpp:3523
 #, c++-format
 msgid "Cannot read the link “{}”"
 msgstr "Não é possível ler a ligação “{}”"
 
-#: src/views/src/browser.cpp:3433
+#: src/views/src/browser.cpp:3526
 #, c++-format
 msgid "“{}” leads to {}, which is not there"
 msgstr "“{}” leva a {}, que não existe"
 
-#: src/views/src/browser.cpp:3437
+#: src/views/src/browser.cpp:3530
 #, c++-format
 msgid "“{}” leads to {}, which cannot be reached"
 msgstr "“{}” leva a {}, que não está acessível"
 
-#: src/views/src/browser.cpp:3464 src/views/src/browser.cpp:3480
+#: src/views/src/browser.cpp:3557 src/views/src/browser.cpp:3573
 #, c++-format
 msgid "Making {} link…"
 msgid_plural "Making {} links…"
 msgstr[0] "A criar {} ligação…"
 msgstr[1] "A criar {} ligações…"
 
-#: src/views/src/browser.cpp:3536
+#: src/views/src/browser.cpp:3629
 msgid "Getting ready to compress…"
 msgstr "A preparar para comprimir…"
 
-#: src/views/src/browser.cpp:3545
+#: src/views/src/browser.cpp:3638
 #, c++-format
 msgid "“{}”"
 msgstr "“{}”"
 
-#: src/views/src/browser.cpp:3553
+#: src/views/src/browser.cpp:3646
 #, c++-format
 msgid "{} with {} darktable sidecar"
 msgid_plural "{} with {} darktable sidecars"
 msgstr[0] "{} com {} ficheiro auxiliar do darktable"
 msgstr[1] "{} com {} ficheiros auxiliares do darktable"
 
-#: src/views/src/browser.cpp:3566
+#: src/views/src/browser.cpp:3659
 #, c++-format
 msgid "Stopped: {} moved to the trash so far"
 msgstr "Interrompido: movidos para o Lixo até agora: {}"
 
-#: src/views/src/browser.cpp:3568
+#: src/views/src/browser.cpp:3661
 #, c++-format
 msgid "{} moved to the trash; {} could not be: {}"
 msgstr "Movido para o Lixo: {}; erros: {} ({})"
 
-#: src/views/src/browser.cpp:3572 src/views/src/undo.cpp:71
+#: src/views/src/browser.cpp:3665 src/views/src/undo.cpp:71
 #, c++-format
 msgid "{} moved to the trash"
 msgstr "Movido para o Lixo: {}"
 
-#: src/views/src/browser.cpp:3619
+#: src/views/src/browser.cpp:3712
 #, c++-format
 msgid "Stopped: {} restored so far"
 msgstr "Interrompido: restaurados até agora: {}"
 
-#: src/views/src/browser.cpp:3621
+#: src/views/src/browser.cpp:3714
 #, c++-format
 msgid "Restored {}; {} could not be: {}"
 msgstr "Restaurado: {}; erros: {} ({})"
 
-#: src/views/src/browser.cpp:3625
+#: src/views/src/browser.cpp:3718
 msgid "Nothing restored: every name was skipped"
 msgstr "Nada restaurado: todos os nomes foram ignorados"
 
-#: src/views/src/browser.cpp:3627
+#: src/views/src/browser.cpp:3720
 #, c++-format
 msgid "Restored {}"
 msgstr "Restaurado: {}"
 
-#: src/views/src/browser.cpp:3638
+#: src/views/src/browser.cpp:3731
 #, c++-format
 msgid "Stopped: {} deleted so far"
 msgstr "Interrompido: eliminados até agora: {}"
 
-#: src/views/src/browser.cpp:3640
+#: src/views/src/browser.cpp:3733
 #, c++-format
 msgid "Deleted {}; {} could not be: {}"
 msgstr "Eliminado: {}; erros: {} ({})"
 
-#: src/views/src/browser.cpp:3644
+#: src/views/src/browser.cpp:3737
 #, c++-format
 msgid "Emptied the trash: {} deleted{}"
 msgstr "Lixo esvaziado: eliminado {}{}"
 
-#: src/views/src/browser.cpp:3646
+#: src/views/src/browser.cpp:3739
 #, c++-format
 msgid "Deleted {} permanently{}"
 msgstr "Eliminado permanentemente: {}{}"
 
-#: src/views/src/browser.cpp:3683
+#: src/views/src/browser.cpp:3776
 #, c++-format
 msgid "{} replaced file cannot be brought back"
 msgid_plural "{} replaced files cannot be brought back"
 msgstr[0] "Não é possível recuperar {} ficheiro substituído"
 msgstr[1] "Não é possível recuperar {} ficheiros substituídos"
 
-#: src/views/src/browser.cpp:3689
+#: src/views/src/browser.cpp:3782
 #, c++-format
 msgid "{} name inside a folder stays changed"
 msgid_plural "{} names inside folders stay changed"
 msgstr[0] "{} nome dentro de uma pasta continua alterado"
 msgstr[1] "{} nomes dentro de pastas continuam alterados"
 
-#: src/views/src/browser.cpp:3803
+#: src/views/src/browser.cpp:3896
 #, c++-format
 msgid "Undone: {}"
 msgstr "Anulado: {}"
 
-#: src/views/src/browser.cpp:3804
+#: src/views/src/browser.cpp:3897
 #, c++-format
 msgid "Redone: {}"
 msgstr "Refeito: {}"
 
-#: src/views/src/browser.cpp:3825 src/views/src/browser.cpp:3842
+#: src/views/src/browser.cpp:3918 src/views/src/browser.cpp:3935
 msgid "Still undoing the last one"
 msgstr "A anular ainda a última"
 
-#: src/views/src/browser.cpp:3827
+#: src/views/src/browser.cpp:3920
 msgid "Nothing to undo"
 msgstr "Nada para anular"
 
-#: src/views/src/browser.cpp:3844
+#: src/views/src/browser.cpp:3937
 msgid "Nothing to redo"
 msgstr "Nada para refazer"
 
-#: src/views/src/browser.cpp:3922
+#: src/views/src/browser.cpp:4015
 #, c++-format
 msgid "{} and {} more"
 msgstr "{} e mais {}"
 
-#: src/views/src/browser.cpp:3932
+#: src/views/src/browser.cpp:4025
 #, c++-format
 msgid "Allow “{}” to run?"
 msgstr "Permitir que “{}” seja executado?"
 
-#: src/views/src/browser.cpp:3933
+#: src/views/src/browser.cpp:4026
 msgid "It is a program, and it has not been allowed to run yet."
 msgstr "É um programa e ainda não lhe foi permitido ser executado."
 
-#: src/views/src/browser.cpp:3934
+#: src/views/src/browser.cpp:4027
 msgid "Allow and Run"
 msgstr "Permitir e executar"
 
-#: src/views/src/browser.cpp:3940
+#: src/views/src/browser.cpp:4033
 msgid "Run only programs you trust: they run with your permissions."
 msgstr ""
 "Execute apenas programas em que confie: são executados com as suas "
 "permissões."
 
-#: src/views/src/browser.cpp:3980
+#: src/views/src/browser.cpp:4073
 msgid "A permanent delete cannot be undone"
 msgstr "Uma eliminação permanente não pode ser anulada"
 
-#: src/views/src/browser.cpp:4050
+#: src/views/src/browser.cpp:4143
 #, c++-format
 msgid "“{}” has changed since it was made: not undone"
 msgstr "“{}” foi alterado desde que foi criado: não anulado"
 
-#: src/views/src/browser.cpp:4145
+#: src/views/src/browser.cpp:4239
 msgid "Not available in search results. Use Show in Folder first."
 msgstr ""
 "Não disponível nos resultados da pesquisa. Use primeiro “Mostrar na pasta”."
 
-#: src/views/src/browser.cpp:4155 src/views/src/browser.cpp:9322
-#: src/views/src/browser.cpp:9624
+#: src/views/src/browser.cpp:4249 src/views/src/browser.cpp:9598
+#: src/views/src/browser.cpp:9903
 msgid "The trash only gives back: right click, Restore"
 msgstr "O Lixo só devolve: clique direito, Restaurar"
 
 #. TRANSLATORS: the name a new folder gets.
-#: src/views/src/browser.cpp:4262
+#: src/views/src/browser.cpp:4356
 msgctxt "file name"
 msgid "New Folder"
 msgstr "Pasta nova"
 
-#: src/views/src/browser.cpp:4280
+#: src/views/src/browser.cpp:4374
 #, c++-format
 msgid "Cannot make a folder in {}: {}"
 msgstr "Não é possível criar uma pasta em {}: {}"
 
 #. TRANSLATORS: the name a new empty file gets.
-#: src/views/src/browser.cpp:4302
+#: src/views/src/browser.cpp:4396
 msgctxt "file name"
 msgid "New File"
 msgstr "Ficheiro novo"
 
-#: src/views/src/browser.cpp:4361 src/views/src/browser_palette.cpp:186
+#: src/views/src/browser.cpp:4455 src/views/src/browser_palette.cpp:186
 msgid "Restore"
 msgstr "Restaurar"
 
-#: src/views/src/browser.cpp:4366 src/views/src/browser.cpp:4569
+#: src/views/src/browser.cpp:4460 src/views/src/browser.cpp:4663
 #: src/views/src/browser_palette.cpp:183
 msgid "Delete Permanently…"
 msgstr "Eliminar permanentemente…"
 
-#: src/views/src/browser.cpp:4397
+#: src/views/src/browser.cpp:4491
 msgid "Open With"
 msgstr "Abrir com"
 
-#: src/views/src/browser.cpp:4399
+#: src/views/src/browser.cpp:4493
 msgid "Looking for applications…"
 msgstr "A procurar aplicações…"
 
-#: src/views/src/browser.cpp:4435 src/views/src/browser_palette.cpp:429
+#: src/views/src/browser.cpp:4529 src/views/src/browser_palette.cpp:429
 #: src/views/src/browser_palette.cpp:520
 #, c++-format
 msgid "{} (default)"
 msgstr "{} (predefinida)"
 
-#: src/views/src/browser.cpp:4443
+#: src/views/src/browser.cpp:4537
 msgid "No applications"
 msgstr "Sem aplicações"
 
-#: src/views/src/browser.cpp:4449 src/views/src/browser_palette.cpp:101
+#: src/views/src/browser.cpp:4543 src/views/src/browser_palette.cpp:101
 msgid "Set Default Application…"
 msgstr "Definir aplicação predefinida…"
 
-#: src/views/src/browser.cpp:4464 src/views/src/browser_palette.cpp:143
+#: src/views/src/browser.cpp:4558 src/views/src/browser_palette.cpp:143
 msgid "Show in Folder"
 msgstr "Mostrar na pasta"
 
-#: src/views/src/browser.cpp:4472
+#: src/views/src/browser.cpp:4566
 msgid "Extract Here"
 msgstr "Extrair aqui"
 
-#: src/views/src/browser.cpp:4489
+#: src/views/src/browser.cpp:4583
 msgid "Open in Other Pane"
 msgstr "Abrir no outro painel"
 
-#: src/views/src/browser.cpp:4489
+#: src/views/src/browser.cpp:4583
 msgid "Open in Split View"
 msgstr "Abrir na vista dividida"
 
-#: src/views/src/browser.cpp:4493 src/views/src/browser.cpp:4661
+#: src/views/src/browser.cpp:4587 src/views/src/browser.cpp:4755
 #: src/views/src/browser_palette.cpp:118
 msgid "Open in Terminal"
 msgstr "Abrir no terminal"
 
-#: src/views/src/browser.cpp:4531 src/views/src/browser_palette.cpp:173
+#: src/views/src/browser.cpp:4625 src/views/src/browser_palette.cpp:173
 msgid "Allow Running as Program"
 msgstr "Permitir executar como programa"
 
-#: src/views/src/browser.cpp:4531 src/views/src/browser_palette.cpp:173
+#: src/views/src/browser.cpp:4625 src/views/src/browser_palette.cpp:173
 msgid "Stop Running as Program"
 msgstr "Impedir executar como programa"
 
-#: src/views/src/browser.cpp:4537
+#: src/views/src/browser.cpp:4631
 msgid "Compress to .zip"
 msgstr "Comprimir para .zip"
 
-#: src/views/src/browser.cpp:4538
+#: src/views/src/browser.cpp:4632
 msgid "Compress to .tar.gz"
 msgstr "Comprimir para .tar.gz"
 
-#: src/views/src/browser.cpp:4540 src/views/src/browser.cpp:4803
+#: src/views/src/browser.cpp:4634 src/views/src/browser.cpp:4897
 #: src/views/src/browser_palette.cpp:150 src/views/src/shortcuts.cpp:367
 msgid "Copy"
 msgstr "Copiar"
 
-#: src/views/src/browser.cpp:4542 src/views/src/browser_palette.cpp:152
+#: src/views/src/browser.cpp:4636 src/views/src/browser_palette.cpp:152
 msgid "Cut"
 msgstr "Cortar"
 
-#: src/views/src/browser.cpp:4545 src/views/src/browser.cpp:4668
-#: src/views/src/browser.cpp:4703 src/views/src/browser_palette.cpp:121
+#: src/views/src/browser.cpp:4639 src/views/src/browser.cpp:4762
+#: src/views/src/browser.cpp:4797 src/views/src/browser_palette.cpp:121
 msgid "Copy Path"
 msgstr "Copiar caminho"
 
-#: src/views/src/browser.cpp:4549 src/views/src/browser.cpp:4642
+#: src/views/src/browser.cpp:4643 src/views/src/browser.cpp:4736
 #: src/views/src/browser_palette.cpp:163
 msgid "Paste"
 msgstr "Colar"
 
-#: src/views/src/browser.cpp:4553 src/views/src/browser_palette.cpp:156
+#: src/views/src/browser.cpp:4647 src/views/src/browser_palette.cpp:156
 msgid "Create Link"
 msgstr "Criar ligação"
 
-#: src/views/src/browser.cpp:4556 src/views/src/browser_palette.cpp:159
+#: src/views/src/browser.cpp:4650 src/views/src/browser_palette.cpp:159
 msgid "Go to Link Target"
 msgstr "Ir para o destino da ligação"
 
-#: src/views/src/browser.cpp:4563 src/views/src/browser_palette.cpp:167
+#: src/views/src/browser.cpp:4657 src/views/src/browser_palette.cpp:167
 msgid "Batch Rename…"
 msgstr "Renomear em lote…"
 
-#: src/views/src/browser.cpp:4566 src/views/src/browser_palette.cpp:179
+#: src/views/src/browser.cpp:4660 src/views/src/browser_palette.cpp:179
 #, fuzzy
 #| msgid "Delete Permanently…"
 msgid "Delete from Server…"
 msgstr "Eliminar permanentemente…"
 
-#: src/views/src/browser.cpp:4567 src/views/src/browser_palette.cpp:180
+#: src/views/src/browser.cpp:4661 src/views/src/browser_palette.cpp:180
 #: src/views/src/disk_usage_panel.cpp:1001
 msgid "Move to Trash"
 msgstr "Mover para o Lixo"
 
-#: src/views/src/browser.cpp:4583 src/views/src/browser_palette.cpp:139
+#: src/views/src/browser.cpp:4677 src/views/src/browser_palette.cpp:139
 #: src/views/src/pick_bar.cpp:137 src/views/src/pick_bar.cpp:218
 msgid "New Folder"
 msgstr "Nova pasta"
 
-#: src/views/src/browser.cpp:4592
+#: src/views/src/browser.cpp:4686
 msgid "Empty File"
 msgstr "Ficheiro vazio"
 
-#: src/views/src/browser.cpp:4599
+#: src/views/src/browser.cpp:4693
 msgid "New File"
 msgstr "Novo ficheiro"
 
-#: src/views/src/browser.cpp:4697 src/views/src/browser_palette.cpp:147
+#: src/views/src/browser.cpp:4791 src/views/src/browser_palette.cpp:147
 msgid "Search Again"
 msgstr "Pesquisar novamente"
 
-#: src/views/src/browser.cpp:4752
+#: src/views/src/browser.cpp:4846
 msgid "Scripts"
 msgstr "Scripts"
 
-#: src/views/src/browser.cpp:4909 src/views/src/browser.cpp:5107
+#: src/views/src/browser.cpp:5003 src/views/src/browser.cpp:5201
 #, c++-format
 msgid "Renamed {} with {} darktable sidecar"
 msgid_plural "Renamed {} with {} darktable sidecars"
 msgstr[0] "Renomeado {} com {} ficheiro auxiliar do darktable"
 msgstr[1] "Renomeado {} com {} ficheiros auxiliares do darktable"
 
-#: src/views/src/browser.cpp:5113
+#: src/views/src/browser.cpp:5207
 #, c++-format
 msgid "Renamed {} item"
 msgid_plural "Renamed {} items"
 msgstr[0] "{} item renomeado"
 msgstr[1] "{} itens renomeados"
 
-#: src/views/src/browser.cpp:5116
+#: src/views/src/browser.cpp:5210
 #, c++-format
 msgid "{} darktable sidecar followed"
 msgid_plural "{} darktable sidecars followed"
 msgstr[0] "{} ficheiro auxiliar do darktable acompanhou-os"
 msgstr[1] "{} ficheiros auxiliares do darktable acompanharam-nos"
 
-#: src/views/src/browser.cpp:5339
+#: src/views/src/browser.cpp:5433
 #, c++-format
 msgid "{} folders no longer exist"
 msgid_plural "{} folders no longer exist"
 msgstr[0] "{} pasta já não existe"
 msgstr[1] "{} pastas já não existem"
 
-#: src/views/src/browser.cpp:5483
+#: src/views/src/browser.cpp:5577
 msgid "Sort By"
 msgstr "Ordenar por"
 
-#: src/views/src/browser.cpp:5505 src/views/src/details_view.cpp:37
+#: src/views/src/browser.cpp:5599 src/views/src/details_view.cpp:37
 msgid "Name"
 msgstr "Nome"
 
-#: src/views/src/browser.cpp:5506 src/views/src/details_view.cpp:37
+#: src/views/src/browser.cpp:5600 src/views/src/details_view.cpp:37
 #: src/views/src/info_pane.cpp:372 src/views/src/info_pane.cpp:375
 #: src/views/src/info_pane.cpp:520 src/views/src/info_pane.cpp:527
 #: src/views/src/quick_look.cpp:2013 src/views/src/quick_look.cpp:2072
@@ -2669,165 +2670,165 @@ msgstr "Nome"
 msgid "Size"
 msgstr "Tamanho"
 
-#: src/views/src/browser.cpp:5509 src/views/src/details_view.cpp:37
+#: src/views/src/browser.cpp:5603 src/views/src/details_view.cpp:37
 #: src/views/src/info_pane.cpp:553 src/views/src/quick_look.cpp:2017
 #: src/views/src/quick_look.cpp:2077 src/views/src/quick_look.cpp:2173
 msgid "Modified"
 msgstr "Modificação"
 
-#: src/views/src/browser.cpp:5510 src/views/src/details_view.cpp:38
+#: src/views/src/browser.cpp:5604 src/views/src/details_view.cpp:38
 msgid "Type"
 msgstr "Tipo"
 
-#: src/views/src/browser.cpp:5511 src/views/src/browser_palette.cpp:676
+#: src/views/src/browser.cpp:5605 src/views/src/browser_palette.cpp:676
 #: src/views/src/details_view.cpp:38 src/views/src/info_pane.cpp:500
 msgid "Folder"
 msgstr "Pasta"
 
-#: src/views/src/browser.cpp:5524
+#: src/views/src/browser.cpp:5618
 msgid "Ascending"
 msgstr "Ascendente"
 
-#: src/views/src/browser.cpp:5526
+#: src/views/src/browser.cpp:5620
 msgid "Descending"
 msgstr "Descendente"
 
-#: src/views/src/browser.cpp:5531 src/views/src/browser_palette.cpp:290
+#: src/views/src/browser.cpp:5625 src/views/src/browser_palette.cpp:290
 msgid "Forget This Folder's View"
 msgstr "Esquecer a vista desta pasta"
 
-#: src/views/src/browser.cpp:5547
+#: src/views/src/browser.cpp:5641
 msgid "Hidden files hidden"
 msgstr "Ficheiros ocultos: não são mostrados"
 
-#: src/views/src/browser.cpp:5547
+#: src/views/src/browser.cpp:5641
 msgid "Hidden files shown"
 msgstr "Ficheiros ocultos: são mostrados"
 
-#: src/views/src/browser.cpp:5942
+#: src/views/src/browser.cpp:6036
 msgid "Reset all settings?"
 msgstr "Repor todas as definições?"
 
-#: src/views/src/browser.cpp:5943
+#: src/views/src/browser.cpp:6037
 msgid "Every key set here goes back to config.toml or its default."
 msgstr ""
 "Todas as chaves definidas aqui voltam ao valor de config.toml ou ao "
 "predefinido."
 
-#: src/views/src/browser.cpp:5944
+#: src/views/src/browser.cpp:6038
 msgid "Reset"
 msgstr "Repor"
 
-#: src/views/src/browser.cpp:5951
+#: src/views/src/browser.cpp:6045
 msgid "settings.toml is deleted; config.toml stays as it is."
 msgstr "settings.toml é eliminado; config.toml fica como está."
 
-#: src/views/src/browser.cpp:5963
+#: src/views/src/browser.cpp:6057
 #, c++-format
 msgid "{} does not exist"
 msgstr "{} não existe"
 
-#: src/views/src/browser.cpp:7301
+#: src/views/src/browser.cpp:7395
 #, c++-format
 msgid "“{}” cannot go into itself"
 msgstr "“{}” não pode ir para dentro de si próprio"
 
-#: src/views/src/browser.cpp:7307
+#: src/views/src/browser.cpp:7401
 msgid "Already here"
 msgstr "Já está aqui"
 
-#: src/views/src/browser.cpp:7392 src/views/src/browser.cpp:7482
-#: src/views/src/browser.cpp:7518 src/views/src/browser.cpp:7578
+#: src/views/src/browser.cpp:7486 src/views/src/browser.cpp:7576
+#: src/views/src/browser.cpp:7612 src/views/src/browser.cpp:7672
 msgid "Nothing could be read from the drop"
 msgstr "Não foi possível ler nada do que foi largado"
 
-#: src/views/src/browser.cpp:7481
+#: src/views/src/browser.cpp:7575
 msgid "Only files can be dropped"
 msgstr "Só é possível largar ficheiros"
 
 #. TRANSLATORS: the name of a file made from text dropped from another program.
-#: src/views/src/browser.cpp:7503 src/views/src/browser.cpp:7529
+#: src/views/src/browser.cpp:7597 src/views/src/browser.cpp:7623
 msgctxt "file name"
 msgid "Dropped text"
 msgstr "Texto largado"
 
 #. TRANSLATORS: the name of a file made from a picture dropped from another program.
-#: src/views/src/browser.cpp:7526
+#: src/views/src/browser.cpp:7620
 msgctxt "file name"
 msgid "Dropped image"
 msgstr "Imagem largada"
 
-#: src/views/src/browser.cpp:7582
+#: src/views/src/browser.cpp:7676
 #, c++-format
 msgid "The drop is larger than {} MiB"
 msgstr "O que foi largado tem mais de {} MiB"
 
-#: src/views/src/browser.cpp:7586
+#: src/views/src/browser.cpp:7680
 msgid "The program dropping it did not send it in time"
 msgstr "O programa de origem não enviou os dados a tempo"
 
-#: src/views/src/browser.cpp:7589
+#: src/views/src/browser.cpp:7683
 msgid "The dropped image is in a format Nordend does not know"
 msgstr "A imagem largada está num formato que o Nordend não conhece"
 
-#: src/views/src/browser.cpp:7597
+#: src/views/src/browser.cpp:7691
 #, c++-format
 msgid "Cannot save the drop in {}: {}"
 msgstr "Não é possível guardar o que foi largado em {}: {}"
 
-#: src/views/src/browser.cpp:7696
+#: src/views/src/browser.cpp:7790
 msgid "Move Here"
 msgstr "Mover para aqui"
 
-#: src/views/src/browser.cpp:7702
+#: src/views/src/browser.cpp:7796
 msgid "Copy Here"
 msgstr "Copiar para aqui"
 
-#: src/views/src/browser.cpp:7708
+#: src/views/src/browser.cpp:7802
 msgid "Link Here"
 msgstr "Ligar aqui"
 
-#: src/views/src/browser.cpp:7739 src/views/src/browser.cpp:7988
+#: src/views/src/browser.cpp:7833 src/views/src/browser.cpp:8082
 msgid "Already in the sidebar"
 msgstr "Já está no painel lateral"
 
-#: src/views/src/browser.cpp:7885 src/views/src/browser.cpp:7947
+#: src/views/src/browser.cpp:7979 src/views/src/browser.cpp:8041
 #, c++-format
 msgid "Renamed “{}” in the sidebar"
 msgstr "“{}” renomeado no painel lateral"
 
-#: src/views/src/browser.cpp:7903
+#: src/views/src/browser.cpp:7997
 #, c++-format
 msgid "The bookmark now opens “{}”"
 msgstr "O marcador agora abre “{}”"
 
-#: src/views/src/browser.cpp:7974
+#: src/views/src/browser.cpp:8068
 #, c++-format
 msgid "The sidebar could not be changed: {}"
 msgstr "Não foi possível alterar o painel lateral: {}"
 
-#: src/views/src/browser.cpp:7977
+#: src/views/src/browser.cpp:8071
 #, c++-format
 msgid "“{}” added to the sidebar"
 msgstr "“{}” adicionado ao painel lateral"
 
-#: src/views/src/browser.cpp:7980
+#: src/views/src/browser.cpp:8074
 #, c++-format
 msgid "{} folders added to the sidebar"
 msgid_plural "{} folders added to the sidebar"
 msgstr[0] "{} pasta adicionada ao painel lateral"
 msgstr[1] "{} pastas adicionadas ao painel lateral"
 
-#: src/views/src/browser.cpp:7984
+#: src/views/src/browser.cpp:8078
 #, c++-format
 msgid "“{}” removed from the sidebar"
 msgstr "“{}” removido do painel lateral"
 
-#: src/views/src/browser.cpp:7990
+#: src/views/src/browser.cpp:8084
 msgid "Only folders go in the sidebar"
 msgstr "Só as pastas vão para o painel lateral"
 
-#: src/views/src/browser.cpp:8006 src/views/src/browser.cpp:8072
+#: src/views/src/browser.cpp:8100 src/views/src/browser.cpp:8166
 #, c++-format
 msgid ""
 "Cannot open “{}”: install gvfs-mtp (or gvfs-backends on Debian and Ubuntu)"
@@ -2835,7 +2836,7 @@ msgstr ""
 "Não é possível abrir “{}”: instale o gvfs-mtp (ou gvfs-backends no Debian e "
 "no Ubuntu)"
 
-#: src/views/src/browser.cpp:8051
+#: src/views/src/browser.cpp:8145
 msgid ""
 "gvfs is not available: install gvfs and gvfs-mtp (or gvfs-backends on Debian "
 "and Ubuntu)"
@@ -2843,7 +2844,7 @@ msgstr ""
 "O gvfs não está disponível: instale o gvfs e o gvfs-mtp (ou gvfs-backends no "
 "Debian e no Ubuntu)"
 
-#: src/views/src/browser.cpp:8056
+#: src/views/src/browser.cpp:8150
 msgid ""
 "gvfs is not available: install gvfs and gvfs-gphoto2 (or gvfs-backends on "
 "Debian and Ubuntu)"
@@ -2851,14 +2852,14 @@ msgstr ""
 "O gvfs não está disponível: instale o gvfs e o gvfs-gphoto2 (ou gvfs-"
 "backends no Debian e no Ubuntu)"
 
-#: src/views/src/browser.cpp:8060
+#: src/views/src/browser.cpp:8154
 msgid ""
 "gvfs is not available: install the gvfs package to connect to network shares"
 msgstr ""
 "O gvfs não está disponível: instale o pacote gvfs para se ligar a partilhas "
 "de rede"
 
-#: src/views/src/browser.cpp:8064
+#: src/views/src/browser.cpp:8158
 msgid ""
 "gvfs-fuse is not available: install gvfs-fuse to open phones and cameras as "
 "folders"
@@ -2866,7 +2867,7 @@ msgstr ""
 "O gvfs-fuse não está disponível: instale o gvfs-fuse para abrir telemóveis e "
 "câmaras como pastas"
 
-#: src/views/src/browser.cpp:8068
+#: src/views/src/browser.cpp:8162
 msgid ""
 "gvfs-fuse is not available: install gvfs-fuse to open network shares as "
 "folders"
@@ -2874,7 +2875,7 @@ msgstr ""
 "O gvfs-fuse não está disponível: instale o gvfs-fuse para abrir partilhas de "
 "rede como pastas"
 
-#: src/views/src/browser.cpp:8078
+#: src/views/src/browser.cpp:8172
 #, c++-format
 msgid ""
 "Cannot open “{}”: install gvfs-gphoto2 (or gvfs-backends on Debian and "
@@ -2883,7 +2884,7 @@ msgstr ""
 "Não é possível abrir “{}”: instale o gvfs-gphoto2 (ou gvfs-backends no "
 "Debian e no Ubuntu)"
 
-#: src/views/src/browser.cpp:8084
+#: src/views/src/browser.cpp:8178
 #, c++-format
 msgid ""
 "Cannot connect to “{}”: install gvfs-smb (or gvfs-backends) for smb shares"
@@ -2891,44 +2892,44 @@ msgstr ""
 "Não é possível ligar a “{}”: instale o gvfs-smb (ou gvfs-backends) para "
 "partilhas smb"
 
-#: src/views/src/browser.cpp:8087
+#: src/views/src/browser.cpp:8181
 #, c++-format
 msgid "Cannot connect to “{}”: install gvfs-backends for {} shares"
 msgstr "Não é possível ligar a “{}”: instale o gvfs-backends para partilhas {}"
 
-#: src/views/src/browser.cpp:8092
+#: src/views/src/browser.cpp:8186
 #, c++-format
 msgid "“{}” did not respond: unlock it and check the USB cable"
 msgstr "“{}” não respondeu: desbloqueie-o e verifique o cabo USB"
 
-#: src/views/src/browser.cpp:8094
+#: src/views/src/browser.cpp:8188
 #, c++-format
 msgid "“{}” did not respond: check the address and network connection"
 msgstr "“{}” não respondeu: verifique o endereço e a ligação de rede"
 
-#: src/views/src/browser.cpp:8097
+#: src/views/src/browser.cpp:8191
 #, c++-format
 msgid "Sign-in to “{}” was rejected: check your username and password"
 msgstr ""
 "Início de sessão em “{}” rejeitado: verifique o nome de utilizador e a "
 "palavra-passe"
 
-#: src/views/src/browser.cpp:8100 src/views/src/browser.cpp:8353
+#: src/views/src/browser.cpp:8194 src/views/src/browser.cpp:8447
 #, c++-format
 msgid "Connection to “{}” cancelled"
 msgstr "Ligação a “{}” cancelada"
 
-#: src/views/src/browser.cpp:8103
+#: src/views/src/browser.cpp:8197
 #, c++-format
 msgid "“{}” has an invalid network address"
 msgstr "“{}” tem um endereço de rede inválido"
 
-#: src/views/src/browser.cpp:8104
+#: src/views/src/browser.cpp:8198
 #, c++-format
 msgid "Cannot connect to “{}”: {}"
 msgstr "Não é possível ligar a “{}”: {}"
 
-#: src/views/src/browser.cpp:8108
+#: src/views/src/browser.cpp:8202
 msgid ""
 "The phone is in use by another program: close it or unmount the phone there "
 "first"
@@ -2936,7 +2937,7 @@ msgstr ""
 "Outro programa está a usar o telemóvel: feche-o ou desmonte primeiro o "
 "telemóvel nesse programa"
 
-#: src/views/src/browser.cpp:8113
+#: src/views/src/browser.cpp:8207
 msgid ""
 "The camera is in use by another program: close it or unmount the camera "
 "there first"
@@ -2944,24 +2945,24 @@ msgstr ""
 "Outro programa está a usar a câmara: feche-o ou desmonte primeiro a câmara "
 "nesse programa"
 
-#: src/views/src/browser.cpp:8116 src/views/src/browser.cpp:8415
-#: src/views/src/browser.cpp:8959 src/views/src/browser.cpp:8995
-#: src/views/src/browser.cpp:9039
+#: src/views/src/browser.cpp:8210 src/views/src/browser.cpp:8524
+#: src/views/src/browser.cpp:9235 src/views/src/browser.cpp:9271
+#: src/views/src/browser.cpp:9315
 #, c++-format
 msgid "“{}” is in use: close the files open from it"
 msgstr "“{}” está em uso: feche os ficheiros abertos a partir dele"
 
-#: src/views/src/browser.cpp:8119
+#: src/views/src/browser.cpp:8213
 #, c++-format
 msgid "Could not connect to “{}”"
 msgstr "Não foi possível ligar a “{}”"
 
-#: src/views/src/browser.cpp:8120
+#: src/views/src/browser.cpp:8214
 #, c++-format
 msgid "Could not connect to “{}”: {}"
 msgstr "Não foi possível ligar a “{}”: {}"
 
-#: src/views/src/browser.cpp:8173
+#: src/views/src/browser.cpp:8267
 msgid ""
 "Write an address as smb://server/share, sftp://user@server/folder or "
 "nextcloud://user@server"
@@ -2969,52 +2970,52 @@ msgstr ""
 "Escreva o endereço como smb://server/share, sftp://user@server/folder ou "
 "nextcloud://user@server"
 
-#: src/views/src/browser.cpp:8388 src/views/src/browser.cpp:8944
+#: src/views/src/browser.cpp:8482 src/views/src/browser.cpp:9220
 #, c++-format
 msgid "“{}” cannot be unmounted while a file operation is using it"
 msgstr ""
 "Não é possível desmontar “{}” enquanto uma operação de ficheiros o estiver a "
 "usar"
 
-#: src/views/src/browser.cpp:8390
+#: src/views/src/browser.cpp:8484
 #, c++-format
 msgid "“{}” cannot be disconnected while a file operation is using it"
 msgstr ""
 "Não é possível desligar “{}” enquanto uma operação de ficheiros o estiver a "
 "usar"
 
-#: src/views/src/browser.cpp:8420
+#: src/views/src/browser.cpp:8529
 #, c++-format
 msgid "“{}” could not be disconnected"
 msgstr "Não foi possível desligar “{}”"
 
-#: src/views/src/browser.cpp:8421
+#: src/views/src/browser.cpp:8530
 #, c++-format
 msgid "“{}” could not be disconnected: {}"
 msgstr "Não foi possível desligar “{}”: {}"
 
-#: src/views/src/browser.cpp:8439
+#: src/views/src/browser.cpp:8548
 #, c++-format
 msgid "“{}” disconnected"
 msgstr "“{}” desligado"
 
-#: src/views/src/browser.cpp:8518
+#: src/views/src/browser.cpp:8794
 #, c++-format
 msgid "“{}” is unlocked, but has no file system to open"
 msgstr ""
 "“{}” está desbloqueado, mas não tem nenhum sistema de ficheiros para abrir"
 
-#: src/views/src/browser.cpp:8527 src/views/src/browser.cpp:8834
+#: src/views/src/browser.cpp:8803 src/views/src/browser.cpp:9110
 #, c++-format
 msgid "Mounting “{}”…"
 msgstr "A montar “{}”…"
 
-#: src/views/src/browser.cpp:8536 src/views/src/browser.cpp:8843
+#: src/views/src/browser.cpp:8812 src/views/src/browser.cpp:9119
 #, c++-format
 msgid "“{}” could not be mounted: {}"
 msgstr "Não foi possível montar “{}”: {}"
 
-#: src/views/src/browser.cpp:8578
+#: src/views/src/browser.cpp:8854
 #, c++-format
 msgid ""
 "“{}” is read-only: it was not closed properly (Windows' chkdsk or ntfsfix -d "
@@ -3023,236 +3024,236 @@ msgstr ""
 "“{}” é só de leitura: não foi fechado corretamente (o chkdsk do Windows ou o "
 "ntfsfix -d corrigem-no)"
 
-#: src/views/src/browser.cpp:8581
+#: src/views/src/browser.cpp:8857
 #, c++-format
 msgid "“{}” mounted"
 msgstr "“{}” montado"
 
-#: src/views/src/browser.cpp:8597
+#: src/views/src/browser.cpp:8873
 msgid "This disk is already unlocked"
 msgstr "Este disco já está desbloqueado"
 
-#: src/views/src/browser.cpp:8598
+#: src/views/src/browser.cpp:8874
 msgid "This disk is no longer connected"
 msgstr "Este disco já não está ligado"
 
-#: src/views/src/browser.cpp:8618
+#: src/views/src/browser.cpp:8894
 #, c++-format
 msgid "“{}” is still being unlocked or locked"
 msgstr "“{}” ainda está a ser desbloqueado ou bloqueado"
 
-#: src/views/src/browser.cpp:8660
+#: src/views/src/browser.cpp:8936
 #, c++-format
 msgid "“{}” may be unlocked: udisks2 did not answer"
 msgstr "“{}” pode estar desbloqueado: o udisks2 não respondeu"
 
-#: src/views/src/browser.cpp:8668
+#: src/views/src/browser.cpp:8944
 msgid "Wrong passphrase"
 msgstr "Frase-passe incorreta"
 
-#: src/views/src/browser.cpp:8673
+#: src/views/src/browser.cpp:8949
 #, c++-format
 msgid "Could not be unlocked: {}"
 msgstr "Não foi possível desbloquear: {}"
 
-#: src/views/src/browser.cpp:8693
+#: src/views/src/browser.cpp:8969
 #, c++-format
 msgid "“{}” is still unlocked: {}"
 msgstr "“{}” continua desbloqueado: {}"
 
-#: src/views/src/browser.cpp:8725
+#: src/views/src/browser.cpp:9001
 msgid "The archive is empty"
 msgstr "O arquivo está vazio"
 
-#: src/views/src/browser.cpp:8760
+#: src/views/src/browser.cpp:9036
 msgid "Nothing here opens files"
 msgstr "Aqui nada abre ficheiros"
 
-#: src/views/src/browser.cpp:8769
+#: src/views/src/browser.cpp:9045
 #, c++-format
 msgid "Extracting “{}” to open it…"
 msgstr "A extrair “{}” para o abrir…"
 
-#: src/views/src/browser.cpp:8770
+#: src/views/src/browser.cpp:9046
 #, c++-format
 msgid "Extracting {} files to open them…"
 msgid_plural "Extracting {} files to open them…"
 msgstr[0] "A extrair {} ficheiro para o abrir…"
 msgstr[1] "A extrair {} ficheiros para os abrir…"
 
-#: src/views/src/browser.cpp:8802
+#: src/views/src/browser.cpp:9078
 msgid "Nothing could be extracted"
 msgstr "Não foi possível extrair nada"
 
-#: src/views/src/browser.cpp:8809
+#: src/views/src/browser.cpp:9085
 #, c++-format
 msgid "{} could not be opened: {}"
 msgid_plural "{} could not be opened: {}"
 msgstr[0] "Não foi possível abrir {} ficheiro: {}"
 msgstr[1] "Não foi possível abrir {} ficheiros: {}"
 
-#: src/views/src/browser.cpp:8848
+#: src/views/src/browser.cpp:9124
 #, c++-format
 msgid "“{}” mounted, read-only"
 msgstr "“{}” montado, só de leitura"
 
-#: src/views/src/browser.cpp:8962
+#: src/views/src/browser.cpp:9238
 #, c++-format
 msgid "“{}” could not be unmounted: {}"
 msgstr "Não foi possível desmontar “{}”: {}"
 
-#: src/views/src/browser.cpp:8964 src/views/src/browser.cpp:9044
+#: src/views/src/browser.cpp:9240 src/views/src/browser.cpp:9320
 #, c++-format
 msgid "“{}” unmounted"
 msgstr "“{}” desmontado"
 
-#: src/views/src/browser.cpp:8975
+#: src/views/src/browser.cpp:9251
 #, c++-format
 msgid "“{}” cannot be locked while a file operation is using it"
 msgstr ""
 "Não é possível bloquear “{}” enquanto uma operação de ficheiros o estiver a "
 "usar"
 
-#: src/views/src/browser.cpp:8998
+#: src/views/src/browser.cpp:9274
 #, c++-format
 msgid "“{}” could not be locked: {}"
 msgstr "Não foi possível bloquear “{}”: {}"
 
-#: src/views/src/browser.cpp:9000
+#: src/views/src/browser.cpp:9276
 #, c++-format
 msgid "“{}” locked"
 msgstr "“{}” bloqueado"
 
-#: src/views/src/browser.cpp:9012
+#: src/views/src/browser.cpp:9288
 #, c++-format
 msgid "“{}” cannot be ejected while a file operation is using it"
 msgstr ""
 "Não é possível ejetar “{}” enquanto uma operação de ficheiros o estiver a "
 "usar"
 
-#: src/views/src/browser.cpp:9019
+#: src/views/src/browser.cpp:9295
 #, c++-format
 msgid "Ejecting “{}”…"
 msgstr "A ejetar “{}”…"
 
-#: src/views/src/browser.cpp:9041
+#: src/views/src/browser.cpp:9317
 #, c++-format
 msgid "“{}” could not be ejected: {}"
 msgstr "Não foi possível ejetar “{}”: {}"
 
-#: src/views/src/browser.cpp:9046
+#: src/views/src/browser.cpp:9322
 #, c++-format
 msgid "“{}” can be unplugged now"
 msgstr "“{}” já pode ser desligado"
 
-#: src/views/src/browser.cpp:9344 src/views/src/browser.cpp:10347
+#: src/views/src/browser.cpp:9620 src/views/src/browser.cpp:10626
 msgid "A terminal cannot open inside an archive"
 msgstr "Não é possível abrir um terminal dentro de um arquivo"
 
-#: src/views/src/browser.cpp:9452
+#: src/views/src/browser.cpp:9728
 msgid "Nothing is being copied, moved or deleted"
 msgstr "Não está a ser copiado, movido nem eliminado nada"
 
-#: src/views/src/browser.cpp:9522 src/views/src/browser.cpp:9543
-#: src/views/src/browser.cpp:9645 src/views/src/browser.cpp:9909
-#: src/views/src/browser.cpp:10313 src/views/src/browser.cpp:10343
+#: src/views/src/browser.cpp:9801 src/views/src/browser.cpp:9822
+#: src/views/src/browser.cpp:9924 src/views/src/browser.cpp:10188
+#: src/views/src/browser.cpp:10592 src/views/src/browser.cpp:10622
 msgid "Restore it first to open it"
 msgstr "Restaure-o primeiro para o abrir"
 
-#: src/views/src/browser.cpp:9698
+#: src/views/src/browser.cpp:9977
 msgid "Save"
 msgstr "Guardar"
 
-#: src/views/src/browser.cpp:9700
+#: src/views/src/browser.cpp:9979
 msgid "Select"
 msgstr "Selecionar"
 
-#: src/views/src/browser.cpp:9908 src/views/src/browser.cpp:9993
+#: src/views/src/browser.cpp:10187 src/views/src/browser.cpp:10272
 msgid "Nothing can be saved in the trash"
 msgstr "Não é possível guardar nada no Lixo"
 
-#: src/views/src/browser.cpp:9914 src/views/src/browser.cpp:9997
+#: src/views/src/browser.cpp:10193 src/views/src/browser.cpp:10276
 msgid "Nothing can be saved inside an archive"
 msgstr "Não é possível guardar nada dentro de um arquivo"
 
-#: src/views/src/browser.cpp:9950
+#: src/views/src/browser.cpp:10229
 msgid "Choose a file"
 msgstr "Escolher um ficheiro"
 
-#: src/views/src/browser.cpp:9950
+#: src/views/src/browser.cpp:10229
 msgid "Choose files"
 msgstr "Escolher ficheiros"
 
-#: src/views/src/browser.cpp:9952
+#: src/views/src/browser.cpp:10231
 msgid "Folders cannot be chosen here, only files"
 msgstr "Aqui não é possível escolher pastas, apenas ficheiros"
 
-#: src/views/src/browser.cpp:9983
+#: src/views/src/browser.cpp:10262
 msgid "Type a name for the file"
 msgstr "Escreva um nome para o ficheiro"
 
-#: src/views/src/browser.cpp:9988
+#: src/views/src/browser.cpp:10267
 msgid "A name cannot hold “/”"
 msgstr "Um nome não pode conter “/”"
 
-#: src/views/src/browser.cpp:10009 src/views/src/browser.cpp:10200
+#: src/views/src/browser.cpp:10288 src/views/src/browser.cpp:10479
 #, c++-format
 msgid "Still waiting for {} to answer"
 msgstr "Ainda à espera de que {} responda"
 
-#: src/views/src/browser.cpp:10101 src/views/src/browser.cpp:10182
+#: src/views/src/browser.cpp:10380 src/views/src/browser.cpp:10461
 #, c++-format
 msgid "A folder named “{}” already exists"
 msgstr "Já existe uma pasta chamada “{}”"
 
-#: src/views/src/browser.cpp:10111
+#: src/views/src/browser.cpp:10390
 #, c++-format
 msgid "Replace “{}”?"
 msgstr "Substituir “{}”?"
 
-#: src/views/src/browser.cpp:10112
+#: src/views/src/browser.cpp:10391
 #, c++-format
 msgid "A file with this name is already in {}."
 msgstr "Já existe um ficheiro com este nome em {}."
 
-#: src/views/src/browser.cpp:10114 src/views/src/browser.cpp:10294
+#: src/views/src/browser.cpp:10393 src/views/src/browser.cpp:10573
 msgid "Replace"
 msgstr "Substituir"
 
-#: src/views/src/browser.cpp:10121
+#: src/views/src/browser.cpp:10400
 msgid "The application writes its file over it."
 msgstr "A aplicação escreve o seu ficheiro por cima."
 
-#: src/views/src/browser.cpp:10289
+#: src/views/src/browser.cpp:10568
 #, c++-format
 msgid "“{}” already in {}."
 msgstr "“{}” já está em {}."
 
-#: src/views/src/browser.cpp:10290
+#: src/views/src/browser.cpp:10569
 #, c++-format
 msgid "“{}” and {} more already in {}."
 msgstr "“{}” e mais {} já estão em {}."
 
-#: src/views/src/browser.cpp:10293
+#: src/views/src/browser.cpp:10572
 #, c++-format
 msgid "Replace a file?"
 msgid_plural "Replace {} files?"
 msgstr[0] "Substituir um ficheiro?"
 msgstr[1] "Substituir {} ficheiros?"
 
-#: src/views/src/browser.cpp:10300
+#: src/views/src/browser.cpp:10579
 msgid "The application writes its files over them."
 msgstr "A aplicação escreve os seus ficheiros por cima."
 
-#: src/views/src/browser.cpp:10308
+#: src/views/src/browser.cpp:10587
 msgid "Choose one file"
 msgstr "Escolha um ficheiro"
 
-#: src/views/src/browser.cpp:10308
+#: src/views/src/browser.cpp:10587
 msgid "Choose one folder"
 msgstr "Escolha uma pasta"
 
-#: src/views/src/browser.cpp:10317
+#: src/views/src/browser.cpp:10596
 msgid "What is inside an archive cannot be chosen"
 msgstr "Não é possível escolher o que está dentro de um arquivo"
 
@@ -3577,7 +3578,7 @@ msgstr "{} de {} correspondem"
 msgid "Nothing matches any more"
 msgstr "Já nada corresponde"
 
-#: src/views/src/command_palette.cpp:684 src/views/src/draw_helpers.cpp:28
+#: src/views/src/command_palette.cpp:684 src/views/src/draw_helpers.cpp:31
 #: src/views/src/settings_panel.cpp:1194
 msgid "No matches"
 msgstr "Sem correspondências"
@@ -3711,12 +3712,12 @@ msgstr[1] "{} ilegíveis"
 msgid "partial result"
 msgstr "resultado parcial"
 
-#: src/views/src/draw_helpers.cpp:31
+#: src/views/src/draw_helpers.cpp:35
 msgid "Unlock the phone and allow file transfer, then press F5"
 msgstr ""
 "Desbloqueie o telemóvel, permita a transferência de ficheiros e prima F5"
 
-#: src/views/src/draw_helpers.cpp:33
+#: src/views/src/draw_helpers.cpp:38
 msgid "Empty folder"
 msgstr "Pasta vazia"
 
