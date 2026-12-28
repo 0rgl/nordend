@@ -120,14 +120,7 @@ void answer_picture(int socket, int file, const protocol::Request& request, int 
     std::memcpy(bytes.data(), &response, sizeof(response));
     std::memcpy(bytes.data() + sizeof(response), detail.data(), detail.size());
     const Clock::time_point written = Clock::now();
-    const std::array<int, 1> fds{pixels};
-    static_cast<void>(
-        protocol::send_packet(socket, std::span{bytes}.first(sizeof(response) + detail.size()),
-                              pixels >= 0 ? std::span<const int>{fds} : std::span<const int>{}));
-    if (pixels >= 0) {
-        ::close(pixels);
-    }
-    if (traced != 0) {
+    if (traced != 0) {  // before the answer: this process is ended after it
         const auto ms = [](Clock::time_point from, Clock::time_point to) {
             return std::chrono::duration<double, std::milli>(to - from).count();
         };
@@ -140,6 +133,13 @@ void answer_picture(int socket, int file, const protocol::Request& request, int 
                      static_cast<double>(stages.preview_ms), static_cast<double>(stages.decode_ms),
                      static_cast<double>(stages.scale_ms), static_cast<double>(stages.turn_ms),
                      ms(made, written));
+    }
+    const std::array<int, 1> fds{pixels};
+    static_cast<void>(
+        protocol::send_packet(socket, std::span{bytes}.first(sizeof(response) + detail.size()),
+                              pixels >= 0 ? std::span<const int>{fds} : std::span<const int>{}));
+    if (pixels >= 0) {
+        ::close(pixels);
     }
 }
 
