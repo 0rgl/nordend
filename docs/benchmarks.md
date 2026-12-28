@@ -1310,6 +1310,18 @@ Columns, in milliseconds:
 - **+stat:** names plus type, size, date and link target for each entry, on one thread.
 - **sort:** sorting all entries by name (natural order, directories first).
 
+### 2026-12-28: memory given back after loading
+
+Anonymous memory of Nordend 3.4 s after opening 100,000 files of 1 byte, headless Weston at
+2560×1440, median of 3. "Before" is without this and the two changes below.
+
+| | before | after |
+|---|---:|---:|
+| C locale | 49.7 MB | 33.6 MB |
+| pl_PL | 59.1 MB | 43.1 MB |
+
+`malloc_trim` takes 0.5 ms there, once, after two seconds without input or frames.
+
 ### 2026-12-28: details read by several threads
 
 `load_directory()` into a sorted `Listing` on files of 1 byte in a Fedora 45 container, 8 worker

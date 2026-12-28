@@ -340,6 +340,24 @@ TEST_CASE("idle trim: browser schedules trim on quick look close, tab close and 
     REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
     CHECK_FALSE(browser.idle_trim_pending());
 
+    // Loading a large one does: its list outgrew several buffers (glibc only).
+    const std::filesystem::path large = dir.path / "large";
+    std::filesystem::create_directory(large);
+    for (std::size_t i = 0; i < Browser::kLargeFolderTrimThreshold; ++i) {
+        std::ofstream{large / std::to_string(i)};
+    }
+    {
+        Browser large_browser{loop, pool,  watcher,
+                              mime, [] {}, [](nordend::ui::CursorShape /*shape*/) {}};
+        large_browser.open(large);
+        REQUIRE(run_until(loop, [&] { return !large_browser.loading(); }));
+#ifdef __GLIBC__
+        CHECK(large_browser.idle_trim_pending());
+#else
+        CHECK_FALSE(large_browser.idle_trim_pending());
+#endif
+    }
+
     // Closing an open Quick Look schedules a trim (glibc only).
     nordend::ui::KeyEvent key;
     key.keysym = XKB_KEY_Down;
