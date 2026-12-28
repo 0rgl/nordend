@@ -18,6 +18,7 @@
 #include "nordend/core/worker_pool.hpp"
 #include "nordend/fs/directory_watcher.hpp"
 #include "nordend/fs/mime.hpp"
+#include "nordend/fs/trash.hpp"
 #include "nordend/views/browser.hpp"
 #include "nordend/views/conflict_dialog.hpp"
 #include "temp_dir.hpp"
@@ -757,4 +758,70 @@ TEST_CASE("undo: redo after an undo that only replaced files refuses cleanly and
     f.run(key(XKB_KEY_z, kCtrl));
     CHECK(f.message() != "Still undoing the last one");
     CHECK(listing(f.photos) == Names{"P1.ORF", "P1.ORF.xmp", "P2.ORF"});
+}
+
+namespace {
+
+std::string text_in(const fs::path& file) {
+    std::string text;
+    std::getline(std::ifstream{file}, text);
+    return text;
+}
+
+void write(const fs::path& file, const std::string& text) { std::ofstream{file} << text; }
+
+// Takes names in the photos (Ctrl+C or Ctrl+X) and pastes them into the album.
+void paste(Fixture& f, const Names& names, bool cut) {
+    const std::shared_ptr<Folder> photos = f.show(f.photos, names.front());
+    photos->select_band(names, {});
+    CHECK(f.press(key(cut ? XKB_KEY_x : XKB_KEY_c, kCtrl)));
+    f.show(f.album, "");
+    CHECK(f.press(key(XKB_KEY_v, kCtrl)));
+}
+
+}  // namespace
+
+TEST_CASE("undo: a sidecar that was there before the photo came stays, on redo as well") {
+    for (const bool move : {false, true}) {
+        CAPTURE(move);
+        Fixture f;
+        fs::remove(f.photos / "P1.ORF.xmp");
+        write(f.album / "P1.ORF.xmp", "theirs");
+        write(f.album / "P1_01.ORF.xmp", "theirs too");
+        paste(f, {"P1.ORF", "P2.ORF"}, move);
+        REQUIRE(f.settle());
+        write(f.album / "P2.ORF.xmp", "written since");
+        const Names before{"P1.ORF.xmp", "P1_01.ORF.xmp"};
+        const Names after{"P1.ORF", "P1.ORF.xmp", "P1_01.ORF.xmp", "P2.ORF", "P2.ORF.xmp"};
+        REQUIRE(listing(f.album) == after);
+        for (int round = 0; round < 2; ++round) {
+            CAPTURE(round);
+            f.run(key(XKB_KEY_z, kCtrl));
+            CHECK(listing(f.album) == before);
+            CHECK(text_in(f.album / "P1.ORF.xmp") == "theirs");
+            if (move) {
+                CHECK(listing(f.photos) == Names{"P1.ORF", "P2.ORF", "P2.ORF.xmp"});
+            } else {
+                CHECK(listing(f.trash / "files") == Names{"P1.ORF", "P2.ORF", "P2.ORF.xmp"});
+            }
+            f.run(key(XKB_KEY_Z, kCtrlShift));
+            CHECK(listing(f.album) == after);
+        }
+    }
+}
+
+TEST_CASE("undo: a sidecar trashed before is not brought along by a redo") {
+    Fixture f;
+    fs::remove(f.photos / "P1.ORF.xmp");
+    fs::create_directories(f.trash / "files");
+    fs::create_directories(f.trash / "info");
+    write(f.trash / "files/P1.ORF.xmp", "long gone");
+    write(f.trash / "info/P1.ORF.xmp.trashinfo",
+          nordend::fs::trash_info(f.album / "P1.ORF.xmp", 1'600'000'000));
+    paste(f, {"P1.ORF"}, false);
+    REQUIRE(f.settle());
+    f.run(key(XKB_KEY_z, kCtrl));
+    f.run(key(XKB_KEY_Z, kCtrlShift));
+    CHECK(listing(f.album) == Names{"P1.ORF"});
+    CHECK(listing(f.trash / "files") == Names{"P1.ORF.xmp"});
 }

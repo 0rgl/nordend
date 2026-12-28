@@ -87,6 +87,13 @@ std::vector<fs::TransferRequest> move_back(const FileOperation& operation, bool 
             }
         }
     }
+    for (const std::filesystem::path& stranger : operation.strangers) {
+        for (fs::TransferRequest& move : moves) {
+            if (move.source == stranger.parent_path()) {
+                move.strangers.push_back(stranger);
+            }
+        }
+    }
     if (!redo) {
         std::ranges::rotate(moves, moves.begin() + static_cast<std::ptrdiff_t>(items));
     }

@@ -1336,10 +1336,12 @@ private:
     void with_sources(const std::vector<std::filesystem::path>& paths,
                       const std::filesystem::path& base,
                       std::function<void(std::vector<fs::SourceItems>)> then);
-    // Moves paths to the trash, and swaps kept with it, as one operation of purpose.
+    // Moves paths to the trash, and swaps kept with it, as one operation of purpose; strangers
+    // stay.
     void trash_paths(const std::vector<std::filesystem::path>& paths, Purpose purpose,
                      const std::filesystem::path& base = {},
-                     const std::vector<fs::KeptFile>& kept = {});
+                     const std::vector<fs::KeptFile>& kept = {},
+                     const std::vector<std::filesystem::path>& strangers = {});
     void submit_swap(const std::vector<fs::KeptFile>& kept, std::uint64_t batch);
 
     // The regular files among the targets (what "Allow Running as Program" changes), and
@@ -1913,6 +1915,7 @@ private:
         FileOperation::Kind kind{FileOperation::Kind::copy};
         std::size_t pending{0};
         std::vector<fs::PlacedItem> items;
+        std::vector<std::filesystem::path> strangers{};
         std::size_t replaced{0};
         std::vector<fs::KeptFile> kept{};
         std::vector<fs::ChangedName> changed_names{};

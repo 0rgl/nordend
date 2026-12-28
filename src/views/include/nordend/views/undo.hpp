@@ -27,6 +27,8 @@ struct FileOperation {
 
     Kind kind{Kind::copy};
     std::vector<fs::PlacedItem> items;  // sidecars left out: they follow their photo
+    // But for these, which were there before it (fs::TransferResult::strangers).
+    std::vector<std::filesystem::path> strangers{};
     std::vector<fs::ModeChange> modes;  // permissions only, one per item
     // Files put in the place of others that went to the trash, and those placed with them: not in
     // items. Undone by trading places again (fs::run_swap), or by moving them back.
