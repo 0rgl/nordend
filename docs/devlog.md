@@ -108,6 +108,9 @@ event with the option on, 0.3 to 0.6 µs with it off.
 - An undo does nothing to a file whose old version is no longer in the trash, or when another file has
   taken its place there. It looks again right before the rename, as a copy back may take long. A file
   edited since the operation is asked about, and Keep both gives its sidecars the new name too.
+- For an edited file with no old version to come back (an `.xmp` the copy added), the card has its own
+  text: Replace moves it to the trash. A Replace "for the rest" given on another question does not
+  answer it.
 - If the new file is gone, the old one still comes back, and there is nothing to redo. If the disk is
   not mounted, the undo fails and Ctrl+Z can try again once it is.
 - An undo or redo that did only a part leaves the rest. A finished item moves between what Ctrl+Z and

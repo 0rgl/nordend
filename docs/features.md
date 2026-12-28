@@ -511,7 +511,8 @@ README's [What's next](../README.md#whats-next).
     the photo came stays there, on redo too;
   - a replaced file comes back from the trash and the new one takes its place there, or goes back
     where a move took it from ("1 replaced file is back"); redo replaces it again. A file changed
-    since is asked about. If the new file is gone, the old one still comes back. If its disk is not
+    since is asked about, and the question says when it would go to the trash with nothing in its
+    place. If the new file is gone, the old one still comes back. If its disk is not
     mounted, the undo says so and can be tried again. One no longer in the trash, or replaced on a
     disk without one, cannot come back: the new file stays, and the undo says how many
     ("1 replaced file cannot be brought back");

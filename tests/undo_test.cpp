@@ -959,3 +959,30 @@ TEST_CASE("undo: a sidecar its photo left behind follows with the next one") {
         CHECK(listing(f.album) == Names{"P1.ORF", "P1.ORF.xmp"});
     }
 }
+
+TEST_CASE("undo: the question says when nothing takes the place of a file changed since") {
+    Fixture f;
+    write(f.album / "P1.ORF", "old");
+    paste(f, {"P1.ORF"}, false);
+    CHECK(answer_all(f, XKB_KEY_r) == 1);
+    REQUIRE(listing(f.album) == Names{"P1.ORF", "P1.ORF.xmp"});
+    write(f.album / "P1.ORF", "mine");
+    write(f.album / "P1.ORF.xmp", "mine too");
+    nordend::views::ConflictDialog& dialog = f.browser.conflict_dialog();
+    const auto asked = [&] { return dialog.is_open(); };
+
+    CHECK(f.press(key(XKB_KEY_z, kCtrl)));
+    REQUIRE(run_until(f.loop, asked));
+    CHECK(std::string{dialog.note()} ==
+          "Replace keeps the new one; the old one goes to the trash.");
+    CHECK(f.press(key(XKB_KEY_a)));  // for the rest: not for what only goes
+    CHECK(f.press(key(XKB_KEY_r)));
+    REQUIRE(run_until(f.loop, asked));
+    CHECK(dialog.conflict().name == "P1.ORF.xmp");
+    CHECK(std::string{dialog.note()} == "Replace moves it to the trash; nothing takes its place.");
+    CHECK(f.press(key(XKB_KEY_r)));
+    REQUIRE(f.settle());
+    CHECK(listing(f.album) == Names{"P1.ORF"});
+    CHECK(text_in(f.album / "P1.ORF") == "old");
+    CHECK(text_in(f.trash / "files/P1.ORF.xmp") == "mine too");
+}

@@ -1962,7 +1962,8 @@ private:
     // The card it was given on asked about a folder: a Merge for the rest merges folders, and
     // never replaces the files met inside them (those are asked), nor a Replace merges.
     bool for_the_rest_folder_{false};
-    bool for_the_rest_kept_{false};  // the replaced files go to the trash
+    bool for_the_rest_kept_{false};   // the replaced files go to the trash
+    bool for_the_rest_empty_{false};  // Conflict::leaves_empty
 
     // The delete the card asks about.
     struct PendingErase {

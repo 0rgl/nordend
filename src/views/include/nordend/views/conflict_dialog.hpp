@@ -35,6 +35,9 @@ public:
 
     [[nodiscard]] const fs::Conflict& conflict() const noexcept { return conflict_; }
 
+    // What the answers do, under the title.
+    [[nodiscard]] const char* note() const;
+
     // A file and a folder, or two folders that are not merged (restoring): Replace is not
     // offered.
     [[nodiscard]] bool can_replace() const noexcept {
