@@ -27,6 +27,10 @@ namespace nordend::isolate::protocol {
 // The descriptor the helper finds its socket on.
 inline constexpr int kSocketFd = 3;
 
+// The end of a pipe the helper only holds, as every process it forks does: Nordend sees it closed
+// once they are all gone, their memory with them.
+inline constexpr int kAliveFd = 4;
+
 inline constexpr std::uint32_t kRequestMagic = 0x4E505251;   // "NPRQ"
 inline constexpr std::uint32_t kResponseMagic = 0x4E505253;  // "NPRS"
 inline constexpr std::uint32_t kGoodbyeMagic = 0x4E504259;   // "NPBY"
@@ -253,6 +257,9 @@ struct Packet {
 // Receives one packet; nullopt at the end of the stream (the other side closed) or on an error
 // (errno set; 0 at the end). Descriptors beyond kMaxFds are closed.
 [[nodiscard]] std::optional<Packet> receive_packet(int socket);
+
+// The same into packet, and nowhere else in memory; false when there is none.
+[[nodiscard]] bool receive_packet(int socket, Packet& packet);
 
 // A photo's information as one packet (kInfoMagic, the numbers, then each text field, cut at
 // kMaxField bytes), and back; nullopt when the bytes are not that.

@@ -3,10 +3,12 @@
 // socket, exec, fork, memory (5 GiB), mmap-exec and mprotect-exec (executable memory),
 // implied-exec (READ_IMPLIES_EXEC set before the cage: a writable page run as code), dumpable
 // (reports whether PR_SET_DUMPABLE=0 is in force and waits for stdin EOF), or landlock
-// (landlock alone: a file and a TCP connection).
+// (landlock alone: a file and a TCP connection), or one-a-file (a process started in the helper's
+// own cage, which narrows it and tries to start another).
 #include <arpa/inet.h>
 #include <array>
 #include <cerrno>
+#include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -20,6 +22,7 @@
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <system_error>
 #include <unistd.h>
 
@@ -111,6 +114,24 @@ int main(int argc, char** argv) {
         address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         say_errno(::connect(tcp, reinterpret_cast<sockaddr*>(&address),  // NOLINT: sockets
                             sizeof(address)));
+        return 0;
+    }
+    if (what == "one-a-file") {
+        if (!isolate::enter_sandbox(isolate::Unexpected::kill, isolate::Processes::one_a_file)
+                 .seccomp) {
+            say("no sandbox");
+            return 1;
+        }
+        say_errno(::open("/etc/hostname", O_RDONLY | O_CLOEXEC));
+        const pid_t child = ::fork();
+        if (child == 0) {
+            say(isolate::narrow_sandbox(isolate::Unexpected::kill) ? "narrowed" : "not narrowed");
+            say_errno(::fork());  // killed
+            ::_exit(0);
+        }
+        int status = 0;
+        ::waitpid(child, &status, 0);
+        say(WIFSIGNALED(status) && WTERMSIG(status) == SIGSYS ? "killed" : "not killed");
         return 0;
     }
     const isolate::SandboxStatus status = isolate::enter_sandbox(isolate::Unexpected::kill);

@@ -126,23 +126,6 @@ std::optional<std::vector<std::byte>> read_sealed(int fd, std::size_t size) {
 
 }  // namespace
 
-namespace {
-
-// Closes a helper's socket (it leaves at its next read), makes sure it is gone, and waits for it:
-// nothing left behind, not even a zombie.
-// Returns its wait status.
-int end(pid_t pid, int socket) {
-    ::close(socket);
-    // A helper that has already left keeps its exit status: killing a zombie changes nothing.
-    ::kill(pid, SIGKILL);
-    int status = 0;
-    while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
-    }
-    return status;
-}
-
-}  // namespace
-
 Helpers::Helpers(HelperOptions options)
     : options_{std::move(options)}, reaper_{[this] { close_idle(); }} {
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
@@ -160,7 +143,7 @@ Helpers::~Helpers() {
     reaper_.join();
     const std::scoped_lock lock{mutex_};
     for (const Helper& helper : idle_) {
-        end(helper.pid, helper.socket);
+        end(helper);
     }
 }
 
@@ -181,10 +164,28 @@ void Helpers::close_idle() {
         idle_.erase(oldest);
         --count_;
         lock.unlock();
-        end(expired.pid, expired.socket);
+        end(expired);
         freed_.notify_one();
         lock.lock();
     }
+}
+
+// Makes sure a helper is gone, with the process it reads a file in, and waits for both: nothing
+// left behind, not even a zombie.
+int Helpers::end(const Helper& helper) {
+    ::close(helper.socket);
+    // A helper that has already left keeps its exit status: killing a zombie changes nothing.
+    ::kill(helper.pid, SIGKILL);
+    int status = 0;
+    while (::waitpid(helper.pid, &status, 0) < 0 && errno == EINTR) {
+    }
+    // The other one is killed with it, but is not Nordend's child. On a share that hangs it may
+    // stay: its place among the helpers is then not free.
+    pollfd gone{.fd = helper.alive, .events = 0, .revents = 0};
+    while (::poll(&gone, 1, -1) < 0 && errno == EINTR) {
+    }
+    ::close(helper.alive);
+    return status;
 }
 
 std::size_t Helpers::running() const {
@@ -200,6 +201,13 @@ std::optional<Helpers::Helper> Helpers::spawn() const {
     if (::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, ends.data()) != 0) {
         return std::nullopt;
     }
+    const auto [ours, theirs] = ends;
+    std::array<int, 2> alive{-1, -1};
+    if (::pipe2(alive.data(), O_CLOEXEC) != 0) {
+        ::close(ours);
+        ::close(theirs);
+        return std::nullopt;
+    }
     // Nordend closes idle helpers itself; a helper's own idle time, longer, is only a fallback.
     std::vector<std::string> args{options_.program.string(), "--idle-ms",
                                   std::to_string((options_.idle.count() * 2) + 1000)};
@@ -210,11 +218,11 @@ std::optional<Helpers::Helper> Helpers::spawn() const {
         argv.push_back(arg.data());
     }
     argv.push_back(nullptr);
-    const auto [ours, theirs] = ends;
-    const std::array<core::ChildFd, 3> fds{
+    const std::array<core::ChildFd, 4> fds{
         {
             // The socket first: with Nordend's stdio closed it may be descriptor 0 or 1.
             {.target = protocol::kSocketFd, .source = theirs},
+            {.target = protocol::kAliveFd, .source = alive[1]},
             {.target = STDIN_FILENO},
             {.target = STDOUT_FILENO},
         },
@@ -223,11 +231,13 @@ std::optional<Helpers::Helper> Helpers::spawn() const {
     const std::error_code error = core::spawn(
         {.program = argv.front(), .argv = argv.data(), .envp = environ, .fds = fds}, child);
     ::close(theirs);
+    ::close(alive[1]);
     if (error) {
         ::close(ours);
+        ::close(alive[0]);
         return std::nullopt;
     }
-    return Helper{.pid = child.pid, .socket = ours, .idle_since = {}};
+    return Helper{.pid = child.pid, .socket = ours, .alive = alive[0], .idle_since = {}};
 }
 
 std::optional<Helpers::Helper> Helpers::take() {
@@ -240,6 +250,7 @@ std::optional<Helpers::Helper> Helpers::take() {
                 return false;
             }
             ::close(helper.socket);
+            ::close(helper.alive);
             --count_;
             return true;
         });
@@ -274,7 +285,7 @@ void Helpers::give_back(Helper helper) {
 }
 
 int Helpers::discard(Helper helper) {
-    const int status = end(helper.pid, helper.socket);
+    const int status = end(helper);
     {
         const std::scoped_lock lock{mutex_};
         --count_;

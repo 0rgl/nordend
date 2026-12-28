@@ -77,6 +77,12 @@ TEST_CASE("sandbox: no network, no programs, no new processes") {
     }
 }
 
+TEST_CASE("sandbox: the helper starts a process for a file, that process none") {
+    const Probed probed = probe("one-a-file");
+    CHECK(probed.out == "EACCES\nnarrowed\nkilled\n");
+    CHECK(WIFEXITED(probed.status));
+}
+
 TEST_CASE("sandbox: no executable memory once closed" * doctest::skip(kSanitized)) {
     // A writable page mapped and made read-only, malloc and a memfd still work ("allowed").
     CHECK(probe("allowed").out == "ok\n");

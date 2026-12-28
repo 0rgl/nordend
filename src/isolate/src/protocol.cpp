@@ -10,6 +10,7 @@
 #include <string_view>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <utility>
 
 namespace nordend::isolate::protocol {
 
@@ -65,8 +66,9 @@ bool send_packet(int socket, std::span<const std::byte> bytes, std::span<const i
     }
 }
 
-std::optional<Packet> receive_packet(int socket) {
-    Packet packet;
+bool receive_packet(int socket, Packet& packet) {
+    packet.fds.fill(-1);
+    packet.length = 0;
     iovec part{.iov_base = packet.bytes.data(), .iov_len = packet.bytes.size()};
     msghdr message{};
     message.msg_iov = &part;
@@ -101,9 +103,17 @@ std::optional<Packet> receive_packet(int socket) {
         if (got == 0) {
             errno = 0;
         }
-        return std::nullopt;
+        return false;
     }
     packet.length = static_cast<std::size_t>(got);
+    return true;
+}
+
+std::optional<Packet> receive_packet(int socket) {
+    std::optional<Packet> packet{std::in_place};
+    if (!receive_packet(socket, *packet)) {
+        packet.reset();
+    }
     return packet;
 }
 

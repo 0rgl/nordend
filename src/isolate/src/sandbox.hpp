@@ -24,12 +24,22 @@ enum class Unexpected : std::uint8_t {
     report,  // NORDEND_SANDBOX_REPORT=1: its number goes to stderr and it fails with ENOSYS
 };
 
+// Whether the cage lets its process start others, which are born in the same cage.
+enum class Processes : std::uint8_t {
+    none,
+    one_a_file,  // the helper itself, which never reads a file
+};
+
 // Landlock alone (tests): no file system, no TCP, no abstract sockets or signals outward. The
 // ABI enforced, 0 when not available.
 [[nodiscard]] int restrict_file_system_and_network();
 
 // Builds the cage around this process, for good. Single-threaded processes only. On failure the
 // caller must not go on (the helper exits).
-[[nodiscard]] SandboxStatus enter_sandbox(Unexpected unexpected);
+[[nodiscard]] SandboxStatus enter_sandbox(Unexpected unexpected,
+                                          Processes processes = Processes::none);
+
+// From a cage with Processes::one_a_file to the one without, for good: before a file is read.
+[[nodiscard]] bool narrow_sandbox(Unexpected unexpected);
 
 }  // namespace nordend::isolate

@@ -4,6 +4,33 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-28 — A process for each previewed file
+
+**Done**
+- `nordend-preview` no longer reads files itself. It forks for each request. The new process adds the
+  usual seccomp filter (no new processes) on top of the cage it inherits, reads the file and answers
+  on a socket pair of its own. The helper passes on that one answer, then kills the process and waits
+  for it.
+- The helper's own filter also allows what `fork` takes. The helper sees a file's name in the request
+  and its details (EXIF, PDF) in the answer. It wipes both before the next request, because the next
+  process starts with a copy of its memory.
+- `PR_SET_PDEATHSIG` ends the reading process when Nordend kills the helper after a timeout or a
+  stop. Both hold the end of a pipe, and the helper's place in the pool is free only once that pipe
+  is closed. So a share that hangs cannot gather more than 8 readers, as before.
+- Reads of an archive's entries stay in one helper, which narrows its own cage first. Nordend already
+  ended that helper after them.
+- Tests: the forked process cannot fork, and it goes with its helper in the middle of a long listing.
+
+**Decisions**
+- Starting a new helper for each file was measured too: 1.4 ms more for each file, against 0.3 ms.
+- glibc's huge pages (`glibc.malloc.hugetlb=1`) would make up for the page faults of fresh memory. But
+  when memory is fragmented the kernel compacts it first, and a batch of 48 MP pictures took 0.7 to
+  1.4 s instead of 0.4 s. Not used.
+
+**Measured**: "A process for each previewed file" in [benchmarks.md](benchmarks.md).
+
+---
+
 ## 2026-12-28 — Folders open while dragging
 
 **Done**

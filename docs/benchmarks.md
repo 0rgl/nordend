@@ -651,6 +651,33 @@ directory now also downscale on the worker (`picture::scale_to_fit`) to fit the 
 the `normal` fallback row above was measured before downscaling was added. After the runs the cache
 held only the 1 000 planted PNGs and no `fail/` folder.
 
+## A process for each previewed file
+
+### 2026-12-28
+
+A throwaway program calling `isolate::Helpers` in a Fedora 45 podman container, 4 rounds, the two
+helpers in turn, pictures made for the test (a 12 MP JPEG is 10.9 MB, a 48 MP one 18.5 MB).
+"Before" is `nordend-preview` at `f4ac675a`. Median for one file, and the time for a whole set:
+
+| | Before | After |
+|---|---:|---:|
+| PNG of 256 px, 256 px thumbnail | 1.55 ms | 1.86 ms |
+| 400 of them, 8 threads | 86 ms | 99 ms |
+| JPEG of 12 MP, 256 px thumbnail | 79 ms | 86 ms |
+| 64 of them, 8 threads | 883 ms | 904 ms |
+| JPEG of 12 MP, 2560 px | 97 ms | 101 ms |
+| 8 JPEGs of 48 MP, 8 threads | 417 ms | 415 ms |
+| Text (a source file) | 0.04 ms | 0.28 ms |
+| Photo information | 0.03 ms | 0.29 ms |
+
+Memory of the helpers and the test program (anonymous, from the container's cgroup), above what it
+was before they started:
+
+| | Before | After |
+|---|---:|---:|
+| 64 JPEGs of 12 MP, 8 threads, peak | 759 MB | 730 MB |
+| The same, 0.1 s after the last | 118 MB | 3 MB |
+
 ## Preview helpers' memory
 
 ### 2026-11-24: a grid of 100 MP pictures with an empty thumbnail cache
