@@ -444,8 +444,10 @@ std::string path_of_fd(int fd) {
     }
 }
 
+enum class Links : std::uint8_t { kept, followed_but_last, followed };
+
 GvfsMatch match_gvfs_share(std::string_view mountinfo, const std::filesystem::path& path,
-                           bool resolve_links) {
+                           Links links) {
     if (!path.is_absolute() || !mountinfo.contains("fuse.gvfsd-fuse")) {
         return {};
     }
@@ -459,8 +461,9 @@ GvfsMatch match_gvfs_share(std::string_view mountinfo, const std::filesystem::pa
     if (!has_gvfs) {
         return {};
     }
-    const std::string resolved =
-        resolve_links ? resolve_local_path(mounts, path, false) : normalize_path_text(path);
+    const std::string resolved = links == Links::kept
+                                     ? normalize_path_text(path)
+                                     : resolve_local_path(mounts, path, links == Links::followed);
     if (resolved.empty()) {
         return {};
     }
@@ -494,7 +497,7 @@ GvfsMatch match_gvfs_share(std::string_view mountinfo, const std::filesystem::pa
 }  // namespace
 
 GvfsDavTarget gvfs_dav_target(std::string_view mountinfo, const std::filesystem::path& path) {
-    GvfsMatch hit = match_gvfs_share(mountinfo, path, true);
+    GvfsMatch hit = match_gvfs_share(mountinfo, path, Links::followed_but_last);
     if ((hit.type != "dav" && hit.type != "davs") || hit.remote_path.empty()) {
         return {};
     }
@@ -512,7 +515,7 @@ bool gvfs_invents_execute(int fd, std::string_view mountinfo) {
     if (path.empty()) {
         return false;
     }
-    const GvfsMatch hit = match_gvfs_share(mountinfo, path, false);
+    const GvfsMatch hit = match_gvfs_share(mountinfo, path, Links::kept);
     if (!hit.has_params) {
         return false;
     }
@@ -520,6 +523,14 @@ bool gvfs_invents_execute(int fd, std::string_view mountinfo) {
         "dav", "davs", "dav+sd", "davs+sd", "smb-share", "ftp", "ftps", "ftpis",
     };
     return std::ranges::find(kTypes, hit.type) != kTypes.end();
+}
+
+bool is_gvfs_share_path(std::string_view mountinfo, const std::filesystem::path& path) {
+    const GvfsMatch hit = match_gvfs_share(mountinfo, path, Links::followed);
+    static constexpr std::array<std::string_view, 9> kTypes{
+        "dav", "davs", "dav+sd", "davs+sd", "smb-share", "sftp", "ftp", "ftps", "ftpis",
+    };
+    return hit.has_params && std::ranges::find(kTypes, hit.type) != kTypes.end();
 }
 
 bool is_removable_fs_type(std::string_view type) {

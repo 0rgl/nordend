@@ -146,6 +146,9 @@ public:
 
     [[nodiscard]] bool is_phone_root() const noexcept { return phone_root_; }
 
+    // The folder, or the one searched, is on a gvfs network share.
+    [[nodiscard]] bool is_gvfs_share() const noexcept { return gvfs_share_; }
+
     [[nodiscard]] const ArchiveLocation& archive_location() const noexcept { return archive_at_; }
 
     // The archive's entry for the entry called name in this folder; nullptr for a folder the
@@ -207,6 +210,7 @@ private:
     bool writable_{true};
     bool phone_{false};
     bool phone_root_{false};
+    bool gvfs_share_{false};
     bool check_writable_{false};
     std::uint64_t revision_{0};
 

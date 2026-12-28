@@ -100,6 +100,7 @@ void DirectoryModel::open(std::filesystem::path path) {
     error_.clear();
     phone_ = false;
     phone_root_ = false;
+    gvfs_share_ = false;
     notify(reset_change());
 
     if (fs::is_trash(path_)) {
@@ -176,6 +177,7 @@ void DirectoryModel::start_load() {
             writable_ = result.writable;
             phone_ = result.phone;
             phone_root_ = result.phone_root;
+            gvfs_share_ = result.gvfs_share;
             loaded();
         },
         options_);
@@ -206,11 +208,16 @@ SearchOptions DirectoryModel::search_options() const {
 void DirectoryModel::when_root_answers(std::function<void()> then) {
     refresh_job_ = watcher_.probe(
         search_.root,
-        [root = search_.root](const core::CancelToken& /*token*/) {
+        [root = search_.root,
+         mount_table = options_.mount_table](const core::CancelToken& /*token*/) {
             struct stat info{};
-            return ::stat(root.c_str(), &info) == 0;
+            static_cast<void>(::stat(root.c_str(), &info));
+            return is_gvfs_share_path(read_proc_file(mount_table), root);
         },
-        [then = std::move(then)](bool /*there*/) { then(); });
+        [this, then = std::move(then)](bool gvfs_share) {
+            gvfs_share_ = gvfs_share;
+            then();
+        });
 }
 
 void DirectoryModel::load_search() {

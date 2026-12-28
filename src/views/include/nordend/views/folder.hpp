@@ -125,6 +125,8 @@ public:
 
     [[nodiscard]] bool is_phone_root() const noexcept { return model_.is_phone_root(); }
 
+    [[nodiscard]] bool is_gvfs_share() const noexcept { return model_.is_gvfs_share(); }
+
     [[nodiscard]] const std::vector<fs::Entry>& entries() const noexcept {
         return model_.listing().entries();
     }

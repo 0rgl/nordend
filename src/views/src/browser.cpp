@@ -1741,6 +1741,10 @@ void Browser::cursor_after(Folder& folder, const std::unordered_set<std::string>
     }
 }
 
+bool Browser::deletes_from_server(const Folder& folder) const {
+    return !pick_ && !folder.is_archive() && folder.is_gvfs_share();
+}
+
 void Browser::trash() {
     const std::shared_ptr<Folder> folder = current_folder();
     if (!folder) {
@@ -1748,6 +1752,28 @@ void Browser::trash() {
     }
     std::vector<std::string> names = targets(*folder);
     if (names.empty()) {
+        return;
+    }
+    if (deletes_from_server(*folder)) {
+        std::string title =
+            names.size() == 1
+                ? core::trf("Delete “{}” from the server?", last_part(names.front()))
+                : core::trnf("Delete {} items from the server?", "Delete {} items from the server?",
+                             names.size(), names.size());
+        fs::TransferRequest request{.kind = fs::TransferKind::erase,
+                                    .source = folder->base(),
+                                    .names = names,
+                                    .destination = {},
+                                    .force_copy = false};
+        ask_erase(
+            std::move(request), std::move(title),
+            [weak = std::weak_ptr<Folder>{folder}, going = going_with_sidecars(*folder, names)] {
+                if (const std::shared_ptr<Folder> target = weak.lock()) {
+                    cursor_after(*target, going);
+                }
+            },
+            core::tr("The share has no trash Nordend can use. This cannot be undone here."),
+            ConfirmDialog::Default::cancel, true);
         return;
     }
     // The cursor goes on to the first entry after the last one trashed that stays (else the one
@@ -1867,8 +1893,9 @@ void Browser::empty_trash() {
               core::tr("Empty the trash?"), nullptr);
 }
 
-void Browser::ask_erase(fs::TransferRequest request, std::string title,
-                        std::function<void()> after) {
+void Browser::ask_erase(fs::TransferRequest request, std::string title, std::function<void()> after,
+                        std::string note, ConfirmDialog::Default default_button,
+                        bool require_gvfs_share) {
     if (erase_) {
         const ConfirmDialog::Id previous = erase_->confirm_id;
         erase_.reset();
@@ -1879,9 +1906,13 @@ void Browser::ask_erase(fs::TransferRequest request, std::string title,
     }
     const std::uint64_t id = ++erase_ids_;
     const bool emptying = request.kind == fs::TransferKind::empty_trash;
+    std::string card_note =
+        note.empty() ? std::string{core::tr("Nothing goes to the trash: this cannot be undone.")}
+                     : std::move(note);
     const ConfirmDialog::Id confirm_id = confirm_.open(
         std::move(title), core::tr("Adding up the size…"),
-        emptying ? core::tr("Empty") : core::tr("Delete"), [this, id](bool confirmed) {
+        emptying ? core::tr("Empty") : core::tr("Delete"),
+        [this, id](bool confirmed) {
             if (!erase_ || erase_->id != id) {
                 return;
             }
@@ -1893,7 +1924,8 @@ void Browser::ask_erase(fs::TransferRequest request, std::string title,
             if (erase_->planned) {
                 submit_erase();
             }
-        });
+        },
+        std::move(card_note), default_button);
     erase_ = PendingErase{.id = id,
                           .confirm_id = confirm_id,
                           .request = request,
@@ -1908,7 +1940,17 @@ void Browser::ask_erase(fs::TransferRequest request, std::string title,
     ++operations_;
     pool_.submit(
         core::Priority::visible,
-        [request = std::move(request), sources](const core::CancelToken& token) mutable {
+        [request = std::move(request), sources,
+         require_gvfs_share](const core::CancelToken& token) mutable {
+            if (require_gvfs_share) {
+                // Looked up again: a link the folder was reached by may lead elsewhere now.
+                const std::string mounts = fs::read_proc_file(request.mount_table);
+                if (!fs::is_gvfs_share_path(mounts, request.source)) {
+                    fs::ErasePlan refused;
+                    refused.refused = core::tr("No longer on a network share: nothing was deleted");
+                    return std::pair{std::move(request), std::move(refused)};
+                }
+            }
             if (sources) {
                 for (const fs::TrashDir& trash : fs::existing_trashes(*sources)) {
                     request.names.push_back(trash.path.string());
@@ -4520,7 +4562,10 @@ std::vector<MenuItem> Browser::entry_menu(const std::shared_ptr<Folder>& folder)
             true);
         add("batch_rename", core::tr("Batch Rename…"), keys_for(Command::batch_rename),
             [this] { start_batch_rename(); });
-        add("trash", core::tr("Move to Trash"), keys_for(Command::trash), [this] { trash(); });
+        add("trash",
+            deletes_from_server(*folder) ? core::tr("Delete from Server…")
+                                         : core::tr("Move to Trash"),
+            keys_for(Command::trash), [this] { trash(); });
         add("erase", core::tr("Delete Permanently…"), keys_for(Command::erase),
             [this] { erase(); });
     }
