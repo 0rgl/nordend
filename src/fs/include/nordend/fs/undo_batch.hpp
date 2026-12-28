@@ -23,7 +23,7 @@ public:
 
 private:
     struct Hash {
-        using is_transparent = void;
+        using is_transparent = void;  // NOLINT(readability-identifier-naming): standard name
 
         std::size_t operator()(std::string_view text) const noexcept {
             return std::hash<std::string_view>{}(text);

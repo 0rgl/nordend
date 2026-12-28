@@ -3408,10 +3408,13 @@ void Browser::forget_thumbnails(const fs::TransferRequest& request,
         case fs::TransferKind::move: {
             Forgotten forgotten{.moved = result.items, .files = {}, .folders = {}};
             // A file that replaced one is not among the items, nor a folder merged into one.
+            std::unordered_set<std::string_view> placed;
+            for (const fs::PlacedItem& item : result.items) {
+                placed.insert(item.from.native());
+            }
             for (const std::string& name : request.names) {
                 const std::filesystem::path from = request.source / name;
-                if (std::ranges::find(result.items, from, &fs::PlacedItem::from) ==
-                    result.items.end()) {
+                if (!placed.contains(from.native())) {
                     forgotten.moved.push_back(
                         {.from = from, .to = request.destination / from.filename()});
                 }
