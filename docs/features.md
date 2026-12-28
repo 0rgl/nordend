@@ -507,6 +507,8 @@ README's [What's next](../README.md#whats-next).
     undone; a new folder only while it is empty, a new file only while it is as it was made;
   - after a merge only what the copy or move put there that was not there goes (a move's files
     go back, their folder made again if the move took it away);
+  - a darktable sidecar follows its photo, also one written since; one that was in the folder before
+    the photo came stays there, on redo too;
   - a replaced file comes back from the trash and the new one takes its place there, or goes back
     where a move took it from ("1 replaced file is back"); redo replaces it again. A file changed
     since is asked about. If the new file is gone, the old one still comes back. If its disk is not

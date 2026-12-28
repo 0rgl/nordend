@@ -16,6 +16,7 @@
 #include <fstream>
 #include <limits>
 #include <map>
+#include <memory>
 #include <optional>
 #include <ranges>
 #include <set>
@@ -447,6 +448,10 @@ TransferResult Trasher::run() {
                 groups.emplace_back(Group{.folder = items.folder, .name = item, .sidecars = {}});
             if (S_ISREG(info->st_mode)) {
                 group.sidecars = sidecars.of(item);
+                std::erase_if(group.sidecars, [&](const std::string& sidecar) {
+                    return std::ranges::contains(request_.strangers,
+                                                 request_.source / group.path(sidecar));
+                });
             }
         }
     }
@@ -837,7 +842,8 @@ public:
 
     // The darktable sidecars that go with item (a regular file) when it leaves the trash: each
     // sidecar belongs to at most one photo (closest DeletionDate, tie broken by files/ name).
-    [[nodiscard]] std::vector<Found> sidecars(const Found& item) {
+    // undo: only those trashed with it. A photo is trashed first, so an older one is not its.
+    [[nodiscard]] std::vector<Found> sidecars(const Found& item, bool undo = false) {
         std::vector<Found> sidecars;
         if (!item.regular) {
             return sidecars;
@@ -874,7 +880,12 @@ public:
             if (xit == by_original_.end() || xit->second.empty()) {
                 continue;
             }
-            const std::vector<std::size_t>& xmps = xit->second;
+            std::vector<std::size_t> xmps = xit->second;
+            if (undo && item.has_deleted) {
+                std::erase_if(xmps, [&](std::size_t xmp) {
+                    return found_[xmp].has_deleted && found_[xmp].deleted_s < item.deleted_s;
+                });
+            }
             if (photos.size() == 1 && xmps.size() == 1) {
                 sidecars.push_back(found_[xmps[0]]);
                 continue;
@@ -1136,7 +1147,7 @@ TransferResult Restorer::run() {
             result_.errors.push_back(found.error());
             continue;
         }
-        groups.push_back({.item = *found, .sidecars = trash.sidecars(*found)});
+        groups.push_back({.item = *found, .sidecars = trash.sidecars(*found, request_.undo)});
     }
     // A sidecar picked along with its photo goes with it.
     std::set<std::filesystem::path> following;
@@ -1205,6 +1216,15 @@ TransferResult Restorer::run() {
         return !ignored && real != dir && has_own_ancestor(real);
     };
 
+    // What each folder held before anything was put back there (TransferResult::strangers).
+    struct Before {
+        explicit Before(std::vector<std::string> listing) : names{std::move(listing)} {}
+
+        std::vector<std::string> names;
+        SidecarIndex sidecars{names};  // over names
+    };
+
+    std::map<std::filesystem::path, std::unique_ptr<const Before>> before;
     const std::string mounts = read_proc_file(request_.mount_table);
     for (const Group& group : groups) {
         if (transfer_stopped(token_, callbacks_)) {
@@ -1340,6 +1360,11 @@ TransferResult Restorer::run() {
             return replace && status_of(directory / as).has_value();
         };
         const bool main_taken = taken(name);
+        std::unique_ptr<const Before>& there = before[directory];
+        if (!there && group.item.regular) {
+            std::error_code ignored;
+            there = std::make_unique<const Before>(names_in(directory, ignored));
+        }
         if (!placed(put_back(group.item, directory, name, replace), main_taken)) {
             continue;  // the photo stays: its sidecars stay with it
         }
@@ -1360,6 +1385,10 @@ TransferResult Restorer::run() {
             result_.brought_back.push_back(directory / name);
         } else if (!same_file) {
             result_.items.push_back({.from = group.item.item, .to = directory / name});
+            for (const std::string& sidecar :
+                 there ? there->sidecars.of(name) : std::vector<std::string>{}) {
+                result_.strangers.push_back(directory / sidecar);
+            }
         }
     }
     progress_.current.clear();

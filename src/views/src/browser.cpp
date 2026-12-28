@@ -1515,6 +1515,7 @@ void Browser::submit(fs::TransferRequest request, std::uint64_t batch,
     request.trash = home_trash_;
     if (const auto it = batches_.find(batch); it != batches_.end()) {
         ++it->second.pending;
+        request.undo = it->second.purpose != Purpose::user;
     }
     std::string title = transfer_title(request);
     std::vector<std::filesystem::path> paths = transfer_paths_of(request);
@@ -3245,6 +3246,8 @@ void Browser::transfer_done(fs::TransferId id, const fs::TransferRequest& reques
     if (batch != batches_.end()) {
         Batch& done = batch->second;
         done.items.insert(done.items.end(), result.items.begin(), result.items.end());
+        done.strangers.insert(done.strangers.end(), result.strangers.begin(),
+                              result.strangers.end());
         done.replaced += result.replaced;
         done.kept.insert(done.kept.end(), result.kept.begin(), result.kept.end());
         done.changed_names.insert(done.changed_names.end(), result.changed_names.begin(),
@@ -3275,6 +3278,7 @@ void Browser::transfer_done(fs::TransferId id, const fs::TransferRequest& reques
             }
             record({.kind = completed.kind,
                     .items = std::move(completed.items),
+                    .strangers = std::move(completed.strangers),
                     .modes = {},
                     .kept = std::move(completed.kept),
                     .replaced = completed.replaced,
@@ -4160,8 +4164,8 @@ void Browser::ask_to_run(const std::filesystem::path& program,
 }
 
 void Browser::trash_paths(const std::vector<std::filesystem::path>& paths, Purpose purpose,
-                          const std::filesystem::path& base,
-                          const std::vector<fs::KeptFile>& kept) {
+                          const std::filesystem::path& base, const std::vector<fs::KeptFile>& kept,
+                          const std::vector<std::filesystem::path>& strangers) {
     if (paths.empty() && kept.empty()) {
         return;
     }
@@ -4172,24 +4176,26 @@ void Browser::trash_paths(const std::vector<std::filesystem::path>& paths, Purpo
         submit_swap(kept, open_batch(purpose, FileOperation::Kind::trash));
         return;
     }
-    with_sources(paths, base, [this, purpose, kept](std::vector<fs::SourceItems> sources) {
-        if (sources.empty() && kept.empty()) {
-            if (purpose != Purpose::user) {
-                undoing_ = false;
+    with_sources(
+        paths, base, [this, purpose, kept, strangers](std::vector<fs::SourceItems> sources) {
+            if (sources.empty() && kept.empty()) {
+                if (purpose != Purpose::user) {
+                    undoing_ = false;
+                }
+                return;
             }
-            return;
-        }
-        const std::uint64_t batch = open_batch(purpose, FileOperation::Kind::trash);
-        submit_swap(kept, batch);  // before the items: it may have replaced one of them
-        for (auto& [source, names] : sources) {
-            submit({.kind = fs::TransferKind::trash,
-                    .source = source,
-                    .names = std::move(names),
-                    .destination = home_trash_,
-                    .force_copy = false},
-                   batch);
-        }
-    });
+            const std::uint64_t batch = open_batch(purpose, FileOperation::Kind::trash);
+            submit_swap(kept, batch);  // before the items: it may have replaced one of them
+            for (auto& [source, names] : sources) {
+                submit({.kind = fs::TransferKind::trash,
+                        .source = source,
+                        .names = std::move(names),
+                        .destination = home_trash_,
+                        .force_copy = false,
+                        .strangers = strangers},
+                       batch);
+            }
+        });
 }
 
 void Browser::submit_swap(const std::vector<fs::KeptFile>& kept, std::uint64_t batch) {
@@ -4294,7 +4300,7 @@ void Browser::start_inverse(const FileOperation& operation, Purpose purpose) {
         case FileOperation::Kind::copy:
         case FileOperation::Kind::restore:
             // Copies go to the trash: an undo can be undone.
-            trash_paths(placed, purpose, {}, operation.kept);
+            trash_paths(placed, purpose, {}, operation.kept, operation.strangers);
             return;
         case FileOperation::Kind::trash: {
             if (placed.empty() && operation.kept.empty()) {

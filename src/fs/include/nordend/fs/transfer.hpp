@@ -92,6 +92,11 @@ struct TransferRequest {
     // swap: the files to swap. move: an undo or redo of one that replaced files; names are the
     // files at KeptFile::to, taking the sidecars given here, and no others, along.
     std::vector<KeptFile> kept{};  // NOLINT(readability-redundant-member-init)
+    // An undo or a redo. restore: a sidecar trashed before its photo went stays in the trash.
+    bool undo{false};
+    // move, trash: sidecars that stay when their photo goes (TransferResult::strangers), as source
+    // and names put together give them.
+    std::vector<std::filesystem::path> strangers{};  // NOLINT(readability-redundant-member-init)
     // How many of TransferResult::changed_names to keep. Tests lower it.
     std::size_t most_changed_names{10'000};
     // A copy out of an archive (source inside one): the items go into a new folder of this name
@@ -155,6 +160,9 @@ struct TransferResult {
     // The same items, sidecars left out (they follow their photo): copied or moved from where to
     // where; trashed from their place to the trash's files/; restored from files/ to their place.
     std::vector<PlacedItem> items;
+    // copy, move, restore: sidecars that were beside the names of photos among items before those
+    // came. An undo leaves them.
+    std::vector<std::filesystem::path> strangers;
     // erase, empty_trash: the items deleted for good (sidecars left out), and those of them that
     // were folders.
     std::vector<std::filesystem::path> erased;

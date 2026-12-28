@@ -113,6 +113,9 @@ event with the option on, 0.3 to 0.6 µs with it off.
 - A file that takes another's place in the trash gets a new deletion date, so a program that empties
   the trash by age does not delete it early.
 - A photo and its sidecars are undone together. An `.xmp` that only the old photo had stays with it.
+- An undo leaves an `.xmp` that lay beside the photo's name before the photo came, and a redo does not
+  bring back one that was in the trash before. Such files are the exception, so an operation remembers
+  only them (`TransferResult::strangers`). An `.xmp` written since still follows its photo.
 - The card says whether the old file goes to the trash or is deleted for good. It is deleted on network
   mounts, in nested btrfs subvolumes, in bind mounts of the home trash's disk and where no trash can be
   made. Asking makes no trash folder, only replacing does.

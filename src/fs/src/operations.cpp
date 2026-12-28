@@ -710,6 +710,20 @@ std::vector<std::string> names_at(int at, std::error_code& error) {
     return names;
 }
 
+std::vector<std::string> names_in(const std::filesystem::path& directory, std::error_code& error) {
+    std::vector<std::string> names;
+    const auto started = std::chrono::steady_clock::now();
+    for (std::filesystem::directory_iterator it{directory, error}, end; !error && it != end;
+         it.increment(error)) {
+        const std::filesystem::directory_entry& entry = *it;
+        names.push_back(entry.path().filename().string());
+    }
+    if (!error) {
+        error = cut_listing(started, directory);
+    }
+    return names;
+}
+
 OpenFolders::OpenFolders(const std::filesystem::path& source, std::optional<dev_t> disk)
     : source_{::open(source.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC)}, disk_{disk} {
     if (source_ < 0) {

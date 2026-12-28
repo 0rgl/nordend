@@ -563,21 +563,6 @@ bool maybe_same(const struct stat& one, const struct stat& other) {
             equal(one.st_ctim, other.st_ctim) && equal(one.st_mtim, other.st_mtim));
 }
 
-// The names in directory, unsorted; those read before an error too.
-std::vector<std::string> names_in(const std::filesystem::path& directory, std::error_code& error) {
-    std::vector<std::string> names;
-    const auto started = std::chrono::steady_clock::now();
-    for (std::filesystem::directory_iterator it{directory, error}, end; !error && it != end;
-         it.increment(error)) {
-        const std::filesystem::directory_entry& entry = *it;
-        names.push_back(entry.path().filename().string());
-    }
-    if (!error) {
-        error = cut_listing(started, directory);
-    }
-    return names;
-}
-
 // rename(2) that never replaces (with a check first where the file system lacks it).
 std::error_code rename_new(const std::filesystem::path& from, const std::filesystem::path& to) {
     if (renameat2(AT_FDCWD, from.c_str(), AT_FDCWD, to.c_str(), RENAME_NOREPLACE) == 0) {
@@ -1036,6 +1021,17 @@ private:
     std::optional<KeptFile> place_file(const std::filesystem::path& source,
                                        const std::filesystem::path& target,
                                        const std::string& where, bool replace, bool onto_device);
+
+    // The sidecars of name, a file in source, that go with it.
+    [[nodiscard]] std::vector<std::string> going_along(const SidecarIndex& sidecars,
+                                                       const std::filesystem::path& source,
+                                                       const std::string& name) const {
+        std::vector<std::string> along = sidecars.of(name);
+        std::erase_if(along, [&](const std::string& sidecar) {
+            return std::ranges::contains(request_.strangers, source / sidecar);
+        });
+        return along;
+    }
 
     // The entry of request_.kept for the file at source; null when there is none.
     [[nodiscard]] const KeptFile* given(const std::filesystem::path& source) const {
@@ -2233,7 +2229,7 @@ std::vector<Group> Engine::group(const std::filesystem::path& source,
                 }
             }
         } else if (S_ISREG(info->st_mode)) {
-            group.sidecars = sidecars.of(name);
+            group.sidecars = going_along(sidecars, source, name);
         }
         groups.push_back(std::move(group));
     }
@@ -2371,6 +2367,15 @@ std::vector<Outcome> Engine::place_all(const std::filesystem::path& source,
     const auto free_here = [&](const std::string& name) {
         return (planned.empty() || !planned.contains(folded(name))) && !taken_here(name);
     };
+    // The sidecars there before anything is placed (TransferResult::strangers).
+    std::vector<std::string> there_before;
+    if (!result_.no_undo && std::ranges::any_of(groups, [](const Group& group) {
+            return S_ISREG(group.info.st_mode);
+        })) {
+        std::error_code ignored;
+        there_before = names_in(target, ignored);
+    }
+    const SidecarIndex sidecars_before{there_before};
     std::vector<Outcome> outcomes(groups.size());  // state_
     for (std::size_t index = 0; index < groups.size(); ++index) {
         const Group& group = groups[index];
@@ -2554,8 +2559,9 @@ std::vector<Outcome> Engine::place_all(const std::filesystem::path& source,
         }
         // The photo first, its sidecars only once it arrived.
         // NOLINTNEXTLINE(misc-no-recursion): place merges, a merge places: a folder's depth
-        auto item = [this, &source, &target, &group, &outcomes, sidecar_target, index, name, label,
-                     where, replace, changes = changes || other_file, onto_device] {
+        auto item = [this, &source, &target, &group, &outcomes, &sidecars_before, sidecar_target,
+                     index, name, label, where, replace, changes = changes || other_file,
+                     onto_device] {
             const bool keeps = replace && files_.keeps(target);
             bool there = replace && taken(target / name);
             if (replace) {
@@ -2629,6 +2635,11 @@ std::vector<Outcome> Engine::place_all(const std::filesystem::path& source,
             const std::scoped_lock lock{state_};
             outcomes[index].name = name;
             outcomes[index].replaced = any_kept || (there && !keeps);
+            if (!outcomes[index].replaced && S_ISREG(group.info.st_mode)) {
+                for (const std::string& sidecar : sidecars_before.of(name)) {
+                    result_.strangers.push_back(target / sidecar);
+                }
+            }
             if (any_kept) {
                 add_kept(result_, files);
             }
