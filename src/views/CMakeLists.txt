@@ -12,6 +12,7 @@ add_library(nordend_views
     src/archive_text.cpp
     src/breadcrumb.cpp
     src/browser.cpp
+    src/browser_drag.cpp
     src/browser_palette.cpp
     src/column.cpp
     src/column_view.cpp

@@ -745,6 +745,10 @@ void read_document(const toml::table& root, Reader& reader, Config& config,
                                  {config_key(ConfigKeyId::view_split_view).name,
                                   [&](const toml::node& value, const std::string& path) {
                                       reader.read_bool(value, path, config.view.split_view);
+                                  }},
+                                 {config_key(ConfigKeyId::view_open_on_drag).name,
+                                  [&](const toml::node& value, const std::string& path) {
+                                      reader.read_bool(value, path, config.view.open_on_drag);
                                   }}});
         } else if (section == config_key(ConfigKeyId::syntax_keyword).section) {
             Config::Syntax& syntax = config.syntax;

@@ -474,6 +474,15 @@ TEST_CASE("view: split_view is off unless turned on") {
     CHECK_FALSE(wrong.config.view.split_view);
 }
 
+TEST_CASE("view: open_on_drag is read, a wrong value keeps the default") {
+    const bool usual = parse("").config.view.open_on_drag;
+    CHECK(parse("[view]\nopen_on_drag = true\n").config.view.open_on_drag);
+    CHECK_FALSE(parse("[view]\nopen_on_drag = false\n").config.view.open_on_drag);
+    const auto wrong = parse("[view]\nopen_on_drag = 1\n");
+    REQUIRE(wrong.problems.size() == 1);
+    CHECK(wrong.config.view.open_on_drag == usual);
+}
+
 TEST_CASE("view: alternate_rows is off unless turned on") {
     CHECK_FALSE(parse("").config.view.alternate_rows);
     const auto on = parse("[view]\nalternate_rows = true\n");
@@ -984,6 +993,12 @@ TEST_CASE("config keys table matches config.example.toml and Config defaults") {
             case ConfigKeyId::view_split_view:
                 CHECK(defaults.view.split_view == key.default_bool);
                 CHECK(example.view.split_view == key.default_bool);
+                CHECK_FALSE(key.optional);
+                CHECK(key.live);
+                break;
+            case ConfigKeyId::view_open_on_drag:
+                CHECK(defaults.view.open_on_drag == key.default_bool);
+                CHECK(example.view.open_on_drag == key.default_bool);
                 CHECK_FALSE(key.optional);
                 CHECK(key.live);
                 break;

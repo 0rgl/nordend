@@ -986,6 +986,7 @@ int main(int argc, char** argv) {
                 }
                 columns->set_alternate_rows(fresh.view.alternate_rows);
                 columns->set_split_new_tabs(fresh.view.split_view);
+                columns->set_open_on_drag(fresh.view.open_on_drag);
                 columns->set_sidebar_tree(fresh.sidebar.tree);
                 columns->set_sidebar_rules(sidebar_rules(fresh.sidebar));
             }
@@ -1039,6 +1040,7 @@ int main(int argc, char** argv) {
             }
             columns->set_alternate_rows(config.view.alternate_rows);
             columns->set_split_new_tabs(config.view.split_view);
+            columns->set_open_on_drag(config.view.open_on_drag);
             columns->set_sidebar_tree(config.sidebar.tree);
             columns->set_sidebar_rules(sidebar_rules(config.sidebar));
             // A program without its execute bit: Nordend's card asks before it runs.

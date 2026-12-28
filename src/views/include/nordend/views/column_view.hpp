@@ -85,6 +85,16 @@ public:
     // folder under its cursor shows again without a cursor, the columns after it close.
     bool focus_folder(const std::filesystem::path& directory);
 
+    // A drag rests on the entry called name in directory's column: that folder opens beside it and
+    // takes the focus. The columns it closes are put away as they are, until keep_opened() lets
+    // go of them or undo_opened() brings them back, with the selections, the focus and the scroll
+    // positions there were before the first open_beside().
+    void open_beside(const std::filesystem::path& directory, const std::string& name);
+
+    void keep_opened() { aside_.reset(); }
+
+    void undo_opened();
+
     // Dotfiles listed in every column, or left out (hidden at first). Left out, the columns
     // before the focused one keep the hidden entry that leads on, the others move their cursor.
     void set_show_hidden(bool show);
@@ -195,6 +205,21 @@ private:
         float x{0.0F};  // left edge in content coordinates, set by layout()
     };
 
+    struct Aside {
+        struct Chosen {
+            std::shared_ptr<Folder> folder;
+            std::vector<std::string> selected;
+            std::string cursor;
+            float offset{0.0F};
+        };
+
+        std::size_t live{0};  // columns of before still shown
+        std::vector<Slot> closed;
+        std::vector<Chosen> chosen;  // of each folder a cursor was moved in, in that order
+        std::size_t focus{0};
+        float offset{0.0F};
+    };
+
     enum class Axis : std::uint8_t { none, vertical, horizontal };
 
     std::shared_ptr<Folder> make_folder(const std::filesystem::path& directory);
@@ -238,6 +263,7 @@ private:
     ui::Rect info_area_{};  // where the info pane was last drawn; empty when not shown
 
     std::vector<Slot> columns_;
+    std::optional<Aside> aside_;
     std::size_t focus_{0};
     std::filesystem::path reveal_;   // where reveal() is heading; empty when done
     std::shared_ptr<Folder> adopt_;  // the folder show() unfolds to, used as its column

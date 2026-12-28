@@ -652,6 +652,22 @@ public:
     // Drag and drop: a press on an entry moved this far starts a drag of it (of the selection,
     // when it is selected).
     static constexpr float kDragThreshold = 6.0F;
+
+    // [view] open_on_drag: a folder (or a tab, a place, a step of the breadcrumb) a drag rests on
+    // opens; giving the drag up goes back to what was shown.
+    void set_open_on_drag(bool on) noexcept { open_on_drag_ = on; }
+
+    // How long a drag rests before that, and how long what opened is then drawn at rest, and how
+    // far the pointer moves, before a drop goes into something other than the folder opened.
+    struct DragTimes {
+        std::chrono::milliseconds rest{1000};
+        std::chrono::milliseconds settle{400};
+    };
+
+    static constexpr float kDragSettleMove = 24.0F;
+
+    void set_drag_times(DragTimes times) noexcept { drag_times_ = times; }  // tests
+
     // The image under the pointer while dragging, in logical pixels.
     static constexpr std::int32_t kDragIconWidth = 220;
     static constexpr std::int32_t kDragIconHeight = 40;
@@ -1073,6 +1089,77 @@ private:
     [[nodiscard]] static std::string refusal(const std::filesystem::path& folder,
                                              const std::vector<std::filesystem::path>& paths);
     void show_drop_target(const std::optional<DropTarget>& target);
+
+    // What the drag over the window carries.
+    struct DropContent;
+    struct Carried;
+    [[nodiscard]] Carried carried() const;
+    // Where a drop at the pointer goes now; nullopt where carried cannot go.
+    [[nodiscard]] std::optional<DropTarget> allowed_target(const Carried& carried);
+    // The drag is at (drop_x_, drop_y_), or what is there changed.
+    void move_drag();
+
+    // What a drag rests on that would open: folder, by its entry's name in a view, or the tab
+    // whose first pane has the number tab.
+    struct HoverSpot {
+        std::filesystem::path folder;
+        std::string entry;
+        std::optional<std::uint64_t> tab;
+
+        bool operator==(const HoverSpot&) const = default;
+    };
+
+    // Just opened: until it is loaded, drawn at rest for a while and the pointer has moved, a drop
+    // goes into opened as a whole (the pointer never chose what appeared under it) or, after a
+    // tab (opened empty), nowhere.
+    struct Landing {
+        std::filesystem::path opened;
+        float opened_x{0.0F};
+        float opened_y{0.0F};
+        std::optional<Clock::time_point> still{};  // NOLINT(readability-redundant-member-init)
+        float still_x{0.0F};                       // the pointer then
+        float still_y{0.0F};
+    };
+
+    // A pane as it was before a drag opened something in it. pane is null for the columns, which
+    // put away what they close themselves (ColumnView::open_beside).
+    struct LeftPane {
+        std::uint64_t serial{0};
+        std::unique_ptr<Pane> pane;
+        std::vector<HistoryStep> history;
+        std::size_t here{0};
+    };
+
+    struct Hover {
+        std::optional<HoverSpot> over;
+        core::EventLoop::SourceId timer{0};  // over's rest, or the landing's
+        std::optional<core::CancelToken> look;
+        std::optional<Landing> landing;
+        std::optional<std::uint64_t> from;  // the pane active before the first opening
+        std::vector<LeftPane> left;
+    };
+
+    [[nodiscard]] std::optional<HoverSpot> hover_spot() const;
+    [[nodiscard]] const Pane& pane_at(float x, float y) const;
+
+    // The list under the drag and how far it is scrolled.
+    struct ListOffset {
+        std::shared_ptr<Folder> folder;
+        float offset{0.0F};
+    };
+
+    [[nodiscard]] std::optional<ListOffset> list_offset();
+    void follow_hover();
+    void stop_hover();
+    void look_at_hovered();
+    void open_hovered(const HoverSpot& spot);
+    void settle_landing();  // after a frame
+    [[nodiscard]] std::optional<DropTarget> landing_target();
+    // The drag is over: back to what was shown, but for the pane whose view took the drop.
+    void end_hover(const std::optional<DropTarget>& taken);
+    // The view changes by itself in the middle of a drag (a disk goes): back to what was shown, and
+    // nothing takes a drop until that has settled as well.
+    void pull_drag_back();
     struct Press;
     // Starts Nordend's drag from press.
     void start_drag(Press press);
@@ -1098,6 +1185,13 @@ private:
     // archive (its paths as text) seen by another window.
     [[nodiscard]] static std::optional<DropContent> drop_content(
         const std::vector<std::string>& types);
+
+    struct Carried {
+        bool files{false};
+        std::optional<DropContent> content;      // another program's, besides files
+        std::vector<std::filesystem::path> own;  // Nordend's drag
+    };
+
     // A drop of no files read on: a picture or text saved, else the web addresses among its URIs
     // as text, else why nothing happens.
     void drop_without_files(const ForeignDrop& drop, const std::optional<DropContent>& content,
@@ -1772,9 +1866,14 @@ private:
 
     std::optional<Drag> drag_;
     DropMark drop_mark_;
+    std::optional<DropTarget> drop_to_;  // as marked
+    Hover hover_;
+    bool open_on_drag_{core::config_key(core::ConfigKeyId::view_open_on_drag).default_bool};
+    DragTimes drag_times_;
     float drop_x_{0.0F};  // the drag over the window, last seen
     float drop_y_{0.0F};
-    float auto_scroll_{0.0F};  // wheel notches per tick near an edge; 0: none
+    std::optional<ListOffset> auto_scroll_at_;  // at the last tick
+    float auto_scroll_{0.0F};                   // wheel notches per tick near an edge; 0: none
     core::EventLoop::SourceId auto_scroll_timer_{0};
 
     // For each transfer submitted and not done, in order (the queue's): its id, its batch, the

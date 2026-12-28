@@ -84,6 +84,9 @@ alternate_rows = false
 # New tabs and windows open with two panes on the same folder (F3 closes one). Tabs of the last
 # session come back as they were left. Read live, for the tabs opened after that.
 split_view = false
+# A folder, a tab, a place of the sidebar or a step of the path opens when dragged files rest on
+# it for a second. Escape, or a drop outside the window, goes back to what was shown. Read live.
+open_on_drag = true
 
 [syntax]
 # The colours of source code in Quick Look and the info pane, as "#rrggbb", and the page it is
