@@ -15,7 +15,9 @@ Files: src/fs/include/nordend/fs/storage_kind.hpp
        src/fs/src/parallel_walk.cpp
        src/fs/src/disk_usage.cpp
        src/views/include/nordend/views/disk_usage_layout.hpp
+       src/views/include/nordend/views/disk_usage_panel.hpp
        src/views/src/disk_usage_layout.cpp
+       src/views/src/disk_usage_panel.cpp
 Copyright: 2026 noctalia-dev
            2026 0rgl
 License: MIT
