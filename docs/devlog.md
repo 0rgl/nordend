@@ -4,6 +4,23 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-28 — Large archives on network shares
+
+**Done**
+- Closing Nordend no longer waits until a large archive on a share has been listed. The helper that
+  reads it is ended within 100 ms of the cancel. This covers the info pane, Quick Look, an archive
+  opened as a folder, the path field, "Extract Here" and extracting.
+- Disconnecting a share cancels the info pane's read first. If gvfs still says the share is in use,
+  Nordend asks once more after 500 ms, and only then shows the message.
+- The info pane does not list archives on network and FUSE file systems by itself, nor a tar.gz
+  over 3 GiB on any disk: the whole file has to be inflated to list it.
+
+**Measurements**
+- A 7.1 GB zip over SFTP kept two workers busy for more than two minutes after the window was
+  closed: a zip's listing checks the local header of every entry, one read from the server each.
+
+---
+
 ## 2026-12-28 — Delete on network shares
 
 **Done**

@@ -760,7 +760,9 @@ README's [What's next](../README.md#whats-next).
   bar shows the archive's step with an archive icon and a quiet "read-only" after the last step,
   and the status bar says "zip archive · read-only · 3 items". From outside, Quick Look shows what
   an archive holds (files and folders, size unpacked, encrypted entries) and its first entries,
-  folders first; the info pane shows the same counts, short.
+  folders first; the info pane shows the same counts, short. The info pane does
+  not list archives on a network share, nor a tar.gz over 3 GiB, by itself, because that can take
+  minutes; Quick Look and opening it do, and stop as soon as you close them.
   Extracting: Ctrl+C inside an archive and Ctrl+V anywhere (or a drag into Nordend) extracts,
   "Extract Here" in an archive's menu puts it next to it (in a folder named after it when it holds
   more than one item), and Enter on a file inside opens it from a private, read-only copy, deleted
