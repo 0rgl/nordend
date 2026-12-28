@@ -2042,6 +2042,25 @@ each frame waiting for the GPU:
 The maximum is the first frame, when the monospace glyphs are rasterized. Each benchmark frame
 moves about 5 lines, so most frames shape new lines: scrolling by hand costs less.
 
+## Replaced files kept in the trash
+
+### 2026-12-28
+
+A folder of 4 KiB files merged into one with the same names, every file replaced. ext4 on NVMe, warm
+cache, in a container; three runs, the middle one given. "Gone" is a transfer without a trash
+(`TransferRequest::trash` empty), which renames over the old file as 0.20.0 does.
+
+| | gone | kept in the trash | undone |
+|---|---|---|---|
+| move, 5000 files in one folder | 77 ms | 158 ms | not measured |
+| copy, 5000 files in one folder | 2892 ms | 2890 ms | 144 ms |
+| move, 3000 folders with an `index.html` each | 107 ms | 164 ms | not measured |
+| copy, 3000 folders with an `index.html` each | 7159 ms | 7386 ms | 89 ms |
+
+Keeping a file costs about 16 to 19 µs: its `.trashinfo` and one more rename. A copy that replaces a
+file waits for the disk (`fsync`) anyway, and the difference is lost in it. The last number given to a
+name is remembered during a transfer: trying each number from 1 took 4.4 s for 3000 files of one name.
+
 ## Raw previews (ROADMAP 5.4)
 
 ### 2026-10-27: other cameras (rawsamples.ch, 22 files)

@@ -23,6 +23,7 @@
 #include <optional>
 #include <ranges>
 #include <set>
+#include <span>
 #include <sstream>
 #include <string_view>
 #include <sys/random.h>
@@ -45,6 +46,7 @@
 #include "nordend/fs/operations.hpp"
 #include "nordend/fs/origin.hpp"
 #include "nordend/fs/places.hpp"
+#include "replaced.hpp"
 
 namespace nordend::fs {
 namespace {
@@ -812,6 +814,8 @@ struct Group {
     std::vector<std::string> sidecars;
     std::string folder{};  // NOLINT(readability-redundant-member-init): ItemsIn::folder
     bool here{false};      // it is in the destination already
+    // An undo's: sidecars whose new file is gone.
+    std::vector<const KeptFile*> left{};  // NOLINT(readability-redundant-member-init)
 
     [[nodiscard]] std::filesystem::path in(const std::filesystem::path& source) const {
         return folder.empty() ? source : source / folder;
@@ -826,7 +830,7 @@ struct Group {
 // What became of a group: placed under name (none: skipped, failed or cancelled).
 struct Outcome {
     std::optional<std::string> name;
-    bool replaced{false};          // it took the place of a file that was there
+    bool replaced{false};          // it took the place of a file: not among the items
     bool merged{false};            // a folder merged into the one there
     std::vector<PlacedItem> made;  // merged: what it put there that was not there
 };
@@ -882,6 +886,7 @@ public:
         : request_{request},
           token_{token},
           callbacks_{callbacks},
+          files_{request.trash, request.trash_top, request.mount_table},
           threads_{request.threads == 0 ? kCopiers : request.threads} {}
 
     Engine(const Engine&) = delete;
@@ -981,11 +986,79 @@ private:
 
     // The original of a loose file or link that arrived: a newer one stays.
     void remove_original(const std::filesystem::path& source, const struct stat& info,
-                         const std::filesystem::path& target, const std::string& where) {
+                         const std::filesystem::path& target, const std::string& where,
+                         const KeptFile* undone) {
         sync_directory(target.parent_path());
-        if (!changed(source, info, where) && unlink(source.c_str()) != 0 && errno != ENOENT) {
+        if (changed(source, info, where)) {
+            return;
+        }
+        if (undone != nullptr) {
+            bring_back(*undone, where, true);
+        } else if (unlink(source.c_str()) != 0 && errno != ENOENT) {
             error(where, last_error());
         }
+    }
+
+    // The replaced file takes its place back, over the new one, which has arrived where it goes, or
+    // (over false) only when the place is free. Looked at again, as copying may have taken long.
+    bool bring_back(const KeptFile& undone, const std::string& where, bool over) {
+        const InTrash found = find_replaced(undone);
+        if (found == InTrash::here) {
+            const std::error_code failed = take_back(undone, undone.to, over);
+            if (failed) {
+                error(where, failed);
+            }
+            return !failed;
+        }
+        const std::scoped_lock lock{state_};
+        if (found == InTrash::no_disk) {
+            result_.errors.push_back(no_disk_text(undone));
+        } else {
+            ++result_.gone;
+        }
+        return false;
+    }
+
+    // An undone move's photo whose new file is gone, or a sidecar: the old ones only.
+    void bring_back_alone(std::span<const KeptFile* const> files) {
+        std::optional<std::filesystem::path> back;
+        for (const KeptFile* const file : files) {
+            if (bring_back(*file, file->to.filename().string(), false) && !back) {
+                back = file->to;
+            }
+        }
+        if (back) {
+            const std::scoped_lock lock{state_};
+            result_.brought_back.push_back(std::move(*back));
+        }
+    }
+
+    // part or a moved file takes the place of the file at target, which goes to the trash where
+    // its disk has one.
+    std::error_code replace_file(const std::filesystem::path& from,
+                                 const std::filesystem::path& target) {
+        if (!files_.keeps(target.parent_path())) {
+            return rename_over(from, target);
+        }
+        std::expected<KeptFile, std::error_code> put = files_.put(from, target);
+        if (!put) {
+            return put.error();
+        }
+        const std::scoped_lock lock{state_};
+        put_.insert_or_assign(target.native(), std::move(*put));
+        return {};
+    }
+
+    // place() for a loose file or a sidecar of it: with what it replaced, or nullopt. An undo's
+    // brings the file it had replaced back to source (KeptFile::there then).
+    std::optional<KeptFile> place_file(const std::filesystem::path& source,
+                                       const std::filesystem::path& target,
+                                       const std::string& where, bool replace, bool onto_device);
+
+    // The entry of request_.kept for the file at source; null when there is none.
+    [[nodiscard]] const KeptFile* given(const std::filesystem::path& source) const {
+        const auto it = given_.find(source.native());
+        return it == given_.end() ? nullptr : it->second;
     }
 
     // A copier may ask too.
@@ -1123,14 +1196,14 @@ private:
     // building under a hidden name, so nobody sees target before that folder is renamed, and a
     // cancelled copy removes it whole: items are written under their own names, no temporary.
     bool place(const std::filesystem::path& source, const std::filesystem::path& target,
-               const std::string& where, bool replace, bool fresh = false,
-               bool onto_device = false);
+               const std::string& where, bool replace, bool fresh = false, bool onto_device = false,
+               const KeptFile* undone = nullptr);
     bool copy_file(const std::filesystem::path& source, const struct stat& info,
                    const std::filesystem::path& target, const std::string& where, bool replace,
-                   bool fresh, bool onto_device);
+                   bool fresh, bool onto_device, const KeptFile* undone);
     bool copy_link(const std::filesystem::path& source, const struct stat& info,
                    const std::filesystem::path& target, const std::string& where, bool replace,
-                   bool fresh);
+                   bool fresh, const KeptFile* undone);
     bool copy_folder(const std::filesystem::path& source, const struct stat& info,
                      const std::filesystem::path& target, const std::string& where, bool fresh,
                      bool onto_device);
@@ -1194,6 +1267,10 @@ private:
     const TransferCallbacks& callbacks_;
     std::mutex state_;  // result_, progress_, Building::failed
     TransferResult result_;
+    std::unordered_map<std::string, KeptFile> put_;  // state_: replace_file()'s, by target
+    std::unordered_map<std::string_view, const KeptFile*> given_;  // request_.kept, by KeptFile::to
+    std::vector<std::vector<const KeptFile*>> left_;  // of given_: the new files are gone
+    ReplacedFiles files_;
     std::vector<PlacedItem> also_placed_;  // for give_back: sidecars, and folders not complete
     TransferProgress progress_;
     std::size_t active_uploads_{0};  // state_
@@ -1493,7 +1570,7 @@ bool Engine::copy_data(int from, int to, std::uint64_t size, const std::string& 
 
 bool Engine::copy_file(const std::filesystem::path& source, const struct stat& info,
                        const std::filesystem::path& target, const std::string& where, bool replace,
-                       bool fresh, bool onto_device) {
+                       bool fresh, bool onto_device, const KeptFile* undone) {
     // Never through a link, never blocked on a pipe: the file must still be the one lstat saw.
     const Fd from{open(source.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
     if (from.get() < 0) {
@@ -1665,7 +1742,7 @@ bool Engine::copy_file(const std::filesystem::path& source, const struct stat& i
     }
     if (!direct) {
         if (const std::error_code placed =
-                replace ? rename_over(part, target) : publish(part, target, &kept)) {
+                replace ? replace_file(part, target) : publish(part, target, &kept)) {
             error(where, placed);
             give_up();
             return false;
@@ -1682,7 +1759,7 @@ bool Engine::copy_file(const std::filesystem::path& source, const struct stat& i
         paced_.add(kept, *room, where);
     }
     if (moving_ && !fresh) {
-        remove_original(source, info, target, where);
+        remove_original(source, info, target, where, undone);
     }
     add_file();
     return true;
@@ -1690,7 +1767,7 @@ bool Engine::copy_file(const std::filesystem::path& source, const struct stat& i
 
 bool Engine::copy_link(const std::filesystem::path& source, const struct stat& info,
                        const std::filesystem::path& target, const std::string& where, bool replace,
-                       bool fresh) {
+                       bool fresh, const KeptFile* undone) {
     // Some virtual symlinks (e.g. /proc/self/exe) report st_size == 0, and a target can grow
     // between lstat and readlink: retry with a larger buffer while readlink fills it.
     constexpr std::size_t kMaxLinkLength = std::size_t{1} << 20U;
@@ -1733,14 +1810,14 @@ bool Engine::copy_link(const std::filesystem::path& source, const struct stat& i
     utimensat(AT_FDCWD, part.c_str(), times.data(), AT_SYMLINK_NOFOLLOW);
     if (!direct) {
         if (const std::error_code placed =
-                replace ? rename_over(part, target) : publish(part, target)) {
+                replace ? replace_file(part, target) : publish(part, target)) {
             error(where, placed);
             unlink(part.c_str());
             return false;
         }
     }
     if (moving_ && !fresh) {
-        remove_original(source, info, target, where);
+        remove_original(source, info, target, where, undone);
     }
     add_file();
     return true;
@@ -1981,7 +2058,7 @@ void Engine::fill(Building& folder, std::deque<Building>& folders) {
                            [this, source = entry.path(), target, info = *info,
                             where = std::move(where), changes, &folder] {
                                if (!copy_file(source, info, target, where, false, true,
-                                              folder.copies_only)) {
+                                              folder.copies_only, nullptr)) {
                                    return false;
                                }
                                arrived(folder, source.filename().string(), info);
@@ -2032,7 +2109,7 @@ void Engine::fill(Building& folder, std::deque<Building>& folders) {
                                                             .copies_only = folder.copies_only});
             fill(inner, folders);
         } else if (S_ISLNK(info->st_mode)) {
-            if (!copy_link(entry.path(), *info, target, where, false, true)) {
+            if (!copy_link(entry.path(), *info, target, where, false, true, nullptr)) {
                 fail(&folder);
                 continue;
             }
@@ -2137,12 +2214,43 @@ std::vector<Group> Engine::group(const std::filesystem::path& source,
     for (const std::string& name : names) {
         Group group{.name = name, .info = {}, .sidecars = {}};
         const std::optional<struct stat> info = status_of(source / name);
+        const KeptFile* const own = given(source / name);
+        const auto sidecars_of_own = [&] {
+            const auto after = static_cast<std::size_t>(own - request_.kept.data()) + 1;
+            return request_.kept | std::views::drop(after) |
+                   std::views::take_while(&KeptFile::sidecar);
+        };
         if (!info) {
-            error(where.empty() ? name : std::format("{}/{}", where, name), last_error());
+            if (own == nullptr || own->trashed.empty()) {
+                error(where.empty() ? name : std::format("{}/{}", where, name), last_error());
+            }
+            if (own != nullptr) {
+                // Its sidecars go back each on its own.
+                std::vector<const KeptFile*>& left = left_.emplace_back();
+                if (!own->trashed.empty()) {
+                    left.push_back(own);
+                }
+                for (const KeptFile& file : sidecars_of_own()) {
+                    if (const std::optional<struct stat> there = status_of(file.to)) {
+                        groups.push_back(
+                            {.name = file.to.filename().string(), .info = *there, .sidecars = {}});
+                    } else if (!file.trashed.empty()) {
+                        left.push_back(&file);
+                    }
+                }
+            }
             continue;
         }
         group.info = *info;
-        if (S_ISREG(info->st_mode)) {
+        if (own != nullptr) {
+            for (const KeptFile& file : sidecars_of_own()) {
+                if (taken(file.to)) {
+                    group.sidecars.push_back(file.to.filename().string());
+                } else if (!file.trashed.empty()) {
+                    group.left.push_back(&file);
+                }
+            }
+        } else if (S_ISREG(info->st_mode)) {
             group.sidecars = sidecars.of(name);
         }
         groups.push_back(std::move(group));
@@ -2290,6 +2398,12 @@ std::vector<Outcome> Engine::place_all(const std::filesystem::path& source,
         if (moving_ && group.here) {
             continue;
         }
+        if (const KeptFile* const file = given(source / group.name);
+            file != nullptr && !file->trashed.empty() && find_replaced(*file) != InTrash::here) {
+            const std::scoped_lock lock{state_};
+            ++result_.gone;  // nothing to put in its place: it stays
+            continue;
+        }
         const bool folder = S_ISDIR(group.info.st_mode);
         const std::string label = group.label(group.name, where);
         const auto other = renamed.find(wanted_names[index]);
@@ -2330,6 +2444,24 @@ std::vector<Outcome> Engine::place_all(const std::filesystem::path& source,
             with_own = with_own || strays(as, group.folder) || is_own(as);
             conflict = conflict || with_own || taken_here(as);
         }
+        // A redo finds nothing in its way but what its undo brought back.
+        const auto came_back = [&] {
+            bool any = false;
+            const auto still = [&](const std::string& file, const std::string& as) {
+                if (!taken(target / as)) {
+                    return true;
+                }
+                any = true;
+                const KeptFile* const undone = given(source / file);
+                return undone != nullptr && is_still(target / as, undone->there);
+            };
+            return still(group.name, name) &&
+                   std::ranges::all_of(group.sidecars,
+                                       [&](const std::string& sidecar) {
+                                           return still(sidecar, sidecar_target(sidecar, name));
+                                       }) &&
+                   any;
+        };
         bool replace = false;
         bool merging = false;
         if (conflict) {
@@ -2353,16 +2485,20 @@ std::vector<Outcome> Engine::place_all(const std::filesystem::path& source,
                 }
             }
             const bool there_folder = main_folder || sidecar_folder;
+            const bool keeps = !there_folder && files_.keeps(target);
             Resolution resolution = Resolution::keep_both;
             if (with_own) {
                 // Another item of this request has the name, or it is another file's short name.
             } else if (inside && folder && main_folder) {
                 resolution = Resolution::replace;  // the merge asked for goes on inside
+            } else if (keeps && !request_.kept.empty() && came_back()) {
+                resolution = Resolution::replace;  // a redo: the file the undo brought back
             } else if (!group.here) {
                 resolution = ask({.name = conflict_name,
                                   .destination = target,
                                   .directory = folder,
-                                  .target_directory = there_folder});
+                                  .target_directory = there_folder,
+                                  .kept = keeps});
             }
             if (resolution == Resolution::cancel) {
                 cancelled_ = true;
@@ -2420,12 +2556,16 @@ std::vector<Outcome> Engine::place_all(const std::filesystem::path& source,
             }
             Outcome& outcome = outcomes[index];
             outcome.merged = true;
+            const std::size_t kept = result_.kept.size();
             if (merge(from / group.name, target / name, label, outcome.made)) {
                 outcome.name = name;
             }
             if (opened) {
                 for (PlacedItem& made : outcome.made) {
                     made.from = group.in(source) / made.from.lexically_relative(from);
+                }
+                for (KeptFile& file : result_.kept | std::views::drop(kept)) {
+                    file.from = group.in(source) / file.from.lexically_relative(from);
                 }
             }
             continue;
@@ -2434,6 +2574,7 @@ std::vector<Outcome> Engine::place_all(const std::filesystem::path& source,
         // NOLINTNEXTLINE(misc-no-recursion): place merges, a merge places: a folder's depth
         auto item = [this, &source, &target, &group, &outcomes, sidecar_target, index, name, label,
                      where, replace, changes = changes || other_file, onto_device] {
+            const bool keeps = replace && files_.keeps(target);
             bool there = replace && taken(target / name);
             if (replace) {
                 for (const std::string& sidecar : group.sidecars) {
@@ -2451,20 +2592,30 @@ std::vector<Outcome> Engine::place_all(const std::filesystem::path& source,
             }
             std::optional<Fd> opened;
             const std::filesystem::path from = open_folder(group, source, label, opened);
-            if (from.empty() ||
-                !place(from / group.name, target / name, label, replace, false, onto_device)) {
+            if (from.empty()) {
+                return false;
+            }
+            std::vector<KeptFile> files;
+            const auto place_one = [&](const std::string& file, const std::string& as,
+                                       const std::string& called) {
+                std::optional<KeptFile> placed =
+                    place_file(from / file, target / as, called, replace, onto_device);
+                if (!placed) {
+                    return false;
+                }
+                placed->from = group.in(source) / file;
+                files.push_back(std::move(*placed));
+                return true;
+            };
+            if (!place_one(group.name, name, label)) {
                 return false;  // the photo did not arrive: its sidecars stay with it
             }
-            {
-                const std::scoped_lock lock{state_};
-                outcomes[index].name = name;
-                outcomes[index].replaced = there;
-                result_.replaced += there ? 1 : 0;
-                result_.renamed += changes ? 1 : 0;
+            if (changes) {
+                add_renamed();
             }
             for (const std::string& sidecar : group.sidecars) {
-                if (place(from / sidecar, target / sidecar_target(sidecar, name),
-                          group.label(sidecar, where), replace, false, onto_device)) {
+                if (place_one(sidecar, sidecar_target(sidecar, name),
+                              group.label(sidecar, where))) {
                     if (!there && !request_.give_back.empty()) {
                         const std::scoped_lock lock{state_};
                         also_placed_.push_back(
@@ -2477,6 +2628,29 @@ std::vector<Outcome> Engine::place_all(const std::filesystem::path& source,
                     break;
                 }
             }
+            if (const auto back = std::ranges::find_if(
+                    files, [](const KeptFile& file) { return file.there.inode != 0; });
+                back != files.end()) {
+                const std::scoped_lock lock{state_};
+                result_.brought_back.push_back(back->from);
+            }
+            bring_back_alone(group.left);
+            const bool undoing = !request_.kept.empty();
+            const bool any_kept = undoing || std::ranges::any_of(files, [](const KeptFile& file) {
+                                      return !file.trashed.empty();
+                                  });
+            if (any_kept && !moving_) {
+                for (KeptFile& file : files) {
+                    file.there = id_of(file.to);
+                }
+            }
+            const std::scoped_lock lock{state_};
+            outcomes[index].name = name;
+            outcomes[index].replaced = any_kept || (there && !keeps);
+            if (any_kept) {
+                add_kept(result_, files);
+            }
+            result_.replaced += there && !keeps ? 1 : 0;
             return true;
         };
         if (copying_ && S_ISREG(group.info.st_mode) && !(windows_names_ && short_name)) {
@@ -2570,9 +2744,60 @@ bool Engine::merge(const std::filesystem::path& source, const std::filesystem::p
     return complete;
 }
 
+std::optional<KeptFile> Engine::place_file(const std::filesystem::path& source,
+                                           const std::filesystem::path& target,
+                                           const std::string& where, bool replace,
+                                           bool onto_device) {
+    const KeptFile* const undone = given(source);
+    const bool replaced = undone != nullptr && !undone->trashed.empty();
+    const bool returns = replaced && is_still(undone->trashed, undone->was);
+    if (replaced && !returns) {
+        const std::scoped_lock lock{state_};
+        ++result_.gone;
+    }
+    bool swapped = false;
+    if (returns && !copying_) {
+        // The old file back in one step; the one to move is in the trash for a moment.
+        const std::error_code failed = exchange(undone->trashed, source);
+        if (failed && !no_exchange(failed)) {
+            error(where, failed);
+            return std::nullopt;
+        }
+        swapped = !failed;
+    }
+    const bool placed = place(swapped ? undone->trashed : source, target, where, replace, false,
+                              onto_device, returns && !swapped ? undone : nullptr);
+    if (placed && returns && !swapped && !taken(source)) {
+        bring_back(*undone, where, false);
+    }
+    if (swapped) {
+        if (placed) {
+            unlink(info_file_of(undone->trashed).c_str());
+        } else if (const std::error_code failed = exchange(undone->trashed, source)) {
+            error(where, failed);
+        }
+    }
+    if (!placed) {
+        return std::nullopt;
+    }
+    KeptFile file{.from = source, .to = target, .trashed = {}, .was = {}, .there = {}};
+    if (replace) {
+        const std::scoped_lock lock{state_};
+        if (auto put = put_.extract(target.native())) {
+            file.trashed = std::move(put.mapped().trashed);
+            file.was = put.mapped().was;
+        }
+    }
+    if (returns && moving_ && is_still(source, undone->was)) {
+        file.there = undone->was;
+    }
+    return file;
+}
+
 // NOLINTNEXTLINE(misc-no-recursion): a folder's depth; a link is copied, never followed
 bool Engine::place(const std::filesystem::path& source, const std::filesystem::path& target,
-                   const std::string& where, bool replace, bool fresh, bool onto_device) {
+                   const std::string& where, bool replace, bool fresh, bool onto_device,
+                   const KeptFile* undone) {
     if (cancelled()) {
         return false;
     }
@@ -2620,7 +2845,7 @@ bool Engine::place(const std::filesystem::path& source, const std::filesystem::p
     if (!copying_) {
         // A move on one file system: a rename, at once.
         const std::error_code moved =
-            replace ? rename_over(source, target) : rename_new(source, target);
+            replace ? replace_file(source, target) : rename_new(source, target);
         if (!moved) {
             add_file();
             return true;
@@ -2644,10 +2869,10 @@ bool Engine::place(const std::filesystem::path& source, const std::filesystem::p
         return copy_folder(source, info, target, where, fresh, copies_only_target);
     }
     if (S_ISREG(info.st_mode)) {
-        return copy_file(source, info, target, where, replace, fresh, copies_only_target);
+        return copy_file(source, info, target, where, replace, fresh, copies_only_target, undone);
     }
     if (S_ISLNK(info.st_mode)) {
-        return copy_link(source, info, target, where, replace, fresh);
+        return copy_link(source, info, target, where, replace, fresh, undone);
     }
     error(where, core::tr("a special file (device, socket, pipe): not copied"));
     return false;
@@ -2656,6 +2881,9 @@ bool Engine::place(const std::filesystem::path& source, const std::filesystem::p
 TransferResult Engine::run() {
     const TransferRequest& r = request_;
     moving_ = r.kind == TransferKind::move;
+    for (const KeptFile& file : r.kept) {
+        given_.emplace(file.to.native(), &file);
+    }
     if (const std::optional<FstabMount> missing = missing_mount(r.fstab, r.destination)) {
         result_.refused = unmounted_text(*missing);
         return finished();
@@ -2888,6 +3116,11 @@ TransferResult Engine::run() {
         } else if (outcome.name && !outcome.replaced) {
             result_.items.push_back({.from = groups[index].in(r.source) / groups[index].name,
                                      .to = r.destination / *outcome.name});
+        }
+    }
+    if (!cancelled_) {
+        for (const std::vector<const KeptFile*>& files : left_) {
+            bring_back_alone(files);
         }
     }
     give_names_back();

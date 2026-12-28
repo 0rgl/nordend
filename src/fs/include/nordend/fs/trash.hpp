@@ -116,15 +116,28 @@ struct TrashedItem {
 
 // Puts trashed items back (TransferKind::restore): request.names are their paths in files/.
 // Each goes to its original path, the folder made again if it is gone; a taken name goes to
-// callbacks.resolve (replace: a file over a file; a folder is never merged, Replace is not
-// offered), then its .trashinfo is removed. A photo takes along its darktable sidecars that are in
-// the same trash from the same folder, named after it. Never copied between disks, and no folder
-// is made for an item that could not go there anyway (TrashInfo::outside, another mount).
+// callbacks.resolve (replace: a file over a file, which takes its place in the trash
+// (TransferResult::kept); a folder is never merged, Replace is not offered), then its .trashinfo
+// is removed. A photo takes along its darktable sidecars that are in the same trash from the same
+// folder, named after it. Never copied between disks, and no folder is made for an item that could
+// not go there anyway (TrashInfo::outside, another mount).
 //
 // The result: placed = the original names as restored, files_done = items, sidecars included.
 [[nodiscard]] TransferResult run_restore(const TransferRequest& request,
                                          const core::CancelToken& token,
                                          const TransferCallbacks& callbacks);
+
+// Undoes and redoes Replace (TransferKind::swap): each of request.kept goes back from the trash to
+// its place and the file there takes its place in the trash; one that replaced nothing (trashed
+// empty) goes to the trash, with a .trashinfo of its own. request.trash: the home trash.
+//
+// A file in its place that is not the one KeptFile::there says goes to callbacks.resolve; one no
+// longer in the trash (gone) leaves the file in its place, and that file's sidecars, alone.
+// The result: kept = the same files, for the next swap, without those that came back to a free name
+// (nothing took their place in the trash).
+[[nodiscard]] TransferResult run_swap(const TransferRequest& request,
+                                      const core::CancelToken& token,
+                                      const TransferCallbacks& callbacks);
 
 // A trashed item as a permanent delete finds it: its .trashinfo and the sidecars Restore would
 // take along with it (paths in files/).

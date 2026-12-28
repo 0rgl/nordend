@@ -17,6 +17,7 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <ranges>
 #include <set>
 #include <span>
 #include <sys/stat.h>
@@ -33,11 +34,12 @@
 #include "nordend/fs/measure.hpp"
 #include "nordend/fs/operations.hpp"
 #include "nordend/fs/places.hpp"
+#include "replaced.hpp"
+#include "trash_files.hpp"
 
 namespace nordend::fs {
 namespace {
 
-constexpr std::string_view kInfoSuffix = ".trashinfo";
 constexpr std::string_view kSizes = "directorysizes";
 // A .trashinfo is two lines; on another disk it is whatever that disk holds. Larger: left out.
 constexpr std::size_t kMaxInfoBytes = std::size_t{64} * 1024;
@@ -87,21 +89,6 @@ std::error_code make_directories(const std::filesystem::path& path) {
         }
     }
     return make_directory(path);
-}
-
-// from is in the folder open at, or a path of its own.
-std::error_code rename_new(int at, const std::filesystem::path& from,
-                           const std::filesystem::path& to) {
-    if (renameat2(at, from.c_str(), AT_FDCWD, to.c_str(), RENAME_NOREPLACE) == 0) {
-        return {};
-    }
-    if (!no_rename_noreplace(errno)) {
-        return last_error();
-    }
-    if (status_of(to)) {
-        return std::make_error_code(std::errc::file_exists);
-    }
-    return renameat(at, from.c_str(), AT_FDCWD, to.c_str()) == 0 ? std::error_code{} : last_error();
 }
 
 // Writes all of text to fd.
@@ -286,20 +273,18 @@ std::optional<TrashDir> Trasher::find_trash(const std::filesystem::path& folder)
     }
     const std::filesystem::path& home = request_.destination;
     if (!home.empty() && request_.trash_top.empty()) {
-        if (const std::error_code made = make_directories(home)) {
+        const auto refuse = [&](const std::error_code& why) {
             result_.refused =
-                core::trf("Cannot make the trash {}: {}", home.string(), made.message());
+                core::trf("Cannot make the trash {}: {}", home.string(), why.message());
             return std::nullopt;
+        };
+        if (const std::error_code made = make_directories(home)) {
+            return refuse(made);
         }
         struct stat there{};
         if (stat(home.c_str(), &there) == 0 && there.st_dev == info.st_dev) {
-            if (const std::error_code made = make_directory(home / "files");
-                made || make_directory(home / "info")) {
-                result_.refused = core::trf("Cannot make the trash {}: {}", home.string(),
-                                            (made ? made : last_error()).message());
-                return std::nullopt;
-            }
-            return TrashDir{.path = home, .relative_to = {}};
+            const std::expected<TrashDir, std::error_code> ready = ready_home_trash(home);
+            return ready ? std::optional<TrashDir>{*ready} : refuse(ready.error());
         }
     }
     const std::filesystem::path top =
@@ -324,52 +309,18 @@ std::optional<std::filesystem::path> Trasher::trash_item(const std::string& fold
         error(name, at < 0 ? unopened : last_error());
         return std::nullopt;
     }
-    std::filesystem::path original = item;
-    if (!trash_.relative_to.empty()) {
-        // Relative to the top directory, as the specification prefers there.
-        original = item.lexically_relative(trash_.relative_to);
-        if (original.empty() || *original.begin() == "..") {
-            original = item;
-        }
-    }
-    const std::string contents = trash_info(original, std::time(nullptr));
-
-    std::string base = file;
     for (int id = 1;; ++id) {
-        std::string candidate = trash_name(base, id);
-        if (candidate.size() + kInfoSuffix.size() > NAME_MAX) {
-            base = shorten_front(base, candidate.size() - base.size() + kInfoSuffix.size());
-            if (base.empty()) {
-                error(name, std::make_error_code(std::errc::filename_too_long));
-                return std::nullopt;
-            }
-            id = 0;
-            continue;
-        }
-        const std::filesystem::path info_file =
-            trash_.path / "info" / (candidate + std::string{kInfoSuffix});
-        const int fd = open(info_file.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-        if (fd < 0) {
-            if (errno == EEXIST) {
-                continue;
-            }
-            error(name, last_error());
+        const std::expected<TrashSlot, std::error_code> slot = take_slot(trash_, item, id);
+        if (!slot) {
+            error(name, slot.error());
             return std::nullopt;
         }
-        // Complete before the item moves: nobody reads an empty one.
-        const std::error_code written = write_all(fd, contents);
-        if (close(fd) != 0 || written) {
-            error(name, written ? written : last_error());
-            unlink(info_file.c_str());
-            return std::nullopt;
-        }
-        const std::error_code moved = rename_new(at, file, trash_.path / "files" / candidate);
-        if (moved == std::errc::file_exists) {
-            unlink(info_file.c_str());  // files/ holds one without its info: leave it be
-            continue;
-        }
+        const std::error_code moved = rename_new_at(at, file, slot->item);
         if (moved) {
-            unlink(info_file.c_str());
+            unlink(slot->info.c_str());
+            if (moved == std::errc::file_exists) {
+                continue;  // files/ holds one without its info: leave it be
+            }
             if (moved == std::errc::cross_device_link) {
                 result_.errors.push_back(
                     core::trf("{}: on another disk than its trash (a mount point?)", name));
@@ -380,11 +331,11 @@ std::optional<std::filesystem::path> Trasher::trash_item(const std::string& fold
         }
         if (S_ISDIR(info->st_mode)) {
             if (const std::optional<std::uint64_t> bytes =
-                    disk_usage(trash_.path / "files" / candidate, token_, callbacks_)) {
+                    disk_usage(slot->item, token_, callbacks_)) {
                 struct stat written_info{};
-                stat(info_file.c_str(), &written_info);
+                stat(slot->info.c_str(), &written_info);
                 folders_.push_back(
-                    {.name = candidate,
+                    {.name = slot->item.filename().string(),
                      .bytes = *bytes,
                      .info_mtime = static_cast<std::int64_t>(written_info.st_mtime)});
             } else {
@@ -394,7 +345,7 @@ std::optional<std::filesystem::path> Trasher::trash_item(const std::string& fold
         ++progress_.files_done;
         ++result_.files_done;
         report();
-        return trash_.path / "files" / candidate;
+        return slot->item;
     }
 }
 
@@ -669,19 +620,6 @@ bool real_dir_path(const std::filesystem::path& path) {
         }
     }
     return !current.empty();
-}
-
-// What relative paths in a trash's .trashinfo files start from: the top directory, or for the
-// home trash the folder it is in ($XDG_DATA_HOME).
-std::filesystem::path relative_base(const std::filesystem::path& trash) {
-    const std::string name = trash.filename().string();
-    if (name.starts_with(".Trash-")) {
-        return trash.parent_path();
-    }
-    if (trash.parent_path().filename() == ".Trash") {
-        return trash.parent_path().parent_path();
-    }
-    return trash.parent_path();
 }
 
 // mkdir -p with mode for the folders made (a restored item's folder: the usual 0777 less the
@@ -1039,7 +977,10 @@ class Restorer {
 public:
     Restorer(const TransferRequest& request, const core::CancelToken& token,
              const TransferCallbacks& callbacks)
-        : request_{request}, token_{token}, callbacks_{callbacks} {}
+        : request_{request},
+          token_{token},
+          callbacks_{callbacks},
+          replaced_{request.trash, {}, request.mount_table} {}
 
     TransferResult run();
 
@@ -1058,14 +999,15 @@ private:
         return trashes_.try_emplace(trash, trash).first->second;
     }
 
-    // Moves one item to directory/name; false when it stays.
-    bool put_back(const Found& item, const std::filesystem::path& directory,
-                  const std::string& name, bool replace);
+    // Moves one item to directory/name; nullopt when it stays.
+    std::optional<KeptFile> put_back(const Found& item, const std::filesystem::path& directory,
+                                     const std::string& name, bool replace);
 
     const TransferRequest& request_;
     const core::CancelToken& token_;
     const TransferCallbacks& callbacks_;
     std::map<std::filesystem::path, Trashed> trashes_;
+    ReplacedFiles replaced_;
     TransferResult result_;
     TransferProgress progress_;
 };
@@ -1105,10 +1047,22 @@ bool separate_hard_links(const std::filesystem::path& from, const std::filesyste
     return !mount_root(from_stx) && !mount_root(to_stx);
 }
 
-bool Restorer::put_back(const Found& item, const std::filesystem::path& directory,
-                        const std::string& name, bool replace) {
+std::optional<KeptFile> Restorer::put_back(const Found& item,
+                                           const std::filesystem::path& directory,
+                                           const std::string& name, bool replace) {
     const std::string where = item.info.original.filename().string();
     const std::filesystem::path target = directory / name;
+    const auto done = [&](std::filesystem::path trashed) {
+        ++progress_.files_done;
+        ++result_.files_done;
+        report();
+        const FileId was = trashed.empty() ? FileId{} : id_of(trashed);
+        return KeptFile{.from = item.item,
+                        .to = target,
+                        .trashed = std::move(trashed),
+                        .was = was,
+                        .there = replace ? id_of(target) : FileId{}};
+    };
     if (replace) {
         struct stat item_info{};
         struct stat target_info{};
@@ -1120,46 +1074,46 @@ bool Restorer::put_back(const Found& item, const std::filesystem::path& director
                 link_leads_to(item.item, directory, dest_dir, name, &target_info)) {
                 result_.errors.push_back(
                     core::trf("{}: the link leads to what it would replace", where));
-                return false;
+                return std::nullopt;
             }
         }
         if (have_both && item_info.st_dev == target_info.st_dev &&
             item_info.st_ino == target_info.st_ino) {
             if (!separate_hard_links(item.item, target)) {
                 error(where, std::make_error_code(std::errc::file_exists));
-                return false;
+                return std::nullopt;
             }
             if (unlink(item.item.c_str()) != 0) {
                 error(where, last_error());
-                return false;
+                return std::nullopt;
             }
             unlink(item.info_file.c_str());
-            ++progress_.files_done;
-            ++result_.files_done;
-            report();
-            return true;
+            return done({});
         }
     }
     std::error_code moved;
+    std::filesystem::path trashed;
     if (!replace) {
-        moved = rename_new(AT_FDCWD, item.item, target);
-    } else if (std::rename(item.item.c_str(), target.c_str()) != 0) {
-        moved = last_error();
+        moved = rename_new_at(AT_FDCWD, item.item, target);
+    } else if (std::expected<std::filesystem::path, std::error_code> swapped =
+                   replaced_.swap(item.item, target)) {
+        trashed = std::move(*swapped);
+    } else {
+        moved = swapped.error();
     }
     if (moved == std::errc::cross_device_link) {
         result_.errors.push_back(
             core::trf("{}: its folder is on another disk now: not copied back", where));
-        return false;
+        return std::nullopt;
     }
     if (moved) {
         error(where, moved);
-        return false;
+        return std::nullopt;
     }
-    unlink(item.info_file.c_str());
-    ++progress_.files_done;
-    ++result_.files_done;
-    report();
-    return true;
+    if (trashed != item.item) {
+        unlink(item.info_file.c_str());  // else the info is the replaced file's now
+    }
+    return done(std::move(trashed));
 }
 
 TransferResult Restorer::run() {
@@ -1334,7 +1288,8 @@ TransferResult Restorer::run() {
                                                          .destination = directory,
                                                          .directory = group.item.directory,
                                                          .target_directory = target_directory,
-                                                         .merge = false})
+                                                         .merge = false,
+                                                         .kept = true})
                                    : Resolution::skip;
             if (resolution == Resolution::cancel) {
                 result_.cancelled = true;
@@ -1353,7 +1308,17 @@ TransferResult Restorer::run() {
                 replace = true;
             }
         }
-        bool replaced = replace && status_of(directory / name).has_value();
+        // What it has there already as a second link: nothing to keep, nothing to bring back.
+        bool same_file = false;
+        std::vector<KeptFile> files;
+        const auto placed = [&](std::optional<KeptFile> file, bool taken) {
+            if (file && taken && file->trashed.empty()) {
+                same_file = true;
+            } else if (file) {
+                files.push_back(std::move(*file));
+            }
+            return file.has_value();
+        };
         if (replace) {
             bool blocked_folder = false;
             for (const std::string& sidecar : sidecar_names) {
@@ -1365,29 +1330,36 @@ TransferResult Restorer::run() {
                         blocked_folder = true;
                         break;
                     }
-                    replaced = true;
                 }
             }
             if (blocked_folder) {
                 continue;
             }
         }
-        if (!put_back(group.item, directory, name, replace)) {
+        const auto taken = [&](const std::string& as) {
+            return replace && status_of(directory / as).has_value();
+        };
+        const bool main_taken = taken(name);
+        if (!placed(put_back(group.item, directory, name, replace), main_taken)) {
             continue;  // the photo stays: its sidecars stay with it
         }
         keep_own(directory / name, group.item.directory);
         result_.placed.push_back(name);
-        if (replaced) {
-            ++result_.replaced;
-        } else {
-            result_.items.push_back({.from = group.item.item, .to = directory / name});
-        }
         for (const Found& sidecar : group.sidecars) {
             const std::string to =
                 sidecar_name(sidecar.info.original.filename().string(), original, name);
-            if (put_back(sidecar, directory, to, replace)) {
+            const bool sidecar_taken = taken(to);
+            if (placed(put_back(sidecar, directory, to, replace), sidecar_taken)) {
                 keep_own(directory / to);
             }
+        }
+        result_.replaced += same_file ? 1 : 0;
+        if (std::ranges::any_of(files,
+                                [](const KeptFile& file) { return !file.trashed.empty(); })) {
+            add_kept(result_, files);
+            result_.brought_back.push_back(directory / name);
+        } else if (!same_file) {
+            result_.items.push_back({.from = group.item.item, .to = directory / name});
         }
     }
     progress_.current.clear();
@@ -1395,7 +1367,291 @@ TransferResult Restorer::run() {
     return result_;
 }
 
+class Swapper {
+public:
+    Swapper(const TransferRequest& request, const core::CancelToken& token,
+            const TransferCallbacks& callbacks)
+        : token_{token},
+          callbacks_{callbacks},
+          kept_{request.kept},
+          replaced_{request.trash, request.trash_top, request.mount_table} {}
+
+    TransferResult run();
+
+private:
+    // A photo and its sidecars, together.
+    using Files = std::span<const KeptFile>;
+
+    void swap(Files files);
+    // One file: true when it traded places, or had nothing to trade.
+    bool swap_one(const KeptFile& file, Files sidecars);
+    // The old files take free names next to those in their places, which stay.
+    void keep_both(const KeptFile& file, Files sidecars);
+
+    void error(const KeptFile& file, const std::error_code& code) {
+        result_.errors.push_back(
+            std::format("{}: {}", file.to.filename().string(), code.message()));
+    }
+
+    void report() {
+        if (callbacks_.progress) {
+            callbacks_.progress(progress_);
+        }
+    }
+
+    const core::CancelToken& token_;
+    const TransferCallbacks& callbacks_;
+    Files kept_;
+    ReplacedFiles replaced_;
+    std::vector<KeptFile> swapped_;              // of the photo at hand
+    std::optional<std::filesystem::path> back_;  // its first file that came back
+    bool both_{false};                           // it was kept with the one in its place
+    TransferResult result_;
+    TransferProgress progress_;
+};
+
+TransferResult Swapper::run() {
+    progress_.files_total = kept_.size();
+    report();
+    DirPins pins;
+    std::set<std::filesystem::path> pinned;
+    for (const KeptFile& file : kept_) {
+        for (const std::filesystem::path& entry : {file.to, file.trashed}) {
+            // One folder holds its disk: pin_entry() skips a disk pinned already.
+            if (!entry.empty() && pinned.insert(entry.parent_path()).second) {
+                pins.pin_entry(entry.parent_path());
+            }
+        }
+    }
+    while (!kept_.empty() && !result_.cancelled) {
+        if (transfer_stopped(token_, callbacks_)) {
+            result_.cancelled = true;
+            break;
+        }
+        const auto next = std::ranges::find(kept_ | std::views::drop(1), false, &KeptFile::sidecar);
+        const Files files = kept_.first(static_cast<std::size_t>(next - kept_.begin()));
+        kept_ = kept_.subspan(files.size());
+        swap(files);
+        progress_.files_done += files.size();
+        report();
+    }
+    progress_.current.clear();
+    report();
+    return std::move(result_);
+}
+
+void Swapper::swap(Files files) {
+    swapped_.clear();
+    back_.reset();
+    both_ = false;
+    if (swap_one(files.front(), files.subspan(1)) && !both_) {
+        for (const KeptFile& sidecar : files.subspan(1)) {
+            if (result_.cancelled) {
+                break;
+            }
+            swap_one(sidecar, {});
+        }
+    }
+    if (back_) {
+        result_.brought_back.push_back(std::move(*back_));
+    }
+    add_kept(result_, swapped_);
+}
+
+bool Swapper::swap_one(const KeptFile& file, Files sidecars) {
+    const std::string name = file.to.filename().string();
+    progress_.current = name;
+    if (!file.trashed.empty()) {
+        const InTrash found = find_replaced(file);
+        if (found == InTrash::no_disk) {
+            result_.errors.push_back(no_disk_text(file));
+        }
+        result_.gone += found == InTrash::gone ? 1 : 0;
+        if (found != InTrash::here) {
+            return false;
+        }
+    }
+    const std::optional<struct stat> there = status_of(file.to);
+    if (!there && file.trashed.empty()) {
+        return true;
+    }
+    if (there && !is_still(file.to, file.there)) {
+        const Resolution resolution =
+            callbacks_.resolve ? callbacks_.resolve({.name = name,
+                                                     .destination = file.to.parent_path(),
+                                                     .directory = false,
+                                                     .target_directory = S_ISDIR(there->st_mode),
+                                                     .merge = false,
+                                                     .kept = true})
+                               : Resolution::skip;
+        result_.cancelled = resolution == Resolution::cancel;
+        if (resolution == Resolution::keep_both && !file.trashed.empty()) {
+            keep_both(file, sidecars);
+            return true;
+        }
+        if (resolution != Resolution::replace) {
+            return false;
+        }
+    }
+    const std::expected<std::filesystem::path, std::error_code> trashed =
+        file.trashed.empty() ? replaced_.trash(file.to) : replaced_.swap(file.trashed, file.to);
+    if (!trashed) {
+        error(file, trashed.error());
+        return false;
+    }
+    ++result_.files_done;
+    if (!file.trashed.empty() && !back_) {
+        back_ = file.to;
+    }
+    // The new file had left already: there is nothing to swap this one with again.
+    const bool left = trashed->empty() && file.there.inode != 0;
+    if (!left) {
+        swapped_.push_back({.from = file.from,
+                            .to = file.to,
+                            .trashed = *trashed,
+                            .was = trashed->empty() ? FileId{} : id_of(*trashed),
+                            .there = id_of(file.to)});
+    }
+    return true;
+}
+
+void Swapper::keep_both(const KeptFile& file, Files sidecars) {
+    both_ = true;
+    const std::filesystem::path folder = file.to.parent_path();
+    const std::string name = file.to.filename().string();
+    std::vector<const KeptFile*> along;
+    std::vector<std::string> names;
+    for (const KeptFile& sidecar : sidecars) {
+        if (!sidecar.trashed.empty() && find_replaced(sidecar) == InTrash::here) {
+            along.push_back(&sidecar);
+            names.push_back(sidecar.to.filename().string());
+        }
+    }
+    const std::string free = free_name(folder, name, false, names);
+    if (const std::error_code failed = take_back(file, folder / free, false)) {
+        error(file, failed);
+        return;
+    }
+    back_ = folder / free;
+    ++result_.files_done;
+    for (std::size_t i = 0; i < along.size(); ++i) {
+        const std::filesystem::path place = folder / sidecar_name(names[i], name, free);
+        if (const std::error_code failed = take_back(*along[i], place, false)) {
+            error(*along[i], failed);
+        } else {
+            ++result_.files_done;
+        }
+    }
+}
+
 }  // namespace
+
+std::error_code rename_new_at(int at, const std::filesystem::path& from,
+                              const std::filesystem::path& to) {
+    if (renameat2(at, from.c_str(), AT_FDCWD, to.c_str(), RENAME_NOREPLACE) == 0) {
+        return {};
+    }
+    if (!no_rename_noreplace(errno)) {
+        return last_error();
+    }
+    if (status_of(to)) {
+        return std::make_error_code(std::errc::file_exists);
+    }
+    return renameat(at, from.c_str(), AT_FDCWD, to.c_str()) == 0 ? std::error_code{} : last_error();
+}
+
+std::expected<TrashDir, std::error_code> ready_home_trash(const std::filesystem::path& home) {
+    std::error_code error = make_directories(home);
+    for (const char* const part : {"files", "info"}) {
+        if (!error) {
+            error = make_directory(home / part);
+        }
+    }
+    if (error) {
+        return std::unexpected{error};
+    }
+    return TrashDir{.path = home, .relative_to = {}};
+}
+
+std::filesystem::path relative_base(const std::filesystem::path& trash) {
+    const std::string name = trash.filename().string();
+    if (name.starts_with(".Trash-")) {
+        return trash.parent_path();
+    }
+    if (trash.parent_path().filename() == ".Trash") {
+        return trash.parent_path().parent_path();
+    }
+    return trash.parent_path();
+}
+
+std::expected<TrashSlot, std::error_code> take_slot(const TrashDir& trash,
+                                                    const std::filesystem::path& original,
+                                                    int& id) {
+    std::filesystem::path written = original;
+    if (!trash.relative_to.empty()) {
+        // Relative to the top directory, as the specification prefers there.
+        written = original.lexically_relative(trash.relative_to);
+        if (written.empty() || *written.begin() == "..") {
+            written = original;
+        }
+    }
+    const std::string contents = trash_info(written, std::time(nullptr));
+    std::string base = original.filename().string();
+    for (;;) {
+        const std::string candidate = trash_name(base, id);
+        if (candidate.size() + kInfoSuffix.size() > NAME_MAX) {
+            base = shorten_front(base, candidate.size() - base.size() + kInfoSuffix.size());
+            if (base.empty()) {
+                return std::unexpected{std::make_error_code(std::errc::filename_too_long)};
+            }
+            continue;
+        }
+        TrashSlot slot{.item = trash.path / "files" / candidate,
+                       .info = trash.path / "info" / (candidate + std::string{kInfoSuffix})};
+        const int fd = open(slot.info.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (fd < 0) {
+            if (errno == EEXIST) {
+                ++id;
+                continue;
+            }
+            return std::unexpected{last_error()};
+        }
+        // Complete before the item moves: nobody reads an empty one.
+        std::error_code error = write_all(fd, contents);
+        if (close(fd) != 0 && !error) {
+            error = last_error();
+        }
+        if (error) {
+            unlink(slot.info.c_str());
+            return std::unexpected{error};
+        }
+        return slot;
+    }
+}
+
+void renew_deletion_date(const std::filesystem::path& info) {
+    constexpr std::string_view kDate = "\nDeletionDate=";  // a line: a path may hold it too
+    std::string text = core::read_text_file(info, kMaxInfoBytes).text;
+    if (text.empty()) {
+        return;
+    }
+    if (!text.ends_with('\n')) {
+        text += '\n';
+    }
+    const std::size_t date = std::min(text.find(kDate), text.size() - 1) + 1;
+    const std::string now = trash_info({}, std::time(nullptr));
+    const std::size_t end = date < text.size() ? text.find('\n', date) + 1 : date;
+    text.replace(date, end - date, now.substr(now.find(kDate) + 1));
+    std::string pattern = (info.parent_path().parent_path() / "info.XXXXXX").string();
+    const int fd = mkostemp(pattern.data(), O_CLOEXEC);
+    if (fd < 0) {
+        return;
+    }
+    const bool written = !write_all(fd, text);
+    if (close(fd) != 0 || !written || std::rename(pattern.c_str(), info.c_str()) != 0) {
+        unlink(pattern.c_str());
+    }
+}
 
 std::filesystem::path home_trash() {
     // NOLINTBEGIN(concurrency-mt-unsafe): read on the loop thread, before any setenv
@@ -1701,6 +1957,11 @@ std::vector<TrashedItem> list_trash(const TrashSources& sources) {
         }
     }
     return items;
+}
+
+TransferResult run_swap(const TransferRequest& request, const core::CancelToken& token,
+                        const TransferCallbacks& callbacks) {
+    return Swapper{request, token, callbacks}.run();
 }
 
 TransferResult run_restore(const TransferRequest& request, const core::CancelToken& token,

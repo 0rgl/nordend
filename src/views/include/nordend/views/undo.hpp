@@ -28,8 +28,10 @@ struct FileOperation {
     Kind kind{Kind::copy};
     std::vector<fs::PlacedItem> items;  // sidecars left out: they follow their photo
     std::vector<fs::ModeChange> modes;  // permissions only, one per item
-    // Copies and moves: files put in the place of others, not in items (the old ones are gone);
-    // the undo says so.
+    // Files put in the place of others that went to the trash, and those placed with them: not in
+    // items. Undone by trading places again (fs::run_swap), or by moving them back.
+    std::vector<fs::KeptFile> kept{};
+    // The same where the old ones are gone; the undo says so.
     std::size_t replaced{0};
     std::filesystem::path root{};  // renames only: as in fs::rename_paths()
     // Moves only: TransferResult::changed_names and changed_names_lost.
@@ -37,13 +39,23 @@ struct FileOperation {
     std::size_t changed_names_lost{0};
 };
 
-// What takes a move's items back where they came from, under the names they had: one transfer for
-// each pair of folders.
-[[nodiscard]] std::vector<fs::TransferRequest> move_back(const FileOperation& operation);
+// What takes a move's items and kept files back where they came from, under the names they had: one
+// transfer for each pair of folders, the kept files apart, in the order to run them (newest_first).
+[[nodiscard]] std::vector<fs::TransferRequest> move_back(const FileOperation& operation,
+                                                         bool redo = false);
+
+// kept, the last photo first, each followed by its sidecars. One paste from two disks may replace
+// one name twice: undone in the order it was done, files would end in each other's places. An undo
+// also swaps kept before it takes the items away, a redo after it brought them.
+[[nodiscard]] std::vector<fs::KeptFile> newest_first(const std::vector<fs::KeptFile>& kept);
+
+// How many files it replaced that went to the trash, a photo and its sidecars counted once.
+[[nodiscard]] std::size_t replaced_files(const FileOperation& operation);
 
 // What the operation did, for "Undone: ..." and "Redone: ...": "“P1.ORF” is “Lake.ORF” again",
 // "12 items renamed", "3 items moved to the trash", "“a.txt” restored", "2 items back in photos",
-// "“tool” can run as a program", "2 items can no longer run as programs".
+// "“tool” can run as a program", "2 items can no longer run as programs". Empty when it only
+// swapped replaced files.
 [[nodiscard]] std::string describe(const FileOperation& operation);
 
 }  // namespace nordend::views

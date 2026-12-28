@@ -19,6 +19,7 @@ add_library(nordend_fs
     src/permissions.cpp
     src/places.cpp
     src/probe_lanes.cpp
+    src/replaced.cpp
     src/scripts.cpp
     src/search.cpp
     src/sort.cpp

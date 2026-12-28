@@ -380,6 +380,9 @@ void TransferQueue::work() {
             case TransferKind::compress:
                 result = run_compress(*request, token, callbacks);
                 break;
+            case TransferKind::swap:
+                result = run_swap(*request, token, callbacks);
+                break;
             case TransferKind::link:
                 result = run_link(*request, token, callbacks);
                 break;

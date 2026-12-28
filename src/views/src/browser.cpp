@@ -1375,6 +1375,9 @@ std::string transfer_title(const fs::TransferRequest& request) {
             return core::trnf("Moving {} item to Trash", "Moving {} items to Trash", count, count);
         case fs::TransferKind::restore:
             return core::trnf("Restoring {} item", "Restoring {} items", count, count);
+        case fs::TransferKind::swap:
+            return core::trnf("Swapping {} replaced file", "Swapping {} replaced files",
+                              request.kept.size(), request.kept.size());
         case fs::TransferKind::erase:
             return core::trnf("Deleting {} item", "Deleting {} items", count, count);
         case fs::TransferKind::empty_trash:
@@ -1422,6 +1425,10 @@ std::vector<std::filesystem::path> transfer_paths_of(const fs::TransferRequest& 
     }
     add(request.trash_top);
     add(request.root);
+    for (const fs::KeptFile& file : request.kept) {
+        add(file.to.parent_path());
+        add(file.trashed.parent_path());
+    }
     if (request.kind == fs::TransferKind::restore ||
         (request.kind == fs::TransferKind::erase && fs::is_trash(request.source))) {
         for (const std::string& name : request.names) {
@@ -1498,6 +1505,7 @@ void Browser::submit(fs::TransferRequest request, std::uint64_t batch,
     if (request.mount_table == "/proc/self/mountinfo") {
         request.mount_table = place_sources_.mountinfo;
     }
+    request.trash = home_trash_;
     if (const auto it = batches_.find(batch); it != batches_.end()) {
         ++it->second.pending;
     }
@@ -3047,17 +3055,19 @@ void Browser::ask(const fs::Conflict& conflict, std::function<void(fs::Resolutio
     if (for_the_rest_ &&
         (*for_the_rest_ != fs::Resolution::replace ||
          (conflict.directory == conflict.target_directory &&
-          conflict.directory == for_the_rest_folder_ && (!conflict.directory || conflict.merge)))) {
+          conflict.directory == for_the_rest_folder_ && (!conflict.directory || conflict.merge) &&
+          (conflict.directory || conflict.kept || !for_the_rest_kept_)))) {
         answer(*for_the_rest_);
         return;
     }
     copy_started_.reset();  // the time spent on the question does not count in the rate
     conflict_.open(conflict, conflict.destination.filename().string(),
-                   [this, folder = conflict.directory, answer = std::move(answer)](
-                       fs::Resolution resolution, bool rest) {
+                   [this, folder = conflict.directory, kept = conflict.kept,
+                    answer = std::move(answer)](fs::Resolution resolution, bool rest) {
                        if (rest) {
                            for_the_rest_ = resolution;
                            for_the_rest_folder_ = folder;
+                           for_the_rest_kept_ = kept;
                        }
                        answer(resolution);
                    });
@@ -3085,7 +3095,7 @@ void Browser::transfer_progress(fs::TransferId id, const fs::TransferRequest& re
     const bool copy = request.kind == fs::TransferKind::copy;
     const std::size_t items = request.names.size();
     TransferStatus status;
-    if (request.kind == fs::TransferKind::restore) {
+    if (request.kind == fs::TransferKind::restore || request.kind == fs::TransferKind::swap) {
         status.fraction = progress.files_total > 0 ? static_cast<float>(progress.files_done) /
                                                          static_cast<float>(progress.files_total)
                                                    : -1.0F;
@@ -3229,11 +3239,14 @@ void Browser::transfer_done(fs::TransferId id, const fs::TransferRequest& reques
         Batch& done = batch->second;
         done.items.insert(done.items.end(), result.items.begin(), result.items.end());
         done.replaced += result.replaced;
+        done.kept.insert(done.kept.end(), result.kept.begin(), result.kept.end());
         done.changed_names.insert(done.changed_names.end(), result.changed_names.begin(),
                                   result.changed_names.end());
         done.changed_names_lost += result.changed_names_lost;
         if (done.purpose != Purpose::user) {
             undo_names_left_ += result.not_given_back;
+            undo_gone_ += result.gone;
+            undo_back_ += result.brought_back.size();
         }
         done.no_undo = done.no_undo || result.no_undo;
         done.failed =
@@ -3244,6 +3257,7 @@ void Browser::transfer_done(fs::TransferId id, const fs::TransferRequest& reques
             if (completed.no_undo) {
                 completed.items.clear();
                 completed.replaced = 0;
+                completed.kept.clear();
                 completed.changed_names.clear();
                 completed.changed_names_lost = 0;
                 if (completed.purpose == Purpose::user) {
@@ -3255,6 +3269,7 @@ void Browser::transfer_done(fs::TransferId id, const fs::TransferRequest& reques
             record({.kind = completed.kind,
                     .items = std::move(completed.items),
                     .modes = {},
+                    .kept = std::move(completed.kept),
                     .replaced = completed.replaced,
                     .changed_names = std::move(completed.changed_names),
                     .changed_names_lost = completed.changed_names_lost},
@@ -3341,6 +3356,18 @@ void Browser::forget_next() {
 
 void Browser::forget_thumbnails(const fs::TransferRequest& request,
                                 const fs::TransferResult& result) {
+    if (!result.kept.empty() || !result.brought_back.empty()) {
+        // A photo and the one it replaced may have the same date to the second.
+        Forgotten swapped{.moved = {}, .files = result.brought_back, .folders = {}};
+        for (const fs::KeptFile& file : result.kept) {
+            swapped.moved.push_back({.from = file.from, .to = file.to});
+            swapped.files.push_back(file.to);
+            if (!file.trashed.empty()) {
+                swapped.files.push_back(file.trashed);
+            }
+        }
+        forget_thumbnails(std::move(swapped));
+    }
     switch (request.kind) {
         case fs::TransferKind::move: {
             Forgotten forgotten{.moved = result.items, .files = {}, .folders = {}};
@@ -3368,6 +3395,7 @@ void Browser::forget_thumbnails(const fs::TransferRequest& request,
         case fs::TransferKind::copy:
         case fs::TransferKind::compress:
         case fs::TransferKind::link:
+        case fs::TransferKind::swap:
             break;
     }
 }
@@ -3387,6 +3415,10 @@ void Browser::report_done(const fs::TransferRequest& request, const fs::Transfer
     }
     if (request.kind == fs::TransferKind::restore) {
         restore_done(result);
+        return;
+    }
+    if (request.kind == fs::TransferKind::swap) {
+        swap_done(result);
         return;
     }
     if (request.kind == fs::TransferKind::erase || request.kind == fs::TransferKind::empty_trash) {
@@ -3761,6 +3793,22 @@ void Browser::restore_done(const fs::TransferResult& result) {
     }
 }
 
+void Browser::swap_done(const fs::TransferResult& result) {
+    if (result.cancelled) {
+        show_message(core::trnf("Stopped: {} replaced file swapped so far",
+                                "Stopped: {} replaced files swapped so far", result.files_done,
+                                result.files_done),
+                     false);
+    } else if (!result.errors.empty()) {
+        show_message(core::trnf("Swapped {} replaced file; {} could not be: {}",
+                                "Swapped {} replaced files; {} could not be: {}", result.files_done,
+                                result.files_done, result.errors.size(), result.errors.front()),
+                     true);
+    } else if (result.kept.empty() && result.brought_back.empty() && result.gone == 0) {
+        show_message(core::tr("Nothing to do: every name was skipped"), false);
+    }
+}
+
 void Browser::erase_done(const fs::TransferRequest& request, const fs::TransferResult& result) {
     const std::string what = placed_items(result);
     const std::string size =
@@ -3855,8 +3903,8 @@ void Browser::recheck_results(const fs::TransferRequest& request,
     if (shown.empty()) {
         return;
     }
-    if (result.items.size() + result.erased.size() + result.erased_folders.size() +
-            request.names.size() >
+    if (result.items.size() + result.kept.size() + result.brought_back.size() +
+            result.erased.size() + result.erased_folders.size() + request.names.size() >
         kMaxRechecked) {
         for (const std::shared_ptr<Folder>& folder : shown) {
             folder->reload();
@@ -3868,6 +3916,11 @@ void Browser::recheck_results(const fs::TransferRequest& request,
         changed.push_back(item.from);
         changed.push_back(item.to);
     }
+    for (const fs::KeptFile& file : result.kept) {
+        changed.push_back(file.from);
+        changed.push_back(file.to);
+    }
+    changed.insert(changed.end(), result.brought_back.begin(), result.brought_back.end());
     changed.insert(changed.end(), result.erased.begin(), result.erased.end());
     changed.insert(changed.end(), result.erased_folders.begin(), result.erased_folders.end());
     // What replaced a file, was merged into a folder or went only in part is not among the items.
@@ -3907,26 +3960,47 @@ void Browser::record(FileOperation operation, Purpose purpose, bool failed) {
         recheck_results(changed, renames ? operation.items : std::vector<fs::PlacedItem>{});
     }
     const std::size_t replaced = purpose == Purpose::user ? 0 : std::exchange(undo_replaced_, 0);
+    const std::size_t gone = purpose == Purpose::user ? 0 : std::exchange(undo_gone_, 0);
+    const std::size_t back = purpose == Purpose::user ? 0 : std::exchange(undo_back_, 0);
     const std::size_t left = purpose == Purpose::user ? 0 : std::exchange(undo_names_left_, 0);
     if (purpose != Purpose::user) {
         undoing_ = false;
     }
-    if (operation.items.empty() && operation.replaced == 0) {
-        return;  // nothing was done: what Ctrl+Z undoes stays
+    const bool nothing =
+        operation.items.empty() && operation.kept.empty() && operation.replaced == 0;
+    if (nothing) {
+        if (gone + back == 0 || failed || superseded_) {
+            return;  // nothing was done: what Ctrl+Z undoes stays
+        }
+        if (back == 0) {
+            show_message(cannot_undo(gone), false);
+            (purpose == Purpose::undo ? undo_ : redo_).reset();
+            return;
+        }
+        // Old files came back, but no new one was there to go: nothing to do again.
     }
-    const std::string what = describe(operation);
+    std::string what = describe(operation);
+    if (const std::size_t count =
+            purpose == Purpose::undo ? back : std::max(back, replaced_files(operation));
+        count > 0) {
+        const std::string swapped =
+            purpose == Purpose::undo
+                ? core::trnf("{} replaced file is back", "{} replaced files are back", count, count)
+                : core::trnf("{} file replaced again", "{} files replaced again", count, count);
+        what = what.empty() ? swapped : core::trf("{}; {}", what, swapped);
+    }
     switch (purpose) {
         case Purpose::user:
             remember(std::move(operation));
             return;
         case Purpose::undo:
             if (!superseded_) {
-                redo_ = std::move(operation);
+                redo_ = nothing ? std::nullopt : std::optional{std::move(operation)};
                 undo_.reset();
             }
             break;
         case Purpose::redo:
-            if (!superseded_) {
+            if (!superseded_ && !nothing) {
                 undo_ = std::move(operation);
             }
             redo_.reset();
@@ -3935,8 +4009,8 @@ void Browser::record(FileOperation operation, Purpose purpose, bool failed) {
     if (!failed) {  // otherwise the transfer's own message says what went wrong
         std::string message = purpose == Purpose::undo ? core::trf("Undone: {}", what)
                                                        : core::trf("Redone: {}", what);
-        if (replaced > 0) {
-            message = core::trf("{}; {}", message, cannot_undo(replaced));
+        if (replaced + gone > 0) {
+            message = core::trf("{}; {}", message, cannot_undo(replaced + gone));
         }
         if (left > 0) {
             message = core::trf("{}; {}", message, names_left(left));
@@ -3959,12 +4033,14 @@ void Browser::undo() {
     } else if (!undo_) {
         show_message(core::tr("Nothing to undo"), false);
     } else {
-        if (undo_->items.empty() && undo_->replaced > 0) {  // only files replaced: none back
+        if (undo_->items.empty() && undo_->kept.empty() && undo_->replaced > 0) {
             show_message(cannot_undo(undo_->replaced), false);
             undo_.reset();
             return;
         }
         undo_replaced_ = undo_->replaced;
+        undo_gone_ = 0;
+        undo_back_ = 0;
         undo_names_left_ = undo_->changed_names_lost;
         start_inverse(*undo_, Purpose::undo);
     }
@@ -3976,12 +4052,14 @@ void Browser::redo() {
     } else if (!redo_) {
         show_message(core::tr("Nothing to redo"), false);
     } else {
-        if (redo_->items.empty() && redo_->replaced > 0) {  // only files replaced: none back
+        if (redo_->items.empty() && redo_->kept.empty() && redo_->replaced > 0) {
             show_message(cannot_undo(redo_->replaced), false);
             redo_.reset();
             return;
         }
         undo_replaced_ = redo_->replaced;
+        undo_gone_ = 0;
+        undo_back_ = 0;
         undo_names_left_ = redo_->changed_names_lost;
         start_inverse(*redo_, Purpose::redo);
     }
@@ -4075,21 +4153,27 @@ void Browser::ask_to_run(const std::filesystem::path& program,
 }
 
 void Browser::trash_paths(const std::vector<std::filesystem::path>& paths, Purpose purpose,
-                          const std::filesystem::path& base) {
-    if (paths.empty()) {
+                          const std::filesystem::path& base,
+                          const std::vector<fs::KeptFile>& kept) {
+    if (paths.empty() && kept.empty()) {
         return;
     }
     if (purpose != Purpose::user) {
         undoing_ = true;
     }
-    with_sources(paths, base, [this, purpose](std::vector<fs::SourceItems> sources) {
-        if (sources.empty()) {
+    if (paths.empty()) {
+        submit_swap(kept, open_batch(purpose, FileOperation::Kind::trash));
+        return;
+    }
+    with_sources(paths, base, [this, purpose, kept](std::vector<fs::SourceItems> sources) {
+        if (sources.empty() && kept.empty()) {
             if (purpose != Purpose::user) {
                 undoing_ = false;
             }
             return;
         }
         const std::uint64_t batch = open_batch(purpose, FileOperation::Kind::trash);
+        submit_swap(kept, batch);  // before the items: it may have replaced one of them
         for (auto& [source, names] : sources) {
             submit({.kind = fs::TransferKind::trash,
                     .source = source,
@@ -4099,6 +4183,17 @@ void Browser::trash_paths(const std::vector<std::filesystem::path>& paths, Purpo
                    batch);
         }
     });
+}
+
+void Browser::submit_swap(const std::vector<fs::KeptFile>& kept, std::uint64_t batch) {
+    if (!kept.empty()) {
+        submit({.kind = fs::TransferKind::swap,
+                .source = {},
+                .names = {},
+                .destination = {},
+                .kept = newest_first(kept)},
+               batch);
+    }
 }
 
 void Browser::start_inverse(const FileOperation& operation, Purpose purpose) {
@@ -4191,31 +4286,34 @@ void Browser::start_inverse(const FileOperation& operation, Purpose purpose) {
         }
         case FileOperation::Kind::copy:
         case FileOperation::Kind::restore:
-            if (placed.empty()) {
-                return;
-            }
-            trash_paths(placed, purpose);  // copies go to the trash: an undo can be undone
+            // Copies go to the trash: an undo can be undone.
+            trash_paths(placed, purpose, {}, operation.kept);
             return;
         case FileOperation::Kind::trash: {
-            if (placed.empty()) {
+            if (placed.empty() && operation.kept.empty()) {
                 return;
             }
+            const std::uint64_t batch = open_batch(purpose, FileOperation::Kind::restore);
+            undoing_ = true;
             std::vector<std::string> paths;
             paths.reserve(placed.size());
             for (const std::filesystem::path& path : placed) {
                 paths.push_back(path.string());
             }
-            undoing_ = true;
-            submit({.kind = fs::TransferKind::restore,
-                    .source = fs::trash_path(),
-                    .names = std::move(paths),
-                    .destination = {},
-                    .force_copy = false},
-                   open_batch(purpose, FileOperation::Kind::restore));
+            if (!paths.empty()) {
+                submit({.kind = fs::TransferKind::restore,
+                        .source = fs::trash_path(),
+                        .names = std::move(paths),
+                        .destination = {},
+                        .force_copy = false},
+                       batch);
+            }
+            submit_swap(operation.kept, batch);  // after the items: it may replace one again
             return;
         }
         case FileOperation::Kind::move: {
-            std::vector<fs::TransferRequest> requests = move_back(operation);
+            std::vector<fs::TransferRequest> requests =
+                move_back(operation, purpose == Purpose::redo);
             if (requests.empty()) {
                 return;
             }

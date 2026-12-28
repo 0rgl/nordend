@@ -4,6 +4,43 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-28 — Undoing Replace
+
+**Done**
+- A file replaced by a copy, a move, a link or a restore goes to the trash of its disk, at any size,
+  and Ctrl+Z brings it back. Before, it was gone. Ctrl+Shift+Z replaces it again.
+- `ReplacedFiles` (`src/fs/src/replaced.cpp`) writes the old file's `.trashinfo`, renames the new file
+  into the trash's `files/`, then swaps the two with `RENAME_EXCHANGE`. The name is never missing, and
+  both files are on the disk after every step. If a step fails, the new file goes back and the old one
+  stays.
+- exFAT and NTFS have no `RENAME_EXCHANGE`. There the old file goes to the trash first and the new one
+  then takes its name, so the name is missing for a moment.
+- `TransferResult::kept` lists what was replaced, where it went and what it was (inode, size, date).
+  Undoing a copy, a link or a restore swaps the files again (`TransferKind::swap`, `fs::run_swap`). An
+  undone move brings the old file back and takes the new one to where it was.
+- An undo starts from the last file replaced. One paste from two disks can replace the same name twice.
+- An undo does nothing to a file whose old version is no longer in the trash, or when another file has
+  taken its place there. It looks again right before the rename, as a copy back may take long. A file
+  edited since the operation is asked about, and Keep both gives its sidecars the new name too.
+- If the new file is gone, the old one still comes back, and there is nothing to redo. If the disk is
+  not mounted, the undo fails and Ctrl+Z can try again once it is.
+- A file that takes another's place in the trash gets a new deletion date, so a program that empties
+  the trash by age does not delete it early.
+- A photo and its sidecars are undone together. An `.xmp` that only the old photo had stays with it.
+- The card says whether the old file goes to the trash or is deleted for good. It is deleted on network
+  mounts, in nested btrfs subvolumes, in bind mounts of the home trash's disk and where no trash can be
+  made. Asking makes no trash folder, only replacing does.
+
+**Measured** ([benchmarks](benchmarks.md#replaced-files-kept-in-the-trash))
+- 5000 files replaced by a move on one disk: 77 ms before, 158 ms now. Copies take the same time as
+  before.
+
+**Known limits**
+- If Nordend is killed between the rename into the trash and the swap, the new file is in the trash
+  under the old one's path. The old file is untouched.
+
+---
+
 ## 2026-12-28 — Notifications after long operations
 
 **Done**
