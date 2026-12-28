@@ -172,9 +172,10 @@ README's [What's next](../README.md#whats-next).
   through `ptrace` or `/proc`. Before uploading pixels to OpenGL, Nordend checks dimensions and
   buffer length against `GL_MAX_TEXTURE_SIZE`, scales oversized images down on a worker thread,
   and treats rejected uploads or GPU out-of-memory as a missing preview without retrying every
-  frame. They start when a picture is first needed (at most one per
-  worker), give their memory back after a quiet second, and Nordend closes them after 30 s
-  without work.
+  frame. Every file is read by a process of its own, forked from a helper that reads none and
+  ended after its one answer: a file that takes over its reader cannot see another file or fake
+  its preview. The helpers start when a picture is first needed (at most one per worker), and
+  Nordend closes them after 30 s without work.
 - **Engines described by manifests:** each reader program (an *engine*; `nordend-preview` is the
   base engine, for images and text) comes with a small TOML manifest in `share/nordend/engines/`
   saying which types it shows and what it gives back. Text files too are read in its cage, never
@@ -1075,8 +1076,8 @@ README's [What's next](../README.md#whats-next).
 | CPU while nothing moves | 0 |
 
 A 4.26 MB binary (3.55 MB stripped) with 17 direct libraries; 24 MB of its own memory at start.
-Pictures are decoded in the `nordend-preview` helpers, which give their memory back after a quiet
-second; thumbnails of files of 20 MiB or more are decoded at most two at a time (Quick Look never
+Pictures are decoded in `nordend-preview` processes, one for each file, whose memory is free once
+the picture is made; thumbnails of files of 20 MiB or more are decoded at most two at a time (Quick Look never
 waits for them), so a grid of 100 MP photos peaks at about 1.2 GB in the helpers instead of 4.4 GB
 (binary measured 2026-11-14, memory 2026-11-13 and 2026-11-24).
 

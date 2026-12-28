@@ -150,6 +150,18 @@ constexpr std::array kRefused{
     __NR_openat, __NR_openat2,
 };
 
+// What starting and ending a process for each file takes on top (musl's fork: the last two).
+constexpr std::array kForking{
+    __NR_clone,   __NR_set_robust_list, __NR_socketpair, __NR_prctl,           __NR_getppid,
+    __NR_seccomp, __NR_wait4,           __NR_kill,       __NR_set_tid_address,
+#ifdef __NR_fork
+    __NR_fork,
+#endif
+};
+
+// For the thread of its own that TSan starts again in each forked process.
+constexpr std::array kForkingSanitized{__NR_clone3, __NR_rseq, __NR_gettimeofday};
+
 using Program = std::vector<sock_filter>;
 
 void add(Program& program, std::uint16_t code, std::uint32_t k, std::uint8_t jt = 0,
@@ -164,7 +176,7 @@ void load(Program& program, std::size_t offset) {
 
 void ret(Program& program, std::uint32_t action) { add(program, BPF_RET | BPF_K, action); }
 
-Program filter(Unexpected unexpected) {
+Program filter(Unexpected unexpected, Processes processes) {
     const std::uint32_t otherwise =
         unexpected == Unexpected::kill ? SECCOMP_RET_KILL_PROCESS : SECCOMP_RET_TRAP;
     const std::uint32_t refuse = SECCOMP_RET_ERRNO | (EACCES & SECCOMP_RET_DATA);
@@ -185,6 +197,12 @@ Program filter(Unexpected unexpected) {
         }
     };
     allow_each(kAllowed);
+    if (processes == Processes::one_a_file) {
+        allow_each(kForking);
+        if constexpr (kSanitized) {
+            allow_each(kForkingSanitized);
+        }
+    }
     if constexpr (kSanitized) {
         allow_each(kAllowedSanitized);
         allow_each(kNeverExecutable);  // the sanitizers' runtimes may map code of their own
@@ -211,6 +229,12 @@ Program filter(Unexpected unexpected) {
     ret(program, refuse);
     ret(program, otherwise);
     return program;
+}
+
+bool install(const Program& program) {
+    const sock_fprog fprog{.len = static_cast<unsigned short>(program.size()),
+                           .filter = const_cast<sock_filter*>(program.data())};  // NOLINT
+    return ::syscall(__NR_seccomp, SECCOMP_SET_MODE_FILTER, 0, &fprog) == 0;
 }
 
 // NORDEND_SANDBOX_REPORT: a call the filter does not know is written to stderr and fails with
@@ -285,7 +309,9 @@ int restrict_file_system_and_network() {
     return restricted == 0 ? static_cast<int>(abi) : 0;
 }
 
-SandboxStatus enter_sandbox(Unexpected unexpected) {
+bool narrow_sandbox(Unexpected unexpected) { return install(filter(unexpected, Processes::none)); }
+
+SandboxStatus enter_sandbox(Unexpected unexpected, Processes processes) {
     SandboxStatus status;
     const rlimit no_core{.rlim_cur = 0, .rlim_max = 0};
     const rlimit files{.rlim_cur = kFiles, .rlim_max = kFiles};
@@ -321,10 +347,7 @@ SandboxStatus enter_sandbox(Unexpected unexpected) {
         action.sa_flags = SA_SIGINFO;
         ::sigaction(SIGSYS, &action, nullptr);
     }
-    Program program = filter(unexpected);
-    const sock_fprog fprog{.len = static_cast<unsigned short>(program.size()),
-                           .filter = program.data()};
-    if (::syscall(__NR_seccomp, SECCOMP_SET_MODE_FILTER, 0, &fprog) != 0) {
+    if (!install(filter(unexpected, processes))) {
         status.error = "seccomp: " + std::error_code{errno, std::generic_category()}.message();
         return status;
     }

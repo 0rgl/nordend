@@ -3,7 +3,8 @@
 // through the descriptors Nordend sends, turns them into pictures (the image family), texts
 // (the text family) or archive listings (the archive family), and answers with the pixels, the
 // lines or the entries in a sealed memfd; an archive entry's bytes go to a descriptor Nordend
-// sends with the archive's. It leaves after
+// sends with the archive's. Each file is read by a process of its own, forked from this one, which
+// reads none: a file that takes over its reader sees no other file. It leaves after
 // --idle-ms without work (a goodbye first), or when Nordend closes the socket.
 
 #include <algorithm>
@@ -25,6 +26,9 @@
 #include <string>
 #include <string_view>
 #include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <vector>
 
@@ -334,6 +338,112 @@ bool trace_log() {
     return level != nullptr && std::string_view{level} == "trace";
 }
 
+// One request answered on socket; false when it is not one.
+bool answer(int socket, const protocol::Packet& packet, int traced) {
+    // Its magic and kind first, then the whole request for that kind.
+    std::uint32_t magic = 0;
+    protocol::Kind kind{};
+    const int file = packet.fds[0];
+    if (packet.length < sizeof(magic) + sizeof(kind) || file < 0) {
+        return false;  // not Nordend talking
+    }
+    std::memcpy(&magic, packet.bytes.data(), sizeof(magic));
+    std::memcpy(&kind, packet.bytes.data() + sizeof(magic), sizeof(kind));
+    const std::span<const std::byte> bytes = std::span{packet.bytes}.first(packet.length);
+    protocol::Request request;
+    bool understood = magic == protocol::kRequestMagic;
+    if (understood && kind == protocol::Kind::archive_list &&
+        packet.length == sizeof(protocol::ArchiveListRequest)) {
+        protocol::ArchiveListRequest ask;
+        std::memcpy(&ask, packet.bytes.data(), sizeof(ask));
+        const nordend::archive::Limits most;
+        understood = ask.max_entries > 0 && ask.max_entries <= most.max_entries &&
+                     ask.max_path_bytes > 0 && ask.max_path_bytes <= most.max_path_bytes;
+        if (understood) {
+            answer_archive_list(
+                socket, file,
+                {.max_entries = ask.max_entries, .max_path_bytes = ask.max_path_bytes});
+        }
+    } else if (understood && kind == protocol::Kind::archive_read &&
+               packet.length == sizeof(protocol::ArchiveReadRequest) && packet.fds[1] >= 0) {
+        protocol::ArchiveReadRequest ask;
+        std::memcpy(&ask, packet.bytes.data(), sizeof(ask));
+        answer_archive_read(socket, file, packet.fds[1], ask);
+    } else if (understood && kind == protocol::Kind::text) {
+        const std::optional<protocol::TextAsk> ask = protocol::decode_text_request(bytes);
+        understood = ask.has_value();
+        if (ask) {
+            answer_text(socket, file, *ask);
+        }
+    } else if (understood && packet.length == sizeof(request)) {
+        std::memcpy(&request, packet.bytes.data(), sizeof(request));
+        if (request.kind == protocol::Kind::photo_info) {
+            answer_photo_info(socket, file);
+        } else if (request.kind == protocol::Kind::pdf_info) {
+            answer_pdf_info(socket, file);
+        } else if (request.kind == protocol::Kind::picture) {
+            answer_picture(socket, file, request, traced);
+        } else {
+            understood = false;
+        }
+    } else {
+        understood = false;
+    }
+    return understood;
+}
+
+bool reads_entry(const protocol::Packet& packet) {
+    protocol::Kind kind{};
+    if (packet.length < sizeof(std::uint32_t) + sizeof(kind)) {
+        return false;
+    }
+    std::memcpy(&kind, packet.bytes.data() + sizeof(std::uint32_t), sizeof(kind));
+    return kind == protocol::Kind::archive_read;
+}
+
+// The next process starts with a copy of this one's memory: nothing of a file may stay in it.
+void wipe(protocol::Packet& packet) { ::explicit_bzero(packet.bytes.data(), packet.bytes.size()); }
+
+// The request answered by a process of its own, ended after its one answer: a file that takes it
+// over sees no other file and answers for none. False when there was no answer.
+bool answer_apart(int socket, const protocol::Packet& packet, int traced, pid_t self,
+                  isolate::Unexpected unexpected) {
+    std::array<int, 2> ends{-1, -1};
+    if (::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, ends.data()) != 0) {
+        return false;
+    }
+    const pid_t child = ::fork();
+    if (child == 0) {
+        ::close(socket);
+        ::close(ends[0]);
+        const bool ready = ::prctl(PR_SET_PDEATHSIG, SIGKILL) == 0 && ::getppid() == self &&
+                           isolate::narrow_sandbox(unexpected);
+        ::_exit(ready && answer(ends[1], packet, traced) ? 0 : 1);
+    }
+    ::close(ends[1]);
+    bool answered = false;
+    if (child > 0) {
+        // Nordend's end is watched too: without Nordend nobody waits for the answer.
+        std::array<pollfd, 2> watched{{{.fd = ends[0], .events = POLLIN, .revents = 0},
+                                       {.fd = socket, .events = 0, .revents = 0}}};
+        while (::poll(watched.data(), watched.size(), -1) < 0 && errno == EINTR) {
+        }
+        protocol::Packet reply;
+        if (watched[0].revents != 0 && protocol::receive_packet(ends[0], reply)) {
+            const std::size_t fds = reply.fds[0] >= 0 ? 1 : 0;
+            answered = protocol::send_packet(socket, std::span{reply.bytes}.first(reply.length),
+                                             std::span<const int>{reply.fds}.first(fds));
+            reply.close_fds();
+        }
+        wipe(reply);
+        ::kill(child, SIGKILL);
+        while (::waitpid(child, nullptr, 0) < 0 && errno == EINTR) {
+        }
+    }
+    ::close(ends[0]);
+    return answered;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -357,8 +467,10 @@ int main(int argc, char** argv) {
     warm_up();
     const char* report = std::getenv("NORDEND_SANDBOX_REPORT");  // NOLINT(concurrency-mt-unsafe)
     const bool reporting = report != nullptr && std::string_view{report} == "1";
+    const isolate::Unexpected unexpected =
+        reporting ? isolate::Unexpected::report : isolate::Unexpected::kill;
     const isolate::SandboxStatus sandbox =
-        isolate::enter_sandbox(reporting ? isolate::Unexpected::report : isolate::Unexpected::kill);
+        isolate::enter_sandbox(unexpected, isolate::Processes::one_a_file);
     if (!sandbox.seccomp) {
         std::fprintf(stderr, "nordend-preview: sandbox could not be set up: %s\n",
                      sandbox.error.c_str());
@@ -373,9 +485,10 @@ int main(int argc, char** argv) {
                      sandbox.limited ? "set" : "not set");
     }
     const int socket = protocol::kSocketFd;
-    // After a picture, memory is given back once a second passes without another (a burst of
-    // thumbnails keeps its buffers: trimming after each one cost a 1920x1440 ORF 64 -> 85 ms);
-    // then the helper waits out the rest of its idle time and leaves.
+    protocol::Packet packet;
+    bool apart = true;  // each file read by a process of its own
+    // Reading an archive's entries itself, the helper gives memory back once a second passes
+    // without another; then it waits out the rest of its idle time and leaves.
     bool holding = false;
     int idle_left = idle_ms;  // until it leaves, counted from the last picture
     while (true) {
@@ -397,66 +510,26 @@ int main(int argc, char** argv) {
             static_cast<void>(protocol::send_packet(socket, std::as_bytes(std::span{&goodbye, 1})));
             return 0;
         }
-        std::optional<protocol::Packet> packet = protocol::receive_packet(socket);
-        if (!packet) {
+        if (!protocol::receive_packet(socket, packet)) {
             return 0;  // Nordend closed the socket
         }
-        // Its magic and kind first, then the whole request for that kind.
-        std::uint32_t magic = 0;
-        protocol::Kind kind{};
-        const int file = packet->fds[0];
-        if (packet->length < sizeof(magic) + sizeof(kind) || file < 0) {
-            packet->close_fds();
-            return 1;  // not Nordend talking
+        if (apart && reads_entry(packet)) {
+            // The entries of one archive, each going on from the last: this helper reads them
+            // itself, and Nordend ends it after them.
+            if (!isolate::narrow_sandbox(unexpected)) {
+                packet.close_fds();
+                return 1;
+            }
+            apart = false;
         }
-        std::memcpy(&magic, packet->bytes.data(), sizeof(magic));
-        std::memcpy(&kind, packet->bytes.data() + sizeof(magic), sizeof(kind));
-        const std::span<const std::byte> bytes = std::span{packet->bytes}.first(packet->length);
-        protocol::Request request;
-        bool understood = magic == protocol::kRequestMagic;
-        if (understood && kind == protocol::Kind::archive_list &&
-            packet->length == sizeof(protocol::ArchiveListRequest)) {
-            protocol::ArchiveListRequest ask;
-            std::memcpy(&ask, packet->bytes.data(), sizeof(ask));
-            const nordend::archive::Limits most;
-            understood = ask.max_entries > 0 && ask.max_entries <= most.max_entries &&
-                         ask.max_path_bytes > 0 && ask.max_path_bytes <= most.max_path_bytes;
-            if (understood) {
-                answer_archive_list(
-                    socket, file,
-                    {.max_entries = ask.max_entries, .max_path_bytes = ask.max_path_bytes});
-            }
-        } else if (understood && kind == protocol::Kind::archive_read &&
-                   packet->length == sizeof(protocol::ArchiveReadRequest) && packet->fds[1] >= 0) {
-            protocol::ArchiveReadRequest ask;
-            std::memcpy(&ask, packet->bytes.data(), sizeof(ask));
-            answer_archive_read(socket, file, packet->fds[1], ask);
-        } else if (understood && kind == protocol::Kind::text) {
-            const std::optional<protocol::TextAsk> ask = protocol::decode_text_request(bytes);
-            understood = ask.has_value();
-            if (ask) {
-                answer_text(socket, file, *ask);
-            }
-        } else if (understood && packet->length == sizeof(request)) {
-            std::memcpy(&request, packet->bytes.data(), sizeof(request));
-            if (request.kind == protocol::Kind::photo_info) {
-                answer_photo_info(socket, file);
-            } else if (request.kind == protocol::Kind::pdf_info) {
-                answer_pdf_info(socket, file);
-            } else if (request.kind == protocol::Kind::picture) {
-                answer_picture(socket, file, request, traced);
-            } else {
-                understood = false;
-            }
-        } else {
-            understood = false;
-        }
-        if (!understood) {
-            packet->close_fds();
+        const bool answered = apart ? answer_apart(socket, packet, traced, pid, unexpected)
+                                    : answer(socket, packet, traced);
+        holding = !apart;
+        packet.close_fds();
+        wipe(packet);
+        if (!answered) {
             return 1;
         }
-        packet->close_fds();
-        holding = true;  // 54 MB kept after 16 ORF pictures, until trimmed
         idle_left = idle_ms;
     }
 }

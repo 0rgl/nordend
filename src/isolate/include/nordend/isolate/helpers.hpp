@@ -23,7 +23,8 @@
 
 // Nordend's preview helpers (ROADMAP 2b): the parsers of files that come from outside run in
 // separate nordend-preview processes, started when a picture is first asked for, at most one
-// per worker, each closed (and waited for, no zombie) after a while without work. A helper that
+// per worker, each closed (and waited for, no zombie) after a while without work. A helper reads
+// no file itself but forks for each one (an archive's entries in a row apart). A helper that
 // stops, or takes too long, is killed: the picture is "unavailable" and Nordend carries on. Nothing
 // is ever parsed here instead.
 namespace nordend::isolate {
@@ -102,6 +103,7 @@ private:
     struct Helper {
         pid_t pid{-1};
         int socket{-1};
+        int alive{-1};  // hangs up when the helper and the process it reads a file in are gone
         std::chrono::steady_clock::time_point idle_since;
     };
     enum class Outcome : std::uint8_t { done, again, failed };
@@ -109,8 +111,9 @@ private:
 
     [[nodiscard]] std::optional<Helper> take();
     void give_back(Helper helper);
-    int discard(Helper helper);  // its wait status
-    void close_idle();           // the reaper thread: closes and waits for helpers idle too long
+    static int end(const Helper& helper);  // its wait status
+    int discard(Helper helper);            // the same, and its place is free
+    void close_idle();  // the reaper thread: closes and waits for helpers idle too long
     [[nodiscard]] std::optional<Helper> spawn() const;
     // One request and its reply; again: the helper had left (retry in a new one).
     static Outcome exchange(Helper helper, std::span<const std::byte> request,

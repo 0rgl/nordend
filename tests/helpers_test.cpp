@@ -3,11 +3,13 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <csignal>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <fcntl.h>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <functional>
 #include <future>
@@ -20,7 +22,9 @@
 #include <string>
 #include <string_view>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -98,6 +102,21 @@ nordend::fs::TransferResult extract_through(const std::shared_ptr<isolate::Helpe
         error.erase(0, error.find(": ") + 2);
     }
     return result;
+}
+
+// One gzip member.
+std::string gzipped(const std::string& bytes) {
+    z_stream z{};
+    REQUIRE(deflateInit2(&z, 1, Z_DEFLATED, MAX_WBITS + 16, 8, Z_DEFAULT_STRATEGY) == Z_OK);
+    std::string member(deflateBound(&z, static_cast<uLong>(bytes.size())), '\0');
+    z.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(bytes.data()));  // NOLINT: zlib's API
+    z.avail_in = static_cast<uInt>(bytes.size());
+    z.next_out = reinterpret_cast<Bytef*>(member.data());  // NOLINT: zlib's API
+    z.avail_out = static_cast<uInt>(member.size());
+    REQUIRE(deflate(&z, Z_FINISH) == Z_STREAM_END);
+    member.resize(z.total_out);
+    deflateEnd(&z);
+    return member;
 }
 
 std::size_t files_under(const fs::path& folder) {
@@ -250,6 +269,14 @@ TEST_CASE("helpers: a helper that crashes, hangs or talks nonsense is let go of"
         CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds{2});
         CHECK(helpers.running() == 0);  // killed and waited for
     }
+}
+
+TEST_CASE("helpers: a helper's place is free once the process reading the file is gone too") {
+    isolate::Helpers helpers{fake("linger")};
+    const auto start = std::chrono::steady_clock::now();
+    CHECK(helpers.load(request(kData / "blocks.png")).failure == Failure::unavailable);
+    CHECK(std::chrono::steady_clock::now() - start > std::chrono::milliseconds{690});
+    CHECK(helpers.running() == 0);
 }
 
 TEST_CASE("helpers: a picture whose size wraps is refused before anything is copied") {
@@ -686,6 +713,53 @@ TEST_CASE("helpers: a listing no longer wanted ends its helper") {
     CHECK(helpers.running() == 0);
 }
 
+TEST_CASE("helpers: the process reading a file goes with its helper") {
+    // A tar.gz of twelve files of 4 GiB of zeros: listing it takes seconds.
+    std::string header(512, '\0');
+    const auto put = [&header](std::size_t at, std::string_view field) {
+        std::ranges::copy(field, header.begin() + static_cast<std::ptrdiff_t>(at));
+    };
+    put(0, "zeros");
+    put(100, "0000644");
+    put(124, "40000000000");
+    put(148, "        ");
+    put(156, "0");
+    put(257, "ustar");
+    put(263, "00");
+    unsigned sum = 0;
+    for (const char byte : header) {
+        sum += static_cast<unsigned char>(byte);
+    }
+    put(148, std::format("{:06o}", sum));
+    header[154] = '\0';
+    const std::string zeros = gzipped(std::string(std::size_t{64} << 20, '\0'));
+    const TempDir dir;
+    {
+        std::ofstream out{dir.path / "zeros.tar.gz", std::ios::binary};
+        for (int i = 0; i < 12 * 65; ++i) {
+            out << (i % 65 == 0 ? gzipped(header) : zeros);
+        }
+    }
+    // Orphans come to this process, which can then see how they ended.
+    REQUIRE(::prctl(PR_SET_CHILD_SUBREAPER, 1UL) == 0);
+    isolate::Helpers helpers{real(1)};
+    CHECK(helpers.load(request(kData / "blocks.png")).failure == Failure::none);  // it has started
+    int asked = 0;  // every 100 ms: the listing is well under way
+    const nordend::archive::Listing listing =
+        helpers.list_archive(dir.path / "zeros.tar.gz", {}, [&asked] { return ++asked > 2; });
+    CHECK(listing.detail == "stopped");
+    CHECK(helpers.running() == 0);
+    bool killed = false;
+    for (int i = 0; i < 200 && !killed; ++i) {
+        int status = 0;
+        killed = ::waitpid(-1, &status, WNOHANG) > 0 && WIFSIGNALED(status) &&
+                 WTERMSIG(status) == SIGKILL;
+        std::this_thread::sleep_for(std::chrono::milliseconds{10});
+    }
+    CHECK(killed);
+    ::prctl(PR_SET_CHILD_SUBREAPER, 0UL);
+}
+
 TEST_CASE("helpers: a sequence reads a tar.gz's entries in one helper, as this process does") {
     auto helpers = std::make_shared<isolate::Helpers>(real(2));
     const fs::path archive = fs::path{NORDEND_TEST_DATA} / "archive" / "pax.tar.gz";
@@ -800,20 +874,7 @@ TEST_CASE("helpers: one entry read for Quick Look ends its helper, then is check
 
 TEST_CASE("helpers: a sequence's read is stopped mid-entry, the helper with it") {
     // 4 GiB of zeros once inflated: one 64 MiB gzip member, 64 times over (gzip allows that).
-    std::string member;
-    {
-        z_stream z{};
-        REQUIRE(deflateInit2(&z, 1, Z_DEFLATED, MAX_WBITS + 16, 8, Z_DEFAULT_STRATEGY) == Z_OK);
-        const std::string zeros(std::size_t{64} << 20, '\0');
-        member.resize(deflateBound(&z, static_cast<uLong>(zeros.size())));
-        z.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(zeros.data()));  // NOLINT: zlib
-        z.avail_in = static_cast<uInt>(zeros.size());
-        z.next_out = reinterpret_cast<Bytef*>(member.data());  // NOLINT: zlib's API
-        z.avail_out = static_cast<uInt>(member.size());
-        REQUIRE(deflate(&z, Z_FINISH) == Z_STREAM_END);
-        member.resize(z.total_out);
-        deflateEnd(&z);
-    }
+    const std::string member = gzipped(std::string(std::size_t{64} << 20, '\0'));
     const TempDir dir;
     {
         std::ofstream out{dir.path / "zeros.gz", std::ios::binary};

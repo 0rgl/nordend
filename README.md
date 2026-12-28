@@ -415,7 +415,7 @@ Everything it does, area by area: [docs/features.md](docs/features.md).
 | Binary | **11.6 MB** (9.70 MB stripped), x86-64 (Fedora 45, GCC 16); the decoders and the text and archive readers in `nordend-preview`, 1.75 MB, a separate caged helper; the file chooser's service `nordend-portal`, 2.21 MB, started only when an application asks |
 | Libraries | 16 direct (the helper 8, the service 6); no GTK, no Qt, no GLib |
 | Code | about 133 000 lines of C++, 83 000 of tests (1464 test cases, under ASan and TSan too) |
-| Memory | **21 MB** of its own at start (21.2 MB anonymous); pictures are decoded in the helpers, which give their memory back after a quiet second |
+| Memory | **21 MB** of its own at start (21.2 MB anonymous); pictures are decoded in processes of their own, whose memory is free as soon as each one is done |
 | Idle | **0 CPU**: nothing is drawn while nothing moves |
 
 The design's four targets (Ryzen 7 9800X3D, RX 9070 XT, Samsung 9100 PRO NVMe, Fedora 45
@@ -471,8 +471,9 @@ flowchart LR
   through only the system calls it needs (opening a file is refused, and no memory can be made
   executable), landlock closes the file system, rlimits cap its memory, and `PR_SET_DUMPABLE`
   marks it non-dumpable so crashes skip core dumps and same-user processes cannot attach with
-  `ptrace`. It gets an open file and gives back sealed memory. If a file breaks it, the helper
-  dies; Nordend shows no preview and goes on.
+  `ptrace`. Each file is read by a process of its own, which ends after its one answer, so a file
+  that takes it over cannot see the next one. It gets an open file and gives back sealed memory.
+  If a file breaks it, only that preview is missing, and Nordend goes on.
 - **Our own readers, fuzzed.** TIFF, DNG, the raw containers, lossless JPEG, archives, text,
   documents, Markdown and PDF are Nordend's own code, run under libFuzzer whenever one of them
   changes and again before the release that brings the change; real

@@ -128,6 +128,17 @@ int main(int argc, char** argv) {
                 ::pause();
             }
         }
+        if (mode == "linger") {
+            // The process reading the file outlives the helper for a while, as one stuck on a
+            // share.
+            if (::fork() == 0) {
+                ::usleep(700'000);
+                std::_Exit(0);
+            }
+            while (true) {
+                ::pause();
+            }
+        }
         if (mode == "garbage") {
             const std::array<std::byte, 7> junk{};
             static_cast<void>(protocol::send_packet(protocol::kSocketFd, junk));
