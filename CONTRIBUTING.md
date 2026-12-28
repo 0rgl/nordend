@@ -8,6 +8,7 @@ your time.
 
 - **Bug reports are always welcome.** Open an issue with what you did, what you expected, what
   happened, and the output of `nordend --about`.
+- **Security problems: report them privately**, see [SECURITY.md](SECURITY.md).
 - **Small fixes: send a pull request.** A typo, a crash, a wrong result, a build problem on your
   system.
 - **Features are welcome too: open an issue first.** Say what you would like and how you would
