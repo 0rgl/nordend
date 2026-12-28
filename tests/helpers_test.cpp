@@ -128,6 +128,44 @@ std::size_t files_under(const fs::path& folder) {
 
 }  // namespace
 
+// The TTF has a Bulgarian Unicode style before its English Microsoft record.
+// The OTF has no English name records and maps its only outline to U+E000, exercising
+// both the first-name fallback and the glyph fallback for symbol fonts.
+TEST_CASE("helpers: TrueType and CFF specimens include names and respect the requested bounds") {
+    isolate::Helpers helpers{real(1)};
+    for (const auto file : {"test.ttf", "test.otf"}) {
+        CAPTURE(file);
+        auto ask = request(fs::path{NORDEND_TEST_DATA} / "font" / file, 640);
+        ask.font = true;
+        ask.max_height = 300;
+        const auto loaded = helpers.load(ask);
+        REQUIRE(loaded.failure == Failure::none);
+        CHECK(loaded.specimen_caption == "Nord Test   Regular   Version 1.23");
+        CHECK(loaded.image.width == 480);
+        CHECK(loaded.image.height == 300);
+        CHECK(std::ranges::any_of(loaded.image.rgba, [](auto byte) { return byte < 255; }));
+    }
+}
+
+TEST_CASE("helpers: malformed, web and oversized fonts fail without losing the helper") {
+    TempDir dir;
+    isolate::Helpers helpers{real(1)};
+    auto ask = request(dir.path / "bad.ttf");
+    ask.font = true;
+    for (const auto bytes : {"", "OTTOtruncated", "wOFFunsupported", "wOF2unsupported"}) {
+        dir.write("bad.ttf", bytes);
+        const auto loaded = helpers.load(ask);
+        CHECK(loaded.failure == Failure::damaged);
+        CHECK(loaded.image.rgba.empty());
+        CHECK(loaded.specimen_caption.empty());
+    }
+    fs::resize_file(ask.path, 16 * 1024 * 1024);
+    CHECK(helpers.load(ask).failure == Failure::damaged);
+    fs::resize_file(ask.path, 16 * 1024 * 1024 + 1);
+    CHECK(helpers.load(ask).failure == Failure::too_large);
+    CHECK(helpers.load(request(kData / "blocks.png")).failure == Failure::none);
+}
+
 TEST_CASE("helpers: the helper makes the same pictures as this process") {
     isolate::Helpers helpers{real()};
     for (const char* name : {"blocks.png", "blocks.jpg", "blocks.gif", "blocks.webp", "blocks.jxl",

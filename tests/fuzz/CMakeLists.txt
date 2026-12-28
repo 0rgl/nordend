@@ -11,6 +11,10 @@ add_executable(nordend-fuzz-camera fuzz_camera.cpp)
 target_link_libraries(nordend-fuzz-camera PRIVATE nordend::formats::image nordend::warnings)
 target_link_options(nordend-fuzz-camera PRIVATE -fsanitize=fuzzer)
 
+add_executable(nordend-fuzz-font fuzz_font.cpp)
+target_link_libraries(nordend-fuzz-font PRIVATE nordend::formats nordend::warnings)
+target_link_options(nordend-fuzz-font PRIVATE -fsanitize=fuzzer)
+
 add_executable(nordend-fuzz-picture fuzz_picture.cpp)
 target_link_libraries(nordend-fuzz-picture PRIVATE nordend::formats nordend::warnings)
 target_link_options(nordend-fuzz-picture PRIVATE -fsanitize=fuzzer)

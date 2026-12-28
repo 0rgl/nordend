@@ -33,6 +33,7 @@ struct LoadRequest {
     // The picture fits in max_width x max_height pixels (scaled down, never up).
     std::uint32_t max_width{0};
     std::uint32_t max_height{0};
+    bool font{false};  // render a specimen instead of decoding an image
     // What the user is looking at (the picture shown in Quick Look): never waits behind
     // thumbnails for a large file's turn in Nordend's helpers (HelperOptions::large_at_once).
     bool jumps_queue{false};
@@ -57,6 +58,7 @@ struct Loaded {
     std::uint32_t shown_height{0};
     bool from_preview{false};  // made from a preview stored in the file, not the whole image
     Failure failure{Failure::none};
+    std::string specimen_caption{};
     std::string detail;  // the technical reason of a failure, for the log
 
     // Where the time went, for the trace log: set where the picture is made, never sent between
