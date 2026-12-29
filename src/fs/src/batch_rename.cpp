@@ -453,7 +453,12 @@ RenamePlan plan_renames(std::span<const RenameItem> items, const RenameRules& ru
     }
     // A photo that gets a new name takes its sidecars along, those selected too: they are not
     // renamed on their own.
-    std::set<std::string_view> followers;
+    std::unordered_set<std::string_view> selected;
+    selected.reserve(items.size());
+    for (const RenameItem& item : items) {
+        selected.insert(item.name);
+    }
+    std::unordered_set<std::string_view> followers;
     for (const Draft& draft : drafts) {
         if (!draft.problem.empty() ||
             (rules.numbering.empty() && std::format("{}{}{}", draft.folder, draft.stem,
@@ -461,9 +466,8 @@ RenamePlan plan_renames(std::span<const RenameItem> items, const RenameRules& ru
             continue;
         }
         for (const std::string& sidecar : draft.sidecars) {
-            if (const auto it = std::ranges::find(items, sidecar, &RenameItem::name);
-                it != items.end()) {
-                followers.insert(it->name);
+            if (const auto it = selected.find(sidecar); it != selected.end()) {
+                followers.insert(*it);
             }
         }
     }
