@@ -38,28 +38,43 @@ Nordend is young software. It was built with safety in mind, but some bugs may s
 requires Linux with a Wayland compositor that supports xdg-shell and a GPU driver with OpenGL ES
 3.0 support. It has been successfully tested on Hyprland, Umbriel, Niri, GNOME and Plasma.
 
-<details>
-<summary><b>On any distribution</b>: nordend-setup builds, installs and updates it</summary>
-
-`nordend-setup` is one plain shell script that takes you from nothing to Nordend installed and
-set up: it checks your system, shows the exact command that installs what is missing (and asks
-before anything that needs sudo), builds the latest release from its source, installs it into
-`/usr/local` (or `~/.local`) and can make it your file chooser and folder opener. It knows apt,
-dnf, pacman, zypper and xbps; tried in CI on Debian 13, Ubuntu 26.04, Fedora 45, Arch and
-openSUSE Tumbleweed. Ubuntu 24.04 and Linux Mint 22 cannot build Nordend (their GCC is 13,
-Nordend needs 14): the script says so.
-
-Download it, read it, run it:
+**One command, for most distributions:**
 
 ```sh
-curl -fLO https://raw.githubusercontent.com/0rgl/nordend/v0.21.0/scripts/nordend-setup
-less nordend-setup
-sh nordend-setup           # asks what to do; or: sh nordend-setup install
+curl -fsSL https://0rgl.github.io/nordend/setup | sh
 ```
 
-It installs itself beside `nordend`, to keep Nordend current later: its commands are below, in
-[nordend-setup](#nordend-setup). Nordend itself never goes online: only the script does, when
-you run it.
+It opens a small menu, where Enter installs Nordend. On current Fedora, Debian, Ubuntu, Arch and
+openSUSE Tumbleweed you get a package that updates with the rest of your system. Elsewhere the script
+builds the latest release from source. It shows every command before running it and asks before it
+uses `sudo`. Run the same line again to change the settings or uninstall Nordend.
+
+You can [read the script](scripts/nordend-setup) first. The sections below have the details, and the
+steps for each distribution if you prefer to type them yourself.
+
+<details>
+<summary><b>What the script does</b>: nordend-setup, step by step</summary>
+
+1. It checks your system and shows whether Nordend is already installed.
+2. On Fedora 44 and 45, Debian 13, Ubuntu 26.04 and 26.10, Arch and openSUSE Tumbleweed (x86_64) it
+   adds Nordend's package repository and installs the package. The Fedora package comes from COPR,
+   the others from the Open Build Service. For those, the script checks the fingerprint of the
+   repository's key before trusting it.
+3. On other systems with apt, dnf, pacman, zypper or xbps it installs what the build needs, builds
+   the latest release and installs it into `/usr/local` or `~/.local`. This needs GCC 14 or newer,
+   so Ubuntu 24.04 and Linux Mint 22 cannot build Nordend, and the script says so.
+4. It asks whether Nordend should be your file chooser and open folders.
+
+The script can also take a command and options, for example to see what it would do, or to build
+from source where there is a package:
+
+```sh
+curl -fsSL https://0rgl.github.io/nordend/setup | sh -s -- --dry-run install
+curl -fsSL https://0rgl.github.io/nordend/setup | sh -s -- --source install
+```
+
+All of them are in [nordend-setup](#nordend-setup). Nordend itself never checks for updates: only
+the script goes online for that, when you run it.
 
 </details>
 
@@ -89,7 +104,7 @@ Nordend's RPM for openSUSE is built in the [Open Build Service](https://build.op
 project `home:0rgl:nordend`, from the same spec as Fedora's, for Tumbleweed (x86_64):
 
 ```sh
-sudo zypper addrepo https://download.opensuse.org/repositories/home:0rgl:nordend/openSUSE_Tumbleweed/home:0rgl:nordend.repo
+sudo zypper addrepo --refresh https://download.opensuse.org/repositories/home:0rgl:nordend/openSUSE_Tumbleweed/home:0rgl:nordend.repo
 sudo zypper refresh
 sudo zypper install nordend
 ```
@@ -254,19 +269,20 @@ instead: `sudo cmake --install build --prefix /usr --strip`.
 
 ### nordend-setup
 
-Once Nordend is installed with it, `nordend-setup` sits beside `nordend`. Run it without a
-command and it shows where things stand and asks what to do, or name the command:
+`nordend-setup` is the script behind the [one-line install](#install). When it builds Nordend from
+source, it also installs itself beside `nordend`; with a package, run the one line again. Without a
+command it shows where things stand and asks what to do, or name the command:
 
 | Command | What it does |
 |---|---|
 | `status` | Your system (distribution, compiler, libraries) and Nordend: every copy on your PATH with its version and who installed it, whether it is the file chooser and opens folders. Changes nothing. |
 | `check` | Asks GitHub for the newest release and compares it with the one installed. Installs nothing. |
-| `update` | Builds the newest release and installs it in place of the old one, with the same choices as the first install (where, and the file chooser's file); removes the files the new version no longer has. Your settings stay as they are. |
-| `install` | The first install: checks the system, installs the missing build packages (the exact command shown, one question for sudo), downloads the release, builds it, installs it into `/usr/local` or `~/.local`, then offers `configure`. |
+| `update` | For a Nordend built from source: builds the newest release and installs it in place of the old one, with the same choices as the first install (where, and the file chooser's file); removes the files the new version no longer has. Your settings stay as they are. |
+| `install` | The first install: the package where there is one, else a build from source into `/usr/local` or `~/.local`. Every command is shown, with one question for sudo. Then it offers `configure`. |
 | `configure` | Makes Nordend the file chooser of other applications and the application that opens folders, or gives them back to what you had before; says where to set a key for it. |
-| `uninstall` | Gives the file chooser and folders back, then removes every file it installed, and only those. |
+| `uninstall` | Gives the file chooser and folders back, then removes the package, or every file it installed from source and only those. |
 
-A new release, for example:
+A new release, when Nordend was built from source:
 
 ```sh
 nordend-setup check     # ✓ Nordend 0.21.0 is out: nordend-setup update
@@ -274,14 +290,14 @@ nordend-setup update    # builds and installs it; your settings stay
 ```
 
 Options: `--dry-run` shows every command and runs none; `--yes` takes the recommended answer to
-every question (for scripts); `--prefix DIR` installs into DIR, or picks the install there;
+every question (for scripts); `--source` builds even where there is a package; `--prefix DIR` installs into DIR, or picks the install there;
 `--no-color` (or `NO_COLOR`) for plain output; `--help` lists them all.
 
 What it keeps: `share/nordend/install-record` (the version, the commit it was built from, where,
 when) and `share/nordend/installed-files` (every file) beside the install; the application that
 opened folders before, in `~/.local/state/nordend-setup/settings`; nothing else. It builds in
-`~/.cache/nordend-setup` and empties it afterwards. A Nordend installed by a package manager or
-Nix is left to it: nordend-setup stops rather than install a second copy.
+`~/.cache/nordend-setup` and empties it afterwards. Where a package manager or Nix already installed
+Nordend, nordend-setup does not install a second copy.
 
 ## Fast and safe, measured
 

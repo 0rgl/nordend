@@ -972,7 +972,8 @@ README's [What's next](../README.md#whats-next).
   manager (apt, dnf, pacman, zypper, xbps), the compiler (GCC 14+), CMake, Ninja, Git and the 17
   libraries; what is missing is installed with the exact command shown, after
   one question for sudo. Releases known too old (Ubuntu 24.04 and older and their derivatives, Debian
-  before 13) are told so; NixOS is pointed to the flake.
+  before 13) are told so. On NixOS it shows the Nix commands and stops; on Void it also mentions the
+  xbps-src template.
 - **Installing:** the newest release's tag, cloned over HTTPS (`git clone --depth 1`), built in
   the cache and installed into `/usr/local` (or `~/.local`, or `--prefix`); `nordend.portal`
   copied to `/usr/share` for the file chooser, on request. A Nordend from a package is left to
