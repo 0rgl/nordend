@@ -679,8 +679,8 @@ TEST_CASE("palette in the browser: in the field a drag selects, a double click s
     CHECK(f.press(typed('y')));
     CHECK(palette.query() == "y");
 
-    // A copy's question opens over the palette during a drag and takes the release: the drag
-    // ends all the same, and moving the pointer afterwards selects nothing.
+    // A copy's question waits until the palette closes: the drag, its release and the letters stay
+    // the palette's.
     palette.set_query("grid view");
     draw();
     pointer(Kind::press, box.right() - 1.0F, y);
@@ -689,12 +689,14 @@ TEST_CASE("palette in the browser: in the field a drag selects, a double click s
     conflict.destination = f.b;
     f.browser.conflict_dialog().open(conflict, "b", [](auto&&...) {});
     pointer(Kind::release, box.right() - 1.0F, y);
-    CHECK(f.press(key(XKB_KEY_Escape)));  // the card's
-    REQUIRE_FALSE(f.browser.conflict_dialog().is_open());
-    REQUIRE(palette.is_open());
     pointer(Kind::motion, box.x - 50.0F, y);
     CHECK(f.press(typed('z')));
     CHECK(palette.query() == "grid viewz");
+    CHECK(f.press(key(XKB_KEY_Escape)));
+    CHECK_FALSE(palette.is_open());
+    REQUIRE(f.browser.conflict_dialog().is_open());
+    CHECK(f.press(key(XKB_KEY_Escape)));
+    CHECK_FALSE(f.browser.conflict_dialog().is_open());
 }
 
 TEST_CASE("state: palette.recent keeps strings only, ten at most") {

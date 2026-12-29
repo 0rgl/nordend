@@ -1539,6 +1539,7 @@ void Browser::submit(fs::TransferRequest request, std::uint64_t batch,
     submitted_.push_back({.id = id,
                           .batch = batch,
                           .empty_clipboard = empty_clipboard,
+                          .at = Folder::PickClock::now(),
                           .title = std::move(title),
                           .paths = std::move(paths),
                           .item_source = std::move(item_source),
@@ -1735,6 +1736,30 @@ bool Browser::text_field_key(const ui::KeyEvent& event) {
         copy_text(std::move(text));
     }
     return true;
+}
+
+bool Browser::typing_in_field() const {
+    if (rename_panel_.is_open()) {
+        return true;
+    }
+    if (disk_usage_panel_.is_open() || operations_panel_.is_open()) {
+        return false;
+    }
+    if (settings_.is_open() || palette_.is_open()) {
+        return true;
+    }
+    if (menu_.is_open()) {
+        return false;
+    }
+    return path_entry_.active() || editor_.active() || sidebar_.renaming();
+}
+
+bool Browser::conflict_asks() const {
+    return conflict_.is_open() && !confirm_.is_open() && !typing_in_field();
+}
+
+bool Browser::confirm_asks() const {
+    return confirm_.is_open() && (confirm_.shown() != unpack_question_ || !typing_in_field());
 }
 
 void Browser::clipboard_lost() {
@@ -1946,9 +1971,27 @@ void Browser::erase() {
                 request.names.push_back(folder->path_of(entry).string());
             }
         }
-    } else {
-        request.names = names;
+        // By place: their names may change before the answer.
+        std::unordered_set<std::string> places{request.names.begin(), request.names.end()};
+        ask_erase(std::move(request), std::move(title),
+                  [weak = std::weak_ptr<Folder>{folder}, places = std::move(places)] {
+                      const std::shared_ptr<Folder> target = weak.lock();
+                      if (!target) {
+                          return;
+                      }
+                      std::vector<std::string> going;
+                      for (const fs::Entry& entry : target->entries()) {
+                          if (places.contains(target->path_of(entry).string())) {
+                              going.push_back(entry.name);
+                          }
+                      }
+                      if (!going.empty()) {
+                          cursor_after(*target, going_with_sidecars(*target, going));
+                      }
+                  });
+        return;
     }
+    request.names = names;
     ask_erase(std::move(request), std::move(title),
               [weak = std::weak_ptr<Folder>{folder}, going = going_with_sidecars(*folder, names)] {
                   if (const std::shared_ptr<Folder> target = weak.lock()) {
@@ -3062,12 +3105,15 @@ void Browser::ask(const fs::Conflict& conflict, std::function<void(fs::Resolutio
     if (!conflict.question.empty()) {
         // An archive that unpacks to far more than it weighs: asked, never remembered.
         copy_started_.reset();
-        confirm_.open(
+        unpack_question_ = confirm_.open(
             core::trf("Extract “{}”?", conflict.name), conflict.question, core::tr("Extract"),
             [answer = std::move(answer)](bool confirmed) {
                 answer(confirmed ? fs::Resolution::replace : fs::Resolution::cancel);
             },
             core::tr("Archives made to fill a disk look like this; Shift+Esc stops it."));
+        if (!confirm_asks()) {
+            show_message(core::tr("A file operation waits for your answer"), false);
+        }
         return;
     }
     if (for_the_rest_ &&
@@ -3080,10 +3126,14 @@ void Browser::ask(const fs::Conflict& conflict, std::function<void(fs::Resolutio
         return;
     }
     copy_started_.reset();  // the time spent on the question does not count in the rate
+    if (const Clock::time_point now = Clock::now(); now - answered_at_ >= kCardPause) {
+        card_shown_at_ = now;
+    }
     conflict_.open(
         conflict, conflict.destination.filename().string(),
         [this, folder = conflict.directory, kept = conflict.kept, empty = conflict.leaves_empty,
          answer = std::move(answer)](fs::Resolution resolution, bool rest) {
+            answered_at_ = Clock::now();
             if (rest) {
                 for_the_rest_ = resolution;
                 for_the_rest_folder_ = folder;
@@ -3092,6 +3142,9 @@ void Browser::ask(const fs::Conflict& conflict, std::function<void(fs::Resolutio
             }
             answer(resolution);
         });
+    if (!conflict_asks()) {
+        show_message(core::tr("A file operation waits for your answer"), false);
+    }
 }
 
 namespace {
@@ -3253,7 +3306,7 @@ void Browser::transfer_done(fs::TransferId id, const fs::TransferRequest& reques
         system_.clear();
     }
     if (was_active) {
-        report_done(request, result);
+        report_done(request, result, submitted.at);
         if (transfers_.pending() > 0) {
             update_transfer_bar();
         }
@@ -3439,7 +3492,8 @@ void Browser::forget_thumbnails(const fs::TransferRequest& request,
     }
 }
 
-void Browser::report_done(const fs::TransferRequest& request, const fs::TransferResult& result) {
+void Browser::report_done(const fs::TransferRequest& request, const fs::TransferResult& result,
+                          Folder::PickClock::time_point submitted) {
     forget_thumbnails(request, result);
     refresh_disk_usage();
     for_the_rest_.reset();
@@ -3468,11 +3522,11 @@ void Browser::report_done(const fs::TransferRequest& request, const fs::Transfer
         return;
     }
     if (request.kind == fs::TransferKind::compress) {
-        compress_done(request, result);
+        compress_done(request, result, submitted);
         return;
     }
     if (request.kind == fs::TransferKind::link) {
-        links_done(request, result);
+        links_done(request, result, submitted);
         return;
     }
     const bool copy = request.kind == fs::TransferKind::copy;
@@ -3532,18 +3586,19 @@ void Browser::report_done(const fs::TransferRequest& request, const fs::Transfer
         const Tab& tab = tabs_.at(active_);
         if (const std::shared_ptr<Folder> folder = folder_of(*tab.primary);
             folder && folder->path() == request.destination) {
-            folder->expect_names(result.placed);
+            folder->select_arrived(result.placed, submitted);
         }
         if (tab.secondary) {
             if (const std::shared_ptr<Folder> folder = folder_of(*tab.secondary);
                 folder && folder->path() == request.destination) {
-                folder->expect_names(result.placed);
+                folder->select_arrived(result.placed, submitted);
             }
         }
     }
 }
 
-void Browser::compress_done(const fs::TransferRequest& request, const fs::TransferResult& result) {
+void Browser::compress_done(const fs::TransferRequest& request, const fs::TransferResult& result,
+                            Folder::PickClock::time_point submitted) {
     if (!result.refused.empty()) {
         show_message(result.refused, true);
         return;
@@ -3572,7 +3627,7 @@ void Browser::compress_done(const fs::TransferRequest& request, const fs::Transf
     }
     // Named at once, as a new folder is: when it is in the folder shown.
     if (const std::shared_ptr<Folder> folder = current_folder();
-        folder && folder->path() == request.destination) {
+        folder && folder->path() == request.destination && !folder->picked_since(submitted)) {
         folder->expect_name(name);
         if (!editor_.active()) {
             editor_.start(folder, name, false);
@@ -3580,7 +3635,8 @@ void Browser::compress_done(const fs::TransferRequest& request, const fs::Transf
     }
 }
 
-void Browser::links_done(const fs::TransferRequest& request, const fs::TransferResult& result) {
+void Browser::links_done(const fs::TransferRequest& request, const fs::TransferResult& result,
+                         Folder::PickClock::time_point submitted) {
     const std::size_t made = result.placed.size();
     if (!result.refused.empty()) {
         show_message(result.refused, true);
@@ -3601,7 +3657,7 @@ void Browser::links_done(const fs::TransferRequest& request, const fs::TransferR
     // Selected, ready to rename or drag away, when their folder is the one shown.
     if (const std::shared_ptr<Folder> folder = current_folder();
         folder && folder->path() == request.destination && !result.placed.empty()) {
-        folder->expect_names(result.placed);
+        folder->select_arrived(result.placed, submitted);
     }
 }
 
@@ -5554,7 +5610,7 @@ bool Browser::note_location(Pane& pane) {
     }
     const fs::Entry* const cursor = shown->cursor_entry();
     if (!pane.history.empty() && pane.history[pane.here].folder == shown->path()) {
-        if (cursor != nullptr) {
+        if (cursor != nullptr && !shown->is_trash()) {
             pane.history[pane.here].cursor = cursor->name;
         }
         return false;
@@ -5563,7 +5619,9 @@ bool Browser::note_location(Pane& pane) {
         pane.history.erase(pane.history.begin() + static_cast<std::ptrdiff_t>(pane.here) + 1,
                            pane.history.end());
     }
-    pane.history.push_back({.folder = shown->path(), .cursor = cursor ? cursor->name : ""});
+    // A name in the trash may be another item's by the time it is shown again.
+    pane.history.push_back({.folder = shown->path(),
+                            .cursor = cursor != nullptr && !shown->is_trash() ? cursor->name : ""});
     if (pane.history.size() > kHistorySize) {
         pane.history.erase(pane.history.begin());
     }
@@ -5954,7 +6012,8 @@ State::Tab::Split Browser::split_of(const Pane& pane) const {
         !pane.columns.column(0).folder().is_search()) {
         saved.root = pane.columns.column(0).folder().path();
     }
-    if (const fs::Entry* entry = folder ? folder->cursor_entry() : nullptr) {
+    if (const fs::Entry* entry = folder ? folder->cursor_entry() : nullptr;
+        entry != nullptr && !folder->is_trash()) {
         saved.cursor = entry->name;
     }
     saved.list_size = pane.details.list_size();
@@ -6411,8 +6470,12 @@ void Browser::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme::
     rename_panel_.draw(renderer, bounds, palette);
     disk_usage_panel_.draw(renderer, bounds, palette, icons, now);
     operations_panel_.draw(renderer, bounds, palette, icons, now);
-    conflict_.draw(renderer, bounds, palette);  // over panels and views
-    confirm_.draw(renderer, bounds, palette);
+    if (conflict_asks()) {
+        conflict_.draw(renderer, bounds, palette);  // over panels and views
+    }
+    if (confirm_asks()) {
+        confirm_.draw(renderer, bounds, palette);
+    }
     network_auth_.draw(renderer, bounds, palette, now);
     passphrase_.draw(renderer, bounds, palette);
     quit_confirm_.draw(renderer, bounds, palette);  // last: over every other card
@@ -6588,7 +6651,11 @@ void Browser::pointer(const ui::PointerEvent& event, Clock::time_point now) {
     if (button) {
         note_location();  // the cursor of the folder the click may leave
     }
+    const bool waits = conflict_.is_open() && !conflict_asks();
     take_pointer(event, now);
+    if (waits && conflict_asks()) {
+        card_shown_at_ = now;
+    }
     if (button) {
         note_location();
     }
@@ -6633,10 +6700,10 @@ ui::CursorShape Browser::cursor_at(float x, float y) const {
         return network_auth_.text_cursor_at(x, y) ? Shape::text
                                                   : hand(network_auth_.clickable_at(x, y));
     }
-    if (conflict_.is_open()) {
+    if (conflict_asks()) {
         return hand(conflict_.clickable_at(x, y));
     }
-    if (confirm_.is_open()) {
+    if (confirm_asks()) {
         return hand(confirm_.clickable_at(x, y));
     }
     if (rename_panel_.is_open()) {
@@ -6702,7 +6769,7 @@ ui::CursorShape Browser::cursor_at(float x, float y) const {
 
 bool Browser::overlay_open() const {
     return quit_confirm_.is_open() || passphrase_.is_open() || network_auth_.is_open() ||
-           conflict_.is_open() || confirm_.is_open() || rename_panel_.is_open() ||
+           conflict_asks() || confirm_asks() || rename_panel_.is_open() ||
            disk_usage_panel_.is_open() || operations_panel_.is_open() || palette_.is_open() ||
            menu_.is_open() || shortcuts_.is_open() || settings_.is_open() || quick_look_.is_open();
 }
@@ -6743,11 +6810,15 @@ void Browser::take_pointer(const ui::PointerEvent& event, Clock::time_point now)
         network_auth_.pointer(event, now);
         return;
     }
-    if (conflict_.is_open()) {
-        conflict_.pointer(event);  // the question first: nothing under it reacts
+    if (conflict_asks()) {
+        // The question first: nothing under it reacts. A press meant for what it came over is not
+        // an answer.
+        if (event.kind != ui::PointerEvent::Kind::press || now - card_shown_at_ >= kCardPause) {
+            conflict_.pointer(event);
+        }
         return;
     }
-    if (confirm_.is_open()) {
+    if (confirm_asks()) {
         confirm_.pointer(event);
         return;
     }
@@ -7039,8 +7110,11 @@ void Browser::dispatch_pointer(const ui::PointerEvent& event, Clock::time_point 
             event.click_count == 1) {
             // On an entry's icon or name, selected by the press just handled, a drag may start;
             // on empty space, or beside the name, a band.
-            if (std::optional<ViewHit> hit = view_hit(event.x, event.y); hit && hit->on_item) {
-                press_ = Press{.x = event.x, .y = event.y, .hit = std::move(*hit)};
+            if (std::optional<ViewHit> hit = view_hit(event.x, event.y);
+                hit && hit->on_item && hit->entry && *hit->entry < hit->folder->entries().size()) {
+                std::string name = hit->folder->entries()[*hit->entry].name;
+                press_ = Press{
+                    .x = event.x, .y = event.y, .hit = std::move(*hit), .name = std::move(name)};
             } else if (hit) {
                 band_press_ = BandPress{.x = event.x,
                                         .y = event.y,
@@ -7299,10 +7373,9 @@ void Browser::set_window_header(std::optional<float> reserve) {
 
 bool Browser::window_drag_at(float x, float y) const {
     if (!header_reserve_ || quit_confirm_.is_open() || passphrase_.is_open() ||
-        network_auth_.is_open() || conflict_.is_open() || confirm_.is_open() ||
-        rename_panel_.is_open() || disk_usage_panel_.is_open() || operations_panel_.is_open() ||
-        palette_.is_open() || menu_.is_open() || shortcuts_.is_open() || settings_.is_open() ||
-        quick_look_.is_open()) {
+        network_auth_.is_open() || conflict_asks() || confirm_asks() || rename_panel_.is_open() ||
+        disk_usage_panel_.is_open() || operations_panel_.is_open() || palette_.is_open() ||
+        menu_.is_open() || shortcuts_.is_open() || settings_.is_open() || quick_look_.is_open()) {
         return false;
     }
     if (sidebar_top_.contains(x, y)) {
@@ -7512,10 +7585,14 @@ std::optional<ViewHit> Browser::view_hit(float x, float y) const {
 void Browser::start_drag(Press press) {
     Folder& folder = *press.hit.folder;
     folder.forget_press();
-    if (folder.is_trash() || !press.hit.entry || *press.hit.entry >= folder.entries().size()) {
+    if (folder.is_trash()) {
         return;  // the trash only gives back (Restore)
     }
-    const fs::Entry& entry = folder.entries()[*press.hit.entry];
+    const auto pressed = std::ranges::find(folder.entries(), press.name, &fs::Entry::name);
+    if (pressed == folder.entries().end()) {
+        return;  // gone since the press
+    }
+    const fs::Entry& entry = *pressed;
     std::vector<std::string> names = folder.is_selected(entry.name)
                                          ? folder.selected_names()
                                          : std::vector<std::string>{entry.name};
@@ -7883,10 +7960,11 @@ void Browser::drop_without_files(const ForeignDrop& drop, const std::optional<Dr
                 fs::default_name(core::trc("file name", "Dropped text"), "Dropped text"),
                 mountinfo);
         },
-        [this, alive = alive_, folder = drop.folder](const fs::Saved& saved) {
+        [this, alive = alive_, folder = drop.folder,
+         dropped = Folder::PickClock::now()](const fs::Saved& saved) {
             if (*alive) {
                 --operations_;
-                drop_saved(folder, saved);
+                drop_saved(folder, saved, dropped);
             }
         });
 }
@@ -7918,13 +7996,13 @@ void Browser::save_drop(const ForeignDrop& drop, const DropContent& content) {
             }
             return fs::save_stream(folder, source->fd, stem, kind, token, {}, mountinfo);
         },
-        [this, alive = alive_, drop](const fs::Saved& saved) {
+        [this, alive = alive_, drop, dropped = Folder::PickClock::now()](const fs::Saved& saved) {
             if (!*alive) {
                 return;
             }
             --operations_;
             end_drop(drop, saved.problem == fs::SaveProblem::none);
-            drop_saved(drop.folder, saved);
+            drop_saved(drop.folder, saved, dropped);
         });
 }
 
@@ -7932,18 +8010,19 @@ void Browser::end_drop(const ForeignDrop& drop, bool saved) const {
     dnd_.finish(drop.number, saved && !drop.move);
 }
 
-void Browser::drop_saved(const std::filesystem::path& folder, const fs::Saved& saved) {
+void Browser::drop_saved(const std::filesystem::path& folder, const fs::Saved& saved,
+                         Folder::PickClock::time_point dropped) {
     switch (saved.problem) {
         case fs::SaveProblem::none: {
             const Tab& tab = tabs_.at(active_);
             if (const std::shared_ptr<Folder> shown = folder_of(*tab.primary);
                 shown && shown->path() == folder) {
-                shown->expect_name(saved.name);
+                shown->select_arrived({saved.name}, dropped);
             }
             if (tab.secondary) {
                 if (const std::shared_ptr<Folder> shown = folder_of(*tab.secondary);
                     shown && shown->path() == folder) {
-                    shown->expect_name(saved.name);
+                    shown->select_arrived({saved.name}, dropped);
                 }
             }
             // As a copy, of what the program had: Ctrl+Z trashes it, changed since or not.
@@ -9663,13 +9742,23 @@ std::shared_ptr<Folder> Browser::current_folder() const { return folder_of(pane(
 bool Browser::key(const ui::KeyEvent& event, Clock::time_point now) {
     idle_trim_.note_activity();
     note_location();  // the cursor of the folder the key may leave
+    const bool waits = conflict_.is_open() && !conflict_asks();
     const bool handled = take_key(event, now);
+    if (waits && conflict_asks()) {
+        card_shown_at_ = now;
+    }
     note_location();
     return handled;
 }
 
 bool Browser::take_key(const ui::KeyEvent& event, Clock::time_point now) {
     status_bar_.hide_tooltip();
+    const bool types = !event.text.empty() && !event.modifiers.ctrl && !event.modifiers.alt;
+    const bool goes_on =
+        types && (now - typed_at_ < kTypingPause || now - card_shown_at_ < kCardPause);
+    if (types) {
+        typed_at_ = now;
+    }
     if (quit_confirm_.is_open()) {
         return quit_confirm_.key(event);
     }
@@ -9690,10 +9779,17 @@ bool Browser::take_key(const ui::KeyEvent& event, Clock::time_point now) {
         drag_ended();
         return true;
     }
-    if (conflict_.is_open()) {
-        return conflict_.key(event);  // a copy waits for the answer: every key is the card's
+    if (conflict_asks()) {
+        // A copy waits for the answer: every key is the card's.
+        if (!goes_on && !event.repeat) {
+            conflict_.key(event);
+        }
+        if (!conflict_.is_open()) {
+            typed_at_ = {};  // the next card may be answered at once
+        }
+        return true;
     }
-    if (confirm_.is_open()) {
+    if (confirm_asks()) {
         return confirm_.key(event);
     }
     if (rename_panel_.is_open()) {

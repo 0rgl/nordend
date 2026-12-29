@@ -267,6 +267,15 @@ void DirectoryModel::start_search() {
 }
 
 void DirectoryModel::reload() {
+    if (trash_ && !loading_ && !error_) {
+        // Read again with the list kept: apply_trash() needs it to tell which item is which.
+        if (refresh_running_) {
+            trash_again_ = true;
+        } else {
+            load_trash();
+        }
+        return;
+    }
     if (!is_search()) {
         if (!path_.empty()) {
             open(std::filesystem::path{path_});
@@ -591,6 +600,43 @@ void DirectoryModel::load_trash() {
         });
 }
 
+namespace {
+
+using TrashedItems = std::unordered_map<std::string, TrashedItem>;  // by name, as listed
+
+// A place in files/ is used again once its item is gone, hence the date.
+bool same_item(const TrashedItem& a, const TrashedItem& b) {
+    return a.path == b.path && a.info.deleted == b.info.deleted;
+}
+
+// Items of one original name are numbered anew at every reading. An item listed under another
+// name now is a rename, and a name that is another item's now lost its own.
+void follow_items(const TrashedItems& before, const TrashedItems& now, ModelChange& change) {
+    std::unordered_map<std::string_view, const std::string*> names;  // by the place in files/
+    names.reserve(now.size());
+    for (const auto& [name, item] : now) {
+        names.emplace(item.path.native(), &name);
+    }
+    std::unordered_set<std::string_view> from;
+    std::unordered_set<std::string_view> to;
+    for (const auto& [name, item] : before) {
+        const auto at = names.find(item.path.native());
+        if (at != names.end() && same_item(item, now.at(*at->second))) {
+            if (*at->second != name) {
+                change.renamed.emplace_back(name, *at->second);
+                from.insert(name);
+                to.insert(*at->second);
+            }
+        } else if (now.contains(name)) {
+            change.removed.push_back(name);
+        }
+    }
+    std::erase_if(change.removed, [&from](const std::string& name) { return from.contains(name); });
+    std::erase_if(change.added, [&to](const std::string& name) { return to.contains(name); });
+}
+
+}  // namespace
+
 void DirectoryModel::apply_trash(TrashListing listing) {
     // Watch the info/ folders: an item comes or goes with its .trashinfo.
     std::unordered_map<std::string, DirectoryWatcher::WatchId> watches;
@@ -633,15 +679,17 @@ void DirectoryModel::apply_trash(TrashListing listing) {
     for (std::size_t i = 0; i < listing.items.size(); ++i) {
         items.emplace(listing.entries[i].name, std::move(listing.items[i]));
     }
-    const ModelChange change =
+    ModelChange change =
         replace_all(std::move(listing.entries), [this, &items](const std::string& name) {
             const TrashedItem* const was = trashed(name);
-            return was == nullptr || was->path != items.at(name).path;
+            return was == nullptr || !same_item(*was, items.at(name));
         });
+    follow_items(trashed_, items, change);
     trashed_ = std::move(items);
     const bool first = loading_;
     loading_ = false;
-    if (!change.added.empty() || !change.removed.empty() || !change.updated.empty()) {
+    if (!change.added.empty() || !change.removed.empty() || !change.updated.empty() ||
+        !change.renamed.empty()) {
         notify(change);
     }
     if (first) {

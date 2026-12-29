@@ -59,6 +59,11 @@ public:
 
     [[nodiscard]] bool is_open() const noexcept { return !queue_.empty(); }
 
+    // The question shown.
+    [[nodiscard]] std::optional<Id> shown() const {
+        return queue_.empty() ? std::nullopt : std::optional{queue_.front().id};
+    }
+
     [[nodiscard]] std::size_t pending_count() const noexcept { return queue_.size(); }
 
     [[nodiscard]] const std::string& title() const noexcept;

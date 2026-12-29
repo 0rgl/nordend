@@ -1206,7 +1206,8 @@ private:
     // Nordend moves them itself.
     void end_drop(const ForeignDrop& drop, bool saved) const;
     // A file saved from a drop: selected when its folder is shown, trashed by Ctrl+Z; or why not.
-    void drop_saved(const std::filesystem::path& folder, const fs::Saved& saved);
+    void drop_saved(const std::filesystem::path& folder, const fs::Saved& saved,
+                    Folder::PickClock::time_point dropped);
     // Alt held at a drop of Nordend's own drag: a menu at the drop point asks whether to move,
     // copy or link paths into folder.
     void drop_menu(const std::filesystem::path& folder, std::vector<std::filesystem::path> paths,
@@ -1307,8 +1308,10 @@ private:
     void trash_done(const fs::TransferResult& result);
     void remember_extra_trash(const std::filesystem::path& top);
     void reload_trash_views();
-    void compress_done(const fs::TransferRequest& request, const fs::TransferResult& result);
-    void links_done(const fs::TransferRequest& request, const fs::TransferResult& result);
+    void compress_done(const fs::TransferRequest& request, const fs::TransferResult& result,
+                       Folder::PickClock::time_point submitted);
+    void links_done(const fs::TransferRequest& request, const fs::TransferResult& result,
+                    Folder::PickClock::time_point submitted);
     void restore_done(const fs::TransferResult& result);
     void swap_done(const fs::TransferResult& result);
     // Ctrl+V has something to paste: what was taken here, or another window's or program's files.
@@ -1362,7 +1365,8 @@ private:
     void set_running(bool allow);
     // A change of permissions done (the user's, an undo or a redo): recorded and said.
     void modes_done(const fs::ModeResult& result, Purpose purpose);
-    void report_done(const fs::TransferRequest& request, const fs::TransferResult& result);
+    void report_done(const fs::TransferRequest& request, const fs::TransferResult& result,
+                     Folder::PickClock::time_point submitted);
 
     // Thumbnails to drop from the cache: those of moved items' old places (and of what was in
     // them, for folders) and of what is gone. One pass at a time on a worker; the next ones wait,
@@ -1381,6 +1385,14 @@ private:
     // nothing selected Ctrl+C and Ctrl+X do nothing but are still the field's, never the files'.
     // false for other keys.
     bool text_field_key(const ui::KeyEvent& event);
+
+    // A text field the user opened, or a card with one, has the keyboard.
+    [[nodiscard]] bool typing_in_field() const;
+
+    // An operation's question waits, neither drawn nor answered, while the user types in a field
+    // or answers another question.
+    [[nodiscard]] bool conflict_asks() const;
+    [[nodiscard]] bool confirm_asks() const;
     // Ctrl+V in a text field: the clipboard's text, into the field that has the keyboard.
     void paste_text();
     // Lists a folder for the path entry on a worker (read_directory, or an archive's tree when
@@ -1833,6 +1845,7 @@ private:
         float x{0.0F};
         float y{0.0F};
         ViewHit hit;
+        std::string name;  // of the entry pressed: its row may be another's by the time it moves
     };
 
     std::optional<Press> press_;
@@ -1898,6 +1911,7 @@ private:
         fs::TransferId id{0};
         std::uint64_t batch{0};
         std::optional<std::uint64_t> empty_clipboard;
+        Folder::PickClock::time_point at;
         std::string title;
         std::vector<std::filesystem::path> paths;
         std::filesystem::path item_source;
@@ -1905,6 +1919,14 @@ private:
     };
 
     std::deque<Submitted> submitted_;
+    // Letters pressed this soon after the conflict card came, or after another letter, are typing
+    // that goes on, not an answer.
+    static constexpr std::chrono::milliseconds kCardPause{700};
+    static constexpr std::chrono::milliseconds kTypingPause{300};
+    Clock::time_point typed_at_;
+    Clock::time_point card_shown_at_;
+    Clock::time_point answered_at_;
+    std::optional<ConfirmDialog::Id> unpack_question_;
     OperationsDone operations_done_;
     std::chrono::steady_clock::time_point operation_started_;
     std::function<void(const OperationsDone&)> operations_done_handler_;

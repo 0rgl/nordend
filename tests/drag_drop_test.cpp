@@ -506,6 +506,64 @@ TEST_CASE("drag: a press on an entry moved a few pixels drags the selection") {
     CHECK_FALSE(f.browser.dragging());
 }
 
+TEST_CASE("drag: takes the entry pressed, also when another comes in above it") {
+    Fixture f;
+    if (!f.gl) {
+        return;
+    }
+    f.show(f.photos, Browser::Mode::details);
+    const auto folder = f.browser.details().folder();
+    const auto at = f.point_of(f.photos, "P2.ORF");
+    const auto press_then = [&](const std::function<void()>& change, std::size_t count) {
+        f.pointer(PointerEvent::Kind::motion, at);
+        f.pointer(PointerEvent::Kind::press, at);
+        REQUIRE(folder->selected_names() == Names{"P2.ORF"});
+        change();
+        REQUIRE(run_until(f.loop, [&] { return folder->entries().size() == count; }));
+        f.pointer(PointerEvent::Kind::motion, {at.first + 12.0F, at.second + 4.0F});
+    };
+    SUBCASE("another comes in") {
+        press_then([&] { std::ofstream{f.photos / "A.txt"} << "a"; }, 4);
+        REQUIRE(f.browser.dragging());
+        REQUIRE(f.dnd.started.size() == 3);
+        CHECK(f.dnd.started[1].second == (f.photos / "P2.ORF").string());
+    }
+    SUBCASE("it goes: nothing is dragged") {
+        press_then([&] { fs::remove(f.photos / "P2.ORF"); }, 2);
+        CHECK_FALSE(f.browser.dragging());
+    }
+}
+
+TEST_CASE("questions: a click on Cancel over a waiting question answers only what is shown") {
+    Fixture f;
+    if (!f.gl) {
+        return;
+    }
+    f.show(f.photos, Browser::Mode::details);
+    f.browser.details().folder()->select_name("P2.ORF");
+    nordend::ui::KeyEvent erase;
+    erase.keysym = XKB_KEY_Delete;
+    erase.modifiers = {.shift = true};
+    f.browser.key(erase, Browser::Clock::now());
+    REQUIRE(f.browser.confirm_dialog().is_open());
+    nordend::fs::Conflict conflict;
+    conflict.name = "P2.ORF";
+    conflict.destination = f.photos;
+    f.browser.conflict_dialog().open(conflict, "photos", [](auto&&...) {});
+    f.draw();
+    const nordend::ui::Rect cancel = f.browser.confirm_dialog().cancel_button();
+    const std::pair<float, float> at{cancel.x + (cancel.width / 2.0F),
+                                     cancel.y + (cancel.height / 2.0F)};
+    f.pointer(PointerEvent::Kind::press, at);
+    CHECK_FALSE(f.browser.confirm_dialog().is_open());
+    CHECK(f.browser.conflict_dialog().is_open());
+    // The card comes where the buttons were: the second click of a double click is not for it.
+    f.draw();
+    f.pointer(PointerEvent::Kind::press, at);
+    CHECK(f.browser.conflict_dialog().is_open());
+    f.browser.conflict_dialog().close();
+}
+
 TEST_CASE("drop: onto a folder in the columns moves on the same disk, Ctrl copies; Ctrl+Z") {
     Fixture f;
     if (!f.gl) {
