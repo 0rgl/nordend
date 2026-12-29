@@ -15,6 +15,5 @@ sed -n '/^| Version/,$p' "$src/CHANGELOG.md" |
 for image in "$src"/docs/images/chart-*.svg "$src/data/nordend.svg"; do
     cp "$image" "$site/assets/img/"
 done
-# The script of 0.21.0 cannot be piped into sh: until the next release, the branch has its own copy.
-[ "$tag" = v0.21.0 ] || cp "$src/scripts/nordend-setup" "$site/setup"
+cp "$src/scripts/nordend-setup" "$site/setup"
 printf 'tag: "%s"\nversion: "%s"\ndate: "%s"\n' "$tag" "${tag#v}" "$date" >"$site/_data/release.yml"
