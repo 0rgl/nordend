@@ -1579,6 +1579,9 @@ private:
     // The names a command acts on: while Quick Look is open, only the file it shows (nothing if
     // the cursor has moved away); otherwise the selection, else the cursor's entry.
     [[nodiscard]] std::vector<std::string> targets(const Folder& folder) const;
+    // The entries of folder whose names are in names, in the folder's order.
+    [[nodiscard]] static std::vector<const fs::Entry*> named_entries(
+        const Folder& folder, std::span<const std::string> names);
     [[nodiscard]] std::vector<MenuItem> entry_menu(const std::shared_ptr<Folder>& folder);
     [[nodiscard]] std::vector<MenuItem> folder_menu();
     // The actions that fit targets, in the file's order, those of one submenu together where
