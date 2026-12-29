@@ -20,8 +20,14 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 - `setup-package.yml` installs the published packages on the seven systems when the script changes,
   and weekly.
 
+- The one-line install, `curl -fsSL https://0rgl.github.io/nordend/setup | sh`, is first in the
+  README's Install section and on the website, which serves the script.
+- On NixOS the script shows the Nix commands. On Void it mentions the xbps-src template.
+- Tried on Fedora 45 in a virtual machine. With no other application for folders, Nordend opens them
+  as soon as it is installed, and the script then offered to undo that. Right after an install it no
+  longer asks to undo anything, and the questions in `configure` name what will change.
+
 **Next**
-- With 0.22.0: a short address for the script on the website, and the one-line install in the README.
 - A new Fedora or Ubuntu release needs its version added to `find_package`.
 
 ---

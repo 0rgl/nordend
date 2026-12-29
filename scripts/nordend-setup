@@ -511,6 +511,20 @@ EOF
     fi
 }
 
+nix_hint() {
+    note "On NixOS, install Nordend with Nix. For your user only, one of these:"
+    note "  nix profile add nixpkgs#nordend       # from nixpkgs, unstable channels"
+    note "  nix profile add github:0rgl/nordend   # the newest, built here"
+    note "For the whole system, if it follows nixos-unstable, in its configuration:"
+    note "  environment.systemPackages = [ pkgs.nordend ];"
+    note "More, with flakes too: https://github.com/0rgl/nordend#install"
+}
+
+void_hint() {
+    note "Nordend also has an xbps-src template, if you want a package that xbps manages:"
+    note "  https://github.com/0rgl/nordend#install (On Void Linux)"
+}
+
 status_system() {
     heading "System"
     case "$package_manager" in
@@ -527,9 +541,10 @@ status_system() {
         return
     fi
     if [ "$package_manager" = nix ]; then
-        note "On NixOS, Nordend comes from its flake: see the README's NixOS section."
+        nix_hint
         return
     fi
+    [ "$os_id" != void ] || void_hint
     check_build_tools
     if [ "$missing" = 1 ]; then
         if [ -n "$package_manager" ]; then
@@ -639,6 +654,7 @@ install_package() {
     dnf)
         dnf copr --help >/dev/null 2>&1 ||
             run_root dnf install ${p_yes:+"$p_yes"} dnf5-plugins || return 1
+        note "If dnf asks about vendor changes, 1 is enough for Nordend."
         run_root dnf copr enable ${p_yes:+"$p_yes"} "$copr_project" &&
             run_root dnf install ${p_yes:+"$p_yes"} nordend
         ;;
@@ -698,6 +714,7 @@ Server = $obs_url/$obs_repo/\$arch"
 
 # The first install from the package, and the settings after it.
 install_from_package() {
+    note_folders
     heading "Package"
     repo_dir=$(cache_dir)/repository
     install_package ||
@@ -1045,7 +1062,7 @@ command_install() {
     fi
     status_system
     [ -z "$unsupported" ] || die "Nordend cannot be built here."
-    [ "$package_manager" != nix ] || die "On NixOS, install Nordend from its flake."
+    [ "$package_manager" != nix ] || die "Nothing was installed: use one of the ways above."
     if [ "$missing" = 1 ]; then
         [ -n "$package_manager" ] ||
             die "Install what is missing with your package manager, then run nordend-setup install again."
@@ -1118,6 +1135,7 @@ command_install() {
         -DNORDEND_INSTALL_SETUP=ON || failed "Configuring the build"
     run cmake --build "$build_dir" || failed "Building"
 
+    note_folders
     heading "Install"
     as_needed "$prefix" cmake --install "$build_dir" --strip || failed "Installing"
     # Nordend is installed from here on: a failed copy of nordend.portal is told at the end, and
@@ -1265,12 +1283,22 @@ restore_folders() {
         run xdg-mime default "$before" inode/directory
     else
         list=${XDG_CONFIG_HOME:-$HOME/.config}/mimeapps.list
-        run sed -i '/^inode\/directory=nordend\.desktop;\{0,1\}$/d' "$list"
+        [ ! -f "$list" ] || run sed -i '/^inode\/directory=nordend\.desktop;\{0,1\}$/d' "$list"
     fi
     [ "$dry_run" = 1 ] || rm -f "$(settings_file)"
 }
 
-# configure_with NORDEND: asks about each setting, NORDEND being the program to use.
+# Before a first install: what opens folders. Installed, Nordend may open them without being set
+# to, where nothing else is.
+just_installed=0
+folders_were=''
+note_folders() {
+    just_installed=1
+    folders_were=$(folder_opener)
+}
+
+# configure_with NORDEND: asks about each setting, NORDEND being the program to use. Right after an
+# install it does not ask to undo what is already set.
 configure_with() {
     nordend=$1
     if [ "$(id -u)" = 0 ] && [ -n "${SUDO_USER:-}" ]; then
@@ -1285,7 +1313,7 @@ configure_with() {
     confs=$(chooser_confs)
     if [ -n "$confs" ]; then
         ok "Nordend is the file chooser ($(printf '%s\n' "$confs" | while IFS= read -r c; do pretty_path "$c"; printf ' '; done | sed 's/ $//'))"
-        if ask "Give the file chooser back to the desktop?" n; then
+        if [ "$just_installed" = 0 ] && ask "Stop using Nordend as the file chooser?" n; then
             unset_chooser "$nordend"
         fi
     elif ask "Make Nordend the file chooser?"; then
@@ -1296,11 +1324,19 @@ configure_with() {
     if ! command -v xdg-mime >/dev/null 2>&1; then
         warn "xdg-mime is missing (the package xdg-utils): folders cannot be set from here."
     else
-        current=$(folder_opener)
+        now=$(folder_opener)
+        current=$now
+        [ "$just_installed" = 0 ] || [ -z "$folders_were" ] || current=$folders_were
         if [ "$current" = nordend.desktop ]; then
             ok "Folders open with Nordend"
-            if ask "Give folders back to the application before?" n; then
+            before=''
+            [ ! -r "$(settings_file)" ] || before=$(record_field "$(settings_file)" folders_before)
+            question='Stop opening folders with Nordend?'
+            [ -z "$before" ] || question="Open folders with $before again, instead of Nordend?"
+            if [ "$just_installed" = 0 ] && ask "$question" n; then
                 restore_folders
+                [ "$dry_run" = 1 ] || [ "$(folder_opener)" != nordend.desktop ] ||
+                    note "Folders still open with Nordend: no other application is set for them."
             fi
         elif ask "Open folders with Nordend (now: ${current:-nothing set})?"; then
             if [ "$dry_run" = 0 ]; then
@@ -1311,6 +1347,8 @@ configure_with() {
                 } >"$(settings_file)"
             fi
             run xdg-mime default nordend.desktop inode/directory || warn "xdg-mime failed (above)."
+        elif [ "$now" != "$current" ]; then
+            run xdg-mime default "$current" inode/directory || warn "xdg-mime failed (above)."
         fi
     fi
 
