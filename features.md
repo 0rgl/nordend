@@ -21,7 +21,7 @@ Nordend covers what you expect from a desktop file manager and adds a few things
       <li>Sidebar with places, bookmarks, disks (mount, unmount, eject, unlock LUKS) and an optional folder tree.</li>
       <li>Network shares (Samba, SFTP, FTP, WebDAV, Nextcloud) through gvfs, opened from a bookmark or by typing the address.</li>
       <li>Phones and cameras plugged in over USB, to open their files and copy them to the computer.</li>
-      <li>An info pane with a preview, dates, EXIF and folder sizes.</li>
+      <li>An info pane with a preview, dates, EXIF, folder sizes and the SHA-256 of a file.</li>
       <li>A disk usage view as a treemap or a sunburst chart.</li>
     </ul>
   </div>
@@ -42,11 +42,12 @@ Nordend covers what you expect from a desktop file manager and adds a few things
       <li>Copy and move on eight threads, about twice as fast as <code>cp</code>, with pause, resume and a queue.</li>
       <li>Clear conflict questions: replace, skip, keep both or merge folders.</li>
       <li>Names that FAT, exFAT and NTFS refuse are changed as files are copied there, and undoing a move gives the old ones back.</li>
-      <li>Undo and redo (<kbd>Ctrl</kbd>+<kbd>Z</kbd>), and a real freedesktop trash with restore.</li>
+      <li>Undo and redo (<kbd>Ctrl</kbd>+<kbd>Z</kbd>), also for replaced files, and a real freedesktop trash with restore.</li>
+      <li>A notification when a long operation ends in the background. Until then the computer does not go to sleep by itself.</li>
       <li>Batch renaming with find and replace, regular expressions and numbering, all shown before anything moves.</li>
       <li>Archives (zip, tar, tar.gz, .gz) open like folders. Extracting can never write outside the folder you chose.</li>
       <li>Your own actions in the context menu, like Thunar's custom actions.</li>
-      <li>Drag and drop with other applications.</li>
+      <li>Drag and drop with other applications. Files held over a folder or a tab for a second open it.</li>
     </ul>
   </div>
   <div class="card">

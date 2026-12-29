@@ -14,7 +14,7 @@ Nordend never parses a file from outside in its main process. Photos, raw files,
 
 - **seccomp** allows only the system calls the helper needs. It cannot open files, and it cannot make memory executable.
 - **landlock** closes the file system, and resource limits cap its memory.
-- It receives one already open file and returns pixels or text in sealed memory.
+- Each file is read by a process of its own. It receives that one file, already open, returns pixels or text in sealed memory, and ends. It cannot see other files or fake their previews.
 
 If a file crashes the helper, you lose that one preview. Nordend keeps running.
 
@@ -27,7 +27,7 @@ TIFF, DNG, the raw camera containers, lossless JPEG, archives, text, documents, 
 - Renames use `RENAME_NOREPLACE`, so an existing file is never replaced, not even one that appeared a moment ago.
 - Copies are written under a hidden name and appear only when complete. A cancelled copy leaves nothing behind.
 - Moving between disks deletes the original only after the copy is safely on the disk.
-- With Replace, a copy is written to the disk before the old file goes.
+- With Replace, a copy is written to the disk before the old file goes to the trash, and Ctrl+Z brings the old file back. Network shares and some other places have no trash, so the old file is deleted there, and the question says so.
 - Replace is refused when a link leads to the file it would replace.
 - Files restored from the trash together never replace each other.
 - A file that changes while it is being moved to another disk stays where it was.
