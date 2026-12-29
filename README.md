@@ -9,10 +9,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/0rgl/nordend/releases/tag/v0.21.0"><img src="https://img.shields.io/badge/release-v0.21.0-2a6a9e" alt="release v0.21.0"></a>
+  <a href="https://github.com/0rgl/nordend/releases/tag/v0.21.1"><img src="https://img.shields.io/badge/release-v0.21.1-2a6a9e" alt="release v0.21.1"></a>
   <img src="https://img.shields.io/badge/C%2B%2B-23-00599C?logo=cplusplus&logoColor=white" alt="C++23">
   <img src="https://img.shields.io/badge/Wayland-native-FFBC00?logo=wayland&logoColor=black" alt="Wayland native">
-  <img src="https://img.shields.io/badge/tests-1542%20%C2%B7%20ASan%20%C2%B7%20TSan-4B32C3" alt="1542 tests, ASan, TSan">
+  <img src="https://img.shields.io/badge/tests-1555%20%C2%B7%20ASan%20%C2%B7%20TSan-4B32C3" alt="1555 tests, ASan, TSan">
   <img src="https://img.shields.io/badge/fuzzed-15%20parsers-c0392b" alt="15 parsers fuzzed">
   <a href="https://github.com/0rgl/nordend/actions/workflows/ci.yml"><img src="https://github.com/0rgl/nordend/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <img src="https://img.shields.io/badge/license-MIT-3DA639" alt="MIT license">
@@ -25,11 +25,11 @@
 </p>
 
 > [!NOTE]
-> **Latest update · Nordend 0.21.0**
+> **Latest update · Nordend 0.21.1**
 >
-> **Undo for Replace, and faster large folders.** Ctrl+Z brings back a file that was replaced, and an
-> undo that was stopped can be finished. Folders open while files are dragged over them. The
-> computer stays awake during long operations.
+> **Fixes for deleting, copying and dragging.** Shift+Delete in the trash, the question about a taken
+> name and a drag could act on a file that was not chosen. `nordend-setup` installs the package where
+> there is one.
 > [Install it](#install).
 
 ## Install
@@ -192,7 +192,7 @@ cp -r /tmp/nordend/packaging/void/nordend srcpkgs/
 sudo xbps-install -R hostdir/binpkgs nordend
 ```
 
-The package is the latest release, **0.21.0**. What `main` gains after it comes with the next
+The package is the latest release, **0.21.1**. What `main` gains after it comes with the next
 release; to have it at once, build from source.
 
 </details>
@@ -285,7 +285,7 @@ command it shows where things stand and asks what to do, or name the command:
 A new release, when Nordend was built from source:
 
 ```sh
-nordend-setup check     # ✓ Nordend 0.21.0 is out: nordend-setup update
+nordend-setup check     # ✓ Nordend 0.21.1 is out: nordend-setup update
 nordend-setup update    # builds and installs it; your settings stay
 ```
 
@@ -431,7 +431,7 @@ Everything it does, area by area: [docs/features.md](docs/features.md).
 |---|---|
 | Binary | **12.1 MB** (10.1 MB stripped), x86-64 (Fedora 45, GCC 16); the decoders and the text and archive readers in `nordend-preview`, 1.76 MB, a separate caged helper; the file chooser's service `nordend-portal`, 2.36 MB, started only when an application asks |
 | Libraries | 16 direct (the helper 8, the service 6); no GTK, no Qt, no GLib |
-| Code | about 137 000 lines of C++, 87 000 of tests (1542 test cases, under ASan and TSan too) |
+| Code | about 137 000 lines of C++, 87 000 of tests (1555 test cases, under ASan and TSan too) |
 | Memory | **21 MB** of its own at start (21.2 MB anonymous); pictures are decoded in processes of their own, whose memory is free as soon as each one is done |
 | Idle | **0 CPU**: nothing is drawn while nothing moves |
 
@@ -600,9 +600,9 @@ The latest three; every release is in [CHANGELOG.md](CHANGELOG.md):
 
 | Version | What it brought |
 |---|---|
+| [0.21.1](https://github.com/0rgl/nordend/releases/tag/v0.21.1), 2026-12-29 | Shift+Delete and Restore in the trash no longer take another file of the same name; the question about a taken name waits until you finish typing or answer "Delete permanently?"; a drag takes the file that was pressed; files that arrive leave your selection alone; `nordend-setup update` keeps the new Nordend when the disk is full (#355); `nordend-setup` installs the package where there is one, and runs from a pipe (#352) |
 | [0.21.0](https://github.com/0rgl/nordend/releases/tag/v0.21.0), 2026-12-29 | Ctrl+Z brings back a file replaced by a copy, a move, a link or a restore (#344), and an undo that was stopped can be finished (#348); a folder of 100,000 files is listed in 33 ms instead of 91 ms (#342); the computer stays awake during long operations, and a notification says that they ended (#343); folders open while files are dragged over them, and the info pane calculates SHA-256 (#345); each previewed file is read by a process of its own (#347) |
 | [0.20.0](https://github.com/0rgl/nordend/releases/tag/v0.20.0), 2026-12-28 | Network shares (Samba, SFTP, FTP, WebDAV, Nextcloud) in the sidebar, through gvfs, opened from a bookmark or by address (#321 to #325, #333), which dMopp asked for in #7; phones and cameras in DRIVES, to open files and copy them to the computer (#320, #327, #332), from Bradly7412's #298; Delete on a share asks first (#330); a file is no longer replaced through its short name on FAT (#338); signed packages for Arch (#317) |
-| [0.19.5](https://github.com/0rgl/nordend/releases/tag/v0.19.5), 2026-12-26 | Files written through gvfs, for example to WebDAV, are checked; each trashed `.xmp` stays with its own photo; a link does not replace the file it leads to; two versions of a file restored together are both kept (#313, #315); archives with more than 256 levels of folders are not opened (#309, #310); shares that do not answer no longer block jobs, the file chooser or the sidebar (#311); search ignores case in every alphabet, and smaller fixes (#312) |
 
 ## What's next
 

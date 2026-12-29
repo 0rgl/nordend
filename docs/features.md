@@ -1179,7 +1179,9 @@ logind's inhibitor locks; Desktop Notifications.
 
 ## Next
 
-0.21.0 is out (Ctrl+Z after Replace; an undo that was stopped can be finished; faster large folders;
+0.21.1 is out (commands in the trash, the question about a taken name and a drag act only on the
+files that were chosen; `nordend-setup` installs the package where there is one),
+after 0.21.0 (Ctrl+Z after Replace; an undo that was stopped can be finished; faster large folders;
 notifications and no automatic sleep during long operations; folders that open while files are
 dragged over them; SHA-256 in the info pane; a process for each previewed file),
 after 0.20.0 (network shares and phones in the sidebar, through gvfs; Delete on a share asks first;
