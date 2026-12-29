@@ -643,4 +643,7 @@ default palette, and algorithms/shaders adapted from Luciole) are listed in
 
 ---
 
-<p align="center">Originally created by <a href="https://github.com/pankaspe">pankaspe</a>.</p>
+<p align="center">
+  Originally created by <a href="https://github.com/pankaspe">pankaspe</a>, who handed the project and this repository over to <a href="https://github.com/0rgl">0rgl</a> in November 2026.<br>
+  0rgl has maintained Nordend since then.
+</p>
