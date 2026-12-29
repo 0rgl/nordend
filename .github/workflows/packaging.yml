@@ -14,9 +14,13 @@ permissions:
   contents: write
   pull-requests: write
 
+# The packages environment holds the tokens and opens only for main and v* tags.
 jobs:
   update-packaging:
     runs-on: ubuntu-latest
+    environment:
+      name: packages
+      deployment: false
     steps:
       - uses: actions/checkout@v4
         with:
@@ -142,6 +146,9 @@ jobs:
 
   obs:
     runs-on: ubuntu-latest
+    environment:
+      name: packages
+      deployment: false
     permissions:
       contents: read
     steps:
