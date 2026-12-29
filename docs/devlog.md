@@ -4,6 +4,18 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-29 — Nordend 0.21.1
+
+**Done**
+- 0.21.1 released: the fixes from the review of file safety (#355), and `nordend-setup` that installs
+  the package and runs from a pipe (#352). Version, spec, Debian changelog, nordend-setup, README,
+  CHANGELOG and features.md updated.
+
+**Next**
+- 0.22.0: the details of the files in view first, and font previews (#307).
+
+---
+
 ## 2026-12-29 — Fixes from a review of file safety
 
 **Done**

@@ -19,7 +19,7 @@
 %endif
 
 Name:           nordend
-Version:        0.21.0
+Version:        0.21.1
 Release:        1%{?dist}
 Summary:        Native Wayland file manager
 
@@ -166,6 +166,11 @@ test -x %{_vpath_builddir}/tests/nordend-tests
 %{_datadir}/zsh/site-functions/_nordend
 
 %changelog
+* Tue Dec 29 2026 0rgl <30941756+0rgl@users.noreply.github.com> - 0.21.1-1
+- Commands in the trash, the question about a taken name and a drag act
+  only on the files that were chosen; nordend-setup keeps the installed
+  files when the disk is full
+
 * Tue Dec 29 2026 0rgl <30941756+0rgl@users.noreply.github.com> - 0.21.0-1
 - Ctrl+Z brings replaced files back, and an undo that was stopped can be
   finished; large folders load faster; folders open while files are
