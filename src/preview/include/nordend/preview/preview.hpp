@@ -63,7 +63,7 @@ enum class Kind : std::uint8_t { image, text, info, archive, pdf };
 
 struct Request {
     std::filesystem::path path;
-    std::string mime;  // the type Nordend found (text: for the engine to choose a language by)
+    std::string mime;  // the type Nordend found (chooses a picture's engine, and a text's language)
     // The area an image is shown in, in physical pixels.
     std::uint32_t width{0};
     std::uint32_t height{0};

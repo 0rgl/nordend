@@ -365,7 +365,7 @@ void GridView::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme:
             if (thumbnails_ != nullptr && !entry.is_directory() && !folder_->is_archive()) {
                 if (family != nullptr && family->thumbnails) {
                     thumbnail = thumbnails_->get(folder_->path_of(entry), entry.modified_ns,
-                                                 thumbnail_size);
+                                                 thumbnail_size, mime_->name(typed.mime));
                 } else if (family == nullptr && is_video_mime(*mime_, typed.mime)) {
                     thumbnail = thumbnails_->lookup(folder_->path_of(entry), entry.modified_ns,
                                                     thumbnail_size);

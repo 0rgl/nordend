@@ -54,17 +54,17 @@ Thumbnails::~Thumbnails() {
 void Thumbnails::set_mountinfo(std::filesystem::path path) { mountinfo_ = std::move(path); }
 
 const ui::Texture* Thumbnails::get(const std::filesystem::path& file, std::int64_t modified_ns,
-                                   thumbs::Size size) {
-    return fetch(file, modified_ns, size, false);
+                                   thumbs::Size size, std::string_view mime) {
+    return fetch(file, modified_ns, size, false, mime);
 }
 
 const ui::Texture* Thumbnails::lookup(const std::filesystem::path& file, std::int64_t modified_ns,
                                       thumbs::Size size) {
-    return fetch(file, modified_ns, size, true);
+    return fetch(file, modified_ns, size, true, {});
 }
 
 const ui::Texture* Thumbnails::fetch(const std::filesystem::path& file, std::int64_t modified_ns,
-                                     thumbs::Size size, bool cache_only) {
+                                     thumbs::Size size, bool cache_only, std::string_view mime) {
     const std::string key = slot_key(file, modified_ns, size);
     auto [it, added] = slots_.try_emplace(key);
     Slot& slot = it->second;
@@ -93,8 +93,8 @@ const ui::Texture* Thumbnails::fetch(const std::filesystem::path& file, std::int
             core::Priority::visible,
             // A job no longer asked for (end_frame) stops even mid-picture: its helper is let go
             // of, and the visible ones get the workers.
-            [cache = cache_, mountinfo = mountinfo_, file, modified_ns, size,
-             cache_only](const core::CancelToken& token) {
+            [cache = cache_, mountinfo = mountinfo_, file, modified_ns, size, cache_only,
+             mime = std::string{mime}](const core::CancelToken& token) {
                 const std::string mounts =
                     mountinfo.empty() ? std::string{} : fs::read_proc_file(mountinfo);
                 const bool phone_mount = !mounts.empty() && fs::is_phone_path(mounts, file);
@@ -114,7 +114,8 @@ const ui::Texture* Thumbnails::fetch(const std::filesystem::path& file, std::int
                         thumbnail = cache->lookup(file, size);
                     }
                 } else {
-                    thumbnail = cache->get(file, size, [&token] { return token.cancelled(); });
+                    thumbnail =
+                        cache->get(file, size, [&token] { return token.cancelled(); }, mime);
                 }
                 auto pixels = std::make_shared<picture::Image>(std::move(thumbnail.image));
                 const std::uint32_t max_tex = ui::Texture::max_size();

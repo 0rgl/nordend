@@ -35,7 +35,7 @@ Summary summarize(const std::filesystem::path& path, std::string_view mime, Kind
     Summary summary;
     summary.info = read_info(path, cancel);
     if (kind == Kind::image) {
-        summary.photo = picture::load_photo_info(path);
+        summary.photo = picture::load_photo_info(path, mime);
     } else if (kind == Kind::text) {
         // A few kilobytes are enough for the lines the pane has room for.
         text::Loaded loaded = text::load_text({.path = path,

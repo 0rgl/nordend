@@ -40,6 +40,9 @@ struct LoadRequest {
     // the result is "unavailable". Empty: never stopped. The {} lets designated initializers leave
     // it out without -Wmissing-field-initializers.
     std::function<bool()> stopped{};  // NOLINT(readability-redundant-member-init)
+    // The type Nordend found ("image/jpeg"), which chooses the engine; empty: the first engine
+    // that shows pictures.
+    std::string mime{};  // NOLINT(readability-redundant-member-init)
 };
 
 struct Loaded {
@@ -81,11 +84,11 @@ void set_loader(Loader loader);
 
 // Where a photo's information is read (the info pane): set like the loader. Nordend: its
 // isolated helpers; tests and tools: the image family in their process.
-using InfoLoader = std::function<PhotoInfo(const std::filesystem::path&)>;
+using InfoLoader = std::function<PhotoInfo(const std::filesystem::path&, std::string_view mime)>;
 void set_info_loader(InfoLoader loader);
 
-// What path says about itself (EXIF), through the information loader;
+// What path, a file of type mime, says about itself (EXIF), through the information loader;
 // empty when none is set or the file says nothing. Thread-safe.
-[[nodiscard]] PhotoInfo load_photo_info(const std::filesystem::path& path);
+[[nodiscard]] PhotoInfo load_photo_info(const std::filesystem::path& path, std::string_view mime);
 
 }  // namespace nordend::picture

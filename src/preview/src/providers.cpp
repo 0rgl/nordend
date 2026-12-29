@@ -27,7 +27,8 @@ public:
                                    .max_width = request.width,
                                    .max_height = request.height,
                                    .jumps_queue = request.shown,
-                                   .stopped = [&cancel] { return cancel.cancelled(); }});
+                                   .stopped = [&cancel] { return cancel.cancelled(); },
+                                   .mime = request.mime});
         if (loaded.failure != picture::Failure::none) {
             log::debug("preview: {}: {} ({})", request.path.string(), loaded.error(),
                        loaded.detail);

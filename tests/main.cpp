@@ -59,9 +59,10 @@ int main(int argc, char** argv) {
     nordend::picture::set_loader([](const nordend::picture::LoadRequest& request) {
         return nordend::formats::image::load(request);
     });
-    nordend::picture::set_info_loader([](const std::filesystem::path& path) {
-        return nordend::formats::image::read_photo_info(path);
-    });
+    nordend::picture::set_info_loader(
+        [](const std::filesystem::path& path, std::string_view /*mime*/) {
+            return nordend::formats::image::read_photo_info(path);
+        });
     nordend::text::set_loader([](const nordend::text::LoadRequest& request) {
         if (nordend::formats::document::handles(request.path.filename().string(), request.mime)) {
             return nordend::formats::document::load(request);

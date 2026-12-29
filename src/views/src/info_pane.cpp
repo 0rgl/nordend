@@ -638,7 +638,8 @@ void InfoPane::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme:
         // moves when the thumbnail arrives.
         const ui::Texture* thumbnail = nullptr;
         if (thumbnails_ != nullptr && !in_archive && !on_phone) {
-            thumbnail = thumbnails_->get(path, single->modified_ns, preview_size());
+            thumbnail =
+                thumbnails_->get(path, single->modified_ns, preview_size(), mime.name(typed.mime));
         }
         if (thumbnail != nullptr) {
             draw_thumbnail(*thumbnail);

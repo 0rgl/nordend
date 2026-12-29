@@ -34,6 +34,7 @@
 
 #include "nordend/archive/archive.hpp"
 #include "nordend/core/worker_pool.hpp"
+#include "nordend/engines/engines.hpp"
 #include "nordend/formats/archive/archive.hpp"
 #include "nordend/formats/image/load.hpp"
 #include "nordend/formats/image/photo.hpp"
@@ -414,6 +415,66 @@ TEST_CASE("helpers: load_picture goes where the loader says") {
     // Back to what the other tests use: the image family in this process.
     picture::set_loader([](const picture::LoadRequest& r) { return image::load(r); });
     CHECK(picture::load_picture(request(kData / "blocks.png")).failure == Failure::none);
+}
+
+TEST_CASE("helpers: a picture goes to the engine that shows its type") {
+    namespace engines = nordend::engines;
+
+    struct Back {
+        Back() = default;
+        Back(const Back&) = delete;
+        Back& operator=(const Back&) = delete;
+        Back(Back&&) = delete;
+        Back& operator=(Back&&) = delete;
+
+        ~Back() {  // what the other tests use: the image family in this process
+            picture::set_loader([](const picture::LoadRequest& r) { return image::load(r); });
+            picture::set_info_loader([](const fs::path& path, std::string_view /*mime*/) {
+                return image::read_photo_info(path);
+            });
+        }
+    };
+
+    const Back back;
+    const auto engine = [](const char* name, const char* program, const char* type, bool info) {
+        engines::Family family;
+        family.name = "image";
+        family.info = info;
+        family.mime = {type};
+        return engines::Engine{
+            .manifest = {.name = name, .program = name, .families = {std::move(family)}},
+            .program = program,
+            .manifest_path = {}};
+    };
+    engines::Registry registry;
+    REQUIRE(registry.add(engine("base", NORDEND_PREVIEW_HELPER, "image/png", true)));
+    REQUIRE(registry.add(engine("second", NORDEND_FAKE_HELPER, "image/heic", false)));
+    // Only the fake helper heeds the mode: it says every picture is 1x1, of a 6000x4000 one.
+    isolate::HelperOptions options = fake("shown-ok");
+    options.timeout = std::chrono::milliseconds{3000};
+    isolate::use_engines(registry, options);
+
+    const auto full_width = [](const char* mime) {
+        picture::LoadRequest asked = request(kData / "blocks.png");
+        asked.mime = mime;
+        const picture::Loaded loaded = picture::load_picture(asked);
+        CAPTURE(loaded.detail);
+        CHECK(loaded.failure == Failure::none);
+        return loaded.full_width;
+    };
+    const std::uint32_t real_width = image::load(request(kData / "blocks.png")).full_width;
+    REQUIRE(real_width != 6000);
+    CHECK(full_width("image/png") == real_width);
+    CHECK(full_width("image/heic") == 6000);
+    CHECK(full_width("image/png") == real_width);
+    // A type no engine lists, or none: the first engine.
+    CHECK(full_width("image/x-other") == real_width);
+    CHECK(full_width("") == real_width);
+
+    // The information too, and only from a family that gives it.
+    CHECK(picture::load_photo_info(kData / "shot.jpg", "image/png").camera == "OM-1");
+    CHECK(picture::load_photo_info(kData / "shot.jpg", "").camera == "OM-1");
+    CHECK(picture::load_photo_info(kData / "shot.jpg", "image/heic").camera.empty());
 }
 
 TEST_CASE("helpers: the helper reads the same text as this process") {

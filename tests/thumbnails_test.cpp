@@ -630,3 +630,31 @@ TEST_CASE("thumbnails: fuse.gvfsd-fuse skips share reads, reuses cache, leaves n
     REQUIRE(run_until(loop, [&arrived] { return arrived == 4; }));
     CHECK(calls.load() == 2);
 }
+
+TEST_CASE("thumbnails: the file's type reaches the loader, in the cache and in skipped folders") {
+    const nordend::test::TempDir dir;
+    const fs::path kept = dir.path / "kept.heic";
+    const fs::path skipped = dir.path / "skipped" / "photo.heic";
+    fs::create_directories(skipped.parent_path());
+    fs::copy_file(kData / "blocks.png", kept);
+    fs::copy_file(kData / "blocks.png", skipped);
+
+    std::atomic<int> right{0};
+    const LoaderGuard restore_loader;
+    nordend::picture::set_loader([&right](const nordend::picture::LoadRequest& request) {
+        right += request.mime == "image/heic" ? 1 : 0;
+        return nordend::picture::Loaded{};
+    });
+
+    const auto cache = std::make_shared<nordend::thumbs::Cache>(dir.path / "cache", "nordend-test");
+    const std::array<fs::path, 1> skips{skipped.parent_path()};
+    cache->set_skipped(skips);
+    nordend::core::EventLoop loop;
+    nordend::core::WorkerPool pool{loop, 2};
+    int arrived = 0;
+    nordend::views::Thumbnails thumbnails{pool, cache, [&arrived] { ++arrived; }};
+    CHECK(thumbnails.get(kept, 0, nordend::thumbs::Size::normal, "image/heic") == nullptr);
+    CHECK(thumbnails.get(skipped, 0, nordend::thumbs::Size::normal, "image/heic") == nullptr);
+    REQUIRE(run_until(loop, [&arrived] { return arrived == 2; }));
+    CHECK(right.load() == 2);
+}
