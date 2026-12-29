@@ -174,9 +174,9 @@ std::vector<PaletteItem> Browser::palette_items() {
     }
     if (folder && !in_trash && !names.empty()) {
         std::vector<std::filesystem::path> folders;
-        for (const fs::Entry& entry : folder->entries()) {
-            if (entry.is_directory() && std::ranges::find(names, entry.name) != names.end()) {
-                folders.push_back(folder->path_of(entry));
+        for (const fs::Entry* const entry : named_entries(*folder, names)) {
+            if (entry->is_directory()) {
+                folders.push_back(folder->path_of(*entry));
             }
         }
         if (!folders.empty() && folders.size() == names.size()) {
@@ -495,11 +495,10 @@ void Browser::open_with_palette() {
         return;
     }
     std::vector<fs::Entry> files;
-    for (const fs::Entry& entry : folder->entries()) {
-        if (entry.is_directory() == cursor->is_directory() &&
-            std::ranges::find(names, entry.name) != names.end()) {
-            fs::Entry typed = entry;
-            typed.mime = folder->mime_of(entry);
+    for (const fs::Entry* const entry : named_entries(*folder, names)) {
+        if (entry->is_directory() == cursor->is_directory()) {
+            fs::Entry typed = *entry;
+            typed.mime = folder->mime_of(*entry);
             files.push_back(std::move(typed));
         }
     }

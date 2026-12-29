@@ -4,6 +4,18 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-29 — Faster commands on large selections
+
+**Done**
+- Commands compared every entry of a folder with every selected name. They now look the names up in
+  a set (`Browser::named_entries`): the context menu, Ctrl+K, Restore and Shift+Delete in the trash,
+  and the start of a drag. With 100,000 files selected, one such search took 6.5 s and now takes
+  6.5 ms.
+- Batch rename with `.xmp` files, the listing after it, and the sizes of trashed folders had the
+  same loop.
+
+---
+
 ## 2026-12-29 — Nordend 0.21.1
 
 **Done**

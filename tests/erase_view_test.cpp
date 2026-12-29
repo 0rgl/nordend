@@ -332,3 +332,36 @@ TEST_CASE("erase view: what is trashed, deleted or renamed takes its thumbnails 
     CHECK_FALSE(fs::exists(trashed));
     CHECK(fs::exists(stays));
 }
+
+TEST_CASE("erase view: batch rename swap drops reused-name thumbnails and moves the rest") {
+    Fixture f{true};
+    make(f.photos / "b.txt", "b");
+    const auto thumbnail = [&](const fs::path& file) {
+        const fs::path png = f.thumbnails / "large" /
+                             (nordend::thumbs::md5_hex(nordend::thumbs::file_uri(file)) + ".png");
+        fs::create_directories(png.parent_path());
+        const std::vector<std::uint8_t> data =
+            nordend::picture::encode_png({.width = 1, .height = 1, .rgba = {0, 0, 0, 255}},
+                                         {{"Thumb::URI", nordend::thumbs::file_uri(file)}});
+        std::ofstream{png, std::ios::binary}.write(
+            reinterpret_cast<const char*>(data.data()),  // NOLINT: bytes to char for write
+            static_cast<std::streamsize>(data.size()));
+        return png;
+    };
+    const fs::path a_thumb = thumbnail(f.photos / "a.txt");
+    const fs::path b_thumb = thumbnail(f.photos / "b.txt");
+    const fs::path p2_thumb = thumbnail(f.photos / "P2.ORF");
+    const fs::path p1_thumb = thumbnail(f.photos / "P1.ORF");
+
+    f.show(f.photos, "a.txt");
+    f.browser->rename_entries({{.from = "a.txt", .to = "b.txt"},
+                               {.from = "b.txt", .to = "a.txt"},
+                               {.from = "P2.ORF", .to = "P3.ORF"}});
+    REQUIRE(f.settle());
+    REQUIRE(fs::exists(f.photos / "P3.ORF"));
+    REQUIRE(run_until(f.loop, [&] { return !f.browser->forgetting_thumbnails(); }));
+    CHECK_FALSE(fs::exists(a_thumb));
+    CHECK_FALSE(fs::exists(b_thumb));
+    CHECK_FALSE(fs::exists(p2_thumb));
+    CHECK(fs::exists(p1_thumb));
+}

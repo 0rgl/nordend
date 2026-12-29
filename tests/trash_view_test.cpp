@@ -1580,3 +1580,72 @@ TEST_CASE("trash folder: coming back puts the cursor on no other item") {
     }));
     CHECK((s.cursor().empty() || s.cursor() == "2"));
 }
+
+TEST_CASE("trash folder: deleting and restoring several non-contiguous same-name items") {
+    using nordend::views::SelectMode;
+
+    SUBCASE("permanent delete removes only the selected same-name items") {
+        SameNames s;
+        s.pick("4");
+        s.pick("2", SelectMode::toggle);
+        s.erase_selected();
+        REQUIRE(s.shows(2));
+        CHECK(listing(s.files) == Names{"photo-1.jpg", "photo-3.jpg"});
+        CHECK(read_file(s.files / "photo-1.jpg") == "1");
+        CHECK(read_file(s.files / "photo-3.jpg") == "3");
+    }
+
+    SUBCASE("restore puts back only selected same-name and hidden items") {
+        Trashes t;
+        const fs::path files = t.sources.home / "files";
+        const fs::path info = t.sources.home / "info";
+        const auto put = [&](const std::string& trash_file, const fs::path& original,
+                             const std::string& content, const std::string& date) {
+            Trashes::make(files / trash_file, content);
+            Trashes::make(
+                info / (trash_file + ".trashinfo"),
+                std::format("[Trash Info]\nPath={}\nDeletionDate={}\n", original.string(), date));
+        };
+        const fs::path dir1 = t.photos / "one";
+        const fs::path dir2 = t.photos / "two";
+        const fs::path dir3 = t.photos / "three";
+        put("note-1.txt", dir1 / "note.txt", "first", "2026-12-01T10:01:00");
+        put("note-2.txt", dir2 / "note.txt", "second", "2026-12-01T10:02:00");
+        put("note-3.txt", dir3 / "note.txt", "third", "2026-12-01T10:03:00");
+        put(".secret.txt", dir1 / ".secret.txt", "secret", "2026-12-01T10:04:00");
+
+        EventLoop loop;
+        nordend::core::WorkerPool pool{loop, 2};
+        nordend::fs::DirectoryWatcher watcher{loop};
+        Browser browser{loop,    pool,
+                        watcher, nordend::fs::MimeDatabase::load(),
+                        [] {},   [](nordend::ui::CursorShape /*shape*/) {}};
+        browser.set_show_hidden(true);
+        browser.open(nordend::fs::trash_path());
+        browser.set_mode(Browser::Mode::details);
+        REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+        const std::shared_ptr<nordend::views::Folder> folder = browser.details().folder();
+        REQUIRE(folder->entries().size() == 4);
+
+        const auto pick_content = [&](const std::string& content, SelectMode mode) {
+            const auto& entries = folder->entries();
+            const auto it = std::ranges::find_if(entries, [&](const nordend::fs::Entry& entry) {
+                return read_file(folder->path_of(entry)) == content;
+            });
+            REQUIRE(it != entries.end());
+            folder->set_cursor(static_cast<std::size_t>(it - entries.begin()), mode);
+        };
+        pick_content("third", SelectMode::replace);
+        pick_content("first", SelectMode::toggle);
+        pick_content("secret", SelectMode::toggle);
+
+        browser.restore();
+        REQUIRE(run_until(loop, [&] { return folder->entries().size() == 1; }));
+        CHECK(read_file(dir1 / "note.txt") == "first");
+        CHECK_FALSE(fs::exists(dir2 / "note.txt"));
+        CHECK(read_file(dir3 / "note.txt") == "third");
+        CHECK(read_file(dir1 / ".secret.txt") == "secret");
+        CHECK(listing(files) == Names{"note-2.txt"});
+        CHECK(read_file(files / "note-2.txt") == "second");
+    }
+}

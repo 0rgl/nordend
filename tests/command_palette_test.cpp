@@ -28,6 +28,7 @@
 #include "nordend/fs/directory_watcher.hpp"
 #include "nordend/fs/mime.hpp"
 #include "nordend/fs/places.hpp"
+#include "nordend/fs/search.hpp"
 #include "nordend/fs/transfer.hpp"
 #include "nordend/theme/palette.hpp"
 #include "nordend/ui/geometry.hpp"
@@ -1283,4 +1284,123 @@ TEST_CASE("palette: file picker keeps only allowed network sidebar actions") {
     CHECK(ids.contains("go:" + typed_uri));
     CHECK(ids.contains("disconnect:" + typed_uri));
     CHECK_FALSE(ids.contains("remove_network:" + typed_uri));
+}
+
+TEST_CASE(
+    "palette in the browser: Open With and Open in New Tabs keep listing order with hidden and "
+    "search entries") {
+    Fixture f;
+    fs::create_directories(f.a / ".hidden_dir");
+    fs::create_directories(f.a / "dir_a" / "nest1");
+    fs::create_directories(f.a / "dir_b" / "nest2");
+    std::ofstream{f.a / ".dot.txt"} << "d";
+    std::ofstream{f.a / "two.txt"} << "2";
+    std::ofstream{f.a / "z.txt"} << "z";
+    std::ofstream{f.a / "dir_a" / "x.txt"} << "x";
+    std::ofstream{f.a / "dir_b" / "y.txt"} << "y";
+
+    std::vector<std::string> opened;
+    f.browser.set_open_with_handlers(
+        [](const fs::path& /*directory*/, const nordend::fs::Entry& /*entry*/,
+           const std::function<void(Browser::AppChoices)>& done) {
+            done({.mime = "text/plain",
+                  .apps = {{.id = "viewer.desktop", .name = "Viewer", .is_default = true}}});
+        },
+        [&](const fs::path& /*directory*/, const std::vector<nordend::fs::Entry>& files,
+            const std::string& /*app_id*/) {
+            opened.clear();
+            for (const nordend::fs::Entry& file : files) {
+                opened.push_back(file.name);
+            }
+        });
+
+    f.browser.set_mode(Browser::Mode::details);
+    f.browser.set_show_hidden(true);
+    REQUIRE(f.settle());
+    const auto select_names = [&](const std::vector<std::string>& names) {
+        const auto folder = f.browser.details().folder();
+        REQUIRE(folder != nullptr);
+        folder->set_cursor(std::nullopt);
+        for (const std::string& name : names) {
+            const auto& entries = folder->entries();
+            const auto it = std::ranges::find(entries, name, &nordend::fs::Entry::name);
+            REQUIRE(it != entries.end());
+            folder->set_cursor(static_cast<std::size_t>(it - entries.begin()),
+                               nordend::views::SelectMode::toggle);
+        }
+    };
+    const auto run_item = [&](std::string_view id) {
+        const std::vector<PaletteItem> items = f.browser.palette_items();
+        const PaletteItem* const found = find_item(items, id);
+        REQUIRE(found != nullptr);
+        found->action();
+    };
+
+    REQUIRE(run_until(f.loop, [&] {
+        const auto& entries = f.browser.details().folder()->entries();
+        return std::ranges::find(entries, ".dot.txt", &nordend::fs::Entry::name) != entries.end() &&
+               std::ranges::find(entries, "z.txt", &nordend::fs::Entry::name) != entries.end() &&
+               std::ranges::find(entries, ".hidden_dir", &nordend::fs::Entry::name) !=
+                   entries.end() &&
+               std::ranges::find(entries, "dir_b", &nordend::fs::Entry::name) != entries.end();
+    }));
+
+    // Non-contiguous files including a hidden file, selected out of order.
+    select_names({"z.txt", ".dot.txt", "one.txt"});
+    run_item("command:open_with");
+    REQUIRE(f.browser.command_palette().is_open());
+    CHECK(f.press(key(XKB_KEY_Return)));
+    CHECK(opened == std::vector<std::string>{".dot.txt", "one.txt", "z.txt"});
+
+    // Non-contiguous folders including a hidden folder: Open in New Tabs.
+    const std::size_t tabs_before = f.browser.tab_count();
+    select_names({"dir_b", ".hidden_dir"});
+    run_item("command:open_tab");
+    REQUIRE(f.settle());
+    REQUIRE(f.browser.tab_count() == tabs_before + 2);
+    f.browser.select_tab(tabs_before);
+    REQUIRE(f.settle());
+    CHECK(f.browser.details().folder()->path() == f.a / ".hidden_dir");
+    f.browser.select_tab(tabs_before + 1);
+    REQUIRE(f.settle());
+    CHECK(f.browser.details().folder()->path() == f.a / "dir_b");
+    f.browser.select_tab(0);
+    REQUIRE(f.settle());
+
+    // Search results (names with paths): Open With and Open in New Tabs.
+    f.browser.open(nordend::fs::search_path(f.a, "txt"));
+    REQUIRE(f.settle());
+    REQUIRE(run_until(f.loop, [&] {
+        const auto& entries = f.browser.details().folder()->entries();
+        return std::ranges::find(entries, "dir_a/x.txt", &nordend::fs::Entry::name) !=
+                   entries.end() &&
+               std::ranges::find(entries, "dir_b/y.txt", &nordend::fs::Entry::name) !=
+                   entries.end();
+    }));
+    select_names({"dir_b/y.txt", "dir_a/x.txt"});
+    run_item("command:open_with");
+    REQUIRE(f.browser.command_palette().is_open());
+    CHECK(f.press(key(XKB_KEY_Return)));
+    CHECK(opened == std::vector<std::string>{"dir_a/x.txt", "dir_b/y.txt"});
+
+    f.browser.open(nordend::fs::search_path(f.a, "nest"));
+    REQUIRE(f.settle());
+    REQUIRE(run_until(f.loop, [&] {
+        const auto& entries = f.browser.details().folder()->entries();
+        return std::ranges::find(entries, "dir_a/nest1", &nordend::fs::Entry::name) !=
+                   entries.end() &&
+               std::ranges::find(entries, "dir_b/nest2", &nordend::fs::Entry::name) !=
+                   entries.end();
+    }));
+    const std::size_t tabs_before_search = f.browser.tab_count();
+    select_names({"dir_b/nest2", "dir_a/nest1"});
+    run_item("command:open_tab");
+    REQUIRE(f.settle());
+    REQUIRE(f.browser.tab_count() == tabs_before_search + 2);
+    f.browser.select_tab(1);
+    REQUIRE(f.settle());
+    CHECK(f.browser.details().folder()->path() == f.a / "dir_a" / "nest1");
+    f.browser.select_tab(2);
+    REQUIRE(f.settle());
+    CHECK(f.browser.details().folder()->path() == f.a / "dir_b" / "nest2");
 }

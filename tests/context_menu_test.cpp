@@ -27,6 +27,7 @@
 #include "nordend/fs/mime.hpp"
 #include "nordend/fs/operations.hpp"
 #include "nordend/fs/places.hpp"
+#include "nordend/fs/search.hpp"
 #include "nordend/fs/trash.hpp"
 #include "nordend/views/browser.hpp"
 #include "temp_dir.hpp"
@@ -1118,4 +1119,148 @@ TEST_CASE(
     CHECK(f.press(key(XKB_KEY_Menu)));
     CHECK(ids(f.menu().items()[1].children) == Names{"viewer.desktop", "editor.desktop"});
     f.menu().close();
+}
+
+TEST_CASE("context menu: selection order, hidden entries, and search paths") {
+    Fixture f;
+    fs::create_directories(f.photos / ".hidden_dir");
+    fs::create_directories(f.photos / "dir_a" / "deep");
+    fs::create_directories(f.photos / "dir_b" / "deeper");
+    std::ofstream{f.photos / ".hidden.txt"} << "h";
+    std::ofstream{f.photos / "c.txt"} << "c";
+    std::ofstream{f.photos / "dir_a" / "alpha.txt"} << "a";
+    std::ofstream{f.photos / "dir_b" / "beta.txt"} << "b";
+    const fs::path hidden_app = f.photos / ".hidden_tool.AppImage";
+    const fs::path app_b = f.photos / "tool_b.AppImage";
+    std::ofstream{hidden_app} << "x";
+    std::ofstream{app_b} << "y";
+    ::chmod(hidden_app.c_str(), 0644);
+    ::chmod(app_b.c_str(), 0644);
+
+    f.browser.set_show_hidden(true);
+    REQUIRE(run_until(f.loop, [&] {
+        const auto& entries = f.folder()->entries();
+        return std::ranges::find(entries, "tool_b.AppImage", &nordend::fs::Entry::name) !=
+                   entries.end() &&
+               std::ranges::find(entries, ".hidden_tool.AppImage", &nordend::fs::Entry::name) !=
+                   entries.end() &&
+               std::ranges::find(entries, ".hidden.txt", &nordend::fs::Entry::name) !=
+                   entries.end() &&
+               std::ranges::find(entries, ".hidden_dir", &nordend::fs::Entry::name) !=
+                   entries.end() &&
+               std::ranges::find(entries, "dir_b", &nordend::fs::Entry::name) != entries.end() &&
+               std::ranges::find(entries, "c.txt", &nordend::fs::Entry::name) != entries.end();
+    }));
+
+    using Action = nordend::core::Config::Action;
+    Action text;
+    text.name = "Edit Text";
+    text.exec = {"tool"};
+    text.patterns = {"*.txt"};
+    Names action_files;
+    f.browser.set_actions({text}, [&](const Action& /*chosen*/, const std::vector<fs::path>& files,
+                                      const fs::path& /*directory*/) {
+        action_files.clear();
+        for (const fs::path& file : files) {
+            action_files.push_back(file.filename().string());
+        }
+    });
+    Names script_files;
+    f.browser.set_scripts({{.label = "run", .path = "/s/run"}},
+                          [&](const nordend::fs::Script& /*script*/,
+                              const std::vector<fs::path>& files, const fs::path& /*directory*/) {
+                              script_files.clear();
+                              for (const fs::path& file : files) {
+                                  script_files.push_back(file.filename().string());
+                              }
+                          });
+
+    // Non-contiguous selection picked out of order, including a hidden file: listing order kept.
+    f.select({"c.txt", ".hidden.txt", "a.txt"});
+    f.browser.open_menu(100, 100, false);
+    const auto item_by_id = [&f](const std::string& id) -> const MenuItem& {
+        const auto it = std::ranges::find(f.menu().items(), id, &MenuItem::id);
+        REQUIRE(it != f.menu().items().end());
+        return *it;
+    };
+    const std::function<void()> run_open_with = item_by_id("open_with").children.at(1).action;
+    const std::function<void()> run_action = item_by_id("action:0").action;
+    const std::function<void()> run_script = item_by_id("scripts").children.at(0).action;
+    f.menu().close();
+
+    run_open_with();
+    CHECK(f.opened == Names{".hidden.txt", "a.txt", "c.txt"});
+    run_action();
+    CHECK(action_files == Names{".hidden.txt", "a.txt", "c.txt"});
+    run_script();
+    CHECK(script_files == Names{".hidden.txt", "a.txt", "c.txt"});
+
+    // Non-contiguous folders including a hidden folder: Open in New Tabs keeps listing order.
+    const std::size_t tabs_before = f.browser.tab_count();
+    f.select({"dir_b", ".hidden_dir"});
+    f.browser.open_menu(100, 100, false);
+    f.choose("open_tab");
+    REQUIRE(f.settle());
+    REQUIRE(f.browser.tab_count() == tabs_before + 2);
+    f.browser.select_tab(tabs_before);
+    REQUIRE(f.settle());
+    CHECK(f.folder()->path() == f.photos / ".hidden_dir");
+    f.browser.select_tab(tabs_before + 1);
+    REQUIRE(f.settle());
+    CHECK(f.folder()->path() == f.photos / "dir_b");
+    f.browser.select_tab(0);
+    REQUIRE(f.settle());
+
+    // Multiple non-contiguous runnable files including a hidden one.
+    f.select({"tool_b.AppImage", ".hidden_tool.AppImage"});
+    f.browser.open_menu(100, 100, false);
+    CHECK(item_by_id("running").label == "Allow Running as Program");
+    f.choose("running");
+    const auto file_mode = [](const fs::path& file) {
+        struct stat info{};
+        REQUIRE(::stat(file.c_str(), &info) == 0);
+        return info.st_mode & 07777U;
+    };
+    REQUIRE(run_until(f.loop,
+                      [&] { return file_mode(hidden_app) == 0744U && file_mode(app_b) == 0744U; }));
+    CHECK((file_mode(f.photos / "a.txt") & S_IXUSR) == 0);
+
+    // Search results (names with folder paths): Open With and Open in New Tabs.
+    f.browser.open(nordend::fs::search_path(f.photos, "txt"));
+    REQUIRE(f.settle());
+    REQUIRE(run_until(f.loop, [&] {
+        const auto& entries = f.folder()->entries();
+        return std::ranges::find(entries, "dir_a/alpha.txt", &nordend::fs::Entry::name) !=
+                   entries.end() &&
+               std::ranges::find(entries, "dir_b/beta.txt", &nordend::fs::Entry::name) !=
+                   entries.end();
+    }));
+    f.select({"dir_b/beta.txt", "dir_a/alpha.txt"});
+    f.browser.open_menu(100, 100, false);
+    const std::function<void()> search_open_with = item_by_id("open_with").children.at(0).action;
+    f.menu().close();
+    search_open_with();
+    CHECK(f.opened == Names{"dir_a/alpha.txt", "dir_b/beta.txt"});
+
+    f.browser.open(nordend::fs::search_path(f.photos, "deep"));
+    REQUIRE(f.settle());
+    REQUIRE(run_until(f.loop, [&] {
+        const auto& entries = f.folder()->entries();
+        return std::ranges::find(entries, "dir_a/deep", &nordend::fs::Entry::name) !=
+                   entries.end() &&
+               std::ranges::find(entries, "dir_b/deeper", &nordend::fs::Entry::name) !=
+                   entries.end();
+    }));
+    const std::size_t tabs_before_search = f.browser.tab_count();
+    f.select({"dir_b/deeper", "dir_a/deep"});
+    f.browser.open_menu(100, 100, false);
+    f.choose("open_tab");
+    REQUIRE(f.settle());
+    REQUIRE(f.browser.tab_count() == tabs_before_search + 2);
+    f.browser.select_tab(1);
+    REQUIRE(f.settle());
+    CHECK(f.folder()->path() == f.photos / "dir_a" / "deep");
+    f.browser.select_tab(2);
+    REQUIRE(f.settle());
+    CHECK(f.folder()->path() == f.photos / "dir_b" / "deeper");
 }

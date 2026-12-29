@@ -2391,3 +2391,66 @@ TEST_CASE("open on drag: passing over folders opens none; a name being typed is 
     CHECK(f.browser.name_editor().active());
     CHECK(fs::exists(f.root / "sub"));
 }
+
+TEST_CASE("drag: non-contiguous selection, hidden files, folder mix, and search results") {
+    Fixture f;
+    if (!f.gl) {
+        return;
+    }
+    fs::create_directories(f.photos / "dir_in");
+    std::ofstream{f.photos / ".hidden.txt"} << "h";
+    std::ofstream{f.photos / "z.txt"} << "z";
+
+    f.browser.set_show_hidden(true);
+    f.show(f.photos, Browser::Mode::details);
+    const auto select_names = [&](const Names& names) {
+        const auto folder = f.browser.details().folder();
+        REQUIRE(folder != nullptr);
+        folder->set_cursor(std::nullopt);
+        for (const std::string& name : names) {
+            const auto& entries = folder->entries();
+            const auto it = std::ranges::find(entries, name, &nordend::fs::Entry::name);
+            REQUIRE(it != entries.end());
+            folder->set_cursor(static_cast<std::size_t>(it - entries.begin()),
+                               nordend::views::SelectMode::toggle);
+        }
+        f.draw();
+    };
+
+    // Non-contiguous selection picked out of order, including a hidden file.
+    select_names({"z.txt", ".hidden.txt", "P1.ORF"});
+    f.drag(f.photos, "z.txt");
+    REQUIRE(f.dnd.started.size() == 3);
+    CHECK(nordend::views::parse_uri_list(f.dnd.started[0].second).paths ==
+          std::vector<fs::path>{f.photos / ".hidden.txt", f.photos / "P1.ORF", f.photos / "z.txt"});
+    f.browser.drag_ended();
+
+    // A mix of folder and file is not accepted in the sidebar bookmark zone.
+    const std::pair<float, float> below{60.0F, 600.0F};
+    REQUIRE(f.browser.sidebar().in_bookmark_zone(below.first, below.second));
+    select_names({"P1.ORF", "dir_in"});
+    f.drag(f.photos, "dir_in");
+    f.browser.drop_event({.kind = DropEvent::Kind::enter, .x = below.first, .y = below.second});
+    CHECK_FALSE(f.dnd.accepted);
+    f.browser.drop_event({.kind = DropEvent::Kind::leave});
+    f.browser.drag_ended();
+
+    // Several non-contiguous folders only: accepted in the sidebar bookmark zone.
+    f.show(f.root, Browser::Mode::details);
+    select_names({"sub", "album"});
+    f.drag(f.root, "sub");
+    f.browser.drop_event({.kind = DropEvent::Kind::enter, .x = below.first, .y = below.second});
+    CHECK(f.dnd.accepted);
+    f.browser.drop_event({.kind = DropEvent::Kind::leave});
+    f.browser.drag_ended();
+
+    // Non-contiguous entries in search results (names with folder paths).
+    const fs::path results = nordend::fs::search_path(f.root, "p");
+    f.show(results, Browser::Mode::details);
+    select_names({"photos/P2.ORF", "photos/P1.ORF"});
+    f.drag(results, "photos/P2.ORF");
+    REQUIRE_FALSE(f.dnd.started.empty());
+    CHECK(nordend::views::parse_uri_list(f.dnd.started[0].second).paths ==
+          std::vector<fs::path>{f.photos / "P1.ORF", f.photos / "P2.ORF"});
+    f.browser.drag_ended();
+}

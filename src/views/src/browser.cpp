@@ -12,6 +12,7 @@
 #include <memory>
 #include <ranges>
 #include <string>
+#include <string_view>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <system_error>
@@ -86,14 +87,14 @@ struct OwnedFd {
 std::vector<std::pair<std::filesystem::path, std::vector<std::string>>> by_folder(
     const std::vector<std::filesystem::path>& paths) {
     std::vector<std::pair<std::filesystem::path, std::vector<std::string>>> folders;
+    std::map<std::filesystem::path, std::size_t> index;
     for (const std::filesystem::path& path : paths) {
         const std::filesystem::path parent = path.parent_path();
-        auto it = std::ranges::find(folders, parent, [](const auto& f) { return f.first; });
-        if (it == folders.end()) {
+        const auto [it, added] = index.try_emplace(parent, folders.size());
+        if (added) {
             folders.emplace_back(parent, std::vector<std::string>{});
-            it = std::prev(folders.end());
         }
-        it->second.push_back(path.filename().string());
+        folders[it->second].second.push_back(path.filename().string());
     }
     return folders;
 }
@@ -1155,6 +1156,27 @@ std::vector<std::string> Browser::targets(const Folder& folder) const {
     return names;
 }
 
+std::vector<const fs::Entry*> Browser::named_entries(const Folder& folder,
+                                                     std::span<const std::string> names) {
+    std::vector<const fs::Entry*> matched;
+    if (names.empty()) {
+        return matched;
+    }
+    std::unordered_set<std::string_view> wanted;
+    wanted.reserve(names.size());
+    for (const std::string& name : names) {
+        wanted.insert(name);
+    }
+    const std::vector<fs::Entry>& entries = folder.entries();
+    matched.reserve(std::min(names.size(), entries.size()));
+    for (const fs::Entry& entry : entries) {
+        if (wanted.contains(entry.name)) {
+            matched.push_back(&entry);
+        }
+    }
+    return matched;
+}
+
 void Browser::take_selection(bool cut) {
     const std::shared_ptr<Folder> folder = current_folder();
     if (!folder) {
@@ -1898,10 +1920,8 @@ void Browser::restore() {
     }
     // The engine is given where the items are; it finds their sidecars itself.
     std::vector<std::string> paths;
-    for (const fs::Entry& entry : folder->entries()) {
-        if (std::ranges::find(names, entry.name) != names.end()) {
-            paths.push_back(folder->path_of(entry).string());
-        }
+    for (const fs::Entry* const entry : named_entries(*folder, names)) {
+        paths.push_back(folder->path_of(*entry).string());
     }
     submit({.kind = fs::TransferKind::restore,
             .source = folder->path(),
@@ -1966,10 +1986,8 @@ void Browser::erase() {
                                 .force_copy = false};
     if (folder->is_trash()) {
         // Where the items are; the engine finds their sidecars itself.
-        for (const fs::Entry& entry : folder->entries()) {
-            if (std::ranges::find(names, entry.name) != names.end()) {
-                request.names.push_back(folder->path_of(entry).string());
-            }
+        for (const fs::Entry* const entry : named_entries(*folder, names)) {
+            request.names.push_back(folder->path_of(*entry).string());
         }
         // By place: their names may change before the answer.
         std::unordered_set<std::string> places{request.names.begin(), request.names.end()};
@@ -4173,16 +4191,15 @@ Browser::RunningTargets Browser::running_targets(const Folder& folder) const {
     bool all = true;
     bool any = false;
     bool runnable = true;
-    for (const fs::Entry& entry : folder.entries()) {
-        if (entry.kind != fs::EntryKind::file ||
-            std::ranges::find(names, entry.name) == names.end()) {
+    for (const fs::Entry* const entry : named_entries(folder, names)) {
+        if (entry->kind != fs::EntryKind::file) {
             continue;
         }
-        found.files.push_back(folder.path() / entry.name);
-        const bool runs = (entry.mode & S_IXUSR) != 0;
+        found.files.push_back(folder.path() / entry->name);
+        const bool runs = (entry->mode & S_IXUSR) != 0;
         all = all && runs;
         any = any || runs;
-        runnable = runnable && folder.type_runs(entry);
+        runnable = runnable && folder.type_runs(*entry);
     }
     // Folders among them: not this entry (a folder's execute bit means something else).
     if (found.files.size() != names.size() || (!any && !runnable)) {
@@ -4732,6 +4749,7 @@ std::vector<MenuItem> Browser::entry_menu(const std::shared_ptr<Folder>& folder)
         items.push_back(std::move(gone));
         return items;
     }
+    const std::vector<const fs::Entry*> selected = named_entries(*folder, names);
     const auto add = [&items](std::string id, std::string label, std::string keys,
                               std::function<void()> action, bool separator = false,
                               bool enabled = true) {
@@ -4763,11 +4781,10 @@ std::vector<MenuItem> Browser::entry_menu(const std::shared_ptr<Folder>& folder)
         // What it would open: the selected entries of the cursor's kind (files, or folders), else
         // the cursor's; their types as known.
         std::vector<fs::Entry> files;
-        for (const fs::Entry& entry : folder->entries()) {
-            if (entry.is_directory() == cursor->is_directory() &&
-                std::ranges::find(names, entry.name) != names.end()) {
-                fs::Entry typed = entry;
-                typed.mime = folder->mime_of(entry);
+        for (const fs::Entry* const entry : selected) {
+            if (entry->is_directory() == cursor->is_directory()) {
+                fs::Entry typed = *entry;
+                typed.mime = folder->mime_of(*entry);
                 files.push_back(std::move(typed));
             }
         }
@@ -4836,9 +4853,9 @@ std::vector<MenuItem> Browser::entry_menu(const std::shared_ptr<Folder>& folder)
         }
     }
     std::vector<std::filesystem::path> folders;
-    for (const fs::Entry& entry : folder->entries()) {
-        if (entry.is_directory() && std::ranges::find(names, entry.name) != names.end()) {
-            folders.push_back(folder->path_of(entry));
+    for (const fs::Entry* const entry : selected) {
+        if (entry->is_directory()) {
+            folders.push_back(folder->path_of(*entry));
         }
     }
     if (!folders.empty() && folders.size() == count) {
@@ -4867,22 +4884,21 @@ std::vector<MenuItem> Browser::entry_menu(const std::shared_ptr<Folder>& folder)
     if (!results && run_action_ && !actions_.empty()) {
         std::vector<ActionTarget> fits;
         std::vector<std::filesystem::path> paths;
-        for (const fs::Entry& entry : folder->entries()) {
-            if (std::ranges::find(names, entry.name) != names.end()) {
-                fits.push_back({.name = entry.name,
-                                .folder = entry.is_directory(),
-                                .mime = folder->mime_of(entry)});
-                paths.push_back(folder->path() / entry.name);
-            }
+        fits.reserve(selected.size());
+        paths.reserve(selected.size());
+        for (const fs::Entry* const entry : selected) {
+            fits.push_back({.name = entry->name,
+                            .folder = entry->is_directory(),
+                            .mime = folder->mime_of(*entry)});
+            paths.push_back(folder->path() / entry->name);
         }
         add_actions(items, fits, paths, folder->path(), false);
     }
     if (!results && run_script_ && !scripts_.empty()) {
         std::vector<std::filesystem::path> paths;
-        for (const fs::Entry& entry : folder->entries()) {
-            if (std::ranges::find(names, entry.name) != names.end()) {
-                paths.push_back(folder->path() / entry.name);
-            }
+        paths.reserve(selected.size());
+        for (const fs::Entry* const entry : selected) {
+            paths.push_back(folder->path() / entry->name);
         }
         add_scripts(items, paths, folder->path());
     }
@@ -5436,10 +5452,14 @@ void Browser::keep_renamed(const fs::PathsRenamed& result, Purpose purpose) {
                             .root = result.root};
     // An old name another entry of the batch took (a swap, a renumbering) is that entry's now:
     // its thumbnails go even so, burst photos having the same mtime to the second.
+    std::unordered_set<std::string_view> destinations;
+    destinations.reserve(operation.items.size());
+    for (const fs::PlacedItem& item : operation.items) {
+        destinations.insert(item.to.native());
+    }
     Forgotten forgotten;
     for (const fs::PlacedItem& item : operation.items) {
-        if (std::ranges::find(operation.items, item.from, &fs::PlacedItem::to) !=
-            operation.items.end()) {
+        if (destinations.contains(item.from.native())) {
             forgotten.files.push_back(item.from);
         } else {
             forgotten.moved.push_back(item);
@@ -7604,9 +7624,10 @@ void Browser::start_drag(Press press) {
         paths.push_back(folder.base() / name);
     }
     bool folders_only = true;
-    for (const fs::Entry& listed : folder.entries()) {
-        if (!listed.is_directory() && std::ranges::find(names, listed.name) != names.end()) {
+    for (const fs::Entry* const listed : named_entries(folder, names)) {
+        if (!listed->is_directory()) {
             folders_only = false;
+            break;
         }
     }
     const bool archive = folder.is_archive();
@@ -9436,15 +9457,19 @@ void Browser::open_from_archive(const Folder& folder, std::vector<fs::Entry> fil
                 show_message(result.refused, true);
                 return;
             }
+            std::unordered_map<std::string, const fs::PlacedItem*> extracted_by_name;
+            extracted_by_name.reserve(result.items.size());
+            for (const fs::PlacedItem& item : result.items) {
+                extracted_by_name.try_emplace(item.from.filename().string(), &item);
+            }
             std::vector<fs::Entry> opened;
+            opened.reserve(files.size());
             for (const fs::Entry& file : files) {
                 // By where it came from: a disk may have refused its name.
-                const auto item = std::ranges::find(result.items, file.name, [](const auto& each) {
-                    return each.from.filename().string();
-                });
-                if (item != result.items.end()) {
+                if (const auto item = extracted_by_name.find(file.name);
+                    item != extracted_by_name.end()) {
                     opened.push_back(file);
-                    opened.back().name = item->to.filename().string();
+                    opened.back().name = item->second->to.filename().string();
                 }
             }
             if (opened.empty()) {
