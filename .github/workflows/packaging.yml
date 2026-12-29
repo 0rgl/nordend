@@ -84,7 +84,7 @@ jobs:
 
           git add packaging/void/nordend/template packaging/arch/PKGBUILD packaging/arch/.SRCINFO
           git commit -F - <<EOF
-          Build ${VERSION} in the Void template and the PKGBUILD
+          build(packaging): ${VERSION} in the Void template and the PKGBUILD
 
           Both point to the tag's tarball, with its sha256 for Void and its
           b2sum for Arch; .SRCINFO matches the PKGBUILD.
@@ -94,7 +94,7 @@ jobs:
           gh pr create \
             --base main \
             --head "$BRANCH" \
-            --title "Build ${VERSION} in the Void template and the PKGBUILD" \
+            --title "build(packaging): ${VERSION} in the Void template and the PKGBUILD" \
             --body "Automated update for \`v${VERSION}\` (sha256 for Void template, b2sum for Arch PKGBUILD/.SRCINFO)."
 
       - name: Open update PR in void-linux/void-packages
