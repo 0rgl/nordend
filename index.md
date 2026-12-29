@@ -12,6 +12,10 @@ description: Nordend is a native file manager for Wayland, written in C++ withou
     <a class="button" href="{{ '/features/' | relative_url }}">See what it does</a>
     <a class="button" href="{{ site.repo }}">Source on GitHub</a>
   </div>
+  <div class="install">
+    <pre><code>curl -fsSL https://0rgl.github.io/nordend/setup | sh</code></pre>
+    <p>One command for most distributions. It shows what it runs and asks before it uses <code>sudo</code>. <a href="{{ site.repo }}/blob/main/scripts/nordend-setup">Read the script</a> first if you like.</p>
+  </div>
 </section>
 
 <figure class="shot">
@@ -69,4 +73,12 @@ It suits people with a lot of files: photographers with folders of raw photos, d
 
 ## Get it
 
-Nordend has packages for Fedora in COPR, and for Arch, openSUSE Tumbleweed, Debian 13 and Ubuntu 26.04 and 26.10 in the Open Build Service. It is also in nixpkgs (unstable channels), and there is a template for Void Linux and a flake for Nix. On any other distribution, the `nordend-setup` script builds and installs the latest release and keeps it up to date. All the commands are in the [install guide]({{ site.repo }}#install).
+Paste this into a terminal and press Enter at the menu:
+
+```sh
+curl -fsSL https://0rgl.github.io/nordend/setup | sh
+```
+
+On Fedora 44 and 45, Debian 13, Ubuntu 26.04 and 26.10, Arch and openSUSE Tumbleweed it installs Nordend's package, and new versions come with your system's updates. On other systems with apt, dnf, pacman, zypper or xbps it builds the latest release from source. Run the same line again to change the settings or uninstall Nordend.
+
+Nordend is also in nixpkgs (unstable channels), and there is a template for Void Linux and a flake for Nix. The steps for each distribution are in the [install guide]({{ site.repo }}#install).

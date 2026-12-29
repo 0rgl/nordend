@@ -244,6 +244,27 @@ nav a[aria-current="page"] {
   opacity: 0.88;
 }
 
+.install {
+  max-width: 640px;
+  margin: 0 auto;
+}
+
+.install pre {
+  border: 1px solid var(--accent);
+  margin: 0 0 0.6rem;
+  text-align: left;
+}
+
+.install code {
+  user-select: all;
+}
+
+.install p {
+  color: var(--muted);
+  font-size: 0.92rem;
+  margin: 0;
+}
+
 .shot {
   margin: 2rem 0;
 }
