@@ -21,6 +21,7 @@
 #include <ranges>
 #include <set>
 #include <span>
+#include <string_view>
 #include <sys/stat.h>
 #include <tuple>
 #include <unistd.h>
@@ -181,6 +182,11 @@ struct SizedFolder {
 // specification asks; lines of folders no longer in files/ are dropped.
 void add_directory_sizes(const std::filesystem::path& trash,
                          const std::vector<SizedFolder>& folders) {
+    std::unordered_set<std::string_view> updated;
+    updated.reserve(folders.size());
+    for (const SizedFolder& folder : folders) {
+        updated.insert(folder.name);
+    }
     std::string text;
     {
         std::ifstream in{trash / kSizes};
@@ -192,9 +198,7 @@ void add_directory_sizes(const std::filesystem::path& trash,
             }
             const std::string name = unescape(std::string_view{line}.substr(last + 1));
             if (name.empty() || name.find('/') != std::string::npos ||
-                !status_of(trash / "files" / name) ||
-                std::ranges::any_of(folders,
-                                    [&name](const SizedFolder& f) { return f.name == name; })) {
+                !status_of(trash / "files" / name) || updated.contains(name)) {
                 continue;
             }
             text += line;

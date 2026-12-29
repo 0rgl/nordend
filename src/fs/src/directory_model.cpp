@@ -897,28 +897,47 @@ void DirectoryModel::apply(const std::vector<std::string>& names,
         kept.insert(change.updated.begin(), change.updated.end());
     }
     // A rename is a removal of the old name and an addition of the new one in the same batch.
-    for (const auto& [from, to] : renames) {
-        const auto removed = std::ranges::find(change.removed, from);
-        const auto added = std::ranges::find(change.added, to);
-        if (is_search()) {
-            // Nordend's own, so also those to or from a name another file has (a chain, a swap).
-            const bool was = removed != change.removed.end() || kept.contains(from);
-            const bool is = added != change.added.end() || kept.contains(to);
-            if (was && is) {
-                if (removed != change.removed.end()) {
-                    change.removed.erase(removed);
+    if (!renames.empty()) {
+        std::unordered_set<std::string_view> removed(change.removed.begin(), change.removed.end());
+        std::unordered_set<std::string_view> added(change.added.begin(), change.added.end());
+        std::unordered_set<std::string_view> drop_removed;
+        std::unordered_set<std::string_view> drop_added;
+        for (const auto& [from, to] : renames) {
+            const bool has_removed = removed.contains(from);
+            const bool has_added = added.contains(to);
+            if (is_search()) {
+                // Nordend's own, so also those to or from a name another file has (a chain, a
+                // swap).
+                const bool was = has_removed || kept.contains(from);
+                const bool is = has_added || kept.contains(to);
+                if (was && is) {
+                    if (has_removed) {
+                        removed.erase(from);
+                        drop_removed.insert(from);
+                    }
+                    if (has_added) {
+                        added.erase(to);
+                        drop_added.insert(to);
+                    }
+                    change.renamed.emplace_back(from, to);
                 }
-                if (added != change.added.end()) {
-                    change.added.erase(added);
-                }
+                continue;
+            }
+            if (has_removed && has_added) {
+                removed.erase(from);
+                added.erase(to);
+                drop_removed.insert(from);
+                drop_added.insert(to);
                 change.renamed.emplace_back(from, to);
             }
-            continue;
         }
-        if (removed != change.removed.end() && added != change.added.end()) {
-            change.removed.erase(removed);
-            change.added.erase(added);
-            change.renamed.emplace_back(from, to);
+        if (!drop_removed.empty()) {
+            std::erase_if(change.removed,
+                          [&](const std::string& name) { return drop_removed.contains(name); });
+        }
+        if (!drop_added.empty()) {
+            std::erase_if(change.added,
+                          [&](const std::string& name) { return drop_added.contains(name); });
         }
     }
     if (is_search() && !gone.empty()) {

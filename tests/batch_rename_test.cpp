@@ -303,6 +303,26 @@ TEST_CASE("plan_renames: darktable sidecars follow their photo, also when select
     CHECK(renames(plan_renames(files({"P1.ORF", "P1.ORF.xmp"}), rules, entries)) ==
           std::vector<std::pair<std::string, std::string>>{{"P1.ORF", "P1.ORF"},
                                                            {"P1.ORF.xmp", "P1.ORF.XMP"}});
+
+    // Multiple non-contiguous photos and selected sidecars, including search-result paths.
+    const Names many{"a/P1.ORF",     "a/P1.ORF.xmp",  "a/other.txt",      "b/P3.ORF",
+                     "b/P3.ORF.xmp", "b/.hidden.ORF", "b/.hidden.ORF.xmp"};
+    RenameRules prefix;
+    prefix.find = "P";
+    prefix.replace = "Shot";
+    prefix.regex = false;
+    const RenamePlan multi = plan_renames(
+        files({"b/P3.ORF", "a/P1.ORF.xmp", "b/.hidden.ORF", "a/P1.ORF", "b/P3.ORF.xmp"}), prefix,
+        many);
+    REQUIRE(multi.items.size() == 3);
+    CHECK(renames(multi) ==
+          std::vector<std::pair<std::string, std::string>>{{"b/P3.ORF", "b/Shot3.ORF"},
+                                                           {"b/.hidden.ORF", "b/.hidden.ORF"},
+                                                           {"a/P1.ORF", "a/Shot1.ORF"}});
+    CHECK(multi.items[0].sidecars ==
+          std::vector<std::pair<std::string, std::string>>{{"b/P3.ORF.xmp", "b/Shot3.ORF.xmp"}});
+    CHECK(multi.items[2].sidecars ==
+          std::vector<std::pair<std::string, std::string>>{{"a/P1.ORF.xmp", "a/Shot1.ORF.xmp"}});
 }
 
 TEST_CASE("plan_one_name: numbers only among items sharing an extension, case aside") {
