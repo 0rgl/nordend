@@ -29,6 +29,21 @@ container without network, with `cachestat` allowed:
 
 The processor is the limit, not the disk. Peak memory grew by 0.5 MB.
 
+### 2026-12-29: 0.21.0 against 0.20.0
+
+Measured in the rootless podman `fedora:45` container (headless Weston, `/dev/dri`, RX 9070 XT,
+radeonsi, no D-Bus) on a folder of 200 files: `nordend-bench-start -n 20`, 3 times for each version
+in turns, and memory of 3 runs after 3.5 s.
+
+| | 0.20.0 | 0.21.0 |
+|---|---:|---:|
+| First frame shown, medians | 25.9-26.7 ms | 25.8-26.1 ms |
+| RSS | 89.3-89.9 MB | 89.6-90.0 MB |
+| Anonymous memory | 21.1 MB | 21.1-21.2 MB |
+| Threads | 20 | 20 |
+| CPU time in 2 s of idling | 0 | 0 |
+| `nordend`, stripped | 9.71 MB | 10.14 MB |
+
 ### 2026-12-28: 0.20.0 against 0.19.5
 
 Measured in the rootless podman `fedora:45` container (headless Weston, `/dev/dri`, RX 9070 XT,
