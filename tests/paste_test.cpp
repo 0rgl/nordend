@@ -282,3 +282,127 @@ TEST_CASE("paste: every key listed for the question works on it") {
         }
     }
 }
+
+TEST_CASE("paste: what arrives does not take the selection from what was chosen meanwhile") {
+    Fixture f;
+    f.show(f.root / "photos", {"P1.ORF"});
+    CHECK(f.press(key(XKB_KEY_c, {.ctrl = true})));
+    f.show(f.root / "album", {});
+    CHECK(f.press(key(XKB_KEY_v, {.ctrl = true})));
+    f.folder()->select_name("P2.ORF");
+    REQUIRE(f.settle());
+    REQUIRE(run_until(f.loop, [&] { return f.folder()->entries().size() == 3; }));
+    CHECK(f.folder()->selected_names() == Names{"P2.ORF"});
+}
+
+TEST_CASE("paste: the question does not take what is being typed for an answer") {
+    Fixture f;
+    nordend::views::ConflictDialog& dialog = f.browser.conflict_dialog();
+    std::ofstream{f.root / "album" / "P1.ORF"} << "album's P1";
+    std::ofstream{f.root / "album" / "notes.txt"} << "notes";
+    f.show(f.root / "photos", {"P1.ORF", "P2.ORF"});
+    CHECK(f.press(key(XKB_KEY_c, {.ctrl = true})));
+    f.show(f.root / "album", {"notes.txt"});
+    CHECK(f.press(key(XKB_KEY_v, {.ctrl = true})));
+
+    auto now = Browser::Clock::now();
+    const auto type = [&](char letter, std::chrono::milliseconds after, bool repeat = false) {
+        KeyEvent event = key(static_cast<xkb_keysym_t>(letter));
+        event.text = std::string{letter};
+        event.repeat = repeat;
+        now += after;
+        CHECK(f.browser.key(event, now));
+    };
+    const auto opened = [&] { return run_until(f.loop, [&] { return dialog.is_open(); }); };
+
+    SUBCASE("in a field: its keys until it closes") {
+        CHECK(f.press(key(XKB_KEY_F2)));
+        REQUIRE(f.browser.name_editor().active());
+        REQUIRE(opened());
+        now = Browser::Clock::now();
+        type('a', 2s);
+        type('r', 2s);
+        CHECK(f.browser.name_editor().field().text().starts_with("ar"));
+        CHECK(f.press(key(XKB_KEY_Escape)));
+        CHECK_FALSE(f.browser.name_editor().active());
+    }
+    SUBCASE("in the folder: letters that go on are dropped") {
+        REQUIRE(opened());
+        now = Browser::Clock::now();
+        type('a', 50ms);  // the card has only just opened
+        type('r', 300ms);
+        type('r', 300ms);
+        type('r', 2s, true);  // held down
+    }
+    REQUIRE(dialog.is_open());
+    CHECK(read_file(f.root / "album" / "P1.ORF") == "album's P1");
+
+    // After a pause they answer, one card right after the other.
+    type('s', 2s);
+    REQUIRE(opened());
+    CHECK(dialog.conflict().name == "P2.ORF");
+    type('s', 100ms);
+    REQUIRE(f.settle());
+    CHECK(read_file(f.root / "album" / "P1.ORF") == "album's P1");
+    CHECK(read_file(f.root / "album" / "P2.ORF") == "album's own");
+}
+
+TEST_CASE("paste: the question answers S pressed again and again") {
+    Fixture f;
+    f.show(f.root / "photos", {"P2.ORF"});
+    CHECK(f.press(key(XKB_KEY_c, {.ctrl = true})));
+    f.show(f.root / "album", {});
+    CHECK(f.press(key(XKB_KEY_v, {.ctrl = true})));
+    REQUIRE(run_until(f.loop, [&] { return f.browser.conflict_dialog().is_open(); }));
+    KeyEvent skip = key(XKB_KEY_s);
+    skip.text = "s";
+    auto now = Browser::Clock::now();
+    for (int i = 0; i < 2; ++i) {
+        now += 500ms;
+        CHECK(f.browser.key(skip, now));
+    }
+    CHECK_FALSE(f.browser.conflict_dialog().is_open());
+    REQUIRE(f.settle());
+    CHECK(read_file(f.root / "album" / "P2.ORF") == "album's own");
+}
+
+TEST_CASE("paste: the question waits while Delete Permanently is asked") {
+    Fixture f;
+    f.show(f.root / "photos", {"P2.ORF"});
+    CHECK(f.press(key(XKB_KEY_c, {.ctrl = true})));
+    f.show(f.root / "album", {"P2.ORF"});
+    CHECK(f.press(key(XKB_KEY_v, {.ctrl = true})));
+    CHECK(f.press(key(XKB_KEY_Delete, {.shift = true})));
+    REQUIRE(f.browser.confirm_dialog().is_open());
+    REQUIRE(run_until(f.loop, [&] { return f.browser.conflict_dialog().is_open(); }));
+    CHECK(f.browser.status_bar().message() == "A file operation waits for your answer");
+    CHECK(f.press(key(XKB_KEY_Escape)));
+    CHECK_FALSE(f.browser.confirm_dialog().is_open());
+    REQUIRE(f.browser.conflict_dialog().is_open());
+    CHECK(f.press(key(XKB_KEY_s)));
+    REQUIRE(f.settle());
+    CHECK(read_file(f.root / "album" / "P2.ORF") == "album's own");
+}
+
+TEST_CASE("paste: in Save As the question comes before the name field") {
+    for (const xkb_keysym_t answer : {xkb_keysym_t{XKB_KEY_Return}, xkb_keysym_t{XKB_KEY_Escape}}) {
+        CAPTURE(answer);
+        Fixture f;
+        int ended = 0;
+        Browser::Pick pick;
+        pick.save = true;
+        pick.name = "new.txt";
+        f.browser.set_pick(
+            std::move(pick), [&](const Browser::Picked& /*picked*/) { ++ended; }, [&] { ++ended; });
+        f.show(f.root / "photos", {});
+        REQUIRE(f.browser.pick_bar().name_focused());
+        nordend::fs::Conflict conflict;
+        conflict.name = "P2.ORF";
+        conflict.destination = f.root / "album";
+        f.browser.conflict_dialog().open(conflict, "album", [](auto&&...) {});
+        CHECK(f.press(key(answer)));
+        CHECK_FALSE(f.browser.conflict_dialog().is_open());
+        REQUIRE(f.settle());
+        CHECK(ended == 0);
+    }
+}

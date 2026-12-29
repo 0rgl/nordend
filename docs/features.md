@@ -397,7 +397,7 @@ README's [What's next](../README.md#whats-next).
     running transfer (progress bar, Pause/Resume, Cancel), queued transfers (each with its own
     Cancel button, leaving the running one and later jobs alone) and up to 10 recent operations
     from the session (with Clear); Space or P pauses/resumes while the card is open and Escape
-    closes it; what arrived is selected afterwards;
+    closes it; what arrived is selected afterwards, unless something else was selected meanwhile;
   - quitting while any transfer is running, paused or queued (Ctrl+Q, Quit in Ctrl+K, the window's
     × button, or a compositor close) asks for confirmation above any open card or conflict dialog,
     showing the same live summary as the status bar; both Enter and Escape cancel and leave the
@@ -489,6 +489,9 @@ README's [What's next](../README.md#whats-next).
     folders Merge: their files put together, each file whose name is taken there asked on the
     same card (a photo with its sidecars, folders inside merged without a question; a Merge for
     the rest never answers for the files); pasting into the same folder keeps both by itself;
+  - the card waits while a name or another text is being typed, or another question is open, and
+    the status bar says so. For 0.7 s after it opens it takes no clicks or letters, and it ignores
+    letters typed quickly one after another;
   - Replace trades the two files in one step, so the name is never missing (on exFAT and NTFS,
     for a moment). Where a disk has no trash (network mounts, a nested btrfs subvolume, a disk
     where none can be made) the card says that Replace deletes the old one for good; when the
@@ -573,7 +576,8 @@ README's [What's next](../README.md#whats-next).
 - **The Trash** in the sidebar (its icon full or empty):
   - every trash as one folder: the home's, each disk's (`.Trash-1000` on a data disk) and any
     nested btrfs subvolume trash remembered in `state.toml`, by original name; the same name
-    trashed twice shows as "a.txt" and "a.2.txt";
+    trashed twice shows as "a.txt" and "a.2.txt". When one of them goes, the others are numbered
+    again, and the cursor and the selection stay on the same files;
   - the info pane adds where it came from and when it was deleted; previews, thumbnails and
     Quick Look work as anywhere else; it follows what other programs trash or restore, live;
   - Restore (right click) puts things back where they were, makes their folder again if it is
@@ -979,9 +983,10 @@ README's [What's next](../README.md#whats-next).
   copied to `/usr/share` for the file chooser, on request. A Nordend from a package is left to
   its package manager: the script stops. A record beside the install keeps the version, the
   commit and every file installed.
-- **Updating:** `check` asks GitHub for the newest release's tag (nothing else; Nordend itself
-  never goes online), `update` builds it with the same choices and removes the files the new
-  version no longer has. The script runs from a copy of itself, so it can replace itself.
+- **Updating:** `check` asks GitHub for the newest release's tag (nothing else; Nordend itself never
+  goes online), `update` builds it with the same choices and removes the files the new version no
+  longer has, or none when it could not write the new list (a full disk). The script runs from a
+  copy of itself, so it can replace itself.
 - **Settings:** `configure` makes Nordend the file chooser (`nordend --set-file-chooser`) and
   the folder opener (`xdg-mime`, remembering the one before) or gives them back, and says where
   to set a key for it; `uninstall` gives them back before removing the files.

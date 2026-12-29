@@ -204,6 +204,14 @@ public:
     // The same for several (pasted files): the cursor on the first, all of them selected.
     void expect_names(const std::vector<std::string>& names);
 
+    using PickClock = std::chrono::steady_clock;
+
+    // The same for what an operation started at since brought here, unless the cursor or the
+    // selection was moved meanwhile: a key pressed then is meant for what was chosen.
+    void select_arrived(const std::vector<std::string>& names, PickClock::time_point since);
+
+    [[nodiscard]] bool picked_since(PickClock::time_point time) const { return picked_at_ > time; }
+
     void select_all();
 
     // The entries shown that are not selected become the selection (Ctrl+Shift+I). The cursor
@@ -294,6 +302,11 @@ private:
     // The cursor onto next (when not empty), the rest of the selection kept.
     void move_cursor_to(const std::string& next);
 
+    // select_name(), without counting as a choice of the user's.
+    void put_on_name(std::string name);
+
+    void note_pick() { picked_at_ = PickClock::now(); }
+
     void on_change(const fs::ModelChange& change);
     void selection_changed();
 
@@ -310,6 +323,7 @@ private:
     std::string cursor_name_;                  // empty: no cursor
     std::optional<std::size_t> cursor_index_;  // nullopt while pending
     bool cursor_expected_{false};              // pending on an entry Nordend made
+    PickClock::time_point picked_at_;          // the user last moved the cursor or the selection
     bool press_pending_{false};                // release_press() selects the cursor's alone
     Reveal reveal_{Reveal::none};
     std::unordered_set<std::string> selected_;

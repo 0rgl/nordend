@@ -32,8 +32,8 @@ struct ModelChange {
     bool reset{false};   // the listing was replaced (open, reload after an overflow, error)
     bool loaded{false};  // the initial load just finished
     std::vector<std::string> added;
-    std::vector<std::string> removed;
-    std::vector<std::string> updated;                          // size, date or type changed
+    std::vector<std::string> removed;  // in the trash also names that are another item's now
+    std::vector<std::string> updated;  // size, date or type changed
     std::vector<std::pair<std::string, std::string>> renamed;  // old name, new name
     // Search results: where the first entry removed was, now the one after it (or the end).
     std::optional<std::size_t> gap;

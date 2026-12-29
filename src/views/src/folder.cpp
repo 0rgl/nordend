@@ -126,6 +126,9 @@ void Folder::on_change(const fs::ModelChange& change) {
         if (name == anchor_) {
             anchor_.clear();
         }
+        if (name == cursor_name_ && is_trash()) {
+            cursor_name_.clear();  // the name may be another item's now
+        }
     }
     for (const std::string& name : change.updated) {
         sniffed_.erase(name);  // the content may be different now
@@ -221,6 +224,7 @@ void Folder::on_change(const fs::ModelChange& change) {
 }
 
 void Folder::set_cursor(std::optional<std::size_t> index, SelectMode mode) {
+    note_pick();
     cursor_expected_ = false;
     const std::vector<fs::Entry>& list = entries();
     if (!index || list.empty()) {
@@ -281,6 +285,7 @@ void Folder::press(std::optional<std::size_t> index, SelectMode mode) {
 }
 
 void Folder::select_band(const std::vector<std::string>& base, std::span<const std::size_t> rows) {
+    note_pick();
     press_pending_ = false;
     std::unordered_set<std::string> chosen{base.begin(), base.end()};
     const std::vector<fs::Entry>& list = entries();
@@ -302,6 +307,7 @@ void Folder::place_cursor(const std::string& name, const std::string& anchor) {
     if (it == list.end()) {
         return;
     }
+    note_pick();
     press_pending_ = false;
     anchor_ = anchor;
     if (cursor_name_ == name) {
@@ -336,7 +342,7 @@ void Folder::move_cursor(std::ptrdiff_t delta, SelectMode mode) {
 }
 
 void Folder::expect_name(std::string name) {
-    select_name(name);
+    put_on_name(name);
     if (cursor_index_) {
         return;  // already listed
     }
@@ -357,7 +363,18 @@ void Folder::expect_names(const std::vector<std::string>& names) {
     selection_changed();
 }
 
+void Folder::select_arrived(const std::vector<std::string>& names, PickClock::time_point since) {
+    if (!picked_since(since)) {
+        expect_names(names);
+    }
+}
+
 void Folder::select_name(std::string name) {
+    note_pick();
+    put_on_name(std::move(name));
+}
+
+void Folder::put_on_name(std::string name) {
     if (!shows_hidden() && hidden_name(name)) {
         model_.set_filter(false, name);  // asked for by name: shown all the same
     }
@@ -381,6 +398,7 @@ void Folder::select_name(std::string name) {
 }
 
 void Folder::select_all() {
+    note_pick();
     const std::vector<fs::Entry>& list = entries();
     if (list.empty()) {
         return;
@@ -397,6 +415,7 @@ void Folder::select_all() {
 }
 
 void Folder::invert_selection() {
+    note_pick();
     const std::vector<fs::Entry>& list = entries();
     if (list.empty()) {
         return;
@@ -456,6 +475,7 @@ void Folder::select_rows(std::span<const std::size_t> rows, bool add) {
     if (!first) {
         return;  // nothing matched: the selection stays
     }
+    note_pick();
     press_pending_ = false;
     selected_ = std::move(chosen);
     if (!cursor_in) {

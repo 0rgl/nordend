@@ -4,6 +4,34 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-29 — Fixes from a review of file safety
+
+**Done**
+- In the trash, files of one original name are numbered at every reading. When the oldest went, the
+  next one got its name, and the selection stayed on the name: Shift+Delete then deleted another
+  file for good. The listing now compares items by their place in the trash and deletion date, and
+  reports a new number as a rename. F5 reads the trash again without dropping the list first, and
+  going back to the trash no longer looks for the name the cursor was on.
+- The card for a taken name opened over a rename and took its letters, so "ar" meant "the same for
+  the rest" and Replace. The card now waits, not drawn, until the text field closes. For 0.7 s after
+  it opens it takes no clicks or letters, and it ignores letters less than 0.3 s apart.
+- The card could also open under "Delete permanently?", whose Cancel button is where Replace is, and
+  the click went to the card below. It now waits for that question too.
+- A finished copy selects what arrived only if nothing else was selected since it started. Links,
+  archives and content dropped from other programs do the same.
+- A drag takes the entry that was pressed. Before, it took the row, which could hold another entry by
+  the time the pointer moved.
+- `nordend-setup update` stops when it cannot write the list of installed files. An empty list made
+  all the new files look like old ones, and they were removed.
+- `nordend-setup` also keeps a linked `mimeapps.list` a link, leaves a `nordend.portal` that belongs
+  to a package, refuses an empty `--prefix` or `--ref`, and deletes only its own temporary copy.
+
+**Next**
+- Deleting works by name: a file that another program replaces while the deletion waits in the queue
+  is deleted in place of the old one.
+
+---
+
 ## 2026-12-29 — The packaging tokens move to an environment
 
 **Done**

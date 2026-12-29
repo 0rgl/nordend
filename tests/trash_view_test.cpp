@@ -1398,3 +1398,185 @@ TEST_CASE("trash: non-mount-point subvolume trash is reported, validated and emp
         return browser.transfers_pending() == 0 && !fs::exists(sub_trash / "files" / "a.txt");
     }));
 }
+
+namespace {
+
+// Four files trashed from photos/photo.jpg, the oldest first, in the browser's trash folder. Told
+// apart by what is in them.
+struct SameNames {
+    Trashes t;
+    fs::path files = t.sources.home / "files";
+    EventLoop loop;
+    nordend::core::WorkerPool pool{loop, 2};
+    nordend::fs::DirectoryWatcher watcher{loop};
+    Browser browser{loop,    pool,
+                    watcher, nordend::fs::MimeDatabase::load(),
+                    [] {},   [](nordend::ui::CursorShape /*shape*/) {}};
+    std::shared_ptr<nordend::views::Folder> folder;
+
+    SameNames() {
+        for (const char* number : {"1", "2", "3", "4"}) {
+            put(number);
+        }
+        browser.open(nordend::fs::trash_path());
+        browser.set_mode(Browser::Mode::details);
+        REQUIRE(settle());
+        folder = browser.details().folder();
+        REQUIRE(folder->entries().size() == 4);
+    }
+
+    // As trashed in minute number.
+    void put(const std::string& number) const {
+        const std::string name = "photo-" + number + ".jpg";
+        Trashes::make(files / name, number);
+        Trashes::make(t.sources.home / "info" / (name + ".trashinfo"),
+                      std::format("[Trash Info]\nPath={}\nDeletionDate=2026-12-01T10:0{}:00\n",
+                                  (t.photos / "photo.jpg").string(), number));
+    }
+
+    // Another window or program takes it out.
+    void take_out(const std::string& number) const {
+        const std::string name = "photo-" + number + ".jpg";
+        fs::remove(files / name);
+        fs::remove(t.sources.home / "info" / (name + ".trashinfo"));
+    }
+
+    bool settle() {
+        return run_until(loop, [this] { return !browser.loading(); });
+    }
+
+    bool shows(std::size_t count) {
+        return run_until(loop, [this, count] { return folder->entries().size() == count; });
+    }
+
+    void pick(const std::string& number,
+              nordend::views::SelectMode mode = nordend::views::SelectMode::replace) const {
+        const auto& entries = folder->entries();
+        const auto at = std::ranges::find_if(entries, [&](const nordend::fs::Entry& entry) {
+            return read_file(folder->path_of(entry)) == number;
+        });
+        REQUIRE(at != entries.end());
+        folder->set_cursor(static_cast<std::size_t>(at - entries.begin()), mode);
+    }
+
+    [[nodiscard]] std::string cursor() const {
+        const nordend::fs::Entry* const entry = folder->cursor_entry();
+        return entry != nullptr ? read_file(folder->path_of(*entry)) : "";
+    }
+
+    [[nodiscard]] Names selected() const {
+        Names numbers;
+        for (const nordend::fs::Entry& entry : folder->entries()) {
+            if (folder->is_selected(entry.name)) {
+                numbers.push_back(read_file(folder->path_of(entry)));
+            }
+        }
+        std::ranges::sort(numbers);
+        return numbers;
+    }
+
+    void press(xkb_keysym_t keysym, nordend::ui::Modifiers modifiers = {}) {
+        nordend::ui::KeyEvent event;
+        event.keysym = keysym;
+        event.modifiers = modifiers;
+        browser.key(event, Browser::Clock::now());
+    }
+
+    void erase_selected() {
+        press(XKB_KEY_Delete, {.shift = true});
+        REQUIRE(settle());
+        press(XKB_KEY_Return);
+        REQUIRE(settle());
+    }
+};
+
+}  // namespace
+
+TEST_CASE("trash folder: the cursor and the selection stay on their items when numbered anew") {
+    using nordend::views::SelectMode;
+    SameNames s;
+    s.pick("2");
+    s.pick("3", SelectMode::toggle);
+    s.take_out("1");
+    REQUIRE(s.shows(3));
+    CHECK(s.cursor() == "3");
+    CHECK(s.selected() == Names{"2", "3"});
+    s.pick("4", SelectMode::extend);  // from the last one toggled
+    CHECK(s.selected() == Names{"3", "4"});
+
+    s.pick("3");
+    SUBCASE("deleted for good") {
+        s.erase_selected();
+        CHECK(listing(s.files) == Names{"photo-2.jpg", "photo-4.jpg"});
+    }
+    SUBCASE("restored") {
+        s.browser.restore();
+        REQUIRE(s.settle());
+        CHECK(read_file(s.t.photos / "photo.jpg") == "3");
+        CHECK(listing(s.files) == Names{"photo-2.jpg", "photo-4.jpg"});
+    }
+    SUBCASE("after F5") {
+        s.take_out("2");
+        s.folder->reload();
+        CHECK_FALSE(s.folder->entries().empty());
+        REQUIRE(s.shows(2));
+        CHECK(s.cursor() == "3");
+        CHECK(s.selected() == Names{"3"});
+    }
+}
+
+TEST_CASE("trash folder: an item that goes leaves its selection to none other") {
+    SameNames s;
+    s.pick("1");
+    s.take_out("1");
+    REQUIRE(s.shows(3));
+    CHECK(s.cursor().empty());
+    CHECK(s.selected().empty());
+    s.erase_selected();
+    CHECK(listing(s.files) == Names{"photo-2.jpg", "photo-3.jpg", "photo-4.jpg"});
+
+    // Its place in files/ taken by a newer one between two readings.
+    s.pick("2");
+    s.take_out("2");
+    Trashes::make(s.files / "photo-2.jpg", "5");
+    Trashes::make(s.t.sources.home / "info" / "photo-2.jpg.trashinfo",
+                  std::format("[Trash Info]\nPath={}\nDeletionDate=2026-12-01T10:09:00\n",
+                              (s.t.photos / "photo.jpg").string()));
+    REQUIRE(run_until(s.loop, [&] {
+        const auto& entries = s.folder->entries();
+        return entries.size() == 3 &&
+               std::ranges::any_of(entries, [&](const nordend::fs::Entry& entry) {
+                   return s.folder->model().trashed(entry.name)->info.deleted.ends_with("09:00");
+               });
+    }));
+    CHECK(s.selected().empty());
+}
+
+TEST_CASE("trash folder: deleting one after another takes the one shown under the cursor") {
+    SameNames s;
+    s.pick("2");
+    s.erase_selected();
+    const std::string next = s.cursor();
+    REQUIRE_FALSE(next.empty());
+    REQUIRE(s.shows(3));
+    CHECK(s.cursor() == next);
+    s.erase_selected();
+    REQUIRE(s.shows(2));
+    CHECK_FALSE(fs::exists(s.files / ("photo-" + next + ".jpg")));
+    CHECK(fs::exists(s.files / "photo-1.jpg"));
+}
+
+TEST_CASE("trash folder: coming back puts the cursor on no other item") {
+    SameNames s;
+    s.pick("2");
+    s.folder.reset();
+    s.browser.open(s.t.photos);
+    REQUIRE(s.settle());
+    s.take_out("1");
+    s.browser.back();
+    REQUIRE(run_until(s.loop, [&] {
+        s.folder = s.browser.details().folder();
+        return s.folder && s.folder->is_trash() && s.folder->entries().size() == 3;
+    }));
+    CHECK((s.cursor().empty() || s.cursor() == "2"));
+}
