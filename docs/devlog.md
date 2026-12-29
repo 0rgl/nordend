@@ -4,6 +4,15 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-29 — The packaging tokens move to an environment
+
+**Done**
+- The tokens that `packaging.yml` and `obs-arch.yml` use are in the `packages` environment, which
+  opens only for `main` and `v*` tags. A workflow changed on another branch cannot read them.
+- Both Open Build Service tokens are new, each limited to its own package.
+
+---
+
 ## 2026-12-29 — nordend-setup installs the package
 
 **Done**
