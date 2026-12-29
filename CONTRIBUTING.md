@@ -39,6 +39,11 @@ your time.
 ## A pull request
 
 - One change per pull request, as small as it can be.
+- Name the pull request and its commits after
+  [Conventional Commits](https://www.conventionalcommits.org/): `fix(trash): keep the selection on
+  the chosen file`. The types are `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `build`, `ci`
+  and `chore`. The part in parentheses is optional. If you are not sure, the maintainer will fix
+  the title.
 - Code: C++23 (what GCC 14 and clang support), the existing style. Run `clang-format -i` on the files you touch.
 - Tests: add or change them with the code (`tests/`, doctest).
 - The CI builds every pull request with GCC and clang (`-Werror`), runs the tests, and runs them
