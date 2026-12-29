@@ -912,6 +912,10 @@ failed() {
     die "$1 failed (its output is above). Nothing was installed; run nordend-setup install again once it is fixed."
 }
 
+unrecorded() {
+    die "Nordend is installed, but the list of its files could not be written: is a disk full? Run nordend-setup install again once it is fixed."
+}
+
 # Sets latest to the newest release's version, or stops with the reason: unreachable, no
 # release, or (unless "any" is given) older than the first release nordend-setup installs.
 newest_release() {
@@ -1174,17 +1178,23 @@ command_install() {
             say "portal=$portal"
             say "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
             say "setup=$setup_version"
-        } >"$cache/install-record"
+        } >"$cache/install-record" || unrecorded
         {
             cat "$build_dir/install_manifest.txt"
             printf '\n'
             [ -z "$portal" ] || say "$portal"
             say "$prefix/share/nordend/install-record"
             say "$prefix/share/nordend/installed-files"
-        } | grep -v '^$' >"$cache/installed-files"
+        } | grep -v '^$' >"$cache/installed-files" || unrecorded
+        # With a list cut short (a full disk) the new files would be removed as old ones below.
+        for file in bin/nordend share/nordend/installed-files; do
+            grep -qxF "$prefix/$file" "$cache/installed-files" || unrecorded
+        done
     fi
-    as_needed "$prefix" install -m 644 "$cache/install-record" "$cache/installed-files" \
-        "$prefix/share/nordend/" || failed "Writing the install record"
+    # The record last: with it Nordend counts as installed, and uninstall needs the list.
+    { as_needed "$prefix" install -m 644 "$cache/installed-files" "$prefix/share/nordend/" &&
+        as_needed "$prefix" install -m 644 "$cache/install-record" "$prefix/share/nordend/"; } ||
+        unrecorded
     # The earlier install's files that the new one does not have.
     if [ -n "$old_files" ] && [ "$dry_run" = 0 ]; then
         stale=$(printf '%s\n' "$old_files" | grep -vxF -f "$cache/installed-files")
@@ -1283,7 +1293,9 @@ restore_folders() {
         run xdg-mime default "$before" inode/directory
     else
         list=${XDG_CONFIG_HOME:-$HOME/.config}/mimeapps.list
-        [ ! -f "$list" ] || run sed -i '/^inode\/directory=nordend\.desktop;\{0,1\}$/d' "$list"
+        # sed -i would replace a link (dotfiles) with a file of its own.
+        [ ! -f "$list" ] ||
+            run sed -i '/^inode\/directory=nordend\.desktop;\{0,1\}$/d' "$(readlink -f "$list")"
     fi
     [ "$dry_run" = 1 ] || rm -f "$(settings_file)"
 }
@@ -1452,8 +1464,13 @@ command_uninstall() {
     done <<EOF
 $files
 EOF
-    [ -z "$portal" ] || ! printf '%s\n' "$files" | grep -qxF "$portal" ||
-        as_needed "$portal_dir" rm -f -- "$portal" || die "Removing $portal failed."
+    if [ -n "$portal" ] && printf '%s\n' "$files" | grep -qxF "$portal"; then
+        by=$(installed_by "$portal")
+        case "$by" in
+        'the package '*) note "$portal is left: it belongs to $by now." ;;
+        *) as_needed "$portal_dir" rm -f -- "$portal" || die "Removing $portal failed." ;;
+        esac
+    fi
     as_needed "$prefix" rm -f -- "$@" || die "Removing the files failed."
     # Nordend's own folders, inner ones first: rmdir removes the empty ones and leaves (with a
     # message, hidden) any that holds something else.
@@ -1544,7 +1561,7 @@ from_file() {
 # An update replaces this very file; sh reads a script as it runs, so nordend-setup runs from a
 # copy of itself, removed on exit.
 run_from_copy() {
-    [ -z "${NORDEND_SETUP_COPY:-}" ] || {
+    [ "${NORDEND_SETUP_COPY:-}" != "$0" ] || {
         trap 'rm -f "$NORDEND_SETUP_COPY"' EXIT
         trap 'exit 130' INT TERM
         return 0
@@ -1580,12 +1597,16 @@ main() {
         shift
         case "$arg" in
         --prefix | --ref)
-            [ $# -gt 0 ] || {
+            [ -n "${1:-}" ] || {
                 printf 'nordend-setup: %s needs a value\n' "$arg" >&2
                 exit 2
             }
             [ "$arg" = --prefix ] && opt_prefix=$1 || opt_ref=$1
             shift
+            ;;
+        --prefix= | --ref=)
+            printf 'nordend-setup: %s needs a value\n' "${arg%=}" >&2
+            exit 2
             ;;
         --prefix=*) opt_prefix=${arg#--prefix=} ;;
         --ref=*) opt_ref=${arg#--ref=} ;;

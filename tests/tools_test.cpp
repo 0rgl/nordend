@@ -534,3 +534,134 @@ TEST_CASE("nordend-setup: same version skips build but runs the portal step") {
         CHECK(contains(files.text, (portal_dir / "nordend.portal").string()));
     }
 }
+
+TEST_CASE("nordend-setup: uninstall keeps a linked mimeapps.list and a package's portal file") {
+    const std::filesystem::path script =
+        std::filesystem::path{NORDEND_TEST_DATA}.parent_path().parent_path() / "scripts" /
+        "nordend-setup";
+    const nordend::test::TempDir dir;
+    const std::filesystem::path home = dir.path / "home";
+    const std::filesystem::path prefix = dir.path / "opt";
+    const std::filesystem::path portal = dir.path / "portals" / "nordend.portal";
+    const std::filesystem::path fake_bin = dir.path / "fake-bin";
+    for (const std::filesystem::path& folder :
+         {home / ".config", home / ".cache", home / "dotfiles", prefix / "bin",
+          prefix / "share" / "nordend", portal.parent_path(), fake_bin}) {
+        std::filesystem::create_directories(folder);
+    }
+    const auto write_exec = [](const std::filesystem::path& path, std::string_view body) {
+        std::ofstream{path} << body;
+        REQUIRE(::chmod(path.c_str(), 0755) == 0);
+    };
+    write_exec(fake_bin / "xdg-mime", "#!/bin/sh\n[ \"$1\" != query ] || echo nordend.desktop\n");
+    write_exec(fake_bin / "rpm",
+               "#!/bin/sh\ncase $2 in *.portal) echo nordend-9 ;; *) exit 1 ;; esac\n");
+    for (const char* name : {"dpkg", "pacman", "xbps-query"}) {
+        write_exec(fake_bin / name, "#!/bin/sh\nexit 1\n");
+    }
+    const std::filesystem::path list = home / "dotfiles" / "mimeapps.list";
+    std::ofstream{list}
+        << "[Default Applications]\ninode/directory=nordend.desktop\ntext/plain=x\n";
+    std::filesystem::create_symlink("../dotfiles/mimeapps.list",
+                                    home / ".config" / "mimeapps.list");
+    std::ofstream{portal} << "[portal]\n";
+    write_exec(prefix / "bin" / "nordend", "#!/bin/sh\n");
+    const std::filesystem::path own = prefix / "share" / "nordend";
+    std::ofstream{own / "install-record"} << "version=0.19.2\nprefix=" << prefix.string()
+                                          << "\nportal=" << portal.string() << '\n';
+    std::ofstream{own / "installed-files"} << (prefix / "bin" / "nordend").string() << '\n'
+                                           << portal.string() << '\n'
+                                           << (own / "install-record").string() << '\n'
+                                           << (own / "installed-files").string() << '\n';
+    std::ofstream{dir.path / "mine"} << "mine";
+
+    const char* const sys_path = std::getenv("PATH");  // NOLINT(concurrency-mt-unsafe)
+    const std::vector<std::string> env{
+        "HOME=" + home.string(),
+        "TMPDIR=" + dir.path.string(),
+        "NORDEND_SETUP_PORTAL_DIR=" + portal.parent_path().string(),
+        "NORDEND_SETUP_COPY=" +
+            (dir.path / "mine").string(),  // from outside: not the script's copy
+        "PATH=" + fake_bin.string() + ":" + (sys_path != nullptr ? sys_path : "/usr/bin:/bin"),
+        "NO_COLOR=1"};
+    const auto uninstall = [&](const std::vector<std::string>& where) {
+        std::vector<std::string> args{script.string(), "--yes", "uninstall"};
+        args.insert(args.end(), where.begin(), where.end());
+        return run("/bin/sh", args, dir.path, env);
+    };
+
+    // An empty value is a mistake, not the default prefix.
+    CHECK(exit_code(uninstall({"--prefix", ""})) == 2);
+    CHECK(exit_code(uninstall({"--prefix="})) == 2);
+
+    const Ran ran = uninstall({"--prefix", prefix.string()});
+    CAPTURE(ran.out);
+    CHECK(exit_code(ran) == 0);
+    CHECK_FALSE(std::filesystem::exists(prefix / "bin" / "nordend"));
+    CHECK(std::filesystem::exists(portal));
+    CHECK(std::filesystem::is_symlink(home / ".config" / "mimeapps.list"));
+    CHECK(nordend::core::read_text_file(list).text == "[Default Applications]\ntext/plain=x\n");
+    CHECK(std::filesystem::exists(dir.path / "mine"));
+}
+
+TEST_CASE("nordend-setup: an update that cannot list its files removes nothing") {
+    const std::filesystem::path script =
+        std::filesystem::path{NORDEND_TEST_DATA}.parent_path().parent_path() / "scripts" /
+        "nordend-setup";
+    const nordend::test::TempDir dir;
+    const std::filesystem::path home = dir.path / "home";
+    const std::filesystem::path prefix = dir.path / "opt";
+    const std::filesystem::path fake_bin = dir.path / "fake-bin";
+    const std::filesystem::path own = prefix / "share" / "nordend";
+    for (const std::filesystem::path& folder : {home, prefix / "bin", own, fake_bin}) {
+        std::filesystem::create_directories(folder);
+    }
+    const auto write_exec = [](const std::filesystem::path& path, std::string_view body) {
+        std::ofstream{path} << body;
+        REQUIRE(::chmod(path.c_str(), 0755) == 0);
+    };
+    write_exec(fake_bin / "c++", "#!/bin/sh\necho 15.0.0\n");
+    write_exec(fake_bin / "ninja", "#!/bin/sh\necho 1.12.0\n");
+    write_exec(fake_bin / "msgfmt", "#!/bin/sh\necho 'msgfmt 0.22'\n");
+    write_exec(fake_bin / "pkg-config", "#!/bin/sh\nexit 0\n");
+    write_exec(fake_bin / "git",
+               "#!/bin/sh\n"
+               "case \"$*\" in\n"
+               "--version) echo 'git version 2.45.0' ;;\n"
+               "ls-remote*) printf '0\\trefs/tags/v0.21.1\\n' ;;\n"
+               "init*) mkdir -p \"$3\" ;;\n"
+               "*checkout*) echo 'project(nordend VERSION 0.21.1' > \"$2/CMakeLists.txt\" ;;\n"
+               "*rev-parse*) echo abc ;;\n"
+               "esac\n");
+    // As on a full disk, the list comes out empty.
+    write_exec(fake_bin / "cmake",
+               "#!/bin/sh\n"
+               "case \"$1\" in\n"
+               "--version) echo 'cmake version 3.30.0' ;;\n"
+               "-S) mkdir -p \"$4\" ;;\n"
+               "--install) printf '#!/bin/sh\\necho nordend 0.21.1\\n' > '" +
+                   (prefix / "bin" / "nordend").string() +
+                   "'; : > \"$2/install_manifest.txt\"; ln -s /dev/null '" +
+                   (home / ".cache" / "nordend-setup" / "installed-files").string() +
+                   "' ;;\n"
+                   "esac\n");
+    write_exec(prefix / "bin" / "nordend", "#!/bin/sh\necho 'nordend 0.19.2'\n");
+    std::ofstream{own / "install-record"}
+        << "version=0.19.2\ncommit=abcdef\nprefix=" << prefix.string() << "\nportal=\n";
+    std::ofstream{own / "installed-files"} << (prefix / "bin" / "nordend").string() << '\n'
+                                           << (own / "install-record").string() << '\n'
+                                           << (own / "installed-files").string() << '\n';
+    const char* const sys_path = std::getenv("PATH");  // NOLINT(concurrency-mt-unsafe)
+    const Ran ran =
+        run("/bin/sh", {script.string(), "--yes", "update", "--prefix", prefix.string()}, dir.path,
+            {"HOME=" + home.string(), "TMPDIR=" + dir.path.string(),
+             "NORDEND_SETUP_PORTAL_DIR=" + (dir.path / "portals").string(),
+             "PATH=" + fake_bin.string() + ":" + (sys_path != nullptr ? sys_path : "/usr/bin:/bin"),
+             "NO_COLOR=1"});
+    CAPTURE(ran.out);
+    CHECK(exit_code(ran) != 0);
+    CHECK(contains(ran.out, "Nordend is installed, but"));
+    CHECK(contains(nordend::core::read_text_file(prefix / "bin" / "nordend").text, "0.21.1"));
+    CHECK(std::filesystem::exists(own / "install-record"));
+    CHECK(std::filesystem::exists(own / "installed-files"));
+}
