@@ -4,6 +4,28 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-29 — nordend-setup installs the package
+
+**Done**
+- `nordend-setup install` installs Nordend's package where there is one: COPR on Fedora 44 and 45,
+  the Open Build Service on Debian 13, Ubuntu 26.04 and 26.10, Arch and openSUSE Tumbleweed. Other
+  systems, `--source`, `--ref` and `--prefix` build as before.
+- The script knows the fingerprint of the Open Build Service key and adds nothing when the downloaded
+  key is another one. Fedora's key comes from COPR through `dnf copr`.
+- The script can be piped into `sh`. It reads the answers from `/dev/tty`, and no longer runs a file
+  in the current folder that has the shell's name.
+- `install` and `update` stop at a Nordend from a package before they install anything, and show the
+  package manager's command. `uninstall` gives the settings back and removes the package.
+- `check` works without Git: it reads the version from the address of GitHub's latest release page.
+- `setup-package.yml` installs the published packages on the seven systems when the script changes,
+  and weekly.
+
+**Next**
+- With 0.22.0: a short address for the script on the website, and the one-line install in the README.
+- A new Fedora or Ubuntu release needs its version added to `find_package`.
+
+---
+
 ## 2026-12-29 — Nordend 0.21.0
 
 **Done**
