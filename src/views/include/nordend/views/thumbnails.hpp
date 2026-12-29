@@ -59,9 +59,10 @@ public:
     };
 
     // The thumbnail of file (absolute) as it was at modified_ns, at size; nullptr while it is
-    // being made (now asked for) or when it cannot be made.
+    // being made (now asked for) or when it cannot be made. mime: as for thumbs::Cache::get.
     [[nodiscard]] const ui::Texture* get(const std::filesystem::path& file,
-                                         std::int64_t modified_ns, thumbs::Size size);
+                                         std::int64_t modified_ns, thumbs::Size size,
+                                         std::string_view mime = {});
 
     // Like get(), but only reads an already cached thumbnail (thumbs::Cache::lookup) and never
     // generates one or writes to the cache. A miss is remembered for (file, modified_ns, size).
@@ -116,7 +117,7 @@ private:
 
     [[nodiscard]] const ui::Texture* fetch(const std::filesystem::path& file,
                                            std::int64_t modified_ns, thumbs::Size size,
-                                           bool cache_only);
+                                           bool cache_only, std::string_view mime);
 
     core::WorkerPool& pool_;
     std::shared_ptr<const thumbs::Cache> cache_;

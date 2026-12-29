@@ -2765,6 +2765,7 @@ TEST_CASE("quick look: refused thumbnail texture upload falls back cleanly witho
     fs::copy_file(kData / "blocks.png", work / "bad_thumb.png");
 
     std::atomic<int> thumb_calls{0};
+    std::atomic<int> other_type{0};  // asked for without the file's type
     std::atomic<int> sharp_calls{0};
     std::mutex gate_mutex;
     std::condition_variable gate_cv;
@@ -2796,6 +2797,7 @@ TEST_CASE("quick look: refused thumbnail texture upload falls back cleanly witho
 
     nordend::picture::set_loader([&](const nordend::picture::LoadRequest& req) {
         nordend::picture::Loaded loaded;
+        other_type += req.mime == "image/png" ? 0 : 1;
         if (req.max_width <= 256) {
             ++thumb_calls;
             // Truncated thumbnail buffer: 16x16 expects 1024 bytes, buffer has 4.
@@ -2864,6 +2866,7 @@ TEST_CASE("quick look: refused thumbnail texture upload falls back cleanly witho
         CHECK(look.usage().pixel_bytes == 0);
     }
     CHECK(thumb_calls.load() == 1);
+    CHECK(other_type.load() == 0);
     CHECK(sharp_calls.load() == 1);
     CHECK(glGetError() == GL_NO_ERROR);
 }

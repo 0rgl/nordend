@@ -686,8 +686,10 @@ QuickLook::Slot& QuickLook::ensure(const fs::Entry& entry, bool current, bool sk
         } else {
             slot.thumbnail_job = pool_.submit(
                 core::Priority::visible,
-                [cache = thumbnails_, path = slot.path](const core::CancelToken& /*token*/) {
-                    thumbs::Thumbnail thumb = cache->get(path, thumbs::Size::large);
+                [cache = thumbnails_, path = slot.path,
+                 mime = std::string{mime_->name(folder_->mime_of(entry))}](
+                    const core::CancelToken& /*token*/) {
+                    thumbs::Thumbnail thumb = cache->get(path, thumbs::Size::large, {}, mime);
                     auto pixels = std::make_shared<picture::Image>(std::move(thumb.image));
                     prepare_for_gpu(*pixels, ui::Texture::max_size());
                     return ReadyThumb{.pixels = std::move(pixels),

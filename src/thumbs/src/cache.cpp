@@ -445,7 +445,7 @@ void Cache::forget_inside(std::span<const std::filesystem::path> folders,
 }
 
 Thumbnail Cache::get(const std::filesystem::path& file, Size size,
-                     const std::function<bool()>& stopped) const {
+                     const std::function<bool()>& stopped, std::string_view mime) const {
     struct stat info{};
     if (::stat(file.c_str(), &info) != 0) {
         return failure(std::error_code{errno, std::generic_category()}.message());
@@ -456,7 +456,7 @@ Thumbnail Cache::get(const std::filesystem::path& file, Size size,
         return failure(std::error_code{errno, std::generic_category()}.message());
     }
     if (skipped(file)) {
-        return make(file, size, false, info.st_mtime, stopped);
+        return make(file, size, false, info.st_mtime, stopped, mime);
     }
     const std::string uri = file_uri(file);
     const std::uint32_t max_side = pixels(size);
@@ -483,7 +483,7 @@ Thumbnail Cache::get(const std::filesystem::path& file, Size size,
     if (!failed.empty() && matches(failed, uri, info.st_mtime, kFailureKey).ok) {
         return failure("failed before, and unchanged since");
     }
-    return make(file, size, true, info.st_mtime, stopped);
+    return make(file, size, true, info.st_mtime, stopped, mime);
 }
 
 Thumbnail Cache::lookup(const std::filesystem::path& file, Size size) const {
@@ -624,15 +624,18 @@ bool Cache::skipped(const std::filesystem::path& file) const {
 }
 
 Thumbnail Cache::make(const std::filesystem::path& file, Size size, bool kept, std::int64_t mtime,
-                      const std::function<bool()>& stopped) const {
+                      const std::function<bool()>& stopped, std::string_view mime) const {
     const std::string uri = file_uri(file);
     const std::filesystem::path relative = file.lexically_relative(root_);
     if (!relative.empty() && *relative.begin() != "..") {
         return failure("a thumbnail itself");  // the spec: never thumbnail the cache
     }
     const std::uint32_t side = pixels(size);
-    picture::Loaded loaded = picture::load_picture(
-        {.path = file, .max_width = side, .max_height = side, .stopped = stopped});
+    picture::Loaded loaded = picture::load_picture({.path = file,
+                                                    .max_width = side,
+                                                    .max_height = side,
+                                                    .stopped = stopped,
+                                                    .mime = std::string{mime}});
     if (loaded.failure != picture::Failure::none) {
         if (stopped && stopped()) {
             return failure("stopped");  // no longer wanted, and not a failure of the file's

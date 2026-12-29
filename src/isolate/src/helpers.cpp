@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <functional>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <poll.h>
@@ -917,13 +918,38 @@ void use_engines(const engines::Registry& registry, HelperOptions options) {
     };
 
     if (const engines::Engine* engine = first_showing(engines::Shows::picture)) {
-        std::shared_ptr<Helpers> helpers = helpers_of(*engine);
-        picture::set_loader(
-            [helpers](const picture::LoadRequest& request) { return helpers->load(request); });
-        if (std::ranges::any_of(engine->manifest.families, &engines::Family::info)) {
-            picture::set_info_loader(
-                [helpers](const std::filesystem::path& path) { return helpers->photo_info(path); });
+        struct Maker {
+            std::shared_ptr<Helpers> helpers;
+            bool info;
+        };
+
+        // By type; shared, as a loader is copied for every picture.
+        const auto makers = std::make_shared<std::map<std::string, Maker, std::less<>>>();
+        for (const engines::Engine& each : registry.engines()) {
+            for (const engines::Family& family : each.manifest.families) {
+                if (family.shows != engines::Shows::picture) {
+                    continue;
+                }
+                for (const std::string& type : family.mime) {
+                    makers->emplace(type, Maker{.helpers = helpers_of(each), .info = family.info});
+                }
+            }
         }
+        const Maker first{
+            .helpers = helpers_of(*engine),
+            .info = std::ranges::any_of(engine->manifest.families, &engines::Family::info)};
+        const auto maker_of = [makers, first](std::string_view mime) {
+            const auto found = makers->find(mime);
+            return found != makers->end() ? found->second : first;
+        };
+        picture::set_loader([maker_of](const picture::LoadRequest& request) {
+            return maker_of(request.mime).helpers->load(request);
+        });
+        picture::set_info_loader(
+            [maker_of](const std::filesystem::path& path, std::string_view mime) {
+                const Maker maker = maker_of(mime);
+                return maker.info ? maker.helpers->photo_info(path) : picture::PhotoInfo{};
+            });
     } else {
         log::warn("no engine makes pictures: no previews of pictures");
     }

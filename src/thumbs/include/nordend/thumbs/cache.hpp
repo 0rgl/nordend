@@ -80,8 +80,10 @@ public:
     // are not. Blocking (reads, decodes, writes): call it on a worker.
     // stopped, when set, is asked while the picture is made: true stops it, and a picture that
     // was stopped stores nothing, not even a failure (one already made is still stored).
+    // mime is the file's type, for the engine that makes the picture (picture::LoadRequest::mime).
     [[nodiscard]] Thumbnail get(const std::filesystem::path& file, Size size,
-                                const std::function<bool()>& stopped = {}) const;
+                                const std::function<bool()>& stopped = {},
+                                std::string_view mime = {}) const;
 
     // Reads an already cached valid thumbnail for file (preferred size first, then larger sizes,
     // then smaller ones) without ever generating a thumbnail, writing to the cache, or recording
@@ -120,8 +122,8 @@ private:
     [[nodiscard]] std::filesystem::path fail_path(const std::filesystem::path& file) const;
     [[nodiscard]] std::vector<std::filesystem::path> forgettable_folders() const;
     [[nodiscard]] Thumbnail make(const std::filesystem::path& file, Size size, bool kept,
-                                 std::int64_t mtime,
-                                 const std::function<bool()>& stopped = {}) const;
+                                 std::int64_t mtime, const std::function<bool()>& stopped = {},
+                                 std::string_view mime = {}) const;
 
     std::filesystem::path root_;
     std::string app_;
