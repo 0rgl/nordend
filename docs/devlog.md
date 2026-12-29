@@ -4,6 +4,20 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-29 — Nordend 0.21.0
+
+**Done**
+- 0.21.0 released: large folders (#342), long operations (#343), undo for Replace (#344, #348),
+  folders that open while dragging and SHA-256 (#345), and a process for each previewed file (#347).
+  Version, spec, Debian changelog, nordend-setup, README, CHANGELOG and features.md updated.
+- The author tried a package of `main` on a laptop with Umbriel 1.1.0. Escape during a drag did
+  nothing there (NB-002). Umbriel fixed it after 1.1.0.
+
+**Next**
+- 0.22.0: the details of the files in view first, and font previews (#307).
+
+---
+
 ## 2026-12-28 — A process for each previewed file
 
 **Done**

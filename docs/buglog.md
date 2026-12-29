@@ -45,8 +45,8 @@ Status: `suspected` → `confirmed` → `reported` → `pr-open` → `fixed` (or
 
 ### NB-002 — Escape does not cancel a drag and drop
 - Project: umbriel
-- Version: commit d9497f3 (pinned in `void-noctalia/packages/srcpkgs/umbriel`)
-- Status: suspected
+- Version: commit d9497f3 (pinned in `void-noctalia/packages/srcpkgs/umbriel`), still in 1.1.0
+- Status: fixed in Umbriel's `main` on 2026-12-25, after 1.1.0
 - Found: 2026-10-30, while working on ROADMAP 7.1
 - Repro:
   1. In Nordend, start dragging a file (press, move).
@@ -58,7 +58,8 @@ Status: `suspected` → `confirmed` → `reported` → `pr-open` → `fixed` (or
   keyboard and drops keys (wlroots leaves cancelling to the compositor). Ctrl/Shift modifiers do
   reach the client during the drag. On Hyprland (2026-11-28) Escape reaches Nordend during its
   drag and Nordend ends it by destroying its source, so the cause is Umbriel's alone.
-- Upstream: none yet (only with the author's OK)
+- Upstream: [noctalia-dev/umbriel#1376](https://github.com/noctalia-dev/umbriel/pull/1376), by
+  others
 
 ### NB-001 — Umbriel title bars don't follow the Noctalia theme
 - Project: noctalia

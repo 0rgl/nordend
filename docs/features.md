@@ -1167,7 +1167,10 @@ logind's inhibitor locks; Desktop Notifications.
 
 ## Next
 
-0.20.0 is out (network shares and phones in the sidebar, through gvfs; Delete on a share asks first;
+0.21.0 is out (Ctrl+Z after Replace; an undo that was stopped can be finished; faster large folders;
+notifications and no automatic sleep during long operations; folders that open while files are
+dragged over them; SHA-256 in the info pane; a process for each previewed file),
+after 0.20.0 (network shares and phones in the sidebar, through gvfs; Delete on a share asks first;
 a file is not replaced through its short name on FAT),
 after 0.19.5 (files written through gvfs and kio-fuse are checked; each trashed `.xmp` stays with
 its own photo; a link does not replace the file it leads to; a memory limit for archives; shares
