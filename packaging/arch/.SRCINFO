@@ -1,6 +1,6 @@
 pkgbase = nordend
 	pkgdesc = Fast, native file manager for Wayland, made for photographers
-	pkgver = 0.20.0
+	pkgver = 0.21.0
 	pkgrel = 1
 	url = https://github.com/0rgl/nordend
 	arch = x86_64
@@ -38,7 +38,7 @@ pkgbase = nordend
 	optdepends = gvfs-dnssd: WebDAV shares and Nextcloud
 	optdepends = gvfs-mtp: phones
 	optdepends = gvfs-gphoto2: cameras
-	source = nordend-0.20.0.tar.gz::https://github.com/0rgl/nordend/archive/v0.20.0.tar.gz
-	b2sums = 4e2c575ede34d773859b6c5b918756b99c5200c9dbaeb36f21ae2e01d390e5ca4afca8bbbe2e87c8fde511a10e154530a6534796bb781b3c64d7690f747de41b
+	source = nordend-0.21.0.tar.gz::https://github.com/0rgl/nordend/archive/v0.21.0.tar.gz
+	b2sums = b98ab565ffa422c7f1c1436106dfcc5eda076b4654f87265d9657473ec813b4f9861db497ea2627fa6bb0b777c74134f48a8752cd43ea340bf4612a17309cfa0
 
 pkgname = nordend
