@@ -30,6 +30,20 @@ jobs:
         run: |
           shellcheck --version | head -n 2
           shellcheck scripts/nordend-setup
+      # As curl ... | sh runs it: answers come from the terminal, a file in the folder with the
+      # shell's name is not run, and a download cut short runs nothing.
+      - name: Piped into sh
+        run: |
+          mkdir /tmp/piped && cd /tmp/piped
+          for name in dash bash nordend-setup; do echo 'echo WRONG FILE' > "$name"; done
+          setup=$GITHUB_WORKSPACE/scripts/nordend-setup
+          for shell in dash bash; do
+            echo 5 | script -qec "cat $setup | $shell" out
+            grep -q 'What now?' out
+            if grep -q 'WRONG FILE' out; then exit 1; fi
+          done
+          if head -c 40000 "$setup" | dash > out 2>&1; then exit 1; fi
+          if grep -q 'What now?' out; then exit 1; fi
 
   setup:
     name: ${{ matrix.name }}

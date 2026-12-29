@@ -1,6 +1,6 @@
 #!/bin/sh
-# nordend-setup: install, update and configure Nordend from its source code, on distributions
-# without a Nordend package. https://github.com/0rgl/nordend
+# nordend-setup: install, update and configure Nordend, from its package where the distribution
+# has one, else from its source code. https://github.com/0rgl/nordend
 #
 # Read it before you run it: it is one plain POSIX sh file. It shows every command before
 # running it, asks before each one that needs sudo, and --dry-run prints them without running
@@ -50,6 +50,7 @@ dry_run=0
 use_color=1
 opt_prefix=''
 opt_ref=''
+from_source=0
 
 setup_output() {
     if [ "$use_color" = 1 ] && [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; then
@@ -551,6 +552,176 @@ root_prefix_quiet() {
     fi
 }
 
+# ---------------------------------------------------------------------------------------------
+# Nordend's own packages: in COPR for Fedora, in the Open Build Service for the others. The
+# package manager updates and removes them, not nordend-setup.
+# ---------------------------------------------------------------------------------------------
+
+copr_project=0rgl0/nordend
+obs_url=https://download.opensuse.org/repositories/home:/0rgl:/nordend
+obs_key=E9993D2FB39098EA9A685F8D2B0E9BFABFC6D0B6 # signs every repository there
+
+# Sets package_from to the service with a package for this system, and obs_repo to its folder in
+# the Open Build Service; 1 when there is none.
+find_package() {
+    package_from='' obs_repo=''
+    [ "$(uname -m)" = x86_64 ] || return 1
+    case "$os_id-$os_version" in
+    fedora-44 | fedora-45)
+        [ ! -e /run/ostree-booted ] || return 1 # no dnf install there
+        package_from=COPR
+        return 0
+        ;;
+    debian-13) obs_repo=Debian_13 ;;
+    ubuntu-26.04 | ubuntu-26.10) obs_repo=xUbuntu_$os_version ;;
+    opensuse-tumbleweed-*) obs_repo=openSUSE_Tumbleweed ;;
+    arch-*) obs_repo=Arch ;;
+    *) return 1 ;;
+    esac
+    package_from='the Open Build Service'
+}
+
+# 0 when a first install can take the package: there is one, nothing asked for a build, and no
+# Nordend is installed yet.
+package_offered() {
+    [ "$from_source" = 0 ] && [ -z "$opt_ref$opt_prefix${NORDEND_SETUP_REPO:-}" ] &&
+        find_package && [ -z "$(nordends_on_path)" ] && [ -z "$(setup_prefixes)" ]
+}
+
+# The command that updates Nordend's package, to show.
+package_line() {
+    p_root=$(root_prefix_quiet)
+    case "$package_manager" in
+    apt) printf '%sapt update && %sapt install nordend' "$p_root" "$p_root" ;;
+    dnf) printf '%sdnf upgrade nordend' "$p_root" ;;
+    pacman) printf '%spacman -Syu' "$p_root" ;;
+    zypper) printf '%szypper dup' "$p_root" ;;
+    xbps) printf '%sxbps-install -Su nordend' "$p_root" ;;
+    *) printf 'use your package manager' ;;
+    esac
+}
+
+# Stops when a package or Nix installed a Nordend on PATH: two copies would fight over the file
+# chooser and the folders.
+stop_if_packaged() {
+    found=$(nordends_on_path)
+    while IFS= read -r binary; do
+        [ -n "$binary" ] || continue
+        by=$(installed_by "$binary")
+        case "$by" in
+        Nix) die "Nordend is installed by Nix ($binary): update or remove it there." ;;
+        'the package '*)
+            die "Nordend is installed by $by ($binary). To update it: $(package_line). To remove it: nordend-setup uninstall."
+            ;;
+        esac
+    done <<EOF
+$found
+EOF
+}
+
+# Downloads the Open Build Service project's key from URL into FILE; stops if it is another key.
+fetch_obs_key() {
+    run mkdir -p -m 700 "$repo_dir" || die "Making $repo_dir failed."
+    run curl -fsSL --proto '=https' -o "$2" "$1" || die "The repository's key could not be downloaded: nothing was added."
+    [ "$dry_run" = 0 ] || return 0
+    keys=$(gpg --homedir "$repo_dir" --with-colons --show-keys "$2" 2>/dev/null |
+        awk -F: '$1 == "pub" { next_fpr = 1 } $1 == "fpr" && next_fpr { print $10; next_fpr = 0 }')
+    [ "$keys" = "$obs_key" ] || die "The key downloaded is not Nordend's ($obs_key): nothing was added."
+    ok "The key is Nordend's: $obs_key"
+}
+
+# Adds the repository, unless it is there already, and installs the package; 1 when a step fails
+# or is refused.
+install_package() {
+    p_yes='' z_yes='' a_yes=''
+    [ "$assume_yes" = 0 ] || p_yes=-y z_yes=--non-interactive a_yes=--noconfirm
+    case "$package_manager" in
+    dnf)
+        dnf copr --help >/dev/null 2>&1 ||
+            run_root dnf install ${p_yes:+"$p_yes"} dnf5-plugins || return 1
+        run_root dnf copr enable ${p_yes:+"$p_yes"} "$copr_project" &&
+            run_root dnf install ${p_yes:+"$p_yes"} nordend
+        ;;
+    apt)
+        if ! command -v curl >/dev/null 2>&1 || ! command -v gpg >/dev/null 2>&1; then
+            run_root apt-get update &&
+                run_root apt-get install ${p_yes:+"$p_yes"} --no-install-recommends ca-certificates curl gpg ||
+                return 1
+        fi
+        # A second file naming the repository with another key would stop apt altogether.
+        listed=$(grep -lsE "^(deb|URIs:) .*home:/0rgl:/nordend/$obs_repo" /etc/apt/sources.list \
+            /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources |
+            grep -vx /etc/apt/sources.list.d/nordend.list | head -n 1)
+        if [ -n "$listed" ]; then
+            note "The repository is already in $listed: that file is used."
+        else
+            fetch_obs_key "$obs_url/$obs_repo/Release.key" "$repo_dir/nordend.asc"
+            line="deb [signed-by=/etc/apt/keyrings/nordend.asc] $obs_url/$obs_repo/ /"
+            [ "$dry_run" = 1 ] || say "$line" >"$repo_dir/nordend.list"
+            note "nordend.list: $line"
+            run_root install -D -m 644 "$repo_dir/nordend.asc" /etc/apt/keyrings/nordend.asc &&
+                run_root install -m 644 "$repo_dir/nordend.list" /etc/apt/sources.list.d/nordend.list ||
+                return 1
+        fi
+        run_root apt-get update && run_root apt-get install ${p_yes:+"$p_yes"} nordend
+        ;;
+    pacman)
+        fetch_obs_key "$obs_url/$obs_repo/x86_64/home_0rgl_nordend_Arch.key" "$repo_dir/nordend.key"
+        run_root pacman-key --add "$repo_dir/nordend.key" &&
+            run_root pacman-key --lsign-key "$obs_key" || return 1
+        if ! grep -qs '^\[home_0rgl_nordend_Arch\]' /etc/pacman.conf; then
+            section="[home_0rgl_nordend_Arch]
+SigLevel = Required
+Server = $obs_url/$obs_repo/\$arch"
+            # tee prints the lines as it adds them.
+            printf '\n%s\n' "$section" | run_root tee -a /etc/pacman.conf || return 1
+            [ "$dry_run" = 0 ] || printf '\n%s\n' "$section"
+        fi
+        run_root pacman -Syu ${a_yes:+"$a_yes"} nordend
+        ;;
+    zypper)
+        fetch_obs_key "$obs_url/$obs_repo/repodata/repomd.xml.key" "$repo_dir/nordend.key"
+        run_root rpm --import "$repo_dir/nordend.key" || return 1
+        alias=$(cat /etc/zypp/repos.d/*.repo 2>/dev/null | awk -v url="home:/0rgl:/nordend/$obs_repo" \
+            '/^\[/ { name = substr($0, 2, length($0) - 2) } /^baseurl=/ && index($0, url) { print name; exit }')
+        if [ -n "$alias" ]; then
+            run_root zypper ${z_yes:+"$z_yes"} modifyrepo --enable --refresh "$alias" || return 1
+        else
+            run_root zypper ${z_yes:+"$z_yes"} addrepo --refresh "$obs_url/$obs_repo/home:0rgl:nordend.repo" ||
+                return 1
+        fi
+        run_root zypper ${z_yes:+"$z_yes"} install nordend
+        ;;
+    *) return 1 ;;
+    esac
+}
+
+# The first install from the package, and the settings after it.
+install_from_package() {
+    heading "Package"
+    repo_dir=$(cache_dir)/repository
+    install_package ||
+        die "The package was not installed (above). Run nordend-setup again, or build Nordend from its source: nordend-setup --source install."
+    [ ! -d "$repo_dir" ] || run rm -rf "$repo_dir"
+
+    heading "Done"
+    [ "$dry_run" = 0 ] || {
+        ok "Dry run: nothing was changed."
+        return 0
+    }
+    version=$(/usr/bin/nordend --version 2>/dev/null | awk '{ print $2 }')
+    [ -n "$version" ] || die "/usr/bin/nordend does not answer with its version: something went wrong."
+    ok "Nordend $version is installed"
+    note "To update it: $(package_line)"
+    note "To remove it: run nordend-setup again and choose Uninstall. That also gives your settings back."
+    say ''
+    if ask "Set Nordend up now (file chooser, folders)?"; then
+        configure_with /usr/bin/nordend
+    else
+        note "Later: run nordend-setup again and choose Configure."
+    fi
+}
+
 # Installs the build dependencies with the package manager, asking first; with --yes, the
 # package manager does not ask again.
 install_packages() {
@@ -594,6 +765,12 @@ cache_dir() { printf '%s/nordend-setup' "${XDG_CACHE_HOME:-$HOME/.cache}"; }
 # The newest release's version (X.Y.Z), from the repository's tags: empty when it has none;
 # 1 when the repository cannot be reached.
 latest_release() {
+    # A Nordend from a package needs no Git: GitHub leads to the newest release's page.
+    if ! command -v git >/dev/null 2>&1; then
+        page=$(curl -fsSLI --proto '=https' -o /dev/null -w '%{url_effective}' "${repo_url%.git}/releases/latest") || return 1
+        printf '%s\n' "$page" | sed -n 's|.*/tag/v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$|\1|p'
+        return
+    fi
     tags=$(git ls-remote --tags --refs "$repo_url" 'v*' 2>/dev/null) || return 1
     printf '%s\n' "$tags" |
         sed -n 's|.*refs/tags/v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$|\1|p' |
@@ -721,8 +898,13 @@ failed() {
 # Sets latest to the newest release's version, or stops with the reason: unreachable, no
 # release, or (unless "any" is given) older than the first release nordend-setup installs.
 newest_release() {
-    command -v git >/dev/null 2>&1 || die "Git is not installed: it asks $repo_url for the newest release."
-    show_command git ls-remote --tags --refs "$repo_url" "'v*'"
+    if command -v git >/dev/null 2>&1; then
+        show_command git ls-remote --tags --refs "$repo_url" "'v*'"
+    elif command -v curl >/dev/null 2>&1; then
+        show_command curl -fsSLI "${repo_url%.git}/releases/latest"
+    else
+        die "Git is not installed: it asks $repo_url for the newest release."
+    fi
     latest=$(latest_release) || die "Could not reach $repo_url to find the newest release: is the network up?"
     [ -n "$latest" ] || die "$repo_url has no release (no tag vX.Y.Z)."
     [ "${1:-}" = any ] || version_at_least "$latest" "$oldest_release" ||
@@ -731,13 +913,20 @@ newest_release() {
 
 command_check() {
     say "${c_bold}nordend-setup check${c_off}: is a newer Nordend out?"
+    detect_system
+    update_line='nordend-setup update'
     heading "Installed"
     if pick_setup_prefix; then
         installed=$(record_field "$prefix/share/nordend/install-record" version)
         ok "Nordend $installed in $(pretty_path "$prefix")"
     else
         installed=$(nordends_on_path | head -n 1)
-        [ -z "$installed" ] || installed=$("$installed" --version 2>/dev/null | awk '{ print $2 }')
+        if [ -n "$installed" ]; then
+            case "$(installed_by "$installed")" in
+            'the package '*) update_line=$(package_line) ;;
+            esac
+            installed=$("$installed" --version 2>/dev/null | awk '{ print $2 }')
+        fi
         if [ -n "$installed" ]; then
             ok "Nordend $installed (not installed by nordend-setup)"
         else
@@ -753,7 +942,7 @@ command_check() {
     elif version_at_least "$installed" "$latest"; then
         ok "Nordend $latest: the installed $installed is newer"
     else
-        ok "Nordend $latest is out: nordend-setup update"
+        ok "Nordend $latest is out: $update_line"
         note "What changed: https://github.com/0rgl/nordend/releases/tag/v$latest"
     fi
 }
@@ -835,6 +1024,7 @@ command_install() {
     mode=${1:-install}
     [ -z "$opt_prefix" ] || validate_prefix "$opt_prefix"
     detect_system
+    stop_if_packaged
     if [ "$mode" = update ]; then
         say "${c_bold}nordend-setup update${c_off}: build the newest Nordend and install it in place of the one there."
         pick_setup_prefix ||
@@ -846,7 +1036,12 @@ command_install() {
         heading "Installed"
         ok "Nordend $installed in $(pretty_path "$prefix") (commit $(record_field "$record" commit))"
     else
-        say "${c_bold}nordend-setup install${c_off}: build Nordend from its source and install it."
+        say "${c_bold}nordend-setup install${c_off}: install Nordend."
+        if package_offered; then
+            say "$os_name has a package, in $package_from: updates come with $package_manager. To build Nordend instead: --source."
+            install_from_package
+            return
+        fi
     fi
     status_system
     [ -z "$unsupported" ] || die "Nordend cannot be built here."
@@ -863,21 +1058,6 @@ command_install() {
             [ "$missing" = 0 ] || die "Something is still missing (above): nothing else was done."
         fi
     fi
-
-    # A Nordend from a package stays the package manager's: two copies would fight over the
-    # file chooser and the folders.
-    found=$(nordends_on_path)
-    while IFS= read -r binary; do
-        [ -n "$binary" ] || continue
-        by=$(installed_by "$binary")
-        case "$by" in
-        'the package '* | Nix)
-            die "Nordend is installed by $by ($(pretty_path "$binary")): update it with your package manager, or remove it first."
-            ;;
-        esac
-    done <<EOF
-$found
-EOF
 
     heading "Version"
     latest=''
@@ -1150,9 +1330,57 @@ command_configure() {
     configure_with "$nordend"
 }
 
+# give_settings_back NORDEND: the file chooser and folders as before, while NORDEND is still there
+# to undo its own.
+give_settings_back() {
+    if [ "$(id -u)" = 0 ] && [ -n "${SUDO_USER:-}" ]; then
+        warn "Run through sudo: your settings are left as they are (nordend-setup configure can give them back)."
+        return
+    fi
+    [ -x "$1" ] && unset_chooser "$1"
+    restore_folders
+    ok "The file chooser and folders are the desktop's again"
+}
+
+# Removes the package that installed NORDEND, after giving the settings back.
+uninstall_package() {
+    heading "Remove"
+    ok "Nordend in $1, installed by $(installed_by "$1")"
+    ask "Remove it?" || {
+        say "Nothing removed."
+        return 0
+    }
+    heading "Settings"
+    give_settings_back "$1"
+    heading "Package"
+    p_yes='' z_yes='' a_yes=''
+    [ "$assume_yes" = 0 ] || p_yes=-y z_yes=--non-interactive a_yes=--noconfirm
+    case "$package_manager" in
+    apt) run_root apt-get remove ${p_yes:+"$p_yes"} nordend ;;
+    dnf) run_root dnf remove ${p_yes:+"$p_yes"} nordend ;;
+    pacman) run_root pacman -R ${a_yes:+"$a_yes"} nordend ;;
+    zypper) run_root zypper ${z_yes:+"$z_yes"} remove nordend ;;
+    xbps) run_root xbps-remove ${p_yes:+"$p_yes"} nordend ;;
+    *) false ;;
+    esac || die "The package was not removed (above): remove it with your package manager."
+    heading "Done"
+    ok "Nordend is removed. Its repository stays in your package manager's list."
+}
+
 command_uninstall() {
-    say "${c_bold}nordend-setup uninstall${c_off}: remove the Nordend that nordend-setup installed."
-    pick_setup_prefix ||
+    say "${c_bold}nordend-setup uninstall${c_off}: remove Nordend."
+    detect_system
+    if ! pick_setup_prefix; then
+        binary=$(nordends_on_path | head -n 1)
+        case "$binary:$([ -z "$binary" ] || installed_by "$binary")" in
+        *':the package '*)
+            uninstall_package "$binary"
+            return
+            ;;
+        *:Nix) stop_if_packaged ;;
+        esac
+    fi
+    [ -n "$prefixes" ] ||
         die "No Nordend installed by nordend-setup was found (looked in /usr/local, ~/.local and PATH; --prefix DIR for another place)."
     record=$prefix/share/nordend/install-record
     [ -r "$prefix/share/nordend/installed-files" ] ||
@@ -1175,12 +1403,8 @@ command_uninstall() {
     heading "Settings"
     if [ -n "$others" ]; then
         note "Another Nordend stays ($(pretty_path "$(printf '%s\n' "$others" | head -n 1)")): the file chooser and folders are left as they are."
-    elif [ "$(id -u)" = 0 ] && [ -n "${SUDO_USER:-}" ]; then
-        warn "Run through sudo: your settings are left as they are (nordend-setup configure can give them back)."
     else
-        [ -x "$prefix/bin/nordend" ] && unset_chooser "$prefix/bin/nordend"
-        restore_folders
-        ok "The file chooser and folders are the desktop's again"
+        give_settings_back "$prefix/bin/nordend"
     fi
     # The portal file may lie outside the prefix (in /usr/share): removed on its own.
     portal=$(record_field "$record" portal)
@@ -1217,7 +1441,16 @@ command_status() {
 
 guided() {
     say "${c_bold}nordend-setup${c_off} $setup_version: install, update and configure Nordend."
-    command_status
+    detect_system
+    if package_offered; then
+        heading "System"
+        ok "$os_name ($package_manager)"
+        ok "Nordend has a package for it, in $package_from"
+        status_nordend
+        say ''
+    else
+        command_status
+    fi
     choose "What now?" "Install or update Nordend" "Configure Nordend (file chooser, folders)" \
         "Check for a new version" "Uninstall Nordend" "Quit"
     case "$choice" in
@@ -1233,15 +1466,17 @@ usage() {
     cat <<EOF
 Usage: nordend-setup [OPTIONS] [COMMAND]
 
-Install, update and configure Nordend from its source code. Without a command, it asks what to do.
+Install, update and configure Nordend. Without a command, it asks what to do.
 
 Commands:
-  install     check the system, install what is missing, build and install Nordend
-  update      build and install the newest version, with the same choices as before
+  install     install Nordend's package where the distribution has one, else build it: check
+              the system, install what is missing, build and install Nordend
+  update      build and install the newest version, with the same choices as before (a package
+              is updated by the package manager)
   check       tell whether a newer version is out (asks GitHub; nothing is installed)
   configure   make Nordend the file chooser and the folder opener, or give them back
   status      show the system, the installed Nordend and its settings
-  uninstall   remove what nordend-setup installed and put the settings back
+  uninstall   put the settings back and remove Nordend: its package, or what was built here
 
 Options:
   -y, --yes       answer yes to every question (and take the recommended choices)
@@ -1249,6 +1484,7 @@ Options:
                   asked of GitHub)
       --prefix DIR  install into DIR (default: asked; /usr/local recommended), or the install
                   there to update or remove
+      --source    build Nordend even where the distribution has a package
       --ref REF   build the branch or tag REF instead of the newest release (for testing)
       --no-color  no colours (NO_COLOR does the same)
   -h, --help      show this help
@@ -1256,6 +1492,15 @@ Options:
 
 Source: $repo_url
 EOF
+}
+
+# 0 when this script runs from a file, not from a pipe or sh -c: $0 is then the shell's name,
+# which a file in the current folder may have too.
+from_file() {
+    case "${0##*/}" in
+    nordend-setup*) [ -f "$0" ] ;;
+    *) return 1 ;;
+    esac
 }
 
 # An update replaces this very file; sh reads a script as it runs, so nordend-setup runs from a
@@ -1266,7 +1511,7 @@ run_from_copy() {
         trap 'exit 130' INT TERM
         return 0
     }
-    [ -f "$0" ] || return 0
+    from_file || return 0
     copy=$(mktemp "${TMPDIR:-/tmp}/nordend-setup.XXXXXX") || return 0
     cp "$0" "$copy" || {
         rm -f "$copy"
@@ -1308,6 +1553,7 @@ main() {
         --ref=*) opt_ref=${arg#--ref=} ;;
         -y | --yes) assume_yes=1 ;;
         -n | --dry-run) dry_run=1 ;;
+        --source) from_source=1 ;;
         --no-color | --no-colour) use_color=0 ;;
         -h | --help)
             usage
@@ -1348,4 +1594,6 @@ main() {
     esac
 }
 
-main "$@"
+# From a pipe (curl ... | sh) the answers are read from the terminal. The exit is on the same line,
+# or sh would go on reading the pipe.
+if [ ! -t 0 ] && ! from_file && (: </dev/tty) 2>/dev/null; then main "$@" </dev/tty; else main "$@"; fi; exit

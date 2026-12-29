@@ -957,11 +957,17 @@ README's [What's next](../README.md#whats-next).
 
 ## Installing and updating
 
-- **nordend-setup**, one POSIX shell script for distributions without a Nordend package:
+- **nordend-setup**, one POSIX shell script that installs Nordend's package or builds it:
   `install`, `update`, `check`, `configure`, `status`, `uninstall`; without a command it shows
-  the state and asks what to do. Read before running ("download, read, run", no `curl | sh`);
-  every command is shown before it runs, `--dry-run` only shows them, `--yes` answers for you.
+  the state and asks what to do. It can be piped into `sh`: the answers then come from the
+  terminal, and a download cut short runs nothing. Every command is shown before it runs,
+  `--dry-run` only shows them, `--yes` answers for you.
   Colours from the terminal's own palette, none with `NO_COLOR` or off a terminal.
+- **From a package:** on Fedora 44 and 45, Debian 13, Ubuntu 26.04 and 26.10, Arch and openSUSE
+  Tumbleweed (x86_64) `install` takes the package from COPR or the Open Build Service. It
+  adds the repository and checks the Open Build Service key's fingerprint before trusting it. The
+  package manager updates Nordend from then on; `uninstall` gives the settings back and removes the
+  package. `--source` builds instead.
 - **The system:** the distribution from os-release (derivatives by `ID_LIKE`), its package
   manager (apt, dnf, pacman, zypper, xbps), the compiler (GCC 14+), CMake, Ninja, Git and the 17
   libraries; what is missing is installed with the exact command shown, after

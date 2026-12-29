@@ -1,0 +1,93 @@
+# nordend-setup installing Nordend's package, piped into sh as the one-line install does, on each
+# distribution with a package. It takes the published packages from COPR and the Open Build
+# Service, so it runs only when the script changes, and weekly.
+name: nordend-setup, packages
+
+on:
+  pull_request:
+    paths:
+      - scripts/nordend-setup
+      - .github/workflows/setup-package.yml
+  schedule:
+    - cron: "47 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: setup-package-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  package:
+    name: package on ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container:
+      image: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: debian-13
+            image: debian:trixie
+            apt: true
+            git: apt-get install -y --no-install-recommends git ca-certificates
+          - name: ubuntu-26.04
+            image: ubuntu:26.04
+            apt: true
+            git: apt-get install -y --no-install-recommends git ca-certificates
+          - name: ubuntu-26.10
+            image: ubuntu:26.10
+            apt: true
+            git: apt-get install -y --no-install-recommends git ca-certificates
+          - name: fedora-44
+            image: fedora:44
+            git: dnf install -y git
+          - name: fedora-45
+            image: fedora:45
+            git: dnf install -y git
+          - name: arch
+            image: archlinux:latest
+            git: pacman-key --init && pacman -Syu --noconfirm git
+          - name: opensuse-tumbleweed
+            image: opensuse/tumbleweed:latest
+            git: zypper --non-interactive install git gawk
+    env:
+      TERM: dumb
+    steps:
+      - name: Package lists, tried again
+        if: matrix.apt
+        run: |
+          echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80-retries
+          for wait in 30 60 120 0; do
+            apt-get update --error-on=any && exit 0
+            sleep "$wait"
+          done
+          exit 1
+      - name: Git, for the checkout
+        run: ${{ matrix.git }}
+      - uses: actions/checkout@v4
+      - name: Install, from a pipe
+        run: cat scripts/nordend-setup | sh -s -- --yes install
+      - name: Installed
+        run: |
+          test "$(readlink -f "$(command -v nordend)")" = /usr/bin/nordend
+          nordend --version
+          grep -rn 'FileChooser=nordend' "$HOME/.config/xdg-desktop-portal/"
+          test ! -e "$HOME/.cache/nordend-setup/repository"
+      - name: A second install stops, and names the package manager's command
+        run: |
+          if sh scripts/nordend-setup --yes install > /tmp/second 2>&1; then exit 1; fi
+          cat /tmp/second
+          grep 'is installed by the package' /tmp/second
+      - name: Uninstall
+        run: |
+          sh scripts/nordend-setup --yes uninstall
+          test ! -e /usr/bin/nordend
+          if grep -rqs 'FileChooser=nordend' "$HOME/.config/xdg-desktop-portal/"; then exit 1; fi
+      - name: Install again, with the repository already there
+        run: |
+          sh scripts/nordend-setup --yes install
+          nordend --version
