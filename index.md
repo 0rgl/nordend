@@ -13,7 +13,7 @@ description: Nordend is a native file manager for Wayland, written in C++ withou
     <a class="button" href="{{ site.repo }}">Source on GitHub</a>
   </div>
   <div class="install">
-    <pre><code>curl -fsSL https://0rgl.github.io/nordend/setup | sh</code></pre>
+    {% include command.html %}
     <p>One command for most distributions. It shows what it runs and asks before it uses <code>sudo</code>. <a href="{{ site.repo }}/blob/main/scripts/nordend-setup">Read the script</a> first if you like.</p>
   </div>
 </section>
@@ -75,9 +75,7 @@ It suits people with a lot of files: photographers with folders of raw photos, d
 
 Paste this into a terminal and press Enter at the menu:
 
-```sh
-curl -fsSL https://0rgl.github.io/nordend/setup | sh
-```
+{% include command.html %}
 
 On Fedora 44 and 45, Debian 13, Ubuntu 26.04 and 26.10, Arch and openSUSE Tumbleweed it installs Nordend's package, and new versions come with your system's updates. On other systems with apt, dnf, pacman, zypper or xbps it builds the latest release from source. Run the same line again to change the settings or uninstall Nordend.
 

@@ -249,14 +249,80 @@ nav a[aria-current="page"] {
   margin: 0 auto;
 }
 
-.install pre {
+.command {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 640px;
+  margin: 0 0 0.8rem;
+  padding: 6px 6px 6px 16px;
+  background: var(--code);
   border: 1px solid var(--accent);
-  margin: 0 0 0.6rem;
+  border-radius: 10px;
   text-align: left;
 }
 
-.install code {
+.command pre {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 8px 0;
+  background: none;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.command code {
   user-select: all;
+}
+
+.copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+  min-height: 40px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--accent);
+  color: var(--bg);
+  font: inherit;
+  font-size: 0.92rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.copy[hidden] {
+  display: none;
+}
+
+.copy:hover {
+  opacity: 0.88;
+}
+
+.copy:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+
+.copy svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.copy .icon-done,
+.copy.done .icon-copy {
+  display: none;
+}
+
+.copy.done .icon-done {
+  display: inline;
 }
 
 .install p {
