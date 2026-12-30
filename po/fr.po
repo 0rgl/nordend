@@ -4,7 +4,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Nordend\n"
 "Report-Msgid-Bugs-To: https://github.com/0rgl/nordend/issues\n"
-"POT-Creation-Date: 2026-12-30 11:44+0100\n"
+"POT-Creation-Date: 2026-12-30 12:55+0100\n"
 "PO-Revision-Date: 2026-11-30 12:00+0100\n"
 "Last-Translator: Nordend\n"
 "Language-Team: Nordend\n"
@@ -210,16 +210,16 @@ msgstr "tronquée dans son en-tête"
 msgid "its header is broken"
 msgstr "son en-tête est corrompu"
 
-#: src/formats/archive/src/archive.cpp:89 src/formats/archive/src/zip.cpp:109
+#: src/formats/archive/src/archive.cpp:89 src/formats/archive/src/zip.cpp:110
 msgid "cut short in its end"
 msgstr "tronquée à la fin"
 
-#: src/formats/archive/src/archive.cpp:98 src/formats/archive/src/zip.cpp:300
+#: src/formats/archive/src/archive.cpp:98 src/formats/archive/src/zip.cpp:301
 #: src/views/src/quick_look.cpp:69
 msgid "it is encrypted"
 msgstr "elle est chiffrée"
 
-#: src/formats/archive/src/archive.cpp:100 src/formats/archive/src/zip.cpp:321
+#: src/formats/archive/src/archive.cpp:100 src/formats/archive/src/zip.cpp:322
 #: src/views/src/quick_look.cpp:71
 msgid "its compression is not read yet"
 msgstr "sa compression n’est pas encore prise en charge"
@@ -242,7 +242,7 @@ msgstr "trop volumineuse pour être listée"
 #: src/formats/archive/src/archive.cpp:188
 #: src/formats/archive/src/archive.cpp:277
 #: src/formats/archive/src/stream.cpp:239 src/formats/archive/src/tar.cpp:165
-#: src/formats/archive/src/zip.cpp:304
+#: src/formats/archive/src/zip.cpp:305
 msgid "an entry is cut short"
 msgstr "une entrée est tronquée"
 
@@ -302,102 +302,102 @@ msgstr "un en-tête est corrompu"
 msgid "an entry has no name"
 msgstr "une entrée n’a pas de nom"
 
-#: src/formats/archive/src/tar.cpp:297 src/formats/archive/src/zip.cpp:417
+#: src/formats/archive/src/tar.cpp:297 src/formats/archive/src/zip.cpp:408
 msgid "an entry's name is too long"
 msgstr "le nom d’une entrée est trop long"
 
-#: src/formats/archive/src/tar.cpp:301 src/formats/archive/src/zip.cpp:393
-#: src/formats/archive/src/zip.cpp:413
+#: src/formats/archive/src/tar.cpp:301 src/formats/archive/src/zip.cpp:404
+#: src/formats/archive/src/zip.cpp:456
 msgid "it has more entries than Nordend lists"
 msgstr "elle contient plus d’entrées que Nordend n’en liste"
 
-#: src/formats/archive/src/zip.cpp:104
+#: src/formats/archive/src/zip.cpp:105
 msgid "too short to be a zip"
 msgstr "trop courte pour être un zip"
 
-#: src/formats/archive/src/zip.cpp:119
+#: src/formats/archive/src/zip.cpp:120
 msgid "its directory is missing"
 msgstr "son répertoire central est absent"
 
-#: src/formats/archive/src/zip.cpp:135 src/formats/archive/src/zip.cpp:141
+#: src/formats/archive/src/zip.cpp:136 src/formats/archive/src/zip.cpp:142
 msgid "its ZIP64 directory is missing"
 msgstr "son répertoire ZIP64 est absent"
 
-#: src/formats/archive/src/zip.cpp:139
+#: src/formats/archive/src/zip.cpp:140
 msgid "cut short in its ZIP64 directory"
 msgstr "tronquée dans son répertoire ZIP64"
 
-#: src/formats/archive/src/zip.cpp:148 src/formats/archive/src/zip.cpp:258
+#: src/formats/archive/src/zip.cpp:149 src/formats/archive/src/zip.cpp:259
 msgid "it is split over several files"
 msgstr "elle est répartie sur plusieurs fichiers"
 
-#: src/formats/archive/src/zip.cpp:151
+#: src/formats/archive/src/zip.cpp:152
 msgid "its directory is larger than the file"
 msgstr "son répertoire central est plus grand que le fichier"
 
-#: src/formats/archive/src/zip.cpp:155
+#: src/formats/archive/src/zip.cpp:156
 msgid "its directory is not where it says"
 msgstr "son répertoire central n’est pas là où il l’indique"
 
-#: src/formats/archive/src/zip.cpp:182 src/formats/archive/src/zip.cpp:201
-#: src/formats/archive/src/zip.cpp:261
+#: src/formats/archive/src/zip.cpp:183 src/formats/archive/src/zip.cpp:202
+#: src/formats/archive/src/zip.cpp:262
 msgid "its directory is broken"
 msgstr "son répertoire central est corrompu"
 
-#: src/formats/archive/src/zip.cpp:221
+#: src/formats/archive/src/zip.cpp:222
 msgid "its ZIP64 sizes are missing"
 msgstr "ses tailles ZIP64 sont absentes"
 
-#: src/formats/archive/src/zip.cpp:270 src/formats/archive/src/zip.cpp:281
-#: src/formats/archive/src/zip.cpp:285
+#: src/formats/archive/src/zip.cpp:271 src/formats/archive/src/zip.cpp:282
+#: src/formats/archive/src/zip.cpp:286
 msgid "cut short in an entry's header"
 msgstr "tronquée dans l’en-tête d’une entrée"
 
-#: src/formats/archive/src/zip.cpp:272
+#: src/formats/archive/src/zip.cpp:273
 msgid "an entry's header is missing"
 msgstr "l’en-tête d’une entrée est absent"
 
-#: src/formats/archive/src/zip.cpp:277 src/formats/archive/src/zip.cpp:288
+#: src/formats/archive/src/zip.cpp:278 src/formats/archive/src/zip.cpp:289
 msgid "an entry's names do not match"
 msgstr "les noms d’une entrée ne concordent pas"
 
-#: src/formats/archive/src/zip.cpp:309
+#: src/formats/archive/src/zip.cpp:310
 msgid "a stored entry's sizes do not match"
 msgstr "les tailles d’une entrée stockée ne concordent pas"
 
-#: src/formats/archive/src/zip.cpp:318
+#: src/formats/archive/src/zip.cpp:319
 msgid "an entry is larger than it says"
 msgstr "une entrée est plus grande qu’elle ne l’indique"
 
-#: src/formats/archive/src/zip.cpp:324
+#: src/formats/archive/src/zip.cpp:325
 msgid "an entry's bytes do not match its checksum"
 msgstr "les octets d’une entrée ne correspondent pas à sa somme de contrôle"
 
-#: src/formats/archive/src/zip.cpp:377
+#: src/formats/archive/src/zip.cpp:378
 msgid "a link's target is too long"
 msgstr "la cible d’un lien est trop longue"
 
-#: src/formats/archive/src/zip.cpp:397
-msgid "its directory is larger than Nordend reads"
-msgstr "son répertoire central est plus grand que ce que Nordend lit"
-
-#: src/formats/archive/src/zip.cpp:400 src/formats/archive/src/zip.cpp:446
-msgid "cut short in its directory"
-msgstr "tronquée dans son répertoire central"
-
-#: src/formats/archive/src/zip.cpp:421
+#: src/formats/archive/src/zip.cpp:413
 msgid "an entry reaches into the directory"
 msgstr "une entrée empiète sur le répertoire central"
 
-#: src/formats/archive/src/zip.cpp:428
+#: src/formats/archive/src/zip.cpp:421
 msgid "its directory does not hold the entries it says"
 msgstr "son répertoire central ne contient pas les entrées annoncées"
 
-#: src/formats/archive/src/zip.cpp:433
+#: src/formats/archive/src/zip.cpp:460
+msgid "its directory is larger than Nordend reads"
+msgstr "son répertoire central est plus grand que ce que Nordend lit"
+
+#: src/formats/archive/src/zip.cpp:463 src/formats/archive/src/zip.cpp:494
+msgid "cut short in its directory"
+msgstr "tronquée dans son répertoire central"
+
+#: src/formats/archive/src/zip.cpp:478
 msgid "two entries share their bytes"
 msgstr "deux entrées partagent les mêmes octets"
 
-#: src/formats/archive/src/zip.cpp:441
+#: src/formats/archive/src/zip.cpp:489
 msgid "no such entry"
 msgstr "entrée introuvable"
 

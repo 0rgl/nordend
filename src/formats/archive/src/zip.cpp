@@ -10,6 +10,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 #include <zlib.h>
 
@@ -295,12 +296,12 @@ bool is_encrypted(const Central& central) {
 }
 
 // Writes the entry's bytes into sink, checked against its size and CRC-32.
-void read_central(const File& file, const Central& central, Sink& sink) {
+void read_central(const File& file, const Central& central, std::uint64_t limit, Sink& sink) {
     if (is_encrypted(central)) {
         throw Problem{Failure::unreadable, core::translatable("it is encrypted")};
     }
     const std::uint64_t start = data_start(file, central);
-    if (start > file.size() || central.packed > file.size() - start) {
+    if (start > limit || central.packed > limit - start) {
         damaged(core::translatable("an entry is cut short"));
     }
     std::uint32_t crc = 0;
@@ -334,7 +335,7 @@ std::int64_t dos_seconds(std::uint16_t date, std::uint16_t time) {
                          field((time >> 5U) & 0x3FU, 0, 59), field((time & 0x1FU) * 2U, 0, 59));
 }
 
-Entry entry_of(const File& file, const Central& central, std::uint64_t locator) {
+Entry entry_of(const Central& central, std::uint64_t locator) {
     Entry entry;
     entry.locator = locator;
     entry.size = central.size;
@@ -372,15 +373,77 @@ Entry entry_of(const File& file, const Central& central, std::uint64_t locator) 
     } else if (central.method != kStored && central.method != kDeflated) {
         entry.unreadable = Unreadable::method;
     }
-    if (entry.type == Type::symlink && entry.unreadable == Unreadable::none) {
-        if (central.size > kMaxLinkBytes) {
-            damaged(core::translatable("a link's target is too long"));
-        }
-        MemorySink target{kMaxLinkBytes};
-        read_central(file, central, target);
-        entry.link.assign(target.bytes().begin(), target.bytes().end());
+    if (entry.type == Type::symlink && entry.unreadable == Unreadable::none &&
+        central.size > kMaxLinkBytes) {
+        damaged(core::translatable("a link's target is too long"));
     }
     return entry;
+}
+
+struct Span {
+    std::uint64_t begin;
+    std::uint64_t end;
+};
+
+bool spans_overlap(std::vector<Span>& spans) {
+    std::ranges::sort(spans, {}, &Span::begin);
+    for (std::size_t i = 1; i < spans.size(); ++i) {
+        if (spans[i].begin < spans[i - 1].end) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void read_records(const Directory& directory, std::span<const std::uint8_t> records,
+                  const Limits& limits, std::vector<Span>& spans, Listing& listing) {
+    std::size_t at = 0;
+    while (at < records.size()) {
+        if (listing.entries.size() >= limits.max_entries) {
+            throw Problem{Failure::too_large,
+                          core::translatable("it has more entries than Nordend lists")};
+        }
+        const Central central = parse_central(records.subspan(at), directory.shift);
+        if (central.raw_name.size() > limits.max_path_bytes) {
+            throw Problem{Failure::too_large, core::translatable("an entry's name is too long")};
+        }
+        const std::uint64_t header = kLocalSize + central.raw_name.size();
+        if (central.local > directory.offset || header > directory.offset - central.local ||
+            central.packed > directory.offset - central.local - header) {
+            damaged(core::translatable("an entry reaches into the directory"));
+        }
+        Entry entry = entry_of(central, directory.offset + at);
+        spans.push_back({central.local, central.local + header + central.packed});
+        listing.entries.push_back(std::move(entry));
+        at += central.length;
+    }
+    if (listing.entries.size() != directory.count) {
+        damaged(core::translatable("its directory does not hold the entries it says"));
+    }
+}
+
+void read_links(const File& file, const Directory& directory, std::span<const std::uint8_t> records,
+                Listing& listing) {
+    for (std::size_t i = 0; i < listing.entries.size(); ++i) {
+        Entry& entry = listing.entries[i];
+        if (entry.type != Type::symlink || entry.unreadable != Unreadable::none) {
+            continue;
+        }
+        try {
+            const Central central = parse_central(
+                records.subspan(static_cast<std::size_t>(entry.locator - directory.offset)),
+                directory.shift);
+            MemorySink target{kMaxLinkBytes};
+            read_central(file, central, directory.offset, target);
+            entry.link.assign(target.bytes().begin(), target.bytes().end());
+        } catch (const Problem&) {
+            listing.entries.resize(i);
+            throw;
+        } catch (...) {
+            listing.entries.clear();
+            throw;
+        }
+    }
 }
 
 }  // namespace
@@ -399,40 +462,24 @@ void list_zip(const File& file, const Limits& limits, Listing& listing) {
     std::vector<std::uint8_t> records(directory.size);
     file.read_exactly(directory.offset, records, core::translatable("cut short in its directory"));
 
-    struct Span {
-        std::uint64_t begin;
-        std::uint64_t end;
-    };
-
     std::vector<Span> spans;
     spans.reserve(directory.count);
-    std::size_t at = 0;
-    while (at < records.size()) {
-        if (listing.entries.size() >= limits.max_entries) {
-            throw Problem{Failure::too_large,
-                          core::translatable("it has more entries than Nordend lists")};
-        }
-        const Central central = parse_central(std::span{records}.subspan(at), directory.shift);
-        if (central.raw_name.size() > limits.max_path_bytes) {
-            throw Problem{Failure::too_large, core::translatable("an entry's name is too long")};
-        }
-        const std::uint64_t header = kLocalSize + central.raw_name.size();
-        if (central.local > directory.offset || header > directory.offset - central.local ||
-            central.packed > directory.offset - central.local - header) {
-            damaged(core::translatable("an entry reaches into the directory"));
-        }
-        spans.push_back({central.local, central.local + header + central.packed});
-        listing.entries.push_back(entry_of(file, central, directory.offset + at));
-        at += central.length;
+    std::optional<Problem> deferred;
+    try {
+        read_records(directory, records, limits, spans, listing);
+    } catch (Problem& problem) {
+        deferred = std::move(problem);
+    } catch (...) {
+        listing.entries.clear();
+        throw;
     }
-    if (listing.entries.size() != directory.count) {
-        damaged(core::translatable("its directory does not hold the entries it says"));
+    if (spans_overlap(spans)) {
+        listing.entries.clear();
+        damaged(core::translatable("two entries share their bytes"));
     }
-    std::ranges::sort(spans, {}, &Span::begin);
-    for (std::size_t i = 1; i < spans.size(); ++i) {
-        if (spans[i].begin < spans[i - 1].end) {
-            damaged(core::translatable("two entries share their bytes"));
-        }
+    read_links(file, directory, records, listing);
+    if (deferred) {
+        throw *deferred;
     }
 }
 
@@ -446,7 +493,7 @@ void read_zip(const File& file, const Entry& entry, Sink& sink) {
         std::min<std::uint64_t>(directory.size - at, kCentralSize + (std::size_t{3} * 0xFFFFU))));
     file.read_exactly(entry.locator, record, core::translatable("cut short in its directory"));
     const Central central = parse_central(record, directory.shift);
-    read_central(file, central, sink);
+    read_central(file, central, directory.offset, sink);
 }
 
 }  // namespace nordend::formats::archive::detail

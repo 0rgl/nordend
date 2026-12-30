@@ -950,3 +950,90 @@ TEST_CASE("extract: folders without archive entries use umask while staging stay
         CHECK(mode_of(out / "top" / "sub") == 0700U);
     }
 }
+
+TEST_CASE("extract: overlapping zip entries are refused and create nothing") {
+    const auto put16 = [](std::string& out, std::uint32_t v) {
+        out.push_back(static_cast<char>(v & 0xFFU));
+        out.push_back(static_cast<char>((v >> 8U) & 0xFFU));
+    };
+    const auto put32 = [&put16](std::string& out, std::uint32_t v) {
+        put16(out, v & 0xFFFFU);
+        put16(out, v >> 16U);
+    };
+
+    std::string zip;
+    // "one" spans [0, 73), overlapping "two" at [40, 83); both local headers carry matching names.
+    put32(zip, 0x04034B50);
+    put16(zip, 20);
+    put16(zip, 0);
+    put16(zip, 0);
+    put16(zip, 0);
+    put16(zip, 0x5B6F);
+    put32(zip, 0);
+    put32(zip, 40);
+    put32(zip, 40);
+    put16(zip, 3);
+    put16(zip, 0);
+    zip += "one";
+    zip += "1234567";
+    REQUIRE(zip.size() == 40);
+
+    put32(zip, 0x04034B50);
+    put16(zip, 20);
+    put16(zip, 0);
+    put16(zip, 0);
+    put16(zip, 0);
+    put16(zip, 0x5B6F);
+    put32(zip, 0);
+    put32(zip, 10);
+    put32(zip, 10);
+    put16(zip, 3);
+    put16(zip, 0);
+    zip += "two";
+    zip += "0123456789";
+
+    const auto directory = static_cast<std::uint32_t>(zip.size());
+    const auto central = [&](std::string_view name, std::uint32_t size, std::uint32_t local) {
+        put32(zip, 0x02014B50);
+        put16(zip, (3U << 8U) | 20U);
+        put16(zip, 20);
+        put16(zip, 0);
+        put16(zip, 0);
+        put16(zip, 0);
+        put16(zip, 0x5B6F);
+        put32(zip, 0);
+        put32(zip, size);
+        put32(zip, size);
+        put16(zip, static_cast<std::uint32_t>(name.size()));
+        put16(zip, 0);
+        put16(zip, 0);
+        put16(zip, 0);
+        put16(zip, 0);
+        put32(zip, 0100644U << 16U);
+        put32(zip, local);
+        zip += name;
+    };
+    central("one", 40, 0);
+    central("two", 10, 40);
+    const auto directory_size = static_cast<std::uint32_t>(zip.size()) - directory;
+    put32(zip, 0x06054B50);
+    put16(zip, 0);
+    put16(zip, 0);
+    put16(zip, 2);
+    put16(zip, 2);
+    put32(zip, directory_size);
+    put32(zip, directory);
+    put16(zip, 0);
+
+    TempDir dir;
+    dir.write("overlap.zip", zip);
+    const fs::path out = dir.path / "out";
+    fs::create_directories(out);
+
+    const TransferResult result = extract(dir.path / "overlap.zip", {"one", "two"}, out);
+    CHECK(result.refused.contains("two entries share their bytes"));
+    CHECK(result.files_done == 0);
+    CHECK(result.placed.empty());
+    CHECK(names_in(out).empty());
+    CHECK(no_staging(out));
+}
