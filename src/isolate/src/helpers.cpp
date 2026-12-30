@@ -242,7 +242,7 @@ std::optional<Helpers::Helper> Helpers::spawn() const {
     return Helper{.pid = child.pid, .socket = ours, .alive = alive[0], .idle_since = {}};
 }
 
-std::optional<Helpers::Helper> Helpers::take() {
+std::optional<Helpers::Helper> Helpers::take(const std::function<bool()>& stopped) {
     std::unique_lock lock{mutex_};
     while (true) {
         // Idle ones that left meanwhile (their idle time) are let go of here.
@@ -272,7 +272,23 @@ std::optional<Helpers::Helper> Helpers::take() {
             }
             return started;
         }
-        freed_.wait(lock);
+        if (!stopped) {
+            freed_.wait(lock);
+            continue;
+        }
+        // Nothing wakes a request that is no longer wanted, so while it waits it asks every 50 ms,
+        // without the lock: stopped is the caller's.
+        const bool ready = freed_.wait_for(lock, std::chrono::milliseconds{50}, [&] {
+            return !idle_.empty() || count_ < options_.max_helpers;
+        });
+        lock.unlock();
+        if (stopped()) {
+            if (ready) {
+                freed_.notify_one();
+            }
+            return std::nullopt;
+        }
+        lock.lock();
     }
 }
 
@@ -359,12 +375,16 @@ bool Helpers::run(std::span<const std::byte> request, std::span<const int> fds,
     // Twice at most: a helper that had just left gets the request again in a new one.
     for (int attempt = 0; attempt < 2; ++attempt) {
         const Clock::time_point asked = Clock::now();
-        const std::optional<Helper> helper = take();
+        const std::optional<Helper> helper = take(stopped);
         const Clock::time_point taken = Clock::now();
         if (!helper) {
-            why = options_.program.empty() ? core::translatable("nordend-preview not found")
-                                           : core::trf("the preview helper could not start: {}",
-                                                       options_.program.string());
+            if (stopped && stopped()) {
+                why = "stopped";
+            } else {
+                why = options_.program.empty() ? core::translatable("nordend-preview not found")
+                                               : core::trf("the preview helper could not start: {}",
+                                                           options_.program.string());
+            }
             return false;
         }
         protocol::Packet reply;
@@ -824,8 +844,11 @@ public:
         // Twice at most: a helper that had just left gets the request again in a new one.
         for (int attempt = 0; attempt < 2; ++attempt) {
             if (!helper_) {
-                helper_ = helpers_->take();
+                helper_ = helpers_->take(stopped_);
                 if (!helper_) {
+                    if (stopped_ && stopped_()) {
+                        why = "stopped";
+                    }
                     break;
                 }
             }
