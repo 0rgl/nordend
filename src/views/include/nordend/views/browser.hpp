@@ -1980,8 +1980,12 @@ private:
         std::vector<std::filesystem::path> archives;
         std::size_t next{0};
         std::size_t extracted{0};
+        std::size_t files_done{0};
+        std::uint64_t bytes_done{0};
+        std::size_t renamed{0};
         bool listing{false};
         bool stopped{false};
+        bool any_cancelled{false};
         bool submitted_any{false};
         std::optional<fs::TransferId> current_transfer{};
         core::CancelToken list_cancel{};
