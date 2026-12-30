@@ -419,7 +419,9 @@ README's [What's next](../README.md#whats-next).
   - when operations took 10 seconds or more and the window is not the active one, a desktop
     notification says that they finished, and whether something needs a look (an error or a
     warning). It names no files, folders or servers, because it may be seen on the lock screen,
-    and nothing is shown after a cancel.
+    and nothing is shown after a cancel. A click on it raises the window and shows the folder where
+    things arrived, with them selected; after a move to the trash or a delete it only raises the
+    window.
     Several operations in the queue get one notification, after the last. `[notifications]
     long_operations = false` (read live, and in Settings as "When a long operation ends") turns
     it off;

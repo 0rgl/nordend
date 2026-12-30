@@ -4,6 +4,23 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-30 — A click on the notification shows the result
+
+**Done**
+- Clicking the notification about a long operation raises the window and shows the folder where
+  things arrived, with them selected. After a move to the trash or a delete it only raises the
+  window.
+- A tab that already shows the folder is used. A selection changed since the operation started is
+  left alone, and names that are gone by then are left out.
+- The folder is looked at off the window's thread. If the user presses a key or a button before a
+  slow disk answers, nothing switches, so a Delete cannot land on other files.
+- The connection to the bus closes half a second after the window becomes active, because some
+  compositors activate the window before the click is reported.
+- A click counts only when it comes from the server that showed the notification. The text still
+  names no files, folders or servers.
+
+---
+
 ## 2026-12-30 — Extract Here on several archives
 
 **Done**
