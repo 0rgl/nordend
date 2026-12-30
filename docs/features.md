@@ -844,9 +844,11 @@ README's [What's next](../README.md#whats-next).
   not list archives on a network share, nor a tar.gz over 3 GiB, by itself, because that can take
   minutes; Quick Look and opening it do, and stop as soon as you close them.
   Extracting: Ctrl+C inside an archive and Ctrl+V anywhere (or a drag into Nordend) extracts,
-  "Extract Here" in an archive's menu puts it next to it (in a folder named after it when it holds
-  more than one item), and Enter on a file inside opens it from a private, read-only copy, deleted
-  after a day unless something in its folder has changed. Nordend makes
+  "Extract Here" in the menu of one or more selected archives puts the contents next to each (in a
+  folder named after it when it holds more than one item), and Enter on a file inside opens it from
+  a private, read-only copy, deleted after a day unless something in its folder has changed. With
+  several archives one Ctrl+Z undoes all of them, and one that cannot be read does not stop the
+  others. Nordend makes
   every file itself in a hidden folder where nothing can lead out (no `..`, no link followed), and
   moves the items in only when all is written, never over anything ("x 2"); setuid bits are
   dropped, a program keeps its execute bits for a terminal but carries `user.xdg.origin.url`
