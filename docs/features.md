@@ -20,6 +20,9 @@ README's [What's next](../README.md#whats-next).
   compositor's title bar instead).
 - One window thread, a pool of workers for everything that touches the disk, and **zero CPU when
   nothing moves**: no frame is drawn unless something changed (0 ticks in 30 s, measured).
+- The folder Nordend starts in is read while the window is still being made, so the first frame
+  already shows files. Folders on network shares, phones and removable disks are read once the window
+  is up.
 
 ## Three views of the same folder
 

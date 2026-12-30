@@ -42,6 +42,7 @@
 #include "nordend/core/spawn.hpp"
 #include "nordend/core/worker_pool.hpp"
 #include "nordend/engines/engines.hpp"
+#include "nordend/fs/directory_model.hpp"
 #include "nordend/fs/directory_watcher.hpp"
 #include "nordend/fs/mime.hpp"
 #include "nordend/fs/places.hpp"
@@ -705,6 +706,55 @@ int main(int argc, char** argv) {
             loop.quit(0);
         });
 
+        // How Nordend was left (ROADMAP 7.5a). Loaded before Wayland/EGL so the startup folder
+        // can begin watching and reading in parallel with display and font initialization.
+        // The file chooser keeps its own (picker.toml beside it): its folder and view are not
+        // Nordend's, and the first time it shows the grid.
+        const std::filesystem::path main_state_path = views::default_state_path();
+        std::filesystem::path picker_state_path = main_state_path;
+        if (!picker_state_path.empty()) {
+            picker_state_path.replace_filename("picker.toml");
+        }
+        const std::filesystem::path& state_path = pick ? picker_state_path : main_state_path;
+        const std::filesystem::path& other_state_path = pick ? main_state_path : picker_state_path;
+        views::StateResult remembered = views::load_state(state_path);
+        for (const std::string& problem : remembered.problems) {
+            log::warn("state: {}", problem);
+        }
+        const views::State other_state =
+            other_state_path.empty() ? views::State{} : views::load_state(other_state_path).state;
+        remembered.state.extra_trashes =
+            views::merge_extra_trashes(remembered.state.extra_trashes, other_state.extra_trashes);
+        const views::State on_disk = remembered.state;  // what a write merges against
+        if (std::error_code missing; pick && !std::filesystem::exists(state_path, missing)) {
+            remembered.state.mode = views::State::Mode::grid;
+        }
+
+        std::shared_ptr<const fs::MimeDatabase> mime;
+        if (!test_scene) {
+            mime = fs::MimeDatabase::load();
+        }
+        views::StartupPreload preload_plan;
+        if (normal_window) {
+            std::error_code cwd_error;
+            const std::filesystem::path cwd = (!start_dir.empty() && !start_dir.is_absolute())
+                                                  ? std::filesystem::current_path(cwd_error)
+                                                  : std::filesystem::path{};
+            const char* home = std::getenv("HOME");  // NOLINT(concurrency-mt-unsafe): one thread
+            preload_plan = views::plan_startup_preload(
+                start_dir, remembered.state, config.view.per_folder, mime.get(),
+                cwd_error ? std::filesystem::path{} : cwd,
+                home != nullptr ? std::filesystem::path{home} : std::filesystem::path{},
+                fs::read_proc_file("/proc/self/mountinfo"));
+        }
+
+        core::WorkerPool pool{loop};
+        fs::DirectoryWatcher watcher{loop};
+        if (!preload_plan.directory.empty()) {
+            fs::DirectoryModel::preload(pool, watcher, std::move(preload_plan.directory),
+                                        {.mime = mime}, preload_plan.order);
+        }
+
         ui::Display display;
         startup.mark("display");
         ui::EglContext egl{display};
@@ -732,28 +782,6 @@ int main(int argc, char** argv) {
         portal = std::make_unique<platform::DesktopPortal>(loop, follow_desktop);
         follow_desktop();
         startup.mark("portal");
-        // How Nordend was left (ROADMAP 7.5a).
-        // The file chooser keeps its own (picker.toml beside it): its folder and view are not
-        // Nordend's, and the first time it shows the grid.
-        const std::filesystem::path main_state_path = views::default_state_path();
-        std::filesystem::path picker_state_path = main_state_path;
-        if (!picker_state_path.empty()) {
-            picker_state_path.replace_filename("picker.toml");
-        }
-        const std::filesystem::path& state_path = pick ? picker_state_path : main_state_path;
-        const std::filesystem::path& other_state_path = pick ? main_state_path : picker_state_path;
-        views::StateResult remembered = views::load_state(state_path);
-        for (const std::string& problem : remembered.problems) {
-            log::warn("state: {}", problem);
-        }
-        const views::State other_state =
-            other_state_path.empty() ? views::State{} : views::load_state(other_state_path).state;
-        remembered.state.extra_trashes =
-            views::merge_extra_trashes(remembered.state.extra_trashes, other_state.extra_trashes);
-        const views::State on_disk = remembered.state;  // what a write merges against
-        if (std::error_code missing; pick && !std::filesystem::exists(state_path, missing)) {
-            remembered.state.mode = views::State::Mode::grid;
-        }
         std::string window_title = "Nordend";
         if (!pick_args.title.empty()) {
             window_title = pick_args.title;
@@ -813,7 +841,6 @@ int main(int argc, char** argv) {
         display.attach(loop);
         seat.attach(loop);
 
-        core::WorkerPool pool{loop};
         // Pictures are made by the engines in their cages (ROADMAP 2b, 3a), never here.
         {
             auto registry = std::make_shared<const engines::Registry>(
@@ -832,7 +859,6 @@ int main(int argc, char** argv) {
             update_icon();
         });
         update_icon();
-        fs::DirectoryWatcher watcher{loop};
         ui::IconSet icons{fonts};
         ui::Activation activation{display, loop};
         ui::Clipboard clipboard{display, loop};  // before the browser that uses it
@@ -1015,7 +1041,6 @@ int main(int argc, char** argv) {
             keeper.note(state);
         };
         if (!test_scene) {
-            const std::shared_ptr<const fs::MimeDatabase> mime = fs::MimeDatabase::load();
             thumbnail_cache =
                 std::make_shared<thumbs::Cache>(thumbs::default_root(), "nordend-" NORDEND_VERSION);
             thumbnail_cache->set_skipped(thumbnail_skips(config.thumbnails, homes));
@@ -1266,6 +1291,7 @@ int main(int argc, char** argv) {
                 columns->split_first_tab();
                 keeper.opened_without_tabs();
             }
+            watcher.drop_preload();
             memory_lines = [&columns] { return columns->memory_lines(); };
         }
         // The sidebar's places, kept current as things are mounted and bookmarked (ROADMAP 5.9),

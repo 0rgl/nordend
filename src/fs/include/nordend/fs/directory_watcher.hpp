@@ -52,13 +52,31 @@ public:
     DirectoryWatcher& operator=(DirectoryWatcher&&) = delete;
 
     using Ready = std::function<void(std::error_code error)>;
+    // Optional hook invoked on the probe lane thread immediately after inotify_add_watch returns.
+    using AfterAdd = std::function<void(std::error_code error)>;
 
     // Starts watching a directory and returns its id at once; ready(error) follows on the loop
     // thread, the handler already in place when error is empty. Errors: ENOENT, EACCES, ENOTDIR,
     // ENOSPC when the per-user watch limit is reached, EMFILE when there was no inotify instance
     // left for this watcher (said once in the log). ready is not called after unwatch(id). The
     // same directory may be watched more than once.
-    WatchId watch(std::filesystem::path directory, Handler handler, Ready ready = {});
+    WatchId watch(std::filesystem::path directory, Handler handler, Ready ready = {},
+                  AfterAdd after_add = {});
+
+    // Replaces handler (and ready, if still pending) for an active or pending watch without
+    // removing the kernel watch. Returns false if id is unknown.
+    bool rebind(WatchId id, Handler handler, Ready ready = {});
+
+    // An early directory read started before its DirectoryModel exists, keyed by path.
+    struct Preload {
+        std::filesystem::path path;
+        std::shared_ptr<void> state;
+        std::function<void()> cancel;
+    };
+
+    void set_preload(Preload preload);
+    [[nodiscard]] std::shared_ptr<void> take_preload(const std::filesystem::path& path);
+    void drop_preload();
 
     // Runs work(token) on the thread of path's mount and done(result) on the loop thread: any
     // other look at a path that may hang (whether a folder is still there).
@@ -102,16 +120,27 @@ private:
         std::filesystem::path directory;
         Handler handler;
         Ready ready;
+        AfterAdd after_add;
         std::uint64_t since;  // removals_count_ when its add was sent
+        // Events read after this watch's add() was sent, keyed by kernel watch descriptor.
+        std::unordered_map<int, std::vector<DirectoryEvent>>
+            early{};  // NOLINT(readability-redundant-member-init): GCC's
+                      // -Wmissing-field-initializers
+        // Descriptors that saw IN_UNMOUNT while pending (never retried by path).
+        std::vector<int> unmounted{};  // NOLINT(readability-redundant-member-init)
+        bool overflow{false};
+        bool retried{false};
     };
 
     bool start();  // the inotify instance and its source; false without one
     void on_readable();
     void add(WatchId id);  // pending_[id]'s kernel watch, on its mount's thread
-    void added(WatchId id, int descriptor, std::error_code error);
+    void added(WatchId id, int descriptor, std::error_code error,
+               const std::filesystem::path& directory);
     // Removes a kernel watch, noted while watches are being added: inotify gives an added watch
     // the descriptor of the same folder's, which may be the one removed.
     void remove(int descriptor);
+    void release_spared();   // frees descriptors kept for pending watches that no longer wait
     void forget_removals();  // those no pending watch was sent before
 
     core::EventLoop& loop_;
@@ -123,11 +152,14 @@ private:
     std::unordered_map<int, std::vector<Subscriber>> by_descriptor_;
     std::unordered_map<WatchId, int> descriptor_of_;
     std::unordered_map<WatchId, Pending> pending_;
+    // Watch descriptors kept alive for another pending watch on the same path.
+    std::unordered_map<int, std::filesystem::path> spared_;
     std::vector<std::pair<std::uint64_t, int>> removals_;  // number, descriptor
     std::uint64_t removals_count_{0};
     std::shared_ptr<const Instance> instance_;  // fd_'s, null without one
     std::shared_ptr<bool> alive_{std::make_shared<bool>(true)};
     std::unique_ptr<ProbeLanes> probes_;
+    std::optional<Preload> preload_;
 };
 
 }  // namespace nordend::fs

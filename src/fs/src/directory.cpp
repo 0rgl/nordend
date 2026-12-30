@@ -287,9 +287,11 @@ private:
 };
 
 // Entries read and not taken by the loop thread yet. Merging a chunk goes through the whole list,
-// so those that arrive while the loop is busy are merged as one.
+// so those that arrive while the loop is busy are merged as one, keeping sort order when sorted.
 class Arrived {
 public:
+    explicit Arrived(std::optional<SortOrder> order = std::nullopt) : order_{order} {}
+
     // True when the loop has to be told: nothing was waiting for it.
     bool add(std::vector<Entry> chunk) {
         const std::scoped_lock lock{mutex_};
@@ -297,8 +299,12 @@ public:
             entries_ = std::move(chunk);
             return true;
         }
+        const auto middle = static_cast<std::ptrdiff_t>(entries_.size());
         entries_.insert(entries_.end(), std::make_move_iterator(chunk.begin()),
                         std::make_move_iterator(chunk.end()));
+        if (order_) {
+            std::ranges::inplace_merge(entries_, entries_.begin() + middle, *order_);
+        }
         return false;
     }
 
@@ -309,6 +315,7 @@ public:
 
 private:
     std::mutex mutex_;
+    std::optional<SortOrder> order_;
     std::vector<Entry> entries_;
 };
 
@@ -338,6 +345,7 @@ ReadResult read_directory(const std::filesystem::path& path, const core::CancelT
     result.phone_root = result.phone && is_phone_root(mounts, path);
     result.gvfs_share = is_gvfs_share_path(mounts, path);
     result.writable = !result.phone && faccessat(dir_fd, ".", W_OK, AT_EACCESS) == 0;
+    const std::optional<SortOrder>& order = options.sort_order;
     std::atomic<std::size_t> count{0};
     const auto deliver = [&](std::vector<Entry> chunk) {
         if (!chunk.empty() && !token.cancelled()) {
@@ -371,6 +379,12 @@ ReadResult read_directory(const std::filesystem::path& path, const core::CancelT
             }
         }
         chunk.resize(kept);
+        if (chunk.empty() || token.cancelled()) {
+            return;
+        }
+        if (order) {
+            std::ranges::sort(chunk, *order);
+        }
         deliver(std::move(chunk));
     };
     std::optional<SharedChunks> shared;
@@ -393,7 +407,11 @@ ReadResult read_directory(const std::filesystem::path& path, const core::CancelT
         if (shared) {
             shared->add(std::exchange(chunk, {}));
         } else {
-            deliver(std::exchange(chunk, {}));
+            std::vector<Entry> ready = std::exchange(chunk, {});
+            if (order) {
+                std::ranges::sort(ready, *order);
+            }
+            deliver(std::move(ready));
         }
         chunk_size = std::min(chunk_size * 2, std::max(options.max_chunk, chunk_size));
         chunk.reserve(chunk_size);
@@ -439,7 +457,12 @@ ReadResult read_directory(const std::filesystem::path& path, const core::CancelT
             add(std::move(name));
         }
     }
-    deliver(std::move(chunk));
+    if (!chunk.empty() && !token.cancelled()) {
+        if (order) {
+            std::ranges::sort(chunk, *order);
+        }
+        deliver(std::move(chunk));
+    }
     result.count = count;
     return result;
 }
@@ -527,16 +550,18 @@ Subfolders read_subfolders(const std::filesystem::path& path, const core::Cancel
     return result;
 }
 
-core::CancelToken load_directory(core::WorkerPool& pool, std::filesystem::path path,
-                                 std::function<void(std::vector<Entry> chunk)> on_chunk,
-                                 std::function<void(const ReadResult& result)> on_done,
-                                 ReadOptions options) {
-    options.pool = &pool;
-    return pool.submit_streaming(
-        core::Priority::visible,
-        [path = std::move(path), options](const core::CancelToken& token, auto& emit) {
-            const auto arrived = std::make_shared<Arrived>();
-            return read_directory(path, token, options, [&](std::vector<Entry> chunk) {
+bool load_directory(const core::WorkerPool::Handle& pool, core::CancelToken token,
+                    std::filesystem::path path,
+                    std::function<void(std::vector<Entry> chunk)> on_chunk,
+                    std::function<void(const ReadResult& result)> on_done, ReadOptions options) {
+    return pool.post_streaming(
+        core::Priority::visible, std::move(token),
+        [path = std::move(path), options = std::move(options)](
+            const core::CancelToken& cancel, auto& emit, core::WorkerPool& live_pool) {
+            ReadOptions opts = options;
+            opts.pool = &live_pool;
+            const auto arrived = std::make_shared<Arrived>(opts.sort_order);
+            return read_directory(path, cancel, opts, [&](std::vector<Entry> chunk) {
                 if (arrived->add(std::move(chunk))) {
                     emit(arrived);
                 }
@@ -546,6 +571,16 @@ core::CancelToken load_directory(core::WorkerPool& pool, std::filesystem::path p
             on_chunk(arrived->take());
         },
         [on_done = std::move(on_done)](const ReadResult& result) { on_done(result); });
+}
+
+core::CancelToken load_directory(core::WorkerPool& pool, std::filesystem::path path,
+                                 std::function<void(std::vector<Entry> chunk)> on_chunk,
+                                 std::function<void(const ReadResult& result)> on_done,
+                                 ReadOptions options) {
+    core::CancelToken token;
+    static_cast<void>(load_directory(pool.handle(), token, std::move(path), std::move(on_chunk),
+                                     std::move(on_done), std::move(options)));
+    return token;
 }
 
 }  // namespace nordend::fs

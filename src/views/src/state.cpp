@@ -25,6 +25,9 @@
 #include "nordend/core/file.hpp"
 #include "nordend/core/log.hpp"
 #include "nordend/core/utf8.hpp"
+#include "nordend/fs/measure.hpp"
+#include "nordend/fs/search.hpp"
+#include "nordend/fs/trash.hpp"
 
 namespace nordend::views {
 namespace {
@@ -1037,5 +1040,100 @@ void StateKeeper::flush() {
 }
 
 void StateKeeper::opened_without_tabs() { file_->forget_tabs(); }
+
+bool is_restorable_folder(const std::filesystem::path& folder) {
+    return !folder.empty() && !fs::is_trash(folder) && !fs::is_search(folder);
+}
+
+bool columns_unfold_from_root(State::Mode mode, const std::filesystem::path& folder,
+                              const std::filesystem::path& root) {
+    if (mode != State::Mode::columns || root.empty() || fs::is_search(folder)) {
+        return false;
+    }
+    const std::filesystem::path relative = folder.lexically_relative(root);
+    return !relative.empty() && *relative.begin() != "..";
+}
+
+RestoredTabs restorable_tabs(std::span<const State::Tab> tabs, std::size_t shown) {
+    RestoredTabs out;
+    out.tabs.reserve(tabs.size());
+    for (std::size_t i = 0; i < tabs.size(); ++i) {
+        if (!is_restorable_folder(tabs[i].folder)) {
+            continue;
+        }
+        if (i == shown) {
+            out.shown = out.tabs.size();
+        }
+        out.tabs.push_back(&tabs[i]);
+    }
+    return out;
+}
+
+StartupPreload plan_startup_preload(const std::filesystem::path& start_dir, const State& state,
+                                    bool per_folder, const fs::MimeDatabase* mime,
+                                    const std::filesystem::path& cwd,
+                                    const std::filesystem::path& home, std::string_view mountinfo) {
+    std::filesystem::path raw;
+    std::filesystem::path view_folder;
+    bool from_saved_tab = false;
+    if (!start_dir.empty()) {
+        if (start_dir.native().contains("://") || fs::is_trash(start_dir) ||
+            fs::is_search(start_dir)) {
+            return {};
+        }
+        if (start_dir.is_absolute()) {
+            raw = start_dir;
+        } else {
+            if (cwd.empty() || !cwd.is_absolute()) {
+                return {};
+            }
+            raw = cwd / start_dir;
+        }
+    } else if (const RestoredTabs restored = restorable_tabs(state.tabs, state.shown_tab);
+               !restored.tabs.empty()) {
+        from_saved_tab = true;
+        const State::Tab& tab = *restored.tabs[restored.shown];
+        const bool use_split =
+            tab.split && tab.split_active && is_restorable_folder(tab.split->folder);
+        const std::filesystem::path& folder = use_split ? tab.split->folder : tab.folder;
+        const std::filesystem::path& root = use_split ? tab.split->root : tab.root;
+        State::Mode mode = use_split ? tab.split->mode : tab.mode;
+        if (per_folder) {
+            if (const State::FolderView* fv = state.folder_views.find(folder)) {
+                mode = fv->mode;
+            }
+        }
+        view_folder = folder;
+        raw = columns_unfold_from_root(mode, folder, root) ? root : folder;
+    } else {
+        raw = home.empty() ? std::filesystem::path{"/"} : home;
+    }
+
+    std::filesystem::path target;
+    if (from_saved_tab) {
+        if (!fs::is_fast_local_path(mountinfo, raw)) {
+            return {};
+        }
+        // Browser::restore_tabs opens saved tab paths verbatim without touching disk up front.
+        target = std::move(raw);
+    } else {
+        target = fs::resolve_fast_local_path(mountinfo, raw);
+        if (target.empty()) {
+            return {};
+        }
+    }
+    fs::SortOrder order{.key = state.sort_key,
+                        .descending = state.sort_descending,
+                        .directories_first = true,
+                        .mime = mime};
+    if (per_folder) {
+        const std::filesystem::path& key = view_folder.empty() ? target : view_folder;
+        if (const State::FolderView* fv = state.folder_views.find(key)) {
+            order.key = fv->sort_key;
+            order.descending = fv->sort_descending;
+        }
+    }
+    return {.directory = std::move(target), .order = order};
+}
 
 }  // namespace nordend::views

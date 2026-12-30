@@ -12,6 +12,7 @@
 #include "nordend/core/worker_pool.hpp"
 #include "nordend/fs/entry.hpp"
 #include "nordend/fs/mime.hpp"
+#include "nordend/fs/sort.hpp"
 #include "nordend/fs/storage_kind.hpp"
 
 namespace nordend::fs {
@@ -36,6 +37,8 @@ struct ReadOptions {
     core::WorkerPool* pool{nullptr};
     std::size_t share_after{1024};
     StorageKind (*storage)(const std::filesystem::path& path){storage_kind};  // tests: another
+    // When set, each chunk is sorted on its worker before delivery.
+    std::optional<SortOrder> sort_order{};  // NOLINT(readability-redundant-member-init)
 };
 
 struct ReadResult {
@@ -83,11 +86,18 @@ Subfolders read_subfolders(const std::filesystem::path& path, const core::Cancel
                            std::size_t limit);
 
 // read_directory on a worker: on_chunk and on_done run on the loop thread, on_done last; chunks
-// that wait for the loop together come as one. Cancel the
-// returned token to stop; nothing more is delivered after that.
+// that wait for the loop together come as one. Cancel the returned token to stop; nothing more is
+// delivered after that.
 core::CancelToken load_directory(core::WorkerPool& pool, std::filesystem::path path,
                                  std::function<void(std::vector<Entry> chunk)> on_chunk,
                                  std::function<void(const ReadResult& result)> on_done,
                                  ReadOptions options = {});
+
+// Off-loop overload of load_directory using a weak WorkerPool::Handle and caller-owned CancelToken.
+bool load_directory(const core::WorkerPool::Handle& pool, core::CancelToken token,
+                    std::filesystem::path path,
+                    std::function<void(std::vector<Entry> chunk)> on_chunk,
+                    std::function<void(const ReadResult& result)> on_done,
+                    ReadOptions options = {});
 
 }  // namespace nordend::fs

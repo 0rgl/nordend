@@ -64,7 +64,7 @@ public:
     Folder(core::EventLoop& loop, core::WorkerPool& pool, fs::DirectoryWatcher& watcher,
            std::shared_ptr<const fs::MimeDatabase> mime, std::filesystem::path directory,
            std::function<void()> redraw, bool show_hidden = true, fs::Listing::Only only = {},
-           std::filesystem::path mount_table = "/proc/self/mountinfo");
+           std::filesystem::path mount_table = "/proc/self/mountinfo", fs::SortOrder order = {});
 
     ~Folder();
 

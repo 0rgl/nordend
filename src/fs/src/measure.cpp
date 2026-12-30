@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -26,7 +27,9 @@
 #include "nordend/core/i18n.hpp"
 #include "nordend/fs/parallel_walk.hpp"
 #include "nordend/fs/places.hpp"
+#include "nordend/fs/search.hpp"
 #include "nordend/fs/storage_kind.hpp"
+#include "nordend/fs/trash.hpp"
 
 namespace nordend::fs {
 namespace {
@@ -266,10 +269,26 @@ bool has_phone_mount_hint(std::string_view mountinfo) {
                                [&](std::string_view type) { return mountinfo.contains(type); });
 }
 
-// Resolves local symlinks in path without lstat'ing across network or FUSE mounts. Returns empty
-// on symlink loop or unreadable link.
+bool is_fast_local_mount(std::string_view type, std::string_view target) {
+    if (target.empty() || target.front() != '/' || target.contains("://") ||
+        target == "/run/media" || target.starts_with("/run/media/") || target == "/media" ||
+        target.starts_with("/media/") || type.empty()) {
+        return false;
+    }
+    return !is_remote_mount_type(type) && !is_removable_fs_type(type) && type != "autofs" &&
+           type != "fuse" && type != "fuseblk" && !type.starts_with("fuse.");
+}
+
+bool is_fast_local_mount(const NormalizedMount* mount, std::string_view target) {
+    return mount != nullptr && is_fast_local_mount(mount->type, target);
+}
+
+// Resolves local symlinks in path without lstat'ing across network or FUSE mounts. When
+// fast_local_only is true, uses readlink alone and rejects any component landing outside fixed
+// non-FUSE local mounts. Returns empty on symlink loop, rejected mount, or unreadable link.
 std::string resolve_local_path(std::span<const NormalizedMount> mounts,
-                               const std::filesystem::path& path, bool follow_last) {
+                               const std::filesystem::path& path, bool follow_last,
+                               bool fast_local_only = false) {
     constexpr int kMaxLinkSteps = 40;
     constexpr std::size_t kMaxPending = 4096;
     const auto push_parts = [](std::vector<std::string>& pending, const std::filesystem::path& p) {
@@ -296,45 +315,72 @@ std::string resolve_local_path(std::span<const NormalizedMount> mounts,
     }
     int steps = 0;
     bool missing = false;
+    std::array<char, 4096> link_buf{};
     while (!pending.empty()) {
         std::string part = std::move(pending.back());
         pending.pop_back();
         if (part == "..") {
             cur = cur.parent_path();
             missing = false;
+            if (fast_local_only &&
+                !is_fast_local_mount(deepest_mount(mounts, cur.native()), cur.native())) {
+                return {};
+            }
             continue;
         }
         const std::filesystem::path parent = cur;
         cur /= part;
+        const NormalizedMount* const mount = deepest_mount(mounts, cur.native());
+        if (fast_local_only && !is_fast_local_mount(mount, cur.native())) {
+            return {};
+        }
         if (missing || (!follow_last && pending.empty())) {
             continue;
         }
-        const NormalizedMount* const mount = deepest_mount(mounts, cur.native());
-        if (mount != nullptr && is_remote_mount_type(mount->type)) {
-            // Never lstat across a network or FUSE mount.
-            continue;
-        }
-        struct stat info{};
-        if (::lstat(cur.c_str(), &info) != 0) {
-            missing = true;
-            continue;
-        }
-        if (S_ISLNK(info.st_mode)) {
-            if (++steps > kMaxLinkSteps) {
+        std::filesystem::path target;
+        if (fast_local_only) {
+            const ssize_t length = ::readlink(cur.c_str(), link_buf.data(), link_buf.size());
+            if (length < 0) {
+                if (errno != EINVAL) {
+                    missing = true;
+                }
+                continue;
+            }
+            if (static_cast<std::size_t>(length) >= link_buf.size()) {
                 return {};
+            }
+            target = std::string_view{link_buf.data(), static_cast<std::size_t>(length)};
+        } else {
+            if (mount != nullptr && is_remote_mount_type(mount->type)) {
+                continue;  // never lstat across a network or FUSE mount
+            }
+            struct stat info{};
+            if (::lstat(cur.c_str(), &info) != 0) {
+                missing = true;
+                continue;
+            }
+            if (!S_ISLNK(info.st_mode)) {
+                continue;
             }
             std::error_code error;
-            const std::filesystem::path target = std::filesystem::read_symlink(cur, error);
-            if (error || target.empty()) {
-                return {};
-            }
-            cur = target.is_absolute() ? std::filesystem::path{"/"} : parent;
-            if (!push_parts(pending, target)) {
+            target = std::filesystem::read_symlink(cur, error);
+            if (error) {
                 return {};
             }
         }
+        if (target.empty() || ++steps > kMaxLinkSteps) {
+            return {};
+        }
+        cur = target.is_absolute() ? std::filesystem::path{"/"} : parent;
+        if (!push_parts(pending, target)) {
+            return {};
+        }
     }
-    return normalize_path_text(cur);
+    std::string result = normalize_path_text(cur);
+    if (fast_local_only && !is_fast_local_mount(deepest_mount(mounts, result), result)) {
+        return {};
+    }
+    return result;
 }
 
 }  // namespace
@@ -379,6 +425,33 @@ std::filesystem::path resolve_local_path(std::string_view mountinfo,
             {.point = normalize_path_text(entry.point), .type = std::move(entry.type)});
     }
     const std::string resolved = resolve_local_path(mounts, path, follow_last);
+    return resolved.empty() ? std::filesystem::path{} : std::filesystem::path{resolved};
+}
+
+bool is_fast_local_path(std::string_view mountinfo, const std::filesystem::path& path) {
+    if (path.empty() || !path.is_absolute() || path.native().contains("://") || is_trash(path) ||
+        is_search(path)) {
+        return false;
+    }
+    const std::string target = normalize_path_text(path);
+    return is_fast_local_mount(mount_type_at(mountinfo, target), target);
+}
+
+std::filesystem::path resolve_fast_local_path(std::string_view mountinfo,
+                                              const std::filesystem::path& path) {
+    if (path.empty() || !path.is_absolute() || path.native().contains("://") || is_trash(path) ||
+        is_search(path)) {
+        return {};
+    }
+    std::vector<NormalizedMount> mounts;
+    for (MountEntry& entry : every_mount(mountinfo)) {
+        mounts.push_back(
+            {.point = normalize_path_text(entry.point), .type = std::move(entry.type)});
+    }
+    if (mounts.empty()) {
+        return {};
+    }
+    const std::string resolved = resolve_local_path(mounts, path, true, true);
     return resolved.empty() ? std::filesystem::path{} : std::filesystem::path{resolved};
 }
 

@@ -384,6 +384,140 @@ TEST_CASE("load_directory: chunks on the loop thread, then done, into a sorted L
     CHECK(listing.entries().back().name == "IMG_299.ORF");
 }
 
+TEST_CASE("load_directory: sorted chunks stay complete and ordered when stalled or drained live") {
+    static constexpr std::size_t kCount = 1200;
+    const TempDir dir;
+    for (std::size_t i = 0; i < kCount; ++i) {
+        dir.write(std::format("item_{}.txt", i), std::string(i % 37, 'x'));
+    }
+
+    const auto check_complete = [](const Listing& listing, const nordend::fs::SortOrder& order) {
+        REQUIRE(listing.entries().size() == kCount);
+        CHECK(std::ranges::is_sorted(listing.entries(), order));
+        std::set<std::string> seen;
+        for (const Entry& entry : listing.entries()) {
+            seen.insert(entry.name);
+        }
+        CHECK(seen.size() == kCount);
+    };
+
+    // Case 1: event loop stays idle for the entire read so all chunks coalesce in Arrived.
+    {
+        EventLoop loop;
+        loop.add_timer(10s, 0ms, [&loop] {
+            FAIL_CHECK("event loop watchdog fired");
+            loop.quit(-1);
+        });
+        WorkerPool pool{loop, 4};
+        const nordend::fs::SortOrder order{.key = nordend::fs::SortKey::name};
+        Listing listing{order};
+        int chunks = 0;
+        bool saw_empty = false;
+        bool all_sorted = true;
+        bool done = false;
+        bool chunk_after_done = false;
+
+        load_directory(
+            pool, dir.path,
+            [&](std::vector<Entry> chunk) {
+                ++chunks;
+                saw_empty = saw_empty || chunk.empty();
+                all_sorted = all_sorted && std::ranges::is_sorted(chunk, order);
+                chunk_after_done = chunk_after_done || done;
+                listing.add(std::move(chunk), &order);
+            },
+            [&](const ReadResult& result) {
+                done = true;
+                CHECK_FALSE(result.error);
+                CHECK(result.count == kCount);
+                loop.quit(0);
+            },
+            {.first_chunk = 16,
+             .max_chunk = 32,
+             .share_after = 16,
+             .storage = solid,
+             .sort_order = order});
+
+        // Hold all worker threads in lower-priority barrier jobs so the higher-priority load has
+        // finished before the loop starts taking chunks.
+        const std::size_t threads = pool.thread_count();
+        auto reached = std::make_shared<std::atomic<std::size_t>>(0);
+        auto all_idle = std::make_shared<std::promise<void>>();
+        auto release = std::make_shared<std::promise<void>>();
+        const std::shared_future<void> released = release->get_future().share();
+        for (std::size_t t = 0; t < threads; ++t) {
+            static_cast<void>(pool.submit(
+                nordend::core::Priority::prefetch,
+                [reached, threads, all_idle, released](const CancelToken&) {
+                    if (reached->fetch_add(1) + 1 == threads) {
+                        all_idle->set_value();
+                    }
+                    released.wait();
+                    return 0;
+                },
+                [](int) {}));
+        }
+        all_idle->get_future().wait();
+        release->set_value();
+
+        CHECK(loop.run() == 0);
+        CHECK(done);
+        CHECK(chunks == 1);
+        CHECK_FALSE(saw_empty);
+        CHECK(all_sorted);
+        CHECK_FALSE(chunk_after_done);
+        check_complete(listing, order);
+    }
+
+    // Case 2: event loop drains chunks concurrently with multi-threaded chunk sorting and merging.
+    const std::vector<nordend::fs::SortOrder> orders{
+        {.key = nordend::fs::SortKey::name},
+        {.key = nordend::fs::SortKey::size, .descending = true},
+    };
+    for (const nordend::fs::SortOrder& order : orders) {
+        for (int round = 0; round < 3; ++round) {
+            EventLoop loop;
+            loop.add_timer(10s, 0ms, [&loop] {
+                FAIL_CHECK("event loop watchdog fired");
+                loop.quit(-1);
+            });
+            WorkerPool pool{loop, 4};
+            Listing listing{order};
+            bool saw_empty = false;
+            bool all_sorted = true;
+            bool done = false;
+            bool chunk_after_done = false;
+
+            load_directory(
+                pool, dir.path,
+                [&](std::vector<Entry> chunk) {
+                    saw_empty = saw_empty || chunk.empty();
+                    all_sorted = all_sorted && std::ranges::is_sorted(chunk, order);
+                    chunk_after_done = chunk_after_done || done;
+                    listing.add(std::move(chunk), &order);
+                },
+                [&](const ReadResult& result) {
+                    done = true;
+                    CHECK_FALSE(result.error);
+                    CHECK(result.count == kCount);
+                    loop.quit(0);
+                },
+                {.first_chunk = 8,
+                 .max_chunk = 32,
+                 .share_after = 8,
+                 .storage = solid,
+                 .sort_order = order});
+
+            CHECK(loop.run() == 0);
+            CHECK(done);
+            CHECK_FALSE(saw_empty);
+            CHECK(all_sorted);
+            CHECK_FALSE(chunk_after_done);
+            check_complete(listing, order);
+        }
+    }
+}
+
 TEST_CASE("read_directory: where fstab mounts something and nothing is, nothing there is listed") {
     const TempDir dir;
     const std::filesystem::path share = dir.path / "share";

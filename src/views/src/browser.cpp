@@ -6071,9 +6071,7 @@ void Browser::restore_pane(const std::filesystem::path& folder, Mode mode,
     pane().mode = mode;
     pane().chosen = pane().mode;
     pane().mode = mode_for(pane(), folder);
-    const std::filesystem::path relative = folder.lexically_relative(root);
-    if (pane().mode == Mode::columns && !fs::is_search(folder) && !relative.empty() &&
-        *relative.begin() != "..") {
+    if (columns_unfold_from_root(static_cast<State::Mode>(pane().mode), folder, root)) {
         take_folder_view(folder, false);
         // The columns unfold as they were, down to the cursor in the folder shown.
         pane().columns.reveal(root, cursor.empty() ? folder : folder / cursor);
@@ -6096,8 +6094,7 @@ void Browser::restore_tab(const State::Tab& tab, std::size_t window_list, std::s
     sync_pane_info(target);
     restore_pane(tab.folder, static_cast<Mode>(tab.mode), tab.root, tab.cursor, tab.list_size,
                  tab.grid_icon, window_list, window_grid);
-    if (!pick_ && tab.split && !tab.split->folder.empty() && !fs::is_trash(tab.split->folder) &&
-        !fs::is_search(tab.split->folder)) {
+    if (!pick_ && tab.split && is_restorable_folder(tab.split->folder)) {
         target.secondary = make_pane(target.primary.get());
         target.split_fraction =
             std::clamp(tab.split_fraction, kMinSplitFraction, kMaxSplitFraction);
@@ -6115,31 +6112,23 @@ bool Browser::restore_tabs(const std::vector<State::Tab>& tabs, std::size_t show
     // Tabs written before they had a zoom of their own take the window's (apply()).
     const std::size_t window_list = pane().details.list_size();
     const std::size_t window_grid = pane().grid.size_index();
-    std::size_t restored = 0;
-    std::size_t to_show = 0;
-    for (std::size_t i = 0; i < tabs.size(); ++i) {
-        const State::Tab& tab = tabs[i];
-        if (tab.folder.empty() || fs::is_trash(tab.folder) || fs::is_search(tab.folder)) {
-            continue;  // no folder on disk to come back to
+    const RestoredTabs plan = restorable_tabs(tabs, shown);
+    for (std::size_t i = 0; i < plan.tabs.size(); ++i) {
+        const State::Tab& tab = *plan.tabs[i];
+        if (i > 0) {
+            add_pane(i);
         }
-        if (restored > 0) {
-            add_pane(restored);
-        }
-        active_ = restored;
+        active_ = i;
         restore_tab(tab, window_list, window_grid);
         const Tab& kept = tabs_.at(active_);
         drop_if_gone(kept.primary->serial, tab.folder, start);
         if (kept.secondary && tab.split) {
             drop_if_gone(kept.secondary->serial, tab.split->folder, start);
         }
-        if (i == shown) {
-            to_show = restored;
-        }
-        ++restored;
     }
-    active_ = std::min(to_show, tabs_.size() - 1);
+    active_ = std::min(plan.shown, tabs_.size() - 1);
     redraw_();
-    return restored > 0;
+    return !plan.tabs.empty();
 }
 
 std::optional<std::pair<std::size_t, bool>> Browser::find_pane(std::uint64_t serial) const {

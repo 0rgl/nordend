@@ -169,6 +169,35 @@ struct StateResult {
 // maximized, the order with its direction.
 [[nodiscard]] State merged_state(const State& base, const State& mine, const State& theirs);
 
+// True when a saved tab or split folder names a disk folder that can be restored at startup.
+[[nodiscard]] bool is_restorable_folder(const std::filesystem::path& folder);
+
+// True when columns mode should unfold from root down to folder (folder is at or below root).
+[[nodiscard]] bool columns_unfold_from_root(State::Mode mode, const std::filesystem::path& folder,
+                                            const std::filesystem::path& root);
+
+// Restorable tabs from a saved list together with the index of the active one.
+struct RestoredTabs {
+    std::vector<const State::Tab*> tabs;
+    std::size_t shown{0};
+};
+
+[[nodiscard]] RestoredTabs restorable_tabs(std::span<const State::Tab> tabs, std::size_t shown);
+
+struct StartupPreload {
+    std::filesystem::path directory;
+    fs::SortOrder order;
+};
+
+// Picks the local startup folder (CLI target, active restored tab, or home) and its sort order for
+// early loading; returns empty directory for virtual, remote, FUSE, autofs, or removable paths.
+[[nodiscard]] StartupPreload plan_startup_preload(const std::filesystem::path& start_dir,
+                                                  const State& state, bool per_folder,
+                                                  const fs::MimeDatabase* mime,
+                                                  const std::filesystem::path& cwd,
+                                                  const std::filesystem::path& home,
+                                                  std::string_view mountinfo);
+
 // Keeps state.toml current: a change is written a moment after the last one (a dragged edge
 // writes once), on a worker, one write at a time so an older state never lands after a newer
 // one. flush() writes what is left, on the calling thread (at exit); a worker's write still

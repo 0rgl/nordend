@@ -46,6 +46,8 @@ private:
 // Must not outlive the EventLoop. submit(), submit_streaming() and the destructor run on the loop
 // thread.
 class WorkerPool {
+    struct State;
+
 public:
     // threads == 0: half the hardware threads, at least 2.
     explicit WorkerPool(EventLoop& loop, unsigned threads = 0);
@@ -60,12 +62,11 @@ public:
     CancelToken submit(Priority priority, Work work, Done done) {
         CancelToken token;
         enqueue(priority, token,
-                [this, token, alive = alive_, work = std::move(work),
-                 done = std::move(done)]() mutable {
+                [state = state_, token, work = std::move(work), done = std::move(done)] mutable {
                     if (token.cancelled()) {
                         return;
                     }
-                    deliver(token, alive, std::move(done), work(token));
+                    deliver(state, token, std::move(done), work(token));
                 });
         return token;
     }
@@ -77,20 +78,8 @@ public:
     template <class Work, class Partial, class Done>
     CancelToken submit_streaming(Priority priority, Work work, Partial partial, Done done) {
         CancelToken token;
-        enqueue(priority, token,
-                [this, token, alive = alive_, work = std::move(work),
-                 partial = std::make_shared<Partial>(std::move(partial)),
-                 done = std::move(done)]() mutable {
-                    if (token.cancelled()) {
-                        return;
-                    }
-                    auto emit = [this, &token, &alive, &partial](auto value) {
-                        this->deliver(
-                            token, alive, [partial](auto v) { (*partial)(std::move(v)); },
-                            std::move(value));
-                    };
-                    deliver(token, alive, std::move(done), work(token, emit));
-                });
+        enqueue_streaming(state_, priority, token, std::move(work), std::move(partial),
+                          std::move(done));
         return token;
     }
 
@@ -104,6 +93,33 @@ public:
         });
     }
 
+    // Safe weak handle for queueing work from threads outside the pool (such as ProbeLanes).
+    // Calls become no-ops once the pool starts shutting down.
+    class Handle {
+    public:
+        Handle() = default;
+
+        template <class Work, class Partial, class Done>
+        [[nodiscard]] bool post_streaming(Priority priority, CancelToken token, Work work,
+                                          Partial partial, Done done) const {
+            const std::shared_ptr<State> state = state_.lock();
+            if (!state) {
+                return false;
+            }
+            return enqueue_streaming(state, priority, std::move(token), std::move(work),
+                                     std::move(partial), std::move(done));
+        }
+
+    private:
+        friend class WorkerPool;
+
+        explicit Handle(std::weak_ptr<State> state) : state_{std::move(state)} {}
+
+        std::weak_ptr<State> state_;
+    };
+
+    [[nodiscard]] Handle handle() const noexcept { return Handle{state_}; }
+
     [[nodiscard]] std::size_t thread_count() const noexcept { return threads_.size(); }
 
 private:
@@ -112,28 +128,61 @@ private:
         std::function<void()> run;
     };
 
+    struct State {
+        State(EventLoop& ev_loop, WorkerPool* pool_owner) : loop{ev_loop}, owner{pool_owner} {}
+
+        EventLoop& loop;
+        WorkerPool* owner;
+        std::atomic<bool> alive{true};
+        std::mutex mutex;
+        std::condition_variable wake;
+        std::array<std::deque<Job>, 3> queues;  // indexed by Priority
+        bool stopping{false};
+    };
+
     // Hands value to fn on the loop thread unless the job is cancelled or the pool is gone by then.
     template <class Fn, class Value>
-    void deliver(const CancelToken& token, const std::shared_ptr<std::atomic<bool>>& alive, Fn fn,
-                 Value value) {
-        loop_.post([token, alive, fn = std::move(fn), value = std::move(value)]() mutable {
-            if (alive->load() && !token.cancelled()) {
+    static void deliver(const std::shared_ptr<State>& state, const CancelToken& token, Fn fn,
+                        Value value) {
+        state->loop.post([state, token, fn = std::move(fn), value = std::move(value)] mutable {
+            if (state->alive.load() && !token.cancelled()) {
                 fn(std::move(value));
             }
         });
     }
 
+    template <class Work, class Partial, class Done>
+    static bool enqueue_streaming(const std::shared_ptr<State>& state, Priority priority,
+                                  CancelToken token, Work work, Partial partial, Done done) {
+        return enqueue_in(
+            state, priority, token,
+            [state, token, work = std::move(work),
+             partial = std::make_shared<Partial>(std::move(partial)),
+             done = std::move(done)] mutable {
+                if (token.cancelled()) {
+                    return;
+                }
+                auto emit = [&state, &token, &partial](auto value) {
+                    deliver(
+                        state, token,
+                        [partial](auto&& v) { (*partial)(std::forward<decltype(v)>(v)); },
+                        std::move(value));
+                };
+                if constexpr (std::is_invocable_v<Work&, const CancelToken&, decltype(emit)&,
+                                                  WorkerPool&>) {
+                    deliver(state, token, std::move(done), work(token, emit, *state->owner));
+                } else {
+                    deliver(state, token, std::move(done), work(token, emit));
+                }
+            });
+    }
+
+    static bool enqueue_in(const std::shared_ptr<State>& state, Priority priority,
+                           CancelToken token, std::function<void()> run);
     void enqueue(Priority priority, CancelToken token, std::function<void()> run);
     void worker_main();
 
-    EventLoop& loop_;
-    // Shared with posted deliveries so they can tell the pool (and its owner) are gone.
-    std::shared_ptr<std::atomic<bool>> alive_{std::make_shared<std::atomic<bool>>(true)};
-
-    std::mutex mutex_;
-    std::condition_variable wake_;
-    std::array<std::deque<Job>, 3> queues_;  // indexed by Priority
-    bool stopping_{false};
+    std::shared_ptr<State> state_;
     std::vector<std::thread> threads_;
 };
 

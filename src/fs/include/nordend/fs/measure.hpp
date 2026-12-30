@@ -112,6 +112,15 @@ private:
                                                        const std::filesystem::path& path,
                                                        bool follow_last = true);
 
+// True when path's text lands on a fixed non-FUSE local mount in mountinfo, without touching disk.
+[[nodiscard]] bool is_fast_local_path(std::string_view mountinfo,
+                                      const std::filesystem::path& path);
+
+// Resolves local symlinks via readlink alone while staying on fixed non-FUSE local mounts; returns
+// empty for virtual, remote, FUSE, autofs, removable, relative, or looping paths.
+[[nodiscard]] std::filesystem::path resolve_fast_local_path(std::string_view mountinfo,
+                                                            const std::filesystem::path& path);
+
 // True when path is the root directory of a mounted phone or camera (e.g. a gvfs mtp: or gphoto2:
 // mount root, where an empty folder means the device is locked or in charging-only mode).
 [[nodiscard]] bool is_phone_root(std::string_view mountinfo, const std::filesystem::path& path);
