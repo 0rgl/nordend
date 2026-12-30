@@ -74,6 +74,14 @@ public:
     [[nodiscard]] std::optional<Ready> peek(const std::filesystem::path& file,
                                             std::int64_t modified_ns);
 
+    // True while (file, modified_ns, size) is being made on a worker or waiting to upload.
+    [[nodiscard]] bool pending(const std::filesystem::path& file, std::int64_t modified_ns,
+                               thumbs::Size size) const;
+
+    // True while (file, modified_ns, size) is being made on a worker.
+    [[nodiscard]] bool making(const std::filesystem::path& file, std::int64_t modified_ns,
+                              thumbs::Size size) const;
+
     // Mount table path checked on workers to skip reading files on fuse.gvfsd-fuse (defaults to
     // /proc/self/mountinfo; overridable in tests).
     void set_mountinfo(std::filesystem::path path);
