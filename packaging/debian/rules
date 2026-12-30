@@ -12,4 +12,12 @@ override_dh_auto_configure:
 		-DNORDEND_INSTALL_SETUP=OFF \
 		-DNORDEND_BUILD_TESTS=OFF
 
+# OBS takes only a few files from this folder, so the split is here and not in *.install files.
+heif = usr/libexec/nordend/nordend-heif usr/share/nordend/engines/heif.toml
+
+override_dh_auto_install:
+	dh_auto_install --destdir=debian/nordend
+	mkdir -p debian/nordend-heif
+	cd debian/nordend && cp --parents -p $(heif) ../nordend-heif/ && rm $(heif)
+
 override_dh_auto_test:

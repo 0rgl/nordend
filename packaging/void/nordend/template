@@ -10,7 +10,7 @@ configure_args="-DNORDEND_WERROR=OFF"
 hostmakedepends="pkgconf wayland-devel gettext"
 makedepends="wayland-devel wayland-protocols libglvnd-devel libxkbcommon-devel
  harfbuzz-devel freetype-devel fontconfig-devel tomlplusplus-devel
- libwebp-devel libjxl-devel pcre2-devel zlib-devel"
+ libwebp-devel libjxl-devel libheif-devel pcre2-devel zlib-devel"
 # MIME types from shared-mime-info's database; udisks2 (disks in the sidebar),
 # xdg-desktop-portal (desktop colours, the file chooser) and gvfs (network shares,
 # phones, cameras) are used when present

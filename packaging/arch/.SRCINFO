@@ -21,6 +21,7 @@ pkgbase = nordend
 	depends = hicolor-icon-theme
 	depends = libgcc
 	depends = libglvnd
+	depends = libheif
 	depends = libjxl.so
 	depends = libstdc++
 	depends = libtomlplusplus.so

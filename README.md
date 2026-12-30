@@ -91,6 +91,10 @@ sudo dnf copr enable 0rgl0/nordend
 sudo dnf install nordend
 ```
 
+`nordend-heif`, installed along with `nordend`, reads HEIC and AVIF photos. HEIC also needs
+`libheif-freeworld` from [RPM Fusion](https://rpmfusion.org/Configuration); dnf installs it too if
+that repository is enabled.
+
 The package puts `nordend`, its desktop entry and icon, the shell completions and the file
 chooser's portal files under `/usr`, so Nordend can be the file chooser of other applications
 (below) without another step.
@@ -111,6 +115,9 @@ sudo zypper install nordend
 
 zypper asks once to trust the project's signing key. Updates come with `sudo zypper dup`.
 
+`nordend-heif`, installed along with `nordend`, reads AVIF photos. HEIC photos have no preview
+there, because openSUSE's libheif has no libde265 decoder.
+
 </details>
 
 <details>
@@ -129,6 +136,9 @@ sudo apt install nordend
 
 On Ubuntu, put `xUbuntu_26.04` or `xUbuntu_26.10` in place of `Debian_13` in both lines. The key
 is trusted for this repository only. Updates come with `sudo apt upgrade`.
+
+`nordend-heif`, installed along with `nordend`, reads HEIC and AVIF photos. It is a recommended
+package, so `--no-install-recommends` leaves it out.
 
 </details>
 

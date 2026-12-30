@@ -19,6 +19,7 @@ Build-Depends:
  libtomlplusplus-dev,
  libwebp-dev,
  libjxl-dev,
+ libheif-dev (>= 1.21),
  libpcre2-dev,
  zlib1g-dev
 Standards-Version: 4.7.2
@@ -27,9 +28,16 @@ Homepage: https://github.com/0rgl/nordend
 Package: nordend
 Architecture: any
 Depends: ${shlibs:Depends}, ${misc:Depends}, shared-mime-info, hicolor-icon-theme
-Recommends: udisks2, xdg-desktop-portal
+Recommends: nordend-heif (= ${binary:Version}), udisks2, xdg-desktop-portal
 Suggests: gvfs-backends, gvfs-fuse
 Description: Fast, native Wayland file manager
  Nordend is a native file manager for Wayland, written in C++23 on Wayland and
  OpenGL ES, without GTK or Qt. Previews are decoded by a sandboxed helper
  process.
+
+Package: nordend-heif
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}, nordend (= ${binary:Version})
+Recommends: libheif-plugin-libde265, libheif-plugin-dav1d, libheif-plugin-aomdec
+Description: HEIC and AVIF photos in Nordend
+ The sandboxed helper process that reads HEIC and AVIF photos for Nordend.

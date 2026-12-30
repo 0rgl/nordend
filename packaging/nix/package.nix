@@ -20,6 +20,7 @@
   libwebp,
   libjxl,
   lcms2,
+  libheif,
   pcre2,
   zlib,
   doctest,
@@ -59,6 +60,7 @@ stdenv.mkDerivation {
     libjxl
     # libjxl_cms.pc requires it
     lcms2
+    libheif
     pcre2
     zlib
   ];

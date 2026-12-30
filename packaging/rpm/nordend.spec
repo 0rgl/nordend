@@ -62,6 +62,7 @@ BuildRequires:  pkgconfig(tomlplusplus)
 BuildRequires:  pkgconfig(libwebp)
 BuildRequires:  pkgconfig(libwebpdemux)
 BuildRequires:  pkgconfig(libjxl)
+BuildRequires:  pkgconfig(libheif) >= 1.21
 BuildRequires:  pkgconfig(libpcre2-8)
 BuildRequires:  pkgconfig(zlib)
 %if %{with check}
@@ -86,6 +87,7 @@ BuildRequires:  adwaita-cursor-theme
 
 Requires:       shared-mime-info
 Requires:       hicolor-icon-theme
+Recommends:     %{name}-heif%{?_isa} = %{version}-%{release}
 Recommends:     udisks2
 Recommends:     xdg-desktop-portal
 # Network shares, phones and cameras
@@ -110,6 +112,19 @@ xdg-desktop-portal (enabled per user with nordend --set-file-chooser) that also
 serves org.freedesktop.FileManager1 once a user runs
 nordend --set-file-manager.
 
+%package        heif
+Summary:        HEIC and AVIF photos in Nordend
+Requires:       %{name}%{?_isa} = %{version}-%{release}
+%if 0%{?suse_version}
+Recommends:     libheif-dav1d
+%else
+# The HEVC decoder HEIC needs, from RPM Fusion
+Recommends:     libheif-freeworld
+%endif
+
+%description    heif
+The sandboxed helper process that reads HEIC and AVIF photos for Nordend.
+
 %prep
 %autosetup -n nordend-%{version} -p1
 cp -p third_party/wuffs/LICENSE-MIT wuffs-LICENSE-MIT
@@ -127,7 +142,7 @@ cp -p third_party/tabler-icons/LICENSE tabler-icons-LICENSE
 %if %{with check}
 %cmake_build
 %else
-%cmake_build %{!?suse_version:--target} nordend nordend-preview nordend-portal
+%cmake_build %{!?suse_version:--target} nordend nordend-preview nordend-heif nordend-portal
 %endif
 
 %install
@@ -146,8 +161,11 @@ test -x %{_vpath_builddir}/tests/nordend-tests
 %license wuffs-LICENSE-MIT wuffs-LICENSE-APACHE fzy-LICENSE tabler-icons-LICENSE
 %doc README.md CHANGELOG.md THIRD_PARTY.md docs/config.example.toml
 %{_bindir}/nordend
-%{_libexecdir}/nordend/
+%dir %{_libexecdir}/nordend
+%{_libexecdir}/nordend/nordend-portal
+%{_libexecdir}/nordend/nordend-preview
 %{_datadir}/nordend/
+%exclude %{_datadir}/nordend/engines/heif.toml
 %{_datadir}/applications/nordend.desktop
 %{_datadir}/icons/hicolor/scalable/apps/nordend.svg
 %dir %{_datadir}/xdg-desktop-portal
@@ -164,6 +182,11 @@ test -x %{_vpath_builddir}/tests/nordend-tests
 %endif
 %{_datadir}/fish/vendor_completions.d/nordend.fish
 %{_datadir}/zsh/site-functions/_nordend
+
+%files heif
+%license LICENSE
+%{_libexecdir}/nordend/nordend-heif
+%{_datadir}/nordend/engines/heif.toml
 
 %changelog
 * Tue Dec 29 2026 0rgl <30941756+0rgl@users.noreply.github.com> - 0.21.1-1
