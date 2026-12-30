@@ -28,4 +28,6 @@ PhotoInfo read_photo_info(int fd) {
     return {};
 }
 
+PhotoInfo read_exif(std::span<const std::uint8_t> exif) { return camera::read_exif(exif); }
+
 }  // namespace nordend::formats::image

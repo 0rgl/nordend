@@ -23,6 +23,11 @@ std::string_view failure_message(Failure failure) noexcept {
             return core::translatable("This file can't be read");
         case Failure::unavailable:
             return core::translatable("Preview unavailable");
+        case Failure::no_hevc_decoder:
+            return core::translatable(
+                "Install libheif's HEVC decoder (libde265) to see this photo");
+        case Failure::no_av1_decoder:
+            return core::translatable("Install libheif's AV1 decoder (dav1d) to see this picture");
     }
     return {};
 }

@@ -4,7 +4,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Nordend\n"
 "Report-Msgid-Bugs-To: https://github.com/0rgl/nordend/issues\n"
-"POT-Creation-Date: 2026-12-30 13:34+0100\n"
+"POT-Creation-Date: 2026-12-30 14:34+0000\n"
 "PO-Revision-Date: 2026-11-30 12:00+0100\n"
 "Last-Translator: Nordend\n"
 "Language-Team: Nordend\n"
@@ -263,7 +263,7 @@ msgid "the file could not be read"
 msgstr "le fichier n’a pas pu être lu"
 
 #: src/formats/archive/src/stream.cpp:162 src/fs/src/compress.cpp:160
-#: src/isolate/src/helper_main.cpp:240 src/views/src/quick_look.cpp:84
+#: src/isolate/src/helper_main.cpp:128 src/views/src/quick_look.cpp:84
 msgid "out of memory"
 msgstr "mémoire insuffisante"
 
@@ -599,7 +599,7 @@ msgstr "ses dossiers sont imbriqués plus profondément que Nordend n’en liste
 
 #: src/fs/src/archive_folder.cpp:248 src/fs/src/archive_folder.cpp:274
 #: src/fs/src/archive_folder.cpp:286 src/fs/src/archive_folder.cpp:296
-#: src/fs/src/archive_folder.cpp:300 src/isolate/src/helper_main.cpp:228
+#: src/fs/src/archive_folder.cpp:300 src/isolate/src/helper_main.cpp:116
 msgid "its list is too large"
 msgstr "sa liste est trop grande"
 
@@ -1132,7 +1132,7 @@ msgstr "{} : son entrée de corbeille pointe hors de son disque : non restaur�
 msgid "{}: a folder is not replaced; keep both or skip"
 msgstr "{} : un dossier n’est pas remplacé ; gardez les deux ou ignorez"
 
-#: src/isolate/src/helper_main.cpp:275
+#: src/isolate/src/helper_main.cpp:163
 msgid "not an entry"
 msgstr "pas une entrée"
 
@@ -1209,6 +1209,14 @@ msgstr "Ce fichier ne peut pas être lu"
 #: src/picture/src/load.cpp:25
 msgid "Preview unavailable"
 msgstr "Aperçu indisponible"
+
+#: src/picture/src/load.cpp:28
+msgid "Install libheif's HEVC decoder (libde265) to see this photo"
+msgstr ""
+
+#: src/picture/src/load.cpp:30
+msgid "Install libheif's AV1 decoder (dav1d) to see this picture"
+msgstr ""
 
 #: src/platform/src/applications.cpp:335
 msgid "mimeapps.list contains a NUL byte"
@@ -1367,8 +1375,8 @@ msgstr "{} a une ligne Exec que Nordend ne peut pas lire"
 #, c++-format
 msgid "No terminal to run {} in: set terminal.program in config.toml"
 msgstr ""
-"Aucun terminal pour exécuter {} : définissez terminal.program dans "
-"config.toml"
+"Aucun terminal pour exécuter {} : définissez terminal.program dans config."
+"toml"
 
 #: src/platform/src/opener.cpp:205
 #, c++-format
@@ -5050,19 +5058,19 @@ msgstr "{} peuvent s’exécuter comme programmes"
 msgid "{} can no longer run as programs"
 msgstr "{} ne peuvent plus s’exécuter comme programmes"
 
-#: data/nordend.desktop:3
+#: data/nordend.desktop:4
 msgid "Nordend"
 msgstr "Nordend"
 
-#: data/nordend.desktop:4
+#: data/nordend.desktop:5
 msgid "File Manager"
 msgstr "Gestionnaire de fichiers"
 
-#: data/nordend.desktop:5
+#: data/nordend.desktop:6
 msgid "Browse and manage your files"
 msgstr "Parcourir et gérer vos fichiers"
 
-#: data/nordend.desktop:10
+#: data/nordend.desktop:11
 msgid "files;folders;explorer;browser;"
 msgstr "fichiers;dossiers;explorateur;navigateur;"
 

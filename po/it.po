@@ -4,7 +4,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Nordend\n"
 "Report-Msgid-Bugs-To: https://github.com/0rgl/nordend/issues\n"
-"POT-Creation-Date: 2026-12-30 13:34+0100\n"
+"POT-Creation-Date: 2026-12-30 14:34+0000\n"
 "PO-Revision-Date: 2026-11-30 12:00+0100\n"
 "Last-Translator: Nordend\n"
 "Language-Team: Nordend\n"
@@ -264,7 +264,7 @@ msgid "the file could not be read"
 msgstr "impossibile leggere il file"
 
 #: src/formats/archive/src/stream.cpp:162 src/fs/src/compress.cpp:160
-#: src/isolate/src/helper_main.cpp:240 src/views/src/quick_look.cpp:84
+#: src/isolate/src/helper_main.cpp:128 src/views/src/quick_look.cpp:84
 msgid "out of memory"
 msgstr "memoria esaurita"
 
@@ -601,7 +601,7 @@ msgstr ""
 
 #: src/fs/src/archive_folder.cpp:248 src/fs/src/archive_folder.cpp:274
 #: src/fs/src/archive_folder.cpp:286 src/fs/src/archive_folder.cpp:296
-#: src/fs/src/archive_folder.cpp:300 src/isolate/src/helper_main.cpp:228
+#: src/fs/src/archive_folder.cpp:300 src/isolate/src/helper_main.cpp:116
 msgid "its list is too large"
 msgstr "il suo elenco è troppo grande"
 
@@ -1135,7 +1135,7 @@ msgstr ""
 msgid "{}: a folder is not replaced; keep both or skip"
 msgstr "{}: una cartella non viene sostituita; mantieni entrambi o ignora"
 
-#: src/isolate/src/helper_main.cpp:275
+#: src/isolate/src/helper_main.cpp:163
 msgid "not an entry"
 msgstr "non è una voce"
 
@@ -1212,6 +1212,14 @@ msgstr "Questo file non può essere letto"
 #: src/picture/src/load.cpp:25
 msgid "Preview unavailable"
 msgstr "Anteprima non disponibile"
+
+#: src/picture/src/load.cpp:28
+msgid "Install libheif's HEVC decoder (libde265) to see this photo"
+msgstr ""
+
+#: src/picture/src/load.cpp:30
+msgid "Install libheif's AV1 decoder (dav1d) to see this picture"
+msgstr ""
 
 #: src/platform/src/applications.cpp:335
 msgid "mimeapps.list contains a NUL byte"
@@ -5040,19 +5048,19 @@ msgstr "{} possono essere eseguiti come programmi"
 msgid "{} can no longer run as programs"
 msgstr "{} non possono più essere eseguiti come programmi"
 
-#: data/nordend.desktop:3
+#: data/nordend.desktop:4
 msgid "Nordend"
 msgstr "Nordend"
 
-#: data/nordend.desktop:4
+#: data/nordend.desktop:5
 msgid "File Manager"
 msgstr "Gestore di file"
 
-#: data/nordend.desktop:5
+#: data/nordend.desktop:6
 msgid "Browse and manage your files"
 msgstr "Sfoglia e gestisci i tuoi file"
 
-#: data/nordend.desktop:10
+#: data/nordend.desktop:11
 msgid "files;folders;explorer;browser;"
 msgstr "file;cartelle;esplora;sfoglia;"
 

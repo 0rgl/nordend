@@ -1,0 +1,15 @@
+# The engine for HEIC and AVIF photos, read with libheif by nordend-heif in its cage. Optional: built
+# and installed when libheif is there. src/engines/include/nordend/engines/engines.hpp says what
+# each key means.
+
+[engine]
+name = "heif"
+program = "nordend-heif"
+protocol = 11
+
+[[family]]
+name = "heif"
+shows = "picture"
+info = true
+thumbnails = true
+mime = ["image/avif", "image/heif"]

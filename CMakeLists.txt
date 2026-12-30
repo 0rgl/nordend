@@ -108,6 +108,9 @@ pkg_check_modules(WEBP REQUIRED IMPORTED_TARGET libwebp libwebpdemux)
 pkg_check_modules(JXL REQUIRED IMPORTED_TARGET libjxl)
 pkg_check_modules(PCRE2 REQUIRED IMPORTED_TARGET libpcre2-8)
 pkg_check_modules(ZLIB REQUIRED IMPORTED_TARGET zlib)
+# Optional: the engine for HEIC and AVIF (nordend-heif), built when it is there. 1.21 is the first
+# that lets a program choose the decoders' threads.
+pkg_check_modules(HEIF IMPORTED_TARGET libheif>=1.21)
 pkg_check_modules(TURBOJPEG IMPORTED_TARGET libturbojpeg)  # optional for now: the benchmark
 # gettext: in glibc itself, a library of its own (libintl) with musl.
 find_package(Intl REQUIRED)
@@ -310,11 +313,17 @@ if(NORDEND_SANITIZER)
             nordend-watch nordend-decode nordend-thumb nordend-open nordend-transfer)
         target_sources(${executable} PRIVATE src/core/src/lsan_suppressions.cpp)
     endforeach()
+    if(HEIF_FOUND)
+        target_sources(nordend-heif PRIVATE src/core/src/lsan_suppressions.cpp)
+    endif()
 endif()
 
 install(TARGETS nordend RUNTIME DESTINATION bin)
 # The preview helper (ROADMAP 2b), found by nordend in <libexecdir>/nordend.
 install(TARGETS nordend-preview RUNTIME DESTINATION "${NORDEND_HELPER_DIR}")
+if(HEIF_FOUND)
+    install(TARGETS nordend-heif RUNTIME DESTINATION "${NORDEND_HELPER_DIR}")
+endif()
 # The desktop entry (app id "nordend"): menus, and the default for folders (inode/directory).
 install(FILES "${NORDEND_DESKTOP_FILE}" DESTINATION share/applications)
 # Its icon, named after the app id (the desktop entry's Icon=nordend).

@@ -23,6 +23,8 @@ enum class Failure : std::uint8_t {
     damaged,              // the format is known but the data is broken or cut short
     unreadable,           // the file could not be read (permissions, I/O)
     unavailable,          // the isolated helper stopped, took too long, or could not start
+    no_hevc_decoder,      // a HEIC photo, and libheif has no decoder for it
+    no_av1_decoder,       // an AVIF picture, likewise
 };
 
 // The sentence shown for a failure; empty for none.

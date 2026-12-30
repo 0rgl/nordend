@@ -19,6 +19,13 @@ add_executable(nordend-fuzz-picture fuzz_picture.cpp)
 target_link_libraries(nordend-fuzz-picture PRIVATE nordend::formats nordend::warnings)
 target_link_options(nordend-fuzz-picture PRIVATE -fsanitize=fuzzer)
 
+# HEIC and AVIF: seeds are tests/data/image/*.heic and *.avif.
+if(HEIF_FOUND)
+    add_executable(nordend-fuzz-heif fuzz_heif.cpp)
+    target_link_libraries(nordend-fuzz-heif PRIVATE nordend::formats::heif nordend::warnings)
+    target_link_options(nordend-fuzz-heif PRIVATE -fsanitize=fuzzer)
+endif()
+
 # DNG (ROADMAP 2d): seeds from tests/fuzz/make_dng_seeds.py and tests/data/image/dng.
 foreach(target dng ljpeg)
     add_executable(nordend-fuzz-${target} fuzz_${target}.cpp)

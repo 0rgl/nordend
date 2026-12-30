@@ -155,6 +155,14 @@ if(EXIV2_REFERENCE_FOUND)
         PRIVATE nordend::formats::image PkgConfig::EXIV2_REFERENCE nordend::warnings)
 endif()
 
+# The optional engine for HEIC and AVIF, when libheif is there to build it.
+if(HEIF_FOUND)
+    target_sources(nordend-tests PRIVATE heif_test.cpp)
+    target_link_libraries(nordend-tests PRIVATE nordend::formats::heif)
+    target_compile_definitions(nordend-tests PRIVATE NORDEND_HEIF_HELPER="$<TARGET_FILE:nordend-heif>")
+    add_dependencies(nordend-tests nordend-heif)
+endif()
+
 # A preview helper that misbehaves on purpose (crash, hang, nonsense), and the real one, for
 # tests/helpers_test.cpp.
 add_executable(nordend-fake-preview fake_preview_helper.cpp
