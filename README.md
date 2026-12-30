@@ -404,9 +404,9 @@ method behind it ([Speed](#speed)), and each safety guarantee with how it is kep
   actions): a name, a command, and which files they fit
 - Archives: zip, tar, tar.gz and .gz open like folders (read by Nordend's own code in the caged
   helper), with Quick Look on what they hold and the files inside; extract with
-  <kbd>Ctrl</kbd>+<kbd>C</kbd> <kbd>Ctrl</kbd>+<kbd>V</kbd> or "Extract Here" (nothing can land
-  outside the folder chosen, nothing is overwritten, archive bombs are asked about); make .zip or
-  .tar.gz from the menu; disc images (`.iso`) mount with <kbd>Enter</kbd>
+  <kbd>Ctrl</kbd>+<kbd>C</kbd> <kbd>Ctrl</kbd>+<kbd>V</kbd> or "Extract Here", also for several at
+  once (nothing can land outside the folder chosen, nothing is overwritten, archive bombs are asked
+  about); make .zip or .tar.gz from the menu; disc images (`.iso`) mount with <kbd>Enter</kbd>
 - Programs and AppImages start with <kbd>Enter</kbd>; "Allow Running as Program" from the menu,
   asked first when they may not run yet, never a script, and a small dot marks what can run
 

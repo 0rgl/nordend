@@ -4,6 +4,26 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-30 — Extract Here on several archives
+
+**Done**
+- "Extract Here" is in the menu when every selected entry is an archive. Before, it needed exactly
+  one.
+- The archives are listed and extracted one after another as one operation, so one Ctrl+Z undoes all
+  of them. Two that would get the same folder become "a" and "a 2".
+- Stopping it ends the current archive and the ones still waiting. Whatever was already extracted
+  stays, and the message says how many archives that is.
+- "Getting ready to extract" is shown from the start and can be stopped, also for one archive.
+  Before, nothing was shown while a large archive was being listed.
+- An archive that is empty or cannot be read does not stop the others. The message at the end names
+  it, and the operations panel lists it.
+- Everything that arrived is selected at the end, unless something else was selected meanwhile.
+
+**Open**
+- The message at the end counts the files of the last archive only, as it does after several copies.
+
+---
+
 ## 2026-12-30 — Zips listed from the directory alone
 
 **Done**
