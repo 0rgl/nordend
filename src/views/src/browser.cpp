@@ -1531,18 +1531,26 @@ void Browser::set_mountinfo(std::filesystem::path path) {
     });
 }
 
-void Browser::submit(fs::TransferRequest request, std::uint64_t batch,
-                     std::optional<std::uint64_t> empty_clipboard) {
+fs::TransferId Browser::submit(fs::TransferRequest request, std::uint64_t batch,
+                               std::optional<std::uint64_t> empty_clipboard) {
     if (request.mount_table == "/proc/self/mountinfo") {
         request.mount_table = place_sources_.mountinfo;
     }
     request.trash = home_trash_;
+    std::string title;
+    bool in_extract = false;
     if (const auto it = batches_.find(batch); it != batches_.end()) {
         ++it->second.pending;
         request.batch = it->second.undo;
         request.undo = request.batch != nullptr;
+        if (it->second.extract) {
+            in_extract = true;
+            title = core::trf("Extracting “{}”", request.source.filename().string());
+        }
     }
-    std::string title = transfer_title(request);
+    if (title.empty()) {
+        title = transfer_title(request);
+    }
     std::vector<std::filesystem::path> paths = transfer_paths_of(request);
     std::filesystem::path item_source;
     std::vector<std::string> item_names;
@@ -1554,7 +1562,7 @@ void Browser::submit(fs::TransferRequest request, std::uint64_t batch,
             item_names = request.names;
         }
     }
-    if (transfers_.pending() == 0) {
+    if (!in_extract && transfers_pending() == 0) {
         operation_started_ = std::chrono::steady_clock::now();
     }
     const fs::TransferId id = transfers_.submit(std::move(request));
@@ -1573,6 +1581,7 @@ void Browser::submit(fs::TransferRequest request, std::uint64_t batch,
     }
     sync_operations();
     sync_quit_confirm();
+    return id;
 }
 
 bool Browser::can_paste() const {
@@ -2880,14 +2889,127 @@ void Browser::set_sidebar_rules(fs::SidebarRules rules) {
     }
 }
 
+namespace {
+
+constexpr fs::TransferId kExtractBatchIdBit = std::uint64_t{1} << 63U;
+
+FinishedOperation finished_operation(std::string title, const fs::TransferResult& result) {
+    FinishedOperation finished{.title = std::move(title), .status = {}, .error = false};
+    if (!result.refused.empty()) {
+        finished.status = result.refused;
+        finished.error = true;
+    } else if (result.cancelled) {
+        finished.status =
+            result.background_cleanup
+                ? core::tr("Cancelled; server still receiving file, will remove when finished")
+                : core::tr("Cancelled");
+    } else if (!result.errors.empty()) {
+        finished.status = result.errors.front();
+        finished.error = true;
+    } else if (!result.warnings.empty()) {
+        finished.status = result.warnings.front();
+        finished.error = true;
+    } else {
+        finished.status = core::tr("Done");
+    }
+    return finished;
+}
+
+}  // namespace
+
+std::size_t Browser::pending_extract_archives() const noexcept {
+    std::size_t count = 0;
+    for (const auto& [id, batch] : batches_) {
+        if (!batch.extract || batch.extract->stopped) {
+            continue;
+        }
+        count += batch.extract->archives.size() - batch.extract->next;
+        if (batch.extract->listing) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+std::size_t Browser::transfers_pending() const noexcept {
+    return transfers_.pending() + pending_extract_archives();
+}
+
+void Browser::stop_extract_batch(std::uint64_t batch_id) {
+    const auto it = batches_.find(batch_id);
+    if (it == batches_.end() || !it->second.extract) {
+        return;
+    }
+    ExtractSeries& series = *it->second.extract;
+    if (series.stopped) {
+        return;
+    }
+    series.stopped = true;
+    series.list_cancel.cancel();
+    if (series.current_transfer) {
+        const fs::TransferId id = *series.current_transfer;
+        if (active_transfer_ && *active_transfer_ == id) {
+            conflict_.close();
+            if (unpack_question_) {
+                confirm_.close(*std::exchange(unpack_question_, std::nullopt));
+            }
+        }
+        transfers_.cancel(id);
+        update_transfer_bar();
+        sync_operations();
+        sync_quit_confirm();
+        return;
+    }
+    series.listing = false;
+    if (--it->second.pending == 0) {
+        finish_batch(it);
+    }
+}
+
 void Browser::cancel_transfer() {
+    if (active_transfer_) {
+        if (const auto it = std::ranges::find(submitted_, *active_transfer_, &Submitted::id);
+            it != submitted_.end()) {
+            if (const auto batch = batches_.find(it->batch);
+                batch != batches_.end() && batch->second.extract) {
+                stop_extract_batch(it->batch);
+                return;
+            }
+        }
+        conflict_.close();
+        if (unpack_question_) {
+            confirm_.close(*std::exchange(unpack_question_, std::nullopt));
+        }
+        transfers_.cancel();
+        return;
+    }
+    for (const auto& [batch_id, batch] : batches_) {
+        if (batch.extract && !batch.extract->stopped) {
+            stop_extract_batch(batch_id);
+            return;
+        }
+    }
     transfers_.cancel();
     conflict_.close();
 }
 
 void Browser::cancel_transfer(fs::TransferId id) {
+    if ((id & kExtractBatchIdBit) != 0) {
+        stop_extract_batch(id & ~kExtractBatchIdBit);
+        return;
+    }
+    if (const auto it = std::ranges::find(submitted_, id, &Submitted::id); it != submitted_.end()) {
+        if (const auto batch = batches_.find(it->batch);
+            batch != batches_.end() && batch->second.extract) {
+            stop_extract_batch(it->batch);
+            return;
+        }
+    }
     if (active_transfer_ && *active_transfer_ == id) {
         conflict_.close();
+        if (unpack_question_) {
+            confirm_.close(*std::exchange(unpack_question_, std::nullopt));
+        }
     }
     transfers_.cancel(id);
 }
@@ -2916,7 +3038,8 @@ void Browser::open_operations() {
 }
 
 std::string Browser::transfer_summary() const {
-    if (transfers_.pending() == 0) {
+    const std::size_t pending = transfers_pending();
+    if (pending == 0) {
         return {};
     }
     const bool paused = transfers_.paused();
@@ -2930,7 +3053,10 @@ std::string Browser::transfer_summary() const {
     if (text.empty() && !submitted_.empty()) {
         text = submitted_.front().title;
     }
-    if (paused) {
+    if (text.empty() && pending_extract_archives() > 0) {
+        text = std::string{core::tr("Getting ready to extract…")};
+    }
+    if (paused && transfers_.pending() > 0) {
         if (active_uploading_) {
             text = text.empty() ? std::string{core::tr("Pausing after current file")}
                                 : core::trf("Pausing after current file · {}", text);
@@ -2938,8 +3064,8 @@ std::string Browser::transfer_summary() const {
             text = text.empty() ? std::string{core::tr("Paused")} : core::trf("Paused · {}", text);
         }
     }
-    if (transfers_.pending() > 1) {
-        text += core::trf(" · {} more waiting", transfers_.pending() - 1);
+    if (pending > 1) {
+        text += core::trf(" · {} more waiting", pending - 1);
     }
     return text;
 }
@@ -2973,14 +3099,14 @@ void Browser::set_initial_transfer_detail(std::string text) {
 }
 
 void Browser::update_transfer_bar() {
-    if (transfers_.pending() == 0) {
+    if (transfers_pending() == 0) {
         status_bar_.set_transfer(std::nullopt);
         return;
     }
     status_bar_.set_transfer(TransferStatus{
         .text = transfer_summary(),
-        .fraction = active_fraction_,
-        .paused = transfers_.paused(),
+        .fraction = transfers_.pending() > 0 ? active_fraction_ : -1.0F,
+        .paused = transfers_.pending() > 0 && transfers_.paused(),
     });
 }
 
@@ -2991,7 +3117,7 @@ std::size_t Browser::pending_cleanups() const {
 }
 
 void Browser::confirm_exit(std::function<void()> action) {
-    const std::size_t count = transfers_.pending();
+    const std::size_t count = transfers_pending();
     const std::size_t cleanups = pending_cleanups();
     if (count == 0 && cleanups == 0 && lock_pending_.empty()) {
         pending_exit_ = nullptr;
@@ -3033,6 +3159,12 @@ void Browser::confirm_exit(std::function<void()> action) {
             erase_.reset();
             confirm_.close();
             cancel_all_network_connects();
+            for (auto& [id, batch] : batches_) {
+                if (batch.extract) {
+                    batch.extract->stopped = true;
+                    batch.extract->list_cancel.cancel();
+                }
+            }
             transfers_.cancel_all();
             if (network_.abandon_cleanups) {
                 network_.abandon_cleanups();
@@ -3045,7 +3177,7 @@ void Browser::confirm_exit(std::function<void()> action) {
 }
 
 std::string Browser::quit_title() const {
-    const std::size_t count = transfers_.pending();
+    const std::size_t count = transfers_pending();
     if (count > 0) {
         return core::trnf("Stop the transfer and quit?", "Stop {} transfers and quit?", count,
                           count);
@@ -3060,7 +3192,7 @@ std::string Browser::quit_title() const {
 }
 
 std::string Browser::quit_detail() const {
-    if (transfers_.pending() > 0) {
+    if (transfers_pending() > 0) {
         return transfer_summary();
     }
     const std::size_t cleanups = pending_cleanups();
@@ -3079,7 +3211,7 @@ void Browser::sync_quit_confirm() {
     if (!quit_confirm_.is_open()) {
         return;
     }
-    if (transfers_.pending() == 0 && pending_cleanups() == 0 && lock_pending_.empty()) {
+    if (transfers_pending() == 0 && pending_cleanups() == 0 && lock_pending_.empty()) {
         std::function<void()> exit = std::exchange(pending_exit_, nullptr);
         quit_confirm_.close();
         if (exit) {
@@ -3115,6 +3247,32 @@ void Browser::sync_operations() {
             snapshot.queued.push_back({.id = entry.id, .title = entry.title});
         }
     }
+    for (const auto& [batch_id, batch] : batches_) {
+        if (!batch.extract || batch.extract->stopped) {
+            continue;
+        }
+        const ExtractSeries& series = *batch.extract;
+        const fs::TransferId synth_id = kExtractBatchIdBit | batch_id;
+        if (series.listing && series.next > 0) {
+            std::string title =
+                core::trf("Extracting “{}”", series.archives[series.next - 1].filename().string());
+            if (!snapshot.active) {
+                snapshot.active =
+                    ActiveOperation{.id = synth_id,
+                                    .title = std::move(title),
+                                    .detail = std::string{core::tr("Getting ready to extract…")},
+                                    .fraction = -1.0F,
+                                    .paused = false};
+            } else {
+                snapshot.queued.push_back({.id = synth_id, .title = std::move(title)});
+            }
+        }
+        for (std::size_t i = series.next; i < series.archives.size(); ++i) {
+            snapshot.queued.push_back(
+                {.id = synth_id,
+                 .title = core::trf("Extracting “{}”", series.archives[i].filename().string())});
+        }
+    }
     snapshot.recent.assign(recent_operations_.begin(), recent_operations_.end());
     operations_panel_.set_snapshot(std::move(snapshot));
 }
@@ -3125,7 +3283,8 @@ void Browser::ask(const fs::Conflict& conflict, std::function<void(fs::Resolutio
         copy_started_.reset();
         unpack_question_ = confirm_.open(
             core::trf("Extract “{}”?", conflict.name), conflict.question, core::tr("Extract"),
-            [answer = std::move(answer)](bool confirmed) {
+            [this, answer = std::move(answer)](bool confirmed) {
+                unpack_question_.reset();
                 answer(confirmed ? fs::Resolution::replace : fs::Resolution::cancel);
             },
             core::tr("Archives made to fill a disk look like this; Shift+Esc stops it."));
@@ -3270,28 +3429,78 @@ void Browser::transfer_progress(fs::TransferId id, const fs::TransferRequest& re
     sync_quit_confirm();
 }
 
-void Browser::remember_finished(std::string title, const fs::TransferResult& result) {
-    FinishedOperation finished{.title = std::move(title), .status = {}, .error = false};
-    if (!result.refused.empty()) {
-        finished.status = result.refused;
-        finished.error = true;
-    } else if (result.cancelled) {
-        finished.status =
-            result.background_cleanup
-                ? core::tr("Cancelled; server still receiving file, will remove when finished")
-                : core::tr("Cancelled");
-    } else if (!result.errors.empty()) {
-        finished.status = result.errors.front();
-        finished.error = true;
-    } else if (!result.warnings.empty()) {
-        finished.status = result.warnings.front();
-        finished.error = true;
-    } else {
-        finished.status = core::tr("Done");
-    }
+void Browser::push_recent_operation(FinishedOperation finished) {
     recent_operations_.push_front(std::move(finished));
     if (recent_operations_.size() > kMaxRecentOperations) {
         recent_operations_.pop_back();
+    }
+}
+
+void Browser::remember_finished(std::string title, const fs::TransferResult& result) {
+    push_recent_operation(finished_operation(std::move(title), result));
+}
+
+void Browser::finish_batch(std::map<std::uint64_t, Batch>::iterator batch) {
+    Batch completed = std::move(batch->second);
+    batches_.erase(batch);
+    if (completed.no_undo) {
+        completed.items.clear();
+        completed.replaced = 0;
+        completed.kept.clear();
+        completed.changed_names.clear();
+        completed.changed_names_lost = 0;
+        if (completed.purpose == Purpose::user) {
+            undo_.reset();  // an older operation would not undo this one
+            redo_.reset();
+            superseded_ = undoing_;
+        }
+    }
+    if (completed.purpose != Purpose::user && !superseded_) {
+        leave_unfinished(completed.purpose == Purpose::undo ? undo_ : redo_, completed.settled,
+                         std::move(completed.left));
+    }
+    record({.kind = completed.kind,
+            .items = std::move(completed.items),
+            .strangers = std::move(completed.strangers),
+            .modes = {},
+            .kept = std::move(completed.kept),
+            .replaced = completed.replaced,
+            .changed_names = std::move(completed.changed_names),
+            .changed_names_lost = completed.changed_names_lost},
+           completed.purpose, completed.failed);
+    if (completed.extract) {
+        ExtractSeries& series = *completed.extract;
+        for (FinishedOperation& recent : std::views::reverse(series.deferred_recent)) {
+            push_recent_operation(std::move(recent));
+        }
+        if (series.many()) {
+            for (const auto& [destination, placed] : series.arrived) {
+                select_arrived_in_active_tab(destination, placed, series.started);
+            }
+            if (series.stopped) {
+                show_message(
+                    series.extracted == 0
+                        ? std::string{core::tr("Stopped: nothing extracted")}
+                        : core::trnf("Stopped: {} of {} archive extracted",
+                                     "Stopped: {} of {} archives extracted", series.archives.size(),
+                                     series.extracted, series.archives.size()),
+                    false);
+            } else if (!series.problems.empty()) {
+                show_message(series.problems.size() == 1
+                                 ? series.problems.front()
+                                 : core::trf("{} and {} more", series.problems.front(),
+                                             series.problems.size() - 1),
+                             series.any_error || series.extracted > 0);
+            }
+        } else if (series.stopped && !series.submitted_any) {
+            show_message(core::tr("Stopped: nothing extracted"), false);
+        } else if (!series.stopped && !series.submitted_any && !series.problems.empty()) {
+            show_message(series.problems.front(), series.any_error);
+        }
+        update_transfer_bar();
+        sync_operations();
+        sync_quit_confirm();
+        flush_operations_done();
     }
 }
 
@@ -3302,9 +3511,20 @@ void Browser::transfer_done(fs::TransferId id, const fs::TransferRequest& reques
         submitted = std::move(*it);
         submitted_.erase(it);
     }
+    const auto batch_before = batches_.find(submitted.batch);
+    const bool many_extract = batch_before != batches_.end() && batch_before->second.extract &&
+                              batch_before->second.extract->many();
+    const bool has_problem =
+        !result.refused.empty() || !result.errors.empty() || !result.warnings.empty();
     if (!result.not_run) {
-        remember_finished(
-            submitted.title.empty() ? transfer_title(request) : std::move(submitted.title), result);
+        std::string title =
+            submitted.title.empty() ? transfer_title(request) : std::move(submitted.title);
+        if (many_extract && has_problem) {
+            batch_before->second.extract->deferred_recent.push_back(
+                finished_operation(std::move(title), result));
+        } else {
+            remember_finished(std::move(title), result);
+        }
     }
     const bool was_active = !active_transfer_ || *active_transfer_ == id;
     count_operation(result, was_active);
@@ -3324,8 +3544,8 @@ void Browser::transfer_done(fs::TransferId id, const fs::TransferRequest& reques
         system_.clear();
     }
     if (was_active) {
-        report_done(request, result, submitted.at);
-        if (transfers_.pending() > 0) {
+        report_done(request, result, submitted.at, !many_extract);
+        if (transfers_pending() > 0) {
             update_transfer_bar();
         }
     } else {
@@ -3350,37 +3570,48 @@ void Browser::transfer_done(fs::TransferId id, const fs::TransferRequest& reques
             undo_gone_ += result.gone;
             undo_back_ += result.brought_back.size();
         }
+        if (done.extract) {
+            ExtractSeries& series = *done.extract;
+            if (!result.cancelled && result.refused.empty() && !result.placed.empty()) {
+                ++series.extracted;
+            }
+            if (series.many()) {
+                if (!result.placed.empty()) {
+                    std::vector<std::string>& placed = series.arrived[request.destination];
+                    placed.insert(placed.end(), result.placed.begin(), result.placed.end());
+                }
+                std::string detail;
+                if (!result.refused.empty()) {
+                    detail = result.refused;
+                } else if (!result.errors.empty()) {
+                    detail = result.errors.front();
+                } else if (!result.warnings.empty()) {
+                    detail = result.warnings.front();
+                }
+                if (!detail.empty()) {
+                    const std::string archive = request.source.filename().string();
+                    series.problems.push_back(archive.empty()
+                                                  ? std::move(detail)
+                                                  : std::format("{}: {}", archive, detail));
+                    series.any_error = true;
+                }
+            }
+        }
         done.no_undo = done.no_undo || result.no_undo;
         done.failed =
             done.failed || result.cancelled || !result.errors.empty() || !result.refused.empty();
-        if (--done.pending == 0) {
-            Batch completed = std::move(done);
-            batches_.erase(batch);
-            if (completed.no_undo) {
-                completed.items.clear();
-                completed.replaced = 0;
-                completed.kept.clear();
-                completed.changed_names.clear();
-                completed.changed_names_lost = 0;
-                if (completed.purpose == Purpose::user) {
-                    undo_.reset();  // an older operation would not undo this one
-                    redo_.reset();
-                    superseded_ = undoing_;
-                }
+        --done.pending;
+        if (done.extract) {
+            ExtractSeries& series = *done.extract;
+            series.current_transfer.reset();
+            if (series.stopped || series.next >= series.archives.size()) {
+                --done.pending;
+            } else {
+                extract_next(submitted.batch);
             }
-            if (completed.purpose != Purpose::user && !superseded_) {
-                leave_unfinished(completed.purpose == Purpose::undo ? undo_ : redo_,
-                                 completed.settled, std::move(completed.left));
-            }
-            record({.kind = completed.kind,
-                    .items = std::move(completed.items),
-                    .strangers = std::move(completed.strangers),
-                    .modes = {},
-                    .kept = std::move(completed.kept),
-                    .replaced = completed.replaced,
-                    .changed_names = std::move(completed.changed_names),
-                    .changed_names_lost = completed.changed_names_lost},
-                   completed.purpose, completed.failed);
+        }
+        if (done.pending == 0) {
+            finish_batch(batch);
         }
     }
     if (!result.errors.empty() && network_.probe_phone && !request.source.empty()) {
@@ -3396,6 +3627,15 @@ void Browser::transfer_done(fs::TransferId id, const fs::TransferRequest& reques
     sync_quit_confirm();
 }
 
+void Browser::flush_operations_done() {
+    if (transfers_pending() == 0) {
+        const OperationsDone done = std::exchange(operations_done_, {});
+        if (done.count > 0 && operations_done_handler_) {
+            operations_done_handler_(done);
+        }
+    }
+}
+
 void Browser::count_operation(const fs::TransferResult& result, bool was_active) {
     const auto now = std::chrono::steady_clock::now();
     if (!result.cancelled && !result.not_run) {
@@ -3407,12 +3647,7 @@ void Browser::count_operation(const fs::TransferResult& result, bool was_active)
     if (was_active) {
         operation_started_ = now;  // the next one's
     }
-    if (transfers_.pending() == 0) {
-        const OperationsDone done = std::exchange(operations_done_, {});
-        if (done.count > 0 && operations_done_handler_) {
-            operations_done_handler_(done);
-        }
-    }
+    flush_operations_done();
 }
 
 void Browser::forget_thumbnails(Forgotten forgotten) {
@@ -3510,14 +3745,33 @@ void Browser::forget_thumbnails(const fs::TransferRequest& request,
     }
 }
 
+void Browser::select_arrived_in_active_tab(const std::filesystem::path& destination,
+                                           const std::vector<std::string>& placed,
+                                           Folder::PickClock::time_point since) {
+    if (placed.empty()) {
+        return;
+    }
+    const Tab& tab = tabs_.at(active_);
+    if (const std::shared_ptr<Folder> folder = folder_of(*tab.primary);
+        folder && folder->path() == destination) {
+        folder->select_arrived(placed, since);
+    }
+    if (tab.secondary) {
+        if (const std::shared_ptr<Folder> folder = folder_of(*tab.secondary);
+            folder && folder->path() == destination) {
+            folder->select_arrived(placed, since);
+        }
+    }
+}
+
 void Browser::report_done(const fs::TransferRequest& request, const fs::TransferResult& result,
-                          Folder::PickClock::time_point submitted) {
+                          Folder::PickClock::time_point submitted, bool select_arrived) {
     forget_thumbnails(request, result);
     refresh_disk_usage();
     for_the_rest_.reset();
     copy_started_.reset();
     conflict_.close();
-    if (transfers_.pending() == 0) {
+    if (transfers_pending() == 0) {
         status_bar_.set_transfer(std::nullopt);
     }
     if (result.not_run) {
@@ -3600,18 +3854,8 @@ void Browser::report_done(const fs::TransferRequest& request, const fs::Transfer
     }
     show_message(message, problem);
     // What arrived is selected, when its folder is shown in either pane of the active tab.
-    if (!result.placed.empty()) {
-        const Tab& tab = tabs_.at(active_);
-        if (const std::shared_ptr<Folder> folder = folder_of(*tab.primary);
-            folder && folder->path() == request.destination) {
-            folder->select_arrived(result.placed, submitted);
-        }
-        if (tab.secondary) {
-            if (const std::shared_ptr<Folder> folder = folder_of(*tab.secondary);
-                folder && folder->path() == request.destination) {
-                folder->select_arrived(result.placed, submitted);
-            }
-        }
+    if (select_arrived) {
+        select_arrived_in_active_tab(request.destination, result.placed, submitted);
     }
 }
 
@@ -4480,6 +4724,11 @@ Browser::~Browser() {
     }
     cancel_all_network_connects();
     closing_.cancel();
+    for (auto& [id, batch] : batches_) {
+        if (batch.extract) {
+            batch.extract->list_cancel.cancel();
+        }
+    }
     pick_ask_job_.cancel();
     erase_.reset();
     pending_exit_ = nullptr;
@@ -4843,13 +5092,23 @@ std::vector<MenuItem> Browser::entry_menu(const std::shared_ptr<Folder>& folder)
         add("show_in_folder", core::tr("Show in Folder"), "",
             [this, path = folder->path_of(*cursor)] { show_items({path}, false); });
     }
-    if (count == 1 && cursor != nullptr && cursor->name == names.front() && !pick_ && !results &&
-        !on_phone) {
-        fs::Entry typed = *cursor;
-        typed.mime = folder->mime_of(*cursor);
-        if (opens_as_folder(typed)) {
+    if (!pick_ && !results && !on_phone && !selected.empty() && selected.size() == count) {
+        std::vector<std::filesystem::path> archives;
+        archives.reserve(selected.size());
+        for (const fs::Entry* const entry : selected) {
+            if (entry->is_directory()) {
+                break;
+            }
+            fs::Entry typed = *entry;
+            typed.mime = folder->mime_of(*entry);
+            if (!opens_as_folder(typed)) {
+                break;
+            }
+            archives.push_back(folder->path() / entry->name);
+        }
+        if (archives.size() == count) {
             add("extract", core::tr("Extract Here"), "",
-                [this, path = folder->path() / cursor->name] { extract_here(path); });
+                [this, archives = std::move(archives)] { extract_here(archives); });
         }
     }
     std::vector<std::filesystem::path> folders;
@@ -6644,7 +6903,7 @@ bool Browser::loading() const {
     if (disk_usage_panel_.scanning()) {
         return true;
     }
-    if (operations_ > 0 || looking_ > 0 || menu_loads_ > 0 || transfers_.pending() > 0 ||
+    if (operations_ > 0 || looking_ > 0 || menu_loads_ > 0 || transfers_pending() > 0 ||
         pick_asking_.has_value() || quick_look_.loading() || info_pane_.loading() ||
         status_bar_.loading()) {
         return true;
@@ -9358,15 +9617,59 @@ void Browser::lock_again(const std::string& encrypted, const std::string& name) 
 }
 
 void Browser::extract_here(const std::filesystem::path& archive) {
-    // Which entries are at its top is the tree's to say: on a worker.
+    extract_here(std::vector<std::filesystem::path>{archive});
+}
+
+void Browser::extract_here(std::vector<std::filesystem::path> archives) {
+    if (archives.empty()) {
+        return;
+    }
+    if (transfers_pending() == 0) {
+        operation_started_ = std::chrono::steady_clock::now();
+    }
+    const std::uint64_t batch_id = open_batch(Purpose::user, FileOperation::Kind::copy);
+    Batch& batch = batches_.at(batch_id);
+    batch.pending = 1;  // held until the series stops or finishes its last archive
+    batch.extract.emplace(
+        ExtractSeries{.archives = std::move(archives), .started = Folder::PickClock::now()});
+    extract_next(batch_id);
+}
+
+void Browser::extract_next(std::uint64_t batch_id) {
+    const auto it = batches_.find(batch_id);
+    if (it == batches_.end() || !it->second.extract) {
+        return;
+    }
+    ExtractSeries& series = *it->second.extract;
+    if (series.stopped || series.next >= series.archives.size()) {
+        if (--it->second.pending == 0) {
+            finish_batch(it);
+        }
+        return;
+    }
+    const std::filesystem::path archive = series.archives[series.next++];
+    series.listing = true;
+    series.list_cancel = core::CancelToken{};
+    const core::CancelToken cancel = series.list_cancel;
+    // Which entries are at the archive's top is the tree's to say: on a worker.
     ++operations_;
     pool_.submit(
         core::Priority::visible,
-        [archive, mime = mime_, closing = closing_](const core::CancelToken& /*token*/) {
+        [archive, mime = mime_, closing = closing_, cancel](const core::CancelToken& /*token*/) {
             std::vector<std::string> names;
+            const auto stop = [&closing, &cancel] {
+                return closing.cancelled() || cancel.cancelled();
+            };
+            if (stop()) {
+                return std::pair{std::move(names), std::string{}};
+            }
             const std::shared_ptr<const fs::ArchiveTree> tree =
-                fs::archive_tree(archive, mime.get(), [&closing] { return closing.cancelled(); });
+                fs::archive_tree(archive, mime.get(), stop);
+            if (stop()) {
+                return std::pair{std::move(names), std::string{}};
+            }
             if (const std::vector<fs::Entry>* top = tree->folder(""); top != nullptr) {
+                names.reserve(top->size());
                 for (const fs::Entry& entry : *top) {
                     names.push_back(entry.name);
                 }
@@ -9375,17 +9678,50 @@ void Browser::extract_here(const std::filesystem::path& archive) {
                                                    ? std::string{}
                                                    : tree->detail()};
         },
-        [this, alive = alive_, archive](std::pair<std::vector<std::string>, std::string> found) {
+        [this, alive = alive_, batch_id,
+         archive](std::pair<std::vector<std::string>, std::string> found) {
             if (!*alive) {
                 return;
             }
             --operations_;
+            const auto batch = batches_.find(batch_id);
+            if (batch == batches_.end() || !batch->second.extract) {
+                return;
+            }
+            ExtractSeries& current = *batch->second.extract;
+            current.listing = false;
+            if (current.stopped) {
+                if (--batch->second.pending == 0) {
+                    finish_batch(batch);
+                }
+                return;
+            }
             auto& [names, problem] = found;
             if (names.empty()) {
-                show_message(problem.empty() ? std::string{core::tr("The archive is empty")}
-                                             : core::trf("The archive cannot be read: {}",
-                                                         core::tr(problem.c_str())),
-                             !problem.empty());
+                const bool unread = !problem.empty();
+                if (current.many()) {
+                    const std::string name = archive.filename().string();
+                    current.any_error = current.any_error || unread;
+                    current.deferred_recent.push_back(
+                        {.title = core::trf("Extracting “{}”", name),
+                         .status = unread ? core::trf("The archive cannot be read: {}",
+                                                      core::tr(problem.c_str()))
+                                          : std::string{core::tr("The archive is empty")},
+                         .error = true});
+                    current.problems.push_back(unread ? core::trf("“{}” could not be read: {}",
+                                                                  name, core::tr(problem.c_str()))
+                                                      : core::trf("“{}” is empty", name));
+                    ++operations_done_.count;
+                    operations_done_.problems = true;
+                } else {
+                    current.any_error = unread;
+                    current.problems.push_back(
+                        unread
+                            ? core::trf("The archive cannot be read: {}", core::tr(problem.c_str()))
+                            : std::string{core::tr("The archive is empty")});
+                }
+                batch->second.failed = true;
+                extract_next(batch_id);
                 return;
             }
             // One item: as it is; more: inside a folder named after the archive.
@@ -9399,17 +9735,22 @@ void Browser::extract_here(const std::filesystem::path& archive) {
                     }
                 }
             }
-            submit({.kind = fs::TransferKind::copy,
-                    .source = archive,
-                    .names = std::move(names),
-                    .destination = archive.parent_path(),
-                    .force_copy = false,
-                    .extract_into = std::move(into),
-                    .from_archive = true},
-                   open_batch(Purpose::user, FileOperation::Kind::copy));
+            current.submitted_any = true;
+            current.current_transfer = submit({.kind = fs::TransferKind::copy,
+                                               .source = archive,
+                                               .names = std::move(names),
+                                               .destination = archive.parent_path(),
+                                               .force_copy = false,
+                                               .extract_into = std::move(into),
+                                               .from_archive = true},
+                                              batch_id);
             set_initial_transfer_detail(std::string{core::tr("Getting ready to extract…")});
             redraw_();
         });
+    update_transfer_bar();
+    sync_operations();
+    sync_quit_confirm();
+    redraw_();
 }
 
 void Browser::open_from_archive(const Folder& folder, std::vector<fs::Entry> files) {
@@ -9600,7 +9941,7 @@ std::vector<std::filesystem::path> Browser::disk_mounts(const fs::Place& place,
 }
 
 bool Browser::disk_busy(const fs::Place& place, bool whole_drive) const {
-    if (submitted_.empty()) {
+    if (submitted_.empty() && pending_extract_archives() == 0) {
         return false;
     }
     const std::vector<std::filesystem::path> mounts = disk_mounts(place, whole_drive);
@@ -9616,6 +9957,21 @@ bool Browser::disk_busy(const fs::Place& place, bool whole_drive) const {
                 return item_inside_mount(entry.item_source, entry.item_names, mount);
             })) {
             return true;
+        }
+    }
+    for (const auto& [id, batch] : batches_) {
+        if (!batch.extract || batch.extract->stopped) {
+            continue;
+        }
+        const std::size_t from = batch.extract->listing && batch.extract->next > 0
+                                     ? batch.extract->next - 1
+                                     : batch.extract->next;
+        for (std::size_t i = from; i < batch.extract->archives.size(); ++i) {
+            if (std::ranges::any_of(mounts, [&](const std::filesystem::path& mount) {
+                    return path_inside_mount(batch.extract->archives[i].parent_path(), mount);
+                })) {
+                return true;
+            }
         }
     }
     return false;
@@ -10152,7 +10508,7 @@ void Browser::run(Command command, Clock::time_point now) {
             redo();
             break;
         case Command::stop_transfer:
-            if (transfers_.pending() > 0) {
+            if (transfers_pending() > 0) {
                 cancel_transfer();
             } else {
                 show_message(core::tr("Nothing is being copied, moved or deleted"), false);
