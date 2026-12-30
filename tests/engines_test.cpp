@@ -84,7 +84,7 @@ engines::Engine engine(std::string name, std::vector<engines::Family> families) 
 
 TEST_CASE("engines: the base engine shows what may_show listed before, text and archives") {
     const std::shared_ptr<const engines::Registry> registry = engines::installed();
-    REQUIRE(registry->engines().size() == 1);
+    REQUIRE(registry->engines().size() == 2);
     const engines::Engine& base = registry->engines().front();
     CHECK(base.manifest.name == "base");
     CHECK(base.manifest.program == "nordend-preview");
@@ -105,9 +105,15 @@ TEST_CASE("engines: the base engine shows what may_show listed before, text and 
         CHECK(registry->find(*mime, id) == &family);
     }
     CHECK(registry->engine_of(family) == &base);
-    for (const std::string_view type : {"image/heic", "application/x-7z-compressed"}) {
+    CHECK(registry->find(*mime, mime->find("application/x-7z-compressed")) == nullptr);
+
+    // HEIC and AVIF: the optional engine's.
+    const engines::Engine& heif = registry->engines().back();
+    CHECK(heif.manifest.program == "nordend-heif");
+    REQUIRE(heif.manifest.families.size() == 1);
+    for (const std::string_view type : {"image/avif", "image/heif", "image/heic"}) {
         CAPTURE(type);
-        CHECK(registry->find(*mime, mime->find(type)) == nullptr);
+        CHECK(registry->find(*mime, mime->find(type)) == &heif.manifest.families.front());
     }
 
     // Text: text/plain and every type under it, as the text provider took them before.

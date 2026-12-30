@@ -1,5 +1,6 @@
 #!/bin/sh
-# Regenerates the image decoding and thumbnail fixtures (ROADMAP 5.1, 5.2, 5.4) with ImageMagick 7 and exiftool.
+# Regenerates the image decoding and thumbnail fixtures (ROADMAP 5.1, 5.2, 5.4) with ImageMagick 7, exiftool and
+# libheif's heif-enc (its x265 and aom encoders).
 # blocks.*: 48x32, six 16x16 blocks:
 #   red    green  blue
 #   white* black  yellow      (* half transparent where the format has alpha)
@@ -38,3 +39,13 @@ exiftool -q -overwrite_original -Make='OM Digital Solutions' -Model=OM-1 \
 rm -f shot.jpg.xmp
 exiftool -q -o shot.jpg.xmp -XMP-xmp:Rating=3 shot.jpg
 rm opaque.ppm
+# The blocks as AVIF, shot.jpg as HEIC (turned by the file's own rotation, its EXIF still saying
+# orientation 6 too), and 128x64 in a grid of two 64x64 tiles, as phones store their photos.
+heif-enc -q 95 -p chroma=444 -A blocks.png -o blocks.avif
+heif-enc -q 95 -p chroma=444 shot.jpg -o shot.heic
+magick -size 64x64 xc:red xc:blue +append grid.png
+heif-enc -q 95 --cut-tiles 64 grid.png -o grid.heic
+rm grid.png
+for name in blocks.avif shot.heic; do
+    head -c "$(($(stat -c %s "$name") / 2))" "$name" > "truncated.${name##*.}"
+done

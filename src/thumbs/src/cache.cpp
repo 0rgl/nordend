@@ -58,7 +58,7 @@ std::uint32_t parse_dimension(std::string_view value) noexcept {
 }
 
 // The failures that last as long as the file does, by the name their marker keeps. The others
-// pass (a helper that took too long, a file that could not be read): nothing is written for them,
+// pass (a helper that took too long, a decoder not installed yet): nothing is written for them,
 // and the file is tried again the next time it is shown.
 std::optional<std::string_view> lasting(picture::Failure failure) {
     switch (failure) {
@@ -73,6 +73,8 @@ std::optional<std::string_view> lasting(picture::Failure failure) {
         case picture::Failure::none:
         case picture::Failure::unreadable:
         case picture::Failure::unavailable:
+        case picture::Failure::no_hevc_decoder:
+        case picture::Failure::no_av1_decoder:
             break;
     }
     return std::nullopt;

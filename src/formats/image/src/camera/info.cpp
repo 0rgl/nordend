@@ -350,20 +350,16 @@ std::optional<std::pair<std::uint32_t, std::uint32_t>> header_size(
     return std::nullopt;
 }
 
-// The EXIF of a JPEG whose first bytes are head: its IFD0 and EXIF IFD (the containers keep
-// head, which must outlive them).
-struct JpegExif {
+// The IFD0 and EXIF IFD of a TIFF-structured EXIF block (the containers keep exif, which must
+// outlive them).
+struct ExifGroups {
     Group image;
     Group photo;
 };
 
-JpegExif jpeg_exif(std::span<const std::uint8_t> head) {
-    JpegExif out;
-    const std::optional<detail::JpegExif> exif = detail::jpeg_exif(head);
-    if (!exif) {
-        return out;
-    }
-    const tiff::Source source{exif->tiff};
+ExifGroups groups_of(std::span<const std::uint8_t> exif) {
+    ExifGroups out;
+    const tiff::Source source{exif};
     const std::optional<tiff::Container> container = tiff::Container::open(source);
     if (!container) {
         return out;
@@ -377,6 +373,25 @@ JpegExif jpeg_exif(std::span<const std::uint8_t> head) {
         out.photo = container->ifd(*at);
     }
     return out;
+}
+
+// What the groups say, all but the size.
+void describe(picture::PhotoInfo& info, std::span<const Group> image,
+              std::span<const Group> photo) {
+    info.camera = camera_of(text(image, kMake), text(image, kModel));
+    info.lens = text(photo, kLensModel);
+    info.exposure_time = exposure_time(fraction(photo, kExposureTime));
+    info.aperture = aperture(fraction(photo, kFNumber));
+    const std::optional<std::int64_t> iso = integer(photo, kIso);
+    info.iso = iso ? std::to_string(*iso) : std::string{};
+    info.focal_length = focal_length(fraction(photo, kFocalLength));
+    info.taken = date_of(text(photo, kDateTimeOriginal));
+    info.program = label(kProgramLabels, integer(photo, kExposureProgram));
+    info.exposure_bias = exposure_bias(fraction(photo, kExposureBias));
+    info.metering = label(kMeteringLabels, integer(photo, kMeteringMode));
+    info.flash = label(kFlashLabels, integer(photo, kFlash));
+    info.white_balance = label(kWhiteBalanceLabels, integer(photo, kWhiteBalance));
+    info.software = text(image, kSoftware);
 }
 
 }  // namespace
@@ -434,11 +449,13 @@ picture::PhotoInfo read_info(const detail::FdFile& file) {
             }
         }
     }
-    JpegExif from_jpeg;
+    ExifGroups from_jpeg;
     if (jpeg_at) {
         jpeg_head = file.read(
             *jpeg_at, static_cast<std::size_t>(std::min<std::uint64_t>(jpeg_length, kExifHead)));
-        from_jpeg = jpeg_exif(jpeg_head);
+        if (const std::optional<detail::JpegExif> exif = detail::jpeg_exif(jpeg_head)) {
+            from_jpeg = groups_of(exif->tiff);
+        }
         image[1] = from_jpeg.image;
         photo[1] = from_jpeg.photo;
     }
@@ -449,20 +466,14 @@ picture::PhotoInfo read_info(const detail::FdFile& file) {
     if (orientation && *orientation >= 5 && *orientation <= 8) {
         std::swap(info.width, info.height);
     }
-    info.camera = camera_of(text(image, kMake), text(image, kModel));
-    info.lens = text(photo, kLensModel);
-    info.exposure_time = exposure_time(fraction(photo, kExposureTime));
-    info.aperture = aperture(fraction(photo, kFNumber));
-    const std::optional<std::int64_t> iso = integer(photo, kIso);
-    info.iso = iso ? std::to_string(*iso) : std::string{};
-    info.focal_length = focal_length(fraction(photo, kFocalLength));
-    info.taken = date_of(text(photo, kDateTimeOriginal));
-    info.program = label(kProgramLabels, integer(photo, kExposureProgram));
-    info.exposure_bias = exposure_bias(fraction(photo, kExposureBias));
-    info.metering = label(kMeteringLabels, integer(photo, kMeteringMode));
-    info.flash = label(kFlashLabels, integer(photo, kFlash));
-    info.white_balance = label(kWhiteBalanceLabels, integer(photo, kWhiteBalance));
-    info.software = text(image, kSoftware);
+    describe(info, image, photo);
+    return info;
+}
+
+picture::PhotoInfo read_exif(std::span<const std::uint8_t> exif) {
+    const ExifGroups groups = groups_of(exif);
+    picture::PhotoInfo info;
+    describe(info, std::span{&groups.image, 1}, std::span{&groups.photo, 1});
     return info;
 }
 

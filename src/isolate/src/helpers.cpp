@@ -466,7 +466,7 @@ picture::Loaded Helpers::load(const picture::LoadRequest& request) {
         }
         std::memcpy(&response, reply.bytes.data(), sizeof(response));
         if (reply.length != sizeof(response) + response.detail_length ||
-            response.failure > static_cast<std::uint8_t>(picture::Failure::unavailable)) {
+            response.failure > static_cast<std::uint8_t>(picture::Failure::no_av1_decoder)) {
             why = core::translatable("the preview helper said something else");
             return false;
         }

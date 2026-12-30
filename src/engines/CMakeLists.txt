@@ -14,6 +14,9 @@ target_link_libraries(nordend_engines
 
 # The manifests next to nordend in the build tree, where default_directory() looks first.
 set(NORDEND_ENGINE_MANIFESTS base.toml)
+if(HEIF_FOUND)
+    list(APPEND NORDEND_ENGINE_MANIFESTS heif.toml)
+endif()
 foreach(name IN LISTS NORDEND_ENGINE_MANIFESTS)
     configure_file("${PROJECT_SOURCE_DIR}/data/engines/${name}"
                    "${PROJECT_BINARY_DIR}/engines/${name}" COPYONLY)
