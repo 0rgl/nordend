@@ -165,8 +165,16 @@ README's [What's next](../README.md#whats-next).
   Deflate, PackBits, JPEG; 1 to 16-bit and floating-point samples; grey, RGB, YCbCr, palette,
   CMYK, alpha; strips and tiles), with EXIF orientation. The format is told by the file's bytes, not its name
   (a PNG called `.jpg` still shows), and only camera files are searched for stored previews.
+- **HEIC and AVIF:** read with libheif by `nordend-heif`, an engine of its own, built when libheif
+  1.21 or newer is there. It works in the same cage as `nordend-preview`, on at most four photos at a
+  time, because a 48 MP photo takes about 400 MB to decode. Files over 512 MiB are refused. HEIC
+  needs libheif's HEVC decoder, libde265 (on Fedora `libheif-freeworld` from RPM Fusion). Without it
+  AVIF still works, and Quick Look says what to install. Photos are turned the way the file says, and
+  the info pane shows their EXIF. Colour profiles are not applied, and HDR photos are only cut down
+  to 8 bits. A 200 MP photo can take longer than the 3 s a preview gets, and then it has none.
 - **Pictures made apart:** the code that reads photos (libwebp, libjxl, wuffs, and Nordend's own
-  TIFF, DNG and camera-file readers) run in small `nordend-preview` processes, not in Nordend: a
+  TIFF, DNG and camera-file readers) run in small `nordend-preview` processes (HEIC and AVIF in
+  `nordend-heif`), not in Nordend: a
   file that crashes or hangs one costs only its preview ("Preview unavailable"), and Nordend
   carries on. Each one lives in a cage of Nordend's own (seccomp and landlock, no library): it
   cannot open a file, reach the network, start a program or signal another one, or make memory
@@ -186,7 +194,8 @@ README's [What's next](../README.md#whats-next).
   who shows a file; a broken manifest or a missing program is skipped with a warning, and the
   files it would show get the information card. A picture goes to the engine whose manifest lists
   its type, or to the first engine that shows pictures when none does, so another engine can add
-  formats beside the base one. `nordend --about` lists the engines found.
+  formats beside the base one. A manifest may also set how many of the engine's processes run at
+  once (`helpers`). `nordend --about` lists the engines found.
 - **Plain reasons:** a file that cannot be shown says why in one sentence, the same in Quick Look
   and everywhere else: not a kind Nordend shows, no readable preview in a raw file, too large,
   damaged, or unreadable.

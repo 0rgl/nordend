@@ -4,6 +4,29 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-30 — HEIC and AVIF photos
+
+**Done**
+- HEIC and AVIF photos show in Quick Look, as thumbnails and in the info pane, by novakr12 (#368,
+  for #358). Only `nordend-heif`, a new optional helper, uses libheif, so nothing else loads it. The
+  code both helpers share moved to `serve.cpp`.
+- An engine's manifest can limit how many of its processes run at once. `nordend-heif` runs at most
+  four.
+- Files over 512 MiB are refused before they are read.
+- When the HEVC or AV1 decoder is missing, Quick Look says which one to install. Both messages are
+  in all eight languages.
+
+**Measured**
+- Eight 48 MP HEIC photos at once took 2.2 GB, and four take 1.05 GB.
+
+**Open**
+- Photos of 200 MP can go over the 3 s limit. The preview stored in the file could be used instead.
+- Colour profiles are not applied, as with the other formats.
+- When a missing decoder is installed while Nordend runs, the helper finds it only after it has been
+  idle for 30 s. Thumbnails that already failed need a restart.
+
+---
+
 ## 2026-12-30 — A click on the notification shows the result
 
 **Done**

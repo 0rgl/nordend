@@ -253,6 +253,9 @@ cmake --build build
 cmake --install build --prefix ~/.local --strip   # nordend, its desktop entry and icon
 ```
 
+`libheif-devel` (`libheif-dev` on Alpine) is optional: with it Nordend also shows HEIC and AVIF
+photos.
+
 It builds with musl too (Alpine, since 0.15.1). There names sort as in the C locale, since musl's
 locales have no collation.
 
@@ -377,7 +380,8 @@ method behind it ([Speed](#speed)), and each safety guarantee with how it is kep
   Nordend's own reader, upright and cropped to the shot; DNGs with only a small preview (Leica,
   drones) developed by Nordend itself, with the file's own colour; EXIF in the info pane
 - Images: PNG, JPEG, GIF ([wuffs](https://github.com/google/wuffs), memory-safe by
-  construction), WebP, JPEG XL; TIFF, PGM and PPM with Nordend's own readers, checked pixel for
+  construction), WebP, JPEG XL; HEIC and AVIF through libheif, in a helper of their own, when Nordend
+  is built with it; TIFF, PGM and PPM with Nordend's own readers, checked pixel for
   pixel against libtiff and fuzzed; thumbnails in the shared freedesktop cache, removed with
   their files, and kept out of it for removable disks and the folders you name
   (`[thumbnails] skip`)
@@ -491,6 +495,8 @@ flowchart LR
   marks it non-dumpable so crashes skip core dumps and same-user processes cannot attach with
   `ptrace`. Each file is read by a process of its own, which ends after its one answer, so a file
   that takes it over cannot see the next one. It gets an open file and gives back sealed memory.
+  HEIC and AVIF photos go to `nordend-heif`, a second helper in the same cage, so libheif is loaded
+  for them only.
   If a file breaks it, only that preview is missing, and Nordend goes on.
 - **Our own readers, fuzzed.** TIFF, DNG, the raw containers, lossless JPEG, archives, text,
   documents, Markdown and PDF are Nordend's own code, run under libFuzzer whenever one of them
@@ -612,7 +618,7 @@ Nordend stays a native C++ file manager without GTK or Qt, at home on any Waylan
 feature goes in only if Nordend stays as light, safe and fast as it is. Coming, roughly in this
 order:
 
-- **Previews, one family at a time**: other common formats one by one (SVG, AVIF, audio tags);
+- **Previews, one family at a time**: other common formats one by one (SVG, audio tags);
   more archive formats (7z, xz, zstd)
 - Colour labels and star ratings of your own, not tied to any raw editor
 - A Quick Look for photographers: 100 % zoom, EXIF, histogram, comparison

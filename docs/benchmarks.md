@@ -739,6 +739,28 @@ was before they started:
 Fedora system 526 gave a specimen, usually in about 2 ms; the one left has only colour glyphs. The
 helper starts 0.25 ms later than without FreeType and takes 0.1 MB more memory of its own.
 
+## HEIC and AVIF
+
+### 2026-12-30
+
+`nordend-heif` in a Fedora 45 podman container with libheif 1.23.7, libde265 and dav1d, scaling
+made-up pictures into a 256 px box:
+
+| Picture | File | Time | Peak memory |
+|---|---|---|---|
+| HEIC, 12 MP | 5.2 MB | 824 ms | 109 MB |
+| AVIF, 12 MP | 1.5 MB | 225 ms | 101 MB |
+| HEIC, 48 MP | 2.6 MB | 653 ms | 397 MB |
+| HEIC, 48 MP, very noisy | 20.9 MB | 3080 ms | 433 MB |
+| AVIF, 48 MP | 5.5 MB | 825 ms | 402 MB |
+
+With aom instead of dav1d the 48 MP AVIF takes 1319 ms. The 48 MP HEIC of 2.6 MB, several at once:
+
+| | Eight | Four |
+|---|---|---|
+| All helpers, at the peak | 2219 MB | 1053 MB |
+| One answer, median | 916 ms | 825 ms |
+
 ## Preview helpers' memory
 
 ### 2026-11-24: a grid of 100 MP pictures with an empty thumbnail cache

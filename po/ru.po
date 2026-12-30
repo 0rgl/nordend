@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Nordend\n"
 "Report-Msgid-Bugs-To: https://github.com/0rgl/nordend/issues\n"
-"POT-Creation-Date: 2026-12-30 14:34+0000\n"
+"POT-Creation-Date: 2026-12-30 19:23+0100\n"
 "PO-Revision-Date: 2026-11-30 13:51+0100\n"
 "Last-Translator: Nordend\n"
 "Language-Team: Nordend\n"
@@ -1212,11 +1212,12 @@ msgstr "Предпросмотр недоступен"
 
 #: src/picture/src/load.cpp:28
 msgid "Install libheif's HEVC decoder (libde265) to see this photo"
-msgstr ""
+msgstr "Установите декодер HEVC для libheif (libde265), чтобы увидеть это фото"
 
 #: src/picture/src/load.cpp:30
 msgid "Install libheif's AV1 decoder (dav1d) to see this picture"
 msgstr ""
+"Установите декодер AV1 для libheif (dav1d), чтобы увидеть это изображение"
 
 #: src/platform/src/applications.cpp:335
 msgid "mimeapps.list contains a NUL byte"
@@ -5124,19 +5125,19 @@ msgstr "{} можно запускать как программы"
 msgid "{} can no longer run as programs"
 msgstr "{} больше нельзя запускать как программы"
 
-#: data/nordend.desktop:4
+#: data/nordend.desktop:3
 msgid "Nordend"
 msgstr "Nordend"
 
-#: data/nordend.desktop:5
+#: data/nordend.desktop:4
 msgid "File Manager"
 msgstr "Файловый менеджер"
 
-#: data/nordend.desktop:6
+#: data/nordend.desktop:5
 msgid "Browse and manage your files"
 msgstr "Просмотр файлов и управление ими"
 
-#: data/nordend.desktop:11
+#: data/nordend.desktop:10
 msgid "files;folders;explorer;browser;"
 msgstr "файлы;папки;проводник;обзор;"
 
