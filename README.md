@@ -372,6 +372,7 @@ method behind it ([Speed](#speed)), and each safety guarantee with how it is kep
 - Documents in Quick Look: the text of Word, Writer, Excel, Calc, PowerPoint, Impress, EPUB and
   RTF files, CSV and TSV as tables, Markdown rendered (<kbd>Ctrl</kbd>+<kbd>U</kbd> for the
   source), and a PDF's title, author, pages and dates, all read by Nordend's own code
+- Fonts in Quick Look: a specimen of a TTF or OTF file with its name, style and version
 - Raw files: the previews cameras embed in ORF, CR2, NEF, ARW, RAF, RW2, SRW, DNG, 3FR, found by
   Nordend's own reader, upright and cropped to the shot; DNGs with only a small preview (Leica,
   drones) developed by Nordend itself, with the file's own colour; EXIF in the info pane
@@ -495,7 +496,8 @@ flowchart LR
   documents, Markdown and PDF are Nordend's own code, run under libFuzzer whenever one of them
   changes and again before the release that brings the change; real
   findings stay in the tests. PNG, JPEG and GIF go through
-  [wuffs](https://github.com/google/wuffs), memory-safe by construction.
+  [wuffs](https://github.com/google/wuffs), memory-safe by construction. Fonts are read by FreeType,
+  in the same cage and under the same fuzzer.
 - **The GPU never sees a file from outside.** Only Nordend's own shaders run on the GPU, and the
   only pixels it gets have come through the caged `nordend-preview` helper and a size check
   before upload. Where the driver supports it, the GL context survives a GPU reset: Nordend
@@ -610,8 +612,8 @@ Nordend stays a native C++ file manager without GTK or Qt, at home on any Waylan
 feature goes in only if Nordend stays as light, safe and fast as it is. Coming, roughly in this
 order:
 
-- **Previews, one family at a time**: other common formats one by one (SVG, AVIF, fonts, audio
-  tags); more archive formats (7z, xz, zstd)
+- **Previews, one family at a time**: other common formats one by one (SVG, AVIF, audio tags);
+  more archive formats (7z, xz, zstd)
 - Colour labels and star ratings of your own, not tied to any raw editor
 - A Quick Look for photographers: 100 % zoom, EXIF, histogram, comparison
 - More languages; plugins in Luau (one system, each plugin caged, for things outside Nordend

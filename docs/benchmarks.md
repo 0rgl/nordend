@@ -712,6 +712,14 @@ was before they started:
 | 64 JPEGs of 12 MP, 8 threads, peak | 759 MB | 730 MB |
 | The same, 0.1 s after the last | 118 MB | 3 MB |
 
+## Font previews
+
+### 2026-12-30
+
+`nordend-preview` with FreeType, in a Fedora 45 podman container. Of the 527 TTF and OTF fonts of a
+Fedora system 526 gave a specimen, usually in about 2 ms; the one left has only colour glyphs. The
+helper starts 0.25 ms later than without FreeType and takes 0.1 MB more memory of its own.
+
 ## Preview helpers' memory
 
 ### 2026-11-24: a grid of 100 MP pictures with an empty thumbnail cache
