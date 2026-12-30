@@ -202,6 +202,46 @@ TEST_CASE("heif: colours multiplied by their alpha are divided by it again") {
     CHECK(near(loaded.image, 8, 24, {255, 255, 255, 128}));
 }
 
+TEST_CASE("heif: a stored preview is shown when it is large enough") {
+    // 64x64, with a 16x16 preview.
+    const fs::path path = kData / "with-thumbnail.avif";
+    const picture::Loaded small = load(path, 16);
+    REQUIRE_MESSAGE(small.failure == Failure::none, small.detail);
+    CHECK(small.from_preview);
+    CHECK(small.image.width == 16);
+    CHECK(near(small.image, 8, 8, kRed));
+    // The photo's size, not the preview's.
+    CHECK(small.full_width == 64);
+    CHECK(small.full_height == 64);
+    const picture::Loaded larger = load(path, 17);
+    CHECK(larger.failure == Failure::none);
+    CHECK_FALSE(larger.from_preview);
+    CHECK(larger.image.width == 17);
+}
+
+TEST_CASE("heif: a preview that is broken or not like the photo is passed over") {
+    const TempDir dir;
+    const std::string whole = bytes_of(kData / "with-thumbnail.avif");
+    const auto second = [&](std::string_view what) {
+        const std::size_t at = whole.find(what, whole.find(what) + what.size());
+        REQUIRE(at != std::string::npos);
+        return at;
+    };
+    std::string broken = whole;
+    broken.replace(second("av01"), 4, "none");
+    dir.write("broken.avif", broken);
+    std::string wide = whole;  // 16x8, as "ispe" says: version and flags, width, height
+    wide.replace(second("ispe") + 12, 4, std::string_view{"\0\0\0\x08", 4});
+    dir.write("wide.avif", wide);
+    for (const char* name : {"broken.avif", "wide.avif"}) {
+        CAPTURE(name);
+        const picture::Loaded loaded = load(dir.path / name, 16);
+        REQUIRE_MESSAGE(loaded.failure == Failure::none, loaded.detail);
+        CHECK_FALSE(loaded.from_preview);
+        CHECK(near(loaded.image, 8, 8, kRed));
+    }
+}
+
 TEST_CASE("heif: the primary image says which decoder is needed, not the others") {
     const TempDir dir;
     std::string bytes = bytes_of(kData / "with-thumbnail.avif");
