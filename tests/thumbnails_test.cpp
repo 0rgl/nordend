@@ -5,11 +5,13 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <sys/stat.h>
@@ -739,14 +741,204 @@ TEST_CASE("info pane: fonts get a plain icon with no thumbnail request or failur
     }
     CHECK(markers == 0);
 
-    // A regular picture still goes through the thumbnail branch.
+    // A regular picture still goes through the thumbnail branch; the previous font stays held
+    // until blocks.png is ready.
     folder.select_name("blocks.png");
     draw();
-    CHECK(pane.shown_icon().empty());
+    CHECK(pane.shown_icon() == "typography");
     CHECK(thumbnails.loading());
     REQUIRE(run_until(loop, [&] { return arrived == 1 && !pane.loading(); }));
     draw();
+    CHECK(pane.shown_name() == "blocks.png");
+    CHECK(pane.shown_icon().empty());
     CHECK_FALSE(thumbnails.loading());
     CHECK(picture_loads.load() == 1);
     CHECK(thumbnails.usage().textures == 1);
+}
+
+TEST_CASE("info pane: holds previous file until the next one is ready") {
+    std::unique_ptr<nordend::ui::Offscreen> gl;
+    try {
+        gl = std::make_unique<nordend::ui::Offscreen>(400, 700);
+    } catch (const std::runtime_error& error) {
+        MESSAGE("no offscreen OpenGL: " << error.what());
+        return;
+    }
+
+    const nordend::test::TempDir dir;
+    const fs::path root = dir.path / "root";
+    const fs::path other_root = dir.path / "other";
+    const fs::path cache_dir = dir.path / "cache";
+    fs::create_directories(root);
+    fs::create_directories(other_root);
+    std::ofstream{root / "a.txt"} << "alpha\n";
+    std::ofstream{root / "b.txt"} << "beta\n";
+    std::ofstream{root / "c.txt"} << "gamma\n";
+    fs::copy_file(kData / "blocks.png", root / "p1.png");
+    fs::copy_file(kData / "blocks.png", root / "p2.png");
+    std::ofstream{other_root / "other.txt"} << "other\n";
+
+    struct Gate {
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool block{false};
+        bool entered{false};
+        bool release{false};
+    };
+
+    Gate gate;
+    const LoaderGuard restore_loader;
+    nordend::picture::set_loader([&gate](const nordend::picture::LoadRequest& request) {
+        if (!request.font && request.path.filename() == "p2.png") {
+            std::unique_lock lock{gate.mutex};
+            if (gate.block) {
+                gate.entered = true;
+                gate.cv.notify_all();
+                gate.cv.wait(lock, [&gate] { return gate.release; });
+            }
+        }
+        return nordend::formats::image::load(request);
+    });
+
+    nordend::core::EventLoop loop;
+    nordend::core::WorkerPool pool{loop, 2};
+    nordend::fs::DirectoryWatcher watcher{loop};
+    nordend::ui::FontSystem fonts;
+    nordend::ui::Renderer renderer{fonts};
+    nordend::ui::IconSet icons{fonts};
+    const auto cache = std::make_shared<nordend::thumbs::Cache>(cache_dir, "nordend-test");
+    int arrived = 0;
+    nordend::views::Thumbnails thumbnails{pool, cache, [&arrived] { ++arrived; }};
+    const auto mime = nordend::fs::MimeDatabase::load();
+    nordend::views::Folder folder{loop, pool, watcher, mime, root, [] {}};
+    nordend::views::Folder other_folder{loop, pool, watcher, mime, other_root, [] {}};
+
+    struct ReleaseGate {
+        Gate& gate;
+
+        ~ReleaseGate() {
+            {
+                const std::scoped_lock lock{gate.mutex};
+                gate.release = true;
+            }
+            gate.cv.notify_all();
+        }
+    } const release_gate{gate};
+
+    REQUIRE(run_until(
+        loop, [&] { return !folder.model().loading() && !other_folder.model().loading(); }));
+    folder.sniff(0, folder.entries().size());
+    other_folder.sniff(0, other_folder.entries().size());
+    REQUIRE(run_until(loop, [&] {
+        const auto ready = [](const nordend::views::Folder& f) {
+            return std::ranges::none_of(f.entries(), [&f](const nordend::fs::Entry& entry) {
+                return !entry.is_directory() && f.mime_of(entry) == nordend::fs::kUnknownMime;
+            });
+        };
+        return ready(folder) && ready(other_folder);
+    }));
+
+    nordend::views::InfoPane pane{loop, pool, &thumbnails, [] {}};
+    const auto t0 = nordend::views::InfoPane::Clock::now();
+    const auto draw = [&](const nordend::views::Folder& target,
+                          nordend::views::InfoPane::Clock::time_point now) {
+        renderer.begin_frame(400, 700, 1.0F, {});
+        pane.draw(renderer, {0.0F, 0.0F, 300.0F, 700.0F}, nordend::theme::Palette{}, icons, target,
+                  now);
+        thumbnails.end_frame();
+        renderer.end_frame();
+    };
+
+    // First file appears immediately, then holds across selection change until summary is ready.
+    folder.select_name("a.txt");
+    draw(folder, t0);
+    REQUIRE(run_until(loop, [&] { return !pane.loading(); }));
+    draw(folder, t0);
+    REQUIRE(pane.shown_name() == "a.txt");
+    REQUIRE(pane.has_toggle());
+    const nordend::ui::Rect sum_rect = pane.sum_link_rect();
+    REQUIRE(sum_rect.width > 0.0F);
+    CHECK(pane.clickable_at(sum_rect.x + 2.0F, sum_rect.y + 2.0F));
+
+    folder.select_name("b.txt");
+    draw(folder, t0);
+    CHECK(pane.shown_name() == "a.txt");
+    CHECK_FALSE(pane.has_toggle());
+    CHECK(pane.sum_link_rect().width == 0.0F);
+    CHECK_FALSE(pane.clickable_at(sum_rect.x + 2.0F, sum_rect.y + 2.0F));
+
+    REQUIRE(run_until(loop, [&] { return !pane.loading(); }));
+    draw(folder, t0 + 1ms);
+    CHECK(pane.shown_name() == "b.txt");
+    CHECK(pane.has_toggle());
+    CHECK(pane.sum_link_rect().width > 0.0F);
+
+    // Stepping again while holding does not extend the deadline past the first change.
+    const auto step_start = t0 + 5ms;
+    folder.select_name("a.txt");
+    draw(folder, step_start);
+    CHECK(pane.shown_name() == "b.txt");
+    folder.select_name("c.txt");
+    draw(folder, step_start + 50ms);
+    CHECK(pane.shown_name() == "b.txt");
+    draw(folder, step_start + nordend::views::InfoPane::kHoldDelay);
+    CHECK(pane.shown_name() == "c.txt");
+    REQUIRE(run_until(loop, [&] { return !pane.loading(); }));
+    draw(folder, step_start + nordend::views::InfoPane::kHoldDelay + 1ms);
+    CHECK(pane.shown_name() == "c.txt");
+
+    // Blocking thumbnail loader: previous photo stays held even if deleted, its texture is kept,
+    // and the new photo appears once the hold deadline elapses via now.
+    folder.select_name("p1.png");
+    draw(folder, t0 + 10ms);
+    REQUIRE(run_until(loop, [&] { return arrived == 1 && !pane.loading(); }));
+    draw(folder, t0 + 11ms);
+    REQUIRE(pane.shown_name() == "p1.png");
+    REQUIRE(thumbnails.usage().textures == 1);
+
+    {
+        const std::scoped_lock lock{gate.mutex};
+        gate.block = true;
+    }
+    fs::remove(root / "p1.png");
+    folder.select_name("p2.png");
+    const auto hold_start = t0 + 20ms;
+    draw(folder, hold_start);
+    CHECK(pane.shown_name() == "p1.png");
+    CHECK(thumbnails.loading());
+    CHECK(thumbnails.usage().textures == 1);
+    REQUIRE(run_until(loop, [&] {
+        const std::scoped_lock lock{gate.mutex};
+        return gate.entered;
+    }));
+    // Still held before deadline, and rapid step to another file does not reset the deadline.
+    draw(folder, hold_start + 50ms);
+    CHECK(pane.shown_name() == "p1.png");
+    CHECK(thumbnails.usage().textures == 1);
+    draw(folder, hold_start + nordend::views::InfoPane::kHoldDelay);
+    CHECK(pane.shown_name() == "p2.png");
+    {
+        const std::scoped_lock lock{gate.mutex};
+        gate.release = true;
+    }
+    gate.cv.notify_all();
+    REQUIRE(run_until(loop, [&] { return arrived == 2 && !pane.loading(); }));
+    draw(folder, hold_start + nordend::views::InfoPane::kHoldDelay + 1ms);
+    CHECK(pane.shown_name() == "p2.png");
+
+    // Changing folders and multi-selection update immediately without holding.
+    other_folder.select_name("other.txt");
+    draw(other_folder, hold_start + 200ms);
+    CHECK(pane.shown_name() == "other.txt");
+
+    folder.select_name("b.txt");
+    draw(folder, hold_start + 210ms);
+    REQUIRE(run_until(loop, [&] { return !pane.loading(); }));
+    draw(folder, hold_start + 211ms);
+    REQUIRE(pane.shown_name() == "b.txt");
+
+    folder.select_all();
+    draw(folder, hold_start + 220ms);
+    CHECK(pane.shown_icon() == "files");
+    CHECK(pane.shown_name().empty());
 }

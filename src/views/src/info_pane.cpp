@@ -184,6 +184,7 @@ InfoPane::InfoPane(core::EventLoop& loop, core::WorkerPool& pool, Thumbnails* th
 InfoPane::~InfoPane() {
     *alive_ = false;
     forget_sum();
+    clear_hold();
     if (job_) {
         job_->cancel();
     }
@@ -193,6 +194,23 @@ InfoPane::~InfoPane() {
     if (size_timer_ != 0) {
         loop_.remove(size_timer_);
     }
+}
+
+bool InfoPane::loading() const noexcept {
+    const bool waiting_thumb =
+        hold_thumb_ && thumbnails_ != nullptr &&
+        thumbnails_->making(hold_thumb_->path, hold_thumb_->modified_ns, hold_thumb_->size);
+    return job_.has_value() || size_timer_ != 0 || size_job_.has_value() ||
+           (sum_ && sum_->running) || waiting_thumb;
+}
+
+void InfoPane::clear_hold() {
+    if (hold_timer_ != 0) {
+        loop_.remove(hold_timer_);
+        hold_timer_ = 0;
+    }
+    hold_since_.reset();
+    hold_thumb_.reset();
 }
 
 void InfoPane::set_width(float width) {
@@ -263,7 +281,6 @@ void InfoPane::request(const std::filesystem::path& path, std::int64_t modified_
     }
     key_ = std::move(key);
     summary_.reset();
-    scroller_.jump_to(0.0F);  // another entry starts at the top
     if (job_) {
         job_->cancel();
     }
@@ -280,6 +297,10 @@ void InfoPane::request(const std::filesystem::path& path, std::int64_t modified_
             }
             job_.reset();
             summary_ = std::move(summary);
+            if (!hold_thumb_ && hold_timer_ != 0) {
+                loop_.remove(hold_timer_);
+                hold_timer_ = 0;
+            }
             redraw_();
         });
 }
@@ -287,6 +308,10 @@ void InfoPane::request(const std::filesystem::path& path, std::int64_t modified_
 void InfoPane::end_frame() {
     if (!sum_shown_) {
         forget_sum();
+    }
+    if (!drawn_) {
+        clear_hold();
+        last_shown_.reset();
     }
 }
 
@@ -414,7 +439,7 @@ void InfoPane::draw_sum(Writer& out, const theme::Palette& palette,
                  kSmallSize, palette.error, 20.0F);
 }
 
-void InfoPane::forget_summary() {
+void InfoPane::clear_summary() {
     forget_sum();
     key_.clear();
     summary_.reset();
@@ -422,6 +447,12 @@ void InfoPane::forget_summary() {
         job_->cancel();
         job_.reset();
     }
+}
+
+void InfoPane::forget_summary() {
+    clear_summary();
+    clear_hold();
+    last_shown_.reset();
 }
 
 void InfoPane::measure(std::vector<std::filesystem::path> roots, std::string key) {
@@ -475,19 +506,19 @@ void InfoPane::measure(std::vector<std::filesystem::path> roots, std::string key
         });
 }
 
-std::string InfoPane::size_text() const {
-    if (!size_) {
+std::string InfoPane::size_text_of(const std::optional<fs::Tally>& size, bool done) {
+    if (!size) {
         return {};
     }
-    if (size_->remote && size_->entries() == 0) {
+    if (size->remote && size->entries() == 0) {
         return "—";  // not walked on a network file system
     }
-    if (!size_done_) {
-        return size_->bytes == 0 ? std::string{core::tr("Counting…")}
-                                 : core::trf("Counting… {}", format_size(size_->bytes));
+    if (!done) {
+        return size->bytes == 0 ? std::string{core::tr("Counting…")}
+                                : core::trf("Counting… {}", format_size(size->bytes));
     }
-    return size_->complete() ? format_size(size_->bytes)
-                             : core::trf("at least {}", format_size(size_->bytes));
+    return size->complete() ? format_size(size->bytes)
+                            : core::trf("at least {}", format_size(size->bytes));
 }
 
 void InfoPane::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme::Palette& palette,
@@ -496,29 +527,34 @@ void InfoPane::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme:
     shown_name_.clear();
     shown_icon_.clear();
     bounds_ = bounds;
-    // Scrolls when the content (as tall as at the last draw) does not fit.
-    scroller_.set_extent(content_height_, bounds.height);
-    scroller_.advance(now);
-    const float offset = scroller_.offset();
-    renderer.push_clip(bounds);
-    Writer out{renderer, {bounds.x, bounds.y - offset, bounds.width, bounds.height}, palette};
-    const auto finish = [&] {
-        content_height_ = out.y() - (bounds.y - offset) + kTop;
-        renderer.pop_clip();
-    };
-    const auto icon = [&](std::string_view name, ui::Color color) {
-        shown_icon_.assign(name);
-        icons.draw(renderer, name, out.left() + ((out.width() - kIconSize) / 2.0F), out.y(),
-                   kIconSize, color);
-        out.skip(kIconSize + 18.0F);
-    };
+    drawn_ = true;
 
     const fs::Entry* const single = folder.single_selection();
-    if (single == nullptr && folder.selected_count() > 1) {
-        // Several entries: how many, of which kind, and how big (with folders, added up on a
-        // worker as for one; inside an archive nothing is measured on disk).
+    const bool multi = single == nullptr && folder.selected_count() > 1;
+    const bool in_archive = folder.is_archive();
+    const bool on_phone = folder.is_phone();
+
+    // The preview takes the pane's whole width (a wider pane, a larger photo); the rows keep to
+    // the column.
+    const float preview_width = bounds.width - (2.0F * kPadding);
+    const float preview_left = bounds.x + kPadding;
+    const float box = std::min(preview_width, bounds.height * kMaxPreview);
+    const auto preview_size = [&] {
+        return thumbs::size_for(
+            static_cast<std::uint32_t>(std::lround(std::max(1.0F, box * renderer.scale()))));
+    };
+
+    Snapshot current;
+    bool holding = false;
+    const ui::Texture* shown_thumbnail = nullptr;
+
+    if (multi) {
+        clear_hold();
+        if (last_shown_) {
+            last_shown_.reset();
+            scroller_.jump_to(0.0F);
+        }
         const SelectionSummary& selection = folder.summary();
-        const bool in_archive = folder.is_archive();
         if (selection.folders > 0 && !in_archive) {
             std::vector<std::filesystem::path> roots;
             std::string key = folder.path().string();
@@ -550,6 +586,187 @@ void InfoPane::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme:
         } else {
             measure({}, {});
         }
+    } else if (single == nullptr) {
+        clear_hold();
+        const std::filesystem::path path = folder.base();
+        const bool results = folder.is_search();
+        const bool trash = folder.is_trash();
+        measure({}, {});
+        const bool changed =
+            last_shown_.has_value() ||
+            key_ != std::format("{}\n0\n{}", path.string(), static_cast<int>(preview::Kind::info));
+        last_shown_.reset();
+        if (in_archive || results || trash) {
+            clear_summary();
+        } else {
+            request(path, 0, {}, preview::Kind::info, folder.shared_mime());
+        }
+        if (changed) {
+            scroller_.jump_to(0.0F);
+        }
+        current.path = path;
+        current.folder_only = true;
+        current.folder_items = folder.entries().size();
+        current.icon_name = results ? "files" : (trash ? "trash" : "folder");
+        if (results) {
+            current.name = results_title(folder.model().search().query);
+        } else if (trash) {
+            current.name = core::tr("Trash");
+        } else {
+            current.name = path.filename().string();
+            if (current.name.empty()) {
+                current.name = path.string();
+            }
+            current.mime_name = core::tr("Folder");
+        }
+        current.summary = summary_;
+    } else {
+        const fs::MimeDatabase& mime = folder.mime();
+        current.folder_id = &folder;
+        current.folder = folder.path();
+        current.path = folder.path_of(*single);
+        current.entry = *single;
+        current.entry.mime = folder.mime_of(*single);
+        current.name = std::string{current.entry.file_name()};
+        if (current.name.empty()) {
+            current.name = current.path.string();  // the root
+        }
+        current.mime_name = current.entry.mime == fs::kUnknownMime
+                                ? std::string{"…"}
+                                : std::string{mime.name(current.entry.mime)};
+        current.icon_name = std::string{fs::icon_name(mime, current.entry)};
+        current.kind = preview::provider_for(mime, current.entry.mime).kind();
+        const engines::Family* const family =
+            single->is_directory() ? nullptr : engines::installed()->find(mime, current.entry.mime);
+        current.wants_thumbnail = current.kind == preview::Kind::image && family != nullptr &&
+                                  family->thumbnails && thumbnails_ != nullptr && !in_archive &&
+                                  !on_phone;
+        current.wants_video_thumbnail = !single->is_directory() &&
+                                        current.kind == preview::Kind::info &&
+                                        thumbnails_ != nullptr && !in_archive && !on_phone &&
+                                        is_video_mime(mime, current.entry.mime);
+        current.shows_hidden = folder.shows_hidden();
+        if (const archive::Entry* const packed = folder.model().archive_entry(single->name);
+            packed != nullptr && packed->packed != packed->size) {
+            current.packed_size = packed->packed;
+        }
+        if (!single->is_directory() && !folder.is_trash() && folder.type_runs(*single)) {
+            current.type_runs = true;
+            current.runs_as_program = folder.runs_as_program(*single);
+        }
+        if (const fs::TrashedItem* const item = folder.model().trashed(single->name)) {
+            current.original_location =
+                item->info.outside
+                    ? core::trf("{} (off its disk)", item->info.original.parent_path().string())
+                    : item->info.original.parent_path().string();
+            current.deleted = item->info.deleted;
+            std::ranges::replace(current.deleted, 'T', ' ');
+        }
+        current.can_sum = can_sum(folder);
+
+        if (sum_ && sum_->path != current.path) {
+            forget_sum();
+        }
+        // Inside an archive (0.9.0) nothing is on disk: no size walked, no summary read; what the
+        // archive says is below.
+        if (single->is_directory() && !in_archive && !on_phone) {
+            measure({current.path},
+                    std::format("{}\n{}", current.path.string(), single->modified_ns));
+        } else {
+            measure({}, {});
+        }
+        if (in_archive) {
+            clear_summary();
+        } else {
+            request(current.path, single->modified_ns, std::string{mime.name(current.entry.mime)},
+                    current.kind, folder.shared_mime());
+        }
+        current.summary = summary_;
+        current.size = size_;
+        current.size_done = size_done_;
+
+        const thumbs::Size thumb_size = preview_size();
+        const ui::Texture* new_thumbnail = nullptr;
+        bool thumb_pending = false;
+        if (current.wants_thumbnail) {
+            new_thumbnail = thumbnails_->get(current.path, single->modified_ns, thumb_size,
+                                             mime.name(current.entry.mime));
+            thumb_pending = new_thumbnail == nullptr &&
+                            thumbnails_->pending(current.path, single->modified_ns, thumb_size);
+        } else if (current.wants_video_thumbnail) {
+            new_thumbnail = thumbnails_->lookup(current.path, single->modified_ns, thumb_size);
+            thumb_pending = new_thumbnail == nullptr &&
+                            thumbnails_->pending(current.path, single->modified_ns, thumb_size);
+        }
+
+        const bool same_folder = last_shown_ && last_shown_->folder_id == current.folder_id &&
+                                 last_shown_->folder == current.folder;
+        const bool ready = (in_archive || !job_.has_value()) && !thumb_pending;
+        if (same_folder && last_shown_->path != current.path && !ready) {
+            if (!hold_since_) {
+                hold_since_ = now;
+            }
+            if (now - *hold_since_ < kHoldDelay) {
+                holding = true;
+                hold_thumb_ =
+                    thumb_pending
+                        ? std::optional<ThumbKey>{ThumbKey{.path = current.path,
+                                                           .modified_ns = single->modified_ns,
+                                                           .size = thumb_size}}
+                        : std::nullopt;
+                if (hold_timer_ == 0) {
+                    const auto elapsed = std::max(
+                        std::chrono::milliseconds{0},
+                        std::chrono::duration_cast<std::chrono::milliseconds>(now - *hold_since_));
+                    const auto left = std::max(std::chrono::milliseconds{1}, kHoldDelay - elapsed);
+                    hold_timer_ = loop_.add_timer(left, std::chrono::milliseconds{0}, [this] {
+                        hold_timer_ = 0;
+                        redraw_();
+                    });
+                }
+            } else {
+                clear_hold();
+            }
+        } else {
+            clear_hold();
+        }
+
+        if (holding) {
+            if ((last_shown_->wants_thumbnail || last_shown_->wants_video_thumbnail) &&
+                thumbnails_ != nullptr) {
+                if (const std::optional<Thumbnails::Ready> cached =
+                        thumbnails_->peek(last_shown_->path, last_shown_->entry.modified_ns)) {
+                    shown_thumbnail = cached->texture;
+                }
+            }
+        } else {
+            shown_thumbnail = new_thumbnail;
+            if (!same_folder || last_shown_->path != current.path) {
+                scroller_.jump_to(0.0F);  // another entry starts at the top
+            }
+            last_shown_ = current;
+        }
+    }
+
+    // Scrolls when the content (as tall as at the last draw) does not fit.
+    scroller_.set_extent(content_height_, bounds.height);
+    scroller_.advance(now);
+    const float offset = scroller_.offset();
+    renderer.push_clip(bounds);
+    Writer out{renderer, {bounds.x, bounds.y - offset, bounds.width, bounds.height}, palette};
+    const auto finish = [&] {
+        content_height_ = out.y() - (bounds.y - offset) + kTop;
+        renderer.pop_clip();
+    };
+    const auto icon = [&](std::string_view name, ui::Color color) {
+        shown_icon_.assign(name);
+        icons.draw(renderer, name, out.left() + ((out.width() - kIconSize) / 2.0F), out.y(),
+                   kIconSize, color);
+        out.skip(kIconSize + 18.0F);
+    };
+
+    if (multi) {
+        const SelectionSummary& selection = folder.summary();
         icon("files", palette.on_surface_variant);
         out.centered(items_of(selection.folders + selection.files), 15.0F, palette.on_surface,
                      22.0F);
@@ -572,55 +789,9 @@ void InfoPane::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme:
         return;
     }
 
-    const fs::MimeDatabase& mime = folder.mime();
-    const std::filesystem::path path = single == nullptr ? folder.base() : folder.path_of(*single);
-    fs::Entry typed;
-    preview::Kind kind = preview::Kind::info;
-    const engines::Family* family = nullptr;
-    if (single != nullptr) {
-        typed = *single;
-        typed.mime = folder.mime_of(*single);
-        kind = preview::provider_for(mime, typed.mime).kind();
-        if (!single->is_directory()) {
-            family = engines::installed()->find(mime, typed.mime);
-        }
-    }
-    // Inside an archive (0.9.0) nothing is on disk: no size walked, no summary read; what the
-    // archive says is below.
-    const bool in_archive = folder.is_archive();
-    const bool on_phone = folder.is_phone();
-    if (single != nullptr && single->is_directory() && !in_archive && !on_phone) {
-        measure({path}, std::format("{}\n{}", path.string(), single->modified_ns));
-    } else {
-        measure({}, {});
-    }
-    // For search results and the trash folder as a whole the pane shows only the count.
-    const bool results = single == nullptr && folder.is_search();
-    const bool trash = single == nullptr && folder.is_trash();
-    if (in_archive || results || trash) {
-        forget_summary();
-    } else {
-        request(path, single == nullptr ? 0 : single->modified_ns,
-                single == nullptr ? std::string{} : std::string{mime.name(typed.mime)}, kind,
-                folder.shared_mime());
-    }
-    const preview::Summary* const summary = summary_.get();
-    const preview::Info* const info = summary == nullptr ? nullptr : &summary->info;
-    const picture::PhotoInfo* const photo =
-        summary == nullptr || !summary->photo ? nullptr : &*summary->photo;
-    const preview::Archive* const held =
-        summary == nullptr || !summary->archive ? nullptr : &*summary->archive;
-    const preview::Pdf* const pdf = summary == nullptr || !summary->pdf ? nullptr : &*summary->pdf;
+    const Snapshot& shown = holding ? *last_shown_ : current;
+    const bool interactive = !holding;
 
-    // The preview takes the pane's whole width (a wider pane, a larger photo); the rows keep to
-    // the column.
-    const float preview_width = bounds.width - (2.0F * kPadding);
-    const float preview_left = bounds.x + kPadding;
-    const float box = std::min(preview_width, bounds.height * kMaxPreview);
-    const auto preview_size = [&] {
-        return thumbs::size_for(
-            static_cast<std::uint32_t>(std::lround(std::max(1.0F, box * renderer.scale()))));
-    };
     const auto draw_thumbnail = [&](const ui::Texture& thumbnail) {
         const float fit = box / static_cast<float>(std::max(thumbnail.width(), thumbnail.height()));
         const float w = static_cast<float>(thumbnail.width()) * fit;
@@ -631,31 +802,27 @@ void InfoPane::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme:
                              ui::Corners::all(kRadius), 12.0F, palette.shadow.with_alpha(0.5F));
         renderer.draw_image(thumbnail, rect, ui::Corners::all(kRadius));
     };
-    const ui::Texture* video_thumbnail = nullptr;
-    if (single != nullptr && !single->is_directory() && kind == preview::Kind::info &&
-        thumbnails_ != nullptr && !in_archive && !on_phone && is_video_mime(mime, typed.mime)) {
-        video_thumbnail = thumbnails_->lookup(path, single->modified_ns, preview_size());
-    }
-    if (single == nullptr) {
-        icon(results ? "files" : (trash ? "trash" : "folder"), palette.primary);
-    } else if (kind == preview::Kind::image && family != nullptr && family->thumbnails) {
+
+    const preview::Summary* const summary = shown.summary.get();
+    const preview::Info* const info = summary == nullptr ? nullptr : &summary->info;
+    const picture::PhotoInfo* const photo =
+        summary == nullptr || !summary->photo ? nullptr : &*summary->photo;
+    const preview::Archive* const held =
+        summary == nullptr || !summary->archive ? nullptr : &*summary->archive;
+    const preview::Pdf* const pdf = summary == nullptr || !summary->pdf ? nullptr : &*summary->pdf;
+
+    if (shown.wants_thumbnail) {
         // A square as wide as the pane (at most half its height), always reserved: nothing
         // moves when the thumbnail arrives.
-        const ui::Texture* thumbnail = nullptr;
-        if (thumbnails_ != nullptr && !in_archive && !on_phone) {
-            thumbnail =
-                thumbnails_->get(path, single->modified_ns, preview_size(), mime.name(typed.mime));
-        }
-        if (thumbnail != nullptr) {
-            draw_thumbnail(*thumbnail);
+        if (shown_thumbnail != nullptr) {
+            draw_thumbnail(*shown_thumbnail);
         } else {
-            icons.draw(renderer, fs::icon_name(mime, typed),
-                       out.left() + ((out.width() - kIconSize) / 2.0F),
+            icons.draw(renderer, shown.icon_name, out.left() + ((out.width() - kIconSize) / 2.0F),
                        out.y() + ((box - kIconSize) / 2.0F), kIconSize, palette.on_surface_variant);
         }
         out.skip(box + 18.0F);
-    } else if (video_thumbnail != nullptr) {
-        draw_thumbnail(*video_thumbnail);
+    } else if (shown.wants_video_thumbnail && shown_thumbnail != nullptr) {
+        draw_thumbnail(*shown_thumbnail);
         out.skip(box + 18.0F);
     } else if (summary != nullptr && summary->text && !summary->text->lines.empty()) {
         // The first lines on a small page.
@@ -679,54 +846,39 @@ void InfoPane::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme:
         }
         out.skip(height + 18.0F);
     } else {
-        icon(fs::icon_name(mime, typed),
-             single->is_directory() ? palette.primary : palette.on_surface_variant);
+        icon(shown.icon_name, (shown.folder_only || shown.entry.is_directory())
+                                  ? palette.primary
+                                  : palette.on_surface_variant);
     }
 
     // Name and type.
-    std::string name =
-        single == nullptr ? path.filename().string() : std::string{single->file_name()};
-    if (name.empty()) {
-        name = path.string();  // the root
-    }
-    if (results) {
-        name = results_title(folder.model().search().query);
-    } else if (trash) {
-        name = core::tr("Trash");
-    }
-    shown_name_ = name;
-    out.centered(name, 15.0F, palette.on_surface, 22.0F);
-    std::string type = core::tr("Folder");
-    if (single != nullptr) {
-        type =
-            typed.mime == fs::kUnknownMime ? std::string{"…"} : std::string{mime.name(typed.mime)};
-    }
-    if (!results && !trash) {
-        out.centered(type, kSmallSize, palette.on_surface_variant, 20.0F);
+    shown_name_ = shown.name;
+    out.centered(shown.name, 15.0F, palette.on_surface, 22.0F);
+    if (!shown.mime_name.empty()) {
+        out.centered(shown.mime_name, kSmallSize, palette.on_surface_variant, 20.0F);
     }
 
     // What it is.
     out.section(core::tr("INFORMATION"));
-    if (single == nullptr) {
-        out.row(core::tr("Items"), std::format("{}", folder.entries().size()));
-    } else if (single->is_directory()) {
+    if (shown.folder_only) {
+        out.row(core::tr("Items"), std::format("{}", shown.folder_items));
+    } else if (shown.entry.is_directory()) {
         // As many as the folder will show when opened.
         out.row(core::tr("Items"),
                 info != nullptr && info->items
-                    ? std::format("{}", folder.shows_hidden() ? *info->items
-                                                              : *info->items - info->hidden_items)
+                    ? std::format("{}", shown.shows_hidden ? *info->items
+                                                           : *info->items - info->hidden_items)
                     : std::string{});
-        out.row(core::tr("Size"), size_text());
-        if (size_done_ && size_ && !size_->remote && size_->folders > 0) {
+        out.row(core::tr("Size"), size_text_of(shown.size, shown.size_done));
+        if (shown.size_done && shown.size && !shown.size->remote && shown.size->folders > 0) {
             // What is inside: the folder itself left out.
-            out.row(core::tr("Contains"),
-                    std::format("{}, {}", files_of(size_->files), folders_of(size_->folders - 1)));
+            out.row(core::tr("Contains"), std::format("{}, {}", files_of(shown.size->files),
+                                                      folders_of(shown.size->folders - 1)));
         }
     } else {
-        out.row(core::tr("Size"), format_size(single->size));
-        if (const archive::Entry* const packed = folder.model().archive_entry(single->name);
-            packed != nullptr && packed->packed != packed->size) {
-            out.row(core::tr("Compressed"), format_size(packed->packed));
+        out.row(core::tr("Size"), format_size(shown.entry.size));
+        if (shown.packed_size) {
+            out.row(core::tr("Compressed"), format_size(*shown.packed_size));
         }
         // An archive: what it holds, once listed.
         if (held != nullptr) {
@@ -737,9 +889,9 @@ void InfoPane::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme:
             out.row(core::tr("Not readable yet"), rows.unsupported);
         }
         // The dot on the icon, in words (issue #17): for a file of a type that runs.
-        if (!folder.is_trash() && folder.type_runs(*single)) {
+        if (shown.type_runs) {
             out.row(core::tr("Runs as program"),
-                    folder.runs_as_program(*single) ? core::tr("Yes") : core::tr("No"));
+                    shown.runs_as_program ? core::tr("Yes") : core::tr("No"));
         }
     }
     if (photo != nullptr && photo->width > 0) {
@@ -748,21 +900,20 @@ void InfoPane::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme:
     if (info != nullptr && info->created_ns) {
         out.row(core::tr("Created"), format_time(*info->created_ns));
     }
-    if (single != nullptr) {
-        out.row(core::tr("Modified"), format_time(single->modified_ns));
+    if (!shown.folder_only) {
+        out.row(core::tr("Modified"), format_time(shown.entry.modified_ns));
         // In the trash: where it was, and when it went.
-        if (const fs::TrashedItem* const item = folder.model().trashed(single->name)) {
-            out.row(core::tr("Original location"),
-                    item->info.outside
-                        ? core::trf("{} (off its disk)", item->info.original.parent_path().string())
-                        : item->info.original.parent_path().string());
-            std::string deleted = item->info.deleted;
-            std::ranges::replace(deleted, 'T', ' ');
-            out.row(core::tr("Deleted"), deleted);
+        if (!shown.original_location.empty()) {
+            out.row(core::tr("Original location"), shown.original_location);
+            out.row(core::tr("Deleted"), shown.deleted);
         }
     }
-    if (can_sum(folder)) {
-        draw_sum(out, palette, path, *single);
+    if (shown.can_sum) {
+        if (interactive) {
+            draw_sum(out, palette, shown.path, shown.entry);
+        } else {
+            static_cast<void>(out.link_row("SHA-256", core::tr("Calculate")));
+        }
     }
 
     // The shot.
@@ -802,7 +953,9 @@ void InfoPane::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme:
         renderer.draw_text(label, x, out.y(), kTextSize, palette.primary);
         icons.draw(renderer, expanded_ ? "chevron-up" : "chevron-down", x + label_width + 6.0F,
                    out.y() + 2.0F, 12.0F, palette.primary);
-        toggle_ = {x - 8.0F, out.y() - 4.0F, total + 16.0F, kRowHeight};
+        if (interactive) {
+            toggle_ = {x - 8.0F, out.y() - 4.0F, total + 16.0F, kRowHeight};
+        }
         out.skip(kRowHeight);
         if (expanded_) {
             out.section(core::tr("MORE"));
@@ -810,7 +963,7 @@ void InfoPane::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme:
             if (!info->owner.empty()) {
                 out.row(core::tr("Owner"), info->owner + " · " + info->group);
             }
-            out.row(core::tr("Location"), path.parent_path().string());
+            out.row(core::tr("Location"), shown.path.parent_path().string());
             out.row(core::tr("Link to"), info->link_target);
             if (photo != nullptr) {
                 out.row(core::tr("Program"), translated(photo->program));

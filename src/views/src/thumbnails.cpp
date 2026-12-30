@@ -205,6 +205,18 @@ std::optional<Thumbnails::Ready> Thumbnails::peek(const std::filesystem::path& f
                  .shown_height = best->shown_height};
 }
 
+bool Thumbnails::pending(const std::filesystem::path& file, std::int64_t modified_ns,
+                         thumbs::Size size) const {
+    const auto it = slots_.find(slot_key(file, modified_ns, size));
+    return it != slots_.end() && (it->second.job.has_value() || it->second.pixels != nullptr);
+}
+
+bool Thumbnails::making(const std::filesystem::path& file, std::int64_t modified_ns,
+                        thumbs::Size size) const {
+    const auto it = slots_.find(slot_key(file, modified_ns, size));
+    return it != slots_.end() && it->second.job.has_value();
+}
+
 void Thumbnails::end_frame() {
     // Not asked for this frame and still being made: no longer wanted.
     if (in_flight_ > 0 || waiting_ > 0) {

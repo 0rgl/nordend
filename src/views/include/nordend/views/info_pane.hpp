@@ -59,6 +59,8 @@ public:
     // How long the cursor rests on a folder before its size is added up: walking past folders
     // with the arrows starts nothing.
     static constexpr std::chrono::milliseconds kMeasureDelay{250};
+    // How long the previous file stays shown while the next one's summary and thumbnail load.
+    static constexpr std::chrono::milliseconds kHoldDelay{100};
 
     // thumbnails may be nullptr: icons only.
     InfoPane(core::EventLoop& loop, core::WorkerPool& pool, Thumbnails* thumbnails,
@@ -94,6 +96,7 @@ public:
     void forget_layout() noexcept {
         toggle_ = sum_link_ = sum_text_ = {};
         sum_shown_ = false;
+        drawn_ = false;
     }
 
     // After the frame: a sum whose file it did not show stops.
@@ -149,10 +152,7 @@ public:
     void set_expanded(bool expanded);
 
     // What it shows is still being read, a folder's size included (snapshots, tests).
-    [[nodiscard]] bool loading() const noexcept {
-        return job_.has_value() || size_timer_ != 0 || size_job_.has_value() ||
-               (sum_ && sum_->running);
-    }
+    [[nodiscard]] bool loading() const noexcept;
 
     // What was read about the entry shown last; nullptr before it arrives (tests).
     [[nodiscard]] const preview::Summary* summary() const noexcept { return summary_.get(); }
@@ -184,7 +184,45 @@ private:
     void measure(std::vector<std::filesystem::path> roots, std::string key);
 
     // The "Size" row of a folder: what is known so far.
-    [[nodiscard]] std::string size_text() const;
+    [[nodiscard]] static std::string size_text_of(const std::optional<fs::Tally>& size, bool done);
+
+    [[nodiscard]] std::string size_text() const { return size_text_of(size_, size_done_); }
+
+    void clear_hold();
+    void clear_summary();
+
+    // A copy of the entry (or folder itself) last drawn, kept so a selection change does not flash
+    // empty.
+    struct Snapshot {
+        const void* folder_id{nullptr};
+        std::filesystem::path folder;
+        std::filesystem::path path;
+        bool folder_only{false};
+        std::size_t folder_items{0};
+        std::string name;
+        fs::Entry entry;
+        std::string mime_name;
+        std::string icon_name;
+        preview::Kind kind{preview::Kind::info};
+        bool wants_thumbnail{false};
+        bool wants_video_thumbnail{false};
+        bool shows_hidden{false};
+        std::optional<std::uint64_t> packed_size;
+        bool type_runs{false};
+        bool runs_as_program{false};
+        std::string original_location;
+        std::string deleted;
+        bool can_sum{false};
+        std::shared_ptr<const preview::Summary> summary;
+        std::optional<fs::Tally> size;
+        bool size_done{false};
+    };
+
+    struct ThumbKey {
+        std::filesystem::path path;
+        std::int64_t modified_ns{0};
+        thumbs::Size size{thumbs::Size::normal};
+    };
 
     // The SHA-256 asked for: of which file, as listed then.
     struct Sum {
@@ -236,6 +274,11 @@ private:
     ui::Rect toggle_{};  // "More details", as last drawn; empty when not shown
     std::string shown_name_;
     std::string shown_icon_;
+    std::optional<Snapshot> last_shown_;
+    std::optional<Clock::time_point> hold_since_;
+    core::EventLoop::SourceId hold_timer_{0};
+    std::optional<ThumbKey> hold_thumb_;
+    bool drawn_{true};
     ui::Scroller scroller_;
     float content_height_{0.0F};  // of the last draw
     // False once destroyed: results still on their way find out here.
