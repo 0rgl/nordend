@@ -4,6 +4,21 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-31 — Info pane without a flash
+
+**Done**
+- When another file is selected, the info pane keeps showing the previous one until the next is
+  ready, for 100 ms at most. It used to flash an icon in between. The pane's buttons do nothing
+  during that time.
+- The next file's thumbnail is asked for right away, so it arrives as early as before.
+- "Extract Here" says how many entries with unsafe names, such as `../../file.txt`, it left out. It
+  already skipped them, but did not say so.
+
+**Open**
+- A photo that takes longer than 100 ms to decode still shows its icon first.
+
+---
+
 ## 2026-12-30 — Fixes before 0.22.0
 
 **Done**
