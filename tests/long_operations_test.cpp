@@ -1344,6 +1344,45 @@ TEST_CASE("browser: operations are reported when the last one is done, unless ca
         CHECK(browser.details().folder()->selected_names() == std::vector<std::string>{"b.txt"});
     }
 
+    SUBCASE("show_operation_result tells an unreadable folder from a missing one") {
+        show(from);
+        REQUIRE(browser.tab_count() == 1);
+
+        browser.show_operation_result(
+            {.folder = dir.path / "gone", .names = {"x.txt"}, .started = {}});
+        REQUIRE(run_until(loop, [&] { return browser.status_bar().message().contains("gone"); }));
+        CHECK(browser.status_bar().message() == "gone no longer exists");
+        CHECK(browser.tab_count() == 1);
+
+        const fs::path loop_link = dir.path / "loop";
+        fs::create_symlink("loop", loop_link);
+        browser.show_operation_result({.folder = loop_link, .names = {"x.txt"}, .started = {}});
+        REQUIRE(run_until(loop, [&] { return browser.status_bar().message().contains("loop"); }));
+        CHECK(browser.status_bar().message().starts_with("“loop” could not be read: "));
+        CHECK(browser.tab_count() == 1);
+
+        if (::geteuid() != 0) {
+            const fs::path locked = dir.path / "locked";
+            const fs::path sub = locked / "sub";
+            fs::create_directories(sub);
+
+            struct RestoreMode {
+                fs::path path;
+
+                ~RestoreMode() { static_cast<void>(::chmod(path.c_str(), 0755)); }
+            };
+
+            const RestoreMode restore{locked};
+            REQUIRE(::chmod(locked.c_str(), 0000) == 0);
+
+            browser.show_operation_result({.folder = sub, .names = {"x.txt"}, .started = {}});
+            REQUIRE(
+                run_until(loop, [&] { return browser.status_bar().message().contains("sub"); }));
+            CHECK(browser.status_bar().message().starts_with("“sub” could not be read: "));
+            CHECK(browser.tab_count() == 1);
+        }
+    }
+
     SUBCASE("cancelled: nothing") {
         copy("a.txt");
         REQUIRE(run_until(loop, [&] { return browser.conflict_dialog().is_open(); }));

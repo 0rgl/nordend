@@ -881,7 +881,8 @@ void Browser::show_operation_result(const OperationsDone::Result& result) {
 
     struct Probed {
         bool exists{false};
-        std::filesystem::path resolved;
+        std::filesystem::path resolved{};
+        std::error_code error{};
     };
 
     result_probe_job_.cancel();
@@ -901,7 +902,7 @@ void Browser::show_operation_result(const OperationsDone::Result& result) {
             }
             std::error_code error;
             if (!std::filesystem::is_directory(normal, error)) {
-                return Probed{};
+                return Probed{.error = error};
             }
             const std::filesystem::path canonical =
                 std::filesystem::weakly_canonical(normal, error);
@@ -922,8 +923,15 @@ void Browser::show_operation_result(const OperationsDone::Result& result) {
             }
             if (!probed.exists) {
                 const std::string name = normal.filename().string();
-                show_message(
-                    core::trf("{} no longer exists", name.empty() ? normal.string() : name), true);
+                const std::string label = name.empty() ? normal.string() : name;
+                if (probed.error && probed.error != std::errc::no_such_file_or_directory &&
+                    probed.error != std::errc::not_a_directory) {
+                    show_message(
+                        core::trf("“{}” could not be read: {}", label, probed.error.message()),
+                        true);
+                } else {
+                    show_message(core::trf("{} no longer exists", label), true);
+                }
                 return;
             }
             pending_result_selection_.reset();
