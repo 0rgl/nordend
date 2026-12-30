@@ -3602,20 +3602,35 @@ void Browser::finish_batch(std::map<std::uint64_t, Batch>::iterator batch) {
             for (const auto& [destination, placed] : series.arrived) {
                 select_arrived_in_active_tab(destination, placed, series.started);
             }
+            const auto stopped_text = [&series] {
+                return series.extracted == 0 ? std::string{core::tr("Stopped: nothing extracted")}
+                                             : core::trnf("Stopped: {} of {} archive extracted",
+                                                          "Stopped: {} of {} archives extracted",
+                                                          series.archives.size(), series.extracted,
+                                                          series.archives.size());
+            };
             if (series.stopped) {
-                show_message(
-                    series.extracted == 0
-                        ? std::string{core::tr("Stopped: nothing extracted")}
-                        : core::trnf("Stopped: {} of {} archive extracted",
-                                     "Stopped: {} of {} archives extracted", series.archives.size(),
-                                     series.extracted, series.archives.size()),
-                    false);
+                show_message(stopped_text(), false);
             } else if (!series.problems.empty()) {
                 show_message(series.problems.size() == 1
                                  ? series.problems.front()
                                  : core::trf("{} and {} more", series.problems.front(),
                                              series.problems.size() - 1),
                              series.any_error || series.extracted > 0);
+            } else if (series.any_cancelled) {
+                show_message(stopped_text(), false);
+            } else if (series.extracted > 0) {
+                std::string message =
+                    series.bytes_done > 0
+                        ? core::trf("{} ({})", transferred(true, false, series.files_done),
+                                    format_size(series.bytes_done))
+                        : transferred(true, false, series.files_done);
+                if (series.renamed > 0) {
+                    message = core::trnf("{} · {} name changed to one the disk accepts",
+                                         "{} · {} names changed to ones the disk accepts",
+                                         series.renamed, message, series.renamed);
+                }
+                show_message(message, false);
             }
         } else if (series.stopped && !series.submitted_any) {
             show_message(core::tr("Stopped: nothing extracted"), false);
@@ -3699,8 +3714,14 @@ void Browser::transfer_done(fs::TransferId id, const fs::TransferRequest& reques
             ExtractSeries& series = *done.extract;
             if (!result.cancelled && result.refused.empty() && !result.placed.empty()) {
                 ++series.extracted;
+                series.files_done += result.files_done;
+                series.bytes_done += result.bytes_done;
+                series.renamed += result.renamed;
             }
             if (series.many()) {
+                if (result.cancelled) {
+                    series.any_cancelled = true;
+                }
                 if (!result.placed.empty()) {
                     std::vector<std::string>& placed = series.arrived[request.destination];
                     placed.insert(placed.end(), result.placed.begin(), result.placed.end());

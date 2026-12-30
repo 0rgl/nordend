@@ -1089,6 +1089,57 @@ TEST_CASE("extract: Extract Here on several archives, collisions, errors and men
         CHECK(reported.back().problems);
         CHECK(reported.back().time <= elapsed);
     }
+
+    SUBCASE("series summary sums all archives and reports partial extraction after refusal") {
+        const fs::path totals = dir.path / "totals";
+        const fs::path single = dir.path / "single_msg";
+        const fs::path refused = dir.path / "refused_series";
+        const fs::path single_big = dir.path / "single_big";
+        fs::create_directories(totals);
+        fs::create_directories(single);
+        fs::create_directories(refused);
+        fs::create_directories(single_big);
+        dir.write("totals/p.tar", tar_member("p.txt", "1") + tar_end());
+        dir.write("totals/q.tar", tar_member("q.txt", "2") + tar_end());
+        dir.write("single_msg/p.tar", tar_member("p.txt", "1") + tar_end());
+        dir.write("refused_series/p.tar", tar_member("p.txt", "1") + tar_end());
+        dir.write("refused_series/big.tar", tar_member("big.bin", "1") + tar_end());
+        dir.write("single_big/big.tar", tar_member("big.bin", "1") + tar_end());
+
+        browser.extract_here({totals / "p.tar", totals / "q.tar"});
+        REQUIRE(idle());
+        CHECK(browser.status_bar().message() == "Extracted 2 files (2 bytes)");
+
+        browser.extract_here(single / "p.tar");
+        REQUIRE(idle());
+        CHECK(browser.status_bar().message() == "Extracted 1 file (1 byte)");
+
+        const ArchiveHooksGuard guard;
+        nordend::archive::set_lister([&](const fs::path& archive,
+                                         const nordend::archive::Limits& limits,
+                                         const nordend::archive::Stopped& stopped) {
+            nordend::archive::Listing listing = list_in_process(archive, limits, stopped);
+            if (archive.filename() == "big.tar" && !listing.entries.empty()) {
+                listing.entries.front().size = std::uint64_t{1200} << 20;
+            }
+            return listing;
+        });
+
+        browser.extract_here({refused / "p.tar", refused / "big.tar"});
+        REQUIRE(run_until(loop, [&] { return browser.confirm_dialog().is_open(); }));
+        press(XKB_KEY_Escape);
+        REQUIRE(idle());
+        CHECK(fs::exists(refused / "p.txt"));
+        CHECK_FALSE(fs::exists(refused / "big.bin"));
+        CHECK(browser.status_bar().message() == "Stopped: 1 of 2 archives extracted");
+
+        browser.extract_here(single_big / "big.tar");
+        REQUIRE(run_until(loop, [&] { return browser.confirm_dialog().is_open(); }));
+        press(XKB_KEY_Escape);
+        REQUIRE(idle());
+        CHECK_FALSE(fs::exists(single_big / "big.bin"));
+        CHECK(browser.status_bar().message() == "Stopped: nothing extracted");
+    }
 }
 
 TEST_CASE("extract: an item is placed without replacing, with or without RENAME_NOREPLACE") {
