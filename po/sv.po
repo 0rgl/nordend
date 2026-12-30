@@ -4,7 +4,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Nordend\n"
 "Report-Msgid-Bugs-To: https://github.com/0rgl/nordend/issues\n"
-"POT-Creation-Date: 2026-12-30 19:23+0100\n"
+"POT-Creation-Date: 2026-12-30 19:56+0100\n"
 "PO-Revision-Date: 2026-11-30 12:00+0100\n"
 "Last-Translator: Nordend\n"
 "Language-Team: Nordend\n"
@@ -1202,9 +1202,10 @@ msgstr "Förhandsvisning saknas"
 msgid "Install libheif's HEVC decoder (libde265) to see this photo"
 msgstr "Installera HEVC-avkodaren för libheif (libde265) för att se fotot"
 
-#: src/picture/src/load.cpp:30
-msgid "Install libheif's AV1 decoder (dav1d) to see this picture"
-msgstr "Installera AV1-avkodaren för libheif (dav1d) för att se bilden"
+#: src/picture/src/load.cpp:31
+msgid "Install libheif's AV1 decoder (dav1d or aom) to see this picture"
+msgstr ""
+"Installera AV1-avkodaren för libheif (dav1d eller aom) för att se bilden"
 
 #: src/platform/src/applications.cpp:335
 msgid "mimeapps.list contains a NUL byte"

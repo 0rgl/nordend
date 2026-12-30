@@ -244,7 +244,11 @@ void load_decoders() {
             }
         }
     };
-    load_one(heif_compression_AV1, {"libheif-dav1d.so", "libheif-aomdec.so"});
+    // Before 1.22 the dav1d plugin starts threads whatever num_codec_threads says.
+    if (heif_get_version_number() >= LIBHEIF_MAKE_VERSION(1U, 22U, 0U)) {
+        load_one(heif_compression_AV1, {"libheif-dav1d.so"});
+    }
+    load_one(heif_compression_AV1, {"libheif-aomdec.so"});
     load_one(heif_compression_HEVC, {"libheif-libde265.so"});
 }
 
