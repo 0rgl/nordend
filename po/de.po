@@ -4,7 +4,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Nordend\n"
 "Report-Msgid-Bugs-To: https://github.com/0rgl/nordend/issues\n"
-"POT-Creation-Date: 2026-12-30 14:34+0000\n"
+"POT-Creation-Date: 2026-12-30 19:23+0100\n"
 "PO-Revision-Date: 2026-11-30 12:00+0100\n"
 "Last-Translator: Nordend\n"
 "Language-Team: Nordend\n"
@@ -1217,10 +1217,13 @@ msgstr "Keine Vorschau verfügbar"
 #: src/picture/src/load.cpp:28
 msgid "Install libheif's HEVC decoder (libde265) to see this photo"
 msgstr ""
+"Zum Anzeigen dieses Fotos den HEVC-Decoder für libheif (libde265) "
+"installieren"
 
 #: src/picture/src/load.cpp:30
 msgid "Install libheif's AV1 decoder (dav1d) to see this picture"
 msgstr ""
+"Zum Anzeigen dieses Bildes den AV1-Decoder für libheif (dav1d) installieren"
 
 #: src/platform/src/applications.cpp:335
 msgid "mimeapps.list contains a NUL byte"
@@ -5056,19 +5059,19 @@ msgstr "{} können als Programme ausgeführt werden"
 msgid "{} can no longer run as programs"
 msgstr "{} können nicht mehr als Programme ausgeführt werden"
 
-#: data/nordend.desktop:4
+#: data/nordend.desktop:3
 msgid "Nordend"
 msgstr "Nordend"
 
-#: data/nordend.desktop:5
+#: data/nordend.desktop:4
 msgid "File Manager"
 msgstr "Dateiverwaltung"
 
-#: data/nordend.desktop:6
+#: data/nordend.desktop:5
 msgid "Browse and manage your files"
 msgstr "Dateien durchsuchen und verwalten"
 
-#: data/nordend.desktop:11
+#: data/nordend.desktop:10
 msgid "files;folders;explorer;browser;"
 msgstr "Dateien;Ordner;Explorer;Browser;Dateimanager;"
 
