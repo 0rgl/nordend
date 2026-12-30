@@ -22,6 +22,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <system_error>
+#include <thread>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -940,8 +941,11 @@ void use_engines(const engines::Registry& registry, HelperOptions options) {
         }
         HelperOptions own = options;
         own.program = engine.program;
-        own.max_helpers =
-            std::min(own.max_helpers, engine.manifest.helpers.value_or(own.max_helpers));
+        if (engine.manifest.helpers) {
+            const std::size_t half =
+                std::max<std::size_t>(std::thread::hardware_concurrency() / 2U, 1U);
+            own.max_helpers = std::min({own.max_helpers, *engine.manifest.helpers, half});
+        }
         started.emplace_back(&engine, std::make_shared<Helpers>(std::move(own)));
         return started.back().second;
     };
