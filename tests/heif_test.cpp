@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <ios>
+#include <libheif/heif.h>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -193,15 +194,53 @@ TEST_CASE("heif: what a photo says about itself, its size as shown") {
     CHECK(plain.camera.empty());
 }
 
+TEST_CASE("heif: colours multiplied by their alpha are divided by it again") {
+    const picture::Loaded loaded = load(kData / "premultiplied.avif");
+    REQUIRE_MESSAGE(loaded.failure == Failure::none, loaded.detail);
+    CHECK(near(loaded.image, 8, 8, kRed));
+    CHECK(near(loaded.image, 24, 24, kBlack));
+    CHECK(near(loaded.image, 8, 24, {255, 255, 255, 128}));
+}
+
+TEST_CASE("heif: the primary image says which decoder is needed, not the others") {
+    const TempDir dir;
+    std::string bytes = bytes_of(kData / "with-thumbnail.avif");
+    // The second image's type, the thumbnail's.
+    const std::size_t second = bytes.find("av01", bytes.find("av01") + 4);
+    REQUIRE(second != std::string::npos);
+    bytes.replace(second, 4, "hvc1");
+    dir.write("mixed.avif", bytes);
+    const picture::Loaded loaded = load(dir.path / "mixed.avif");
+    REQUIRE_MESSAGE(loaded.failure == Failure::none, loaded.detail);
+    CHECK(near(loaded.image, 32, 32, kRed));
+}
+
+TEST_CASE("heif: another codec is a format not known, not a damaged file") {
+    // JPEG 2000: read only where it is built into libheif.
+    const Failure failure = load(kData / "jpeg2000.heif").failure;
+    CHECK((failure == Failure::none || failure == Failure::unknown_format));
+}
+
+TEST_CASE("heif: a file too large for a photo is refused before it is read") {
+    const TempDir dir;
+    const fs::path path = dir.path / "huge.heic";
+    dir.write("huge.heic", bytes_of(kData / "shot.heic"));
+    fs::resize_file(path, (std::uintmax_t{512} << 20U) + 1);  // a hole: no room taken
+    const picture::Loaded loaded = load(path);
+    CHECK(loaded.failure == Failure::too_large);
+    CHECK(loaded.detail == "file too large");
+    CHECK(with_file(path, [](int fd) { return heif::read_photo_info(fd); }).camera.empty());
+}
+
 TEST_CASE("heif: broken files fail with their reason") {
-    if (no_hevc()) {
-        return;
-    }
+    const bool hevc = !no_hevc();
     const TempDir dir;
     const fs::path broken = dir.path / "broken.heic";
     for (const char* name : {"truncated.avif", "truncated.heic"}) {
         CAPTURE(name);
-        CHECK(load(kData / name).failure == Failure::damaged);
+        if (hevc || fs::path{name}.extension() == ".avif") {
+            CHECK(load(kData / name).failure == Failure::damaged);
+        }
     }
     dir.write("broken.heic", "");
     CHECK(load(broken).failure == Failure::damaged);
@@ -254,4 +293,21 @@ TEST_CASE("heif: without a decoder, the failure says which one is missing") {
     CHECK((avif == Failure::none || avif == Failure::no_av1_decoder));
     const Failure heic = helpers.load(request(kData / "shot.heic")).failure;
     CHECK((heic == Failure::none || heic == Failure::no_hevc_decoder));
+}
+
+TEST_CASE("heif: plugins are never looked for in the working directory") {
+    const char* const* const known = heif_get_plugin_directories();
+    std::string relative;  // an empty one, then libheif's own as seen from here
+    for (const char* const* each = known; *each != nullptr; ++each) {
+        relative += ":" + fs::path{*each}.lexically_relative(fs::current_path()).string();
+    }
+    heif_free_plugin_directories(known);
+    const auto failures = [](const char* path) {
+        const PluginPath plugins{path};
+        isolate::Helpers helpers{caged()};
+        return std::pair{helpers.load(request(kData / "blocks.avif")).failure,
+                         helpers.load(request(kData / "shot.heic")).failure};
+    };
+    const TempDir empty;
+    CHECK(failures(relative.c_str()) == failures(empty.path.c_str()));
 }

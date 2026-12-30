@@ -54,7 +54,8 @@ std::vector<fs::path> files() {
         for (const auto& entry : fs::directory_iterator{folder, error}) {
             const std::string extension = entry.path().extension().string();
             if (entry.is_regular_file() && extension != ".xmp" && extension != ".sh" &&
-                extension != ".7z") {
+                extension != ".7z" && extension != ".heic" && extension != ".heif" &&
+                extension != ".avif") {  // these last three are the HEIF engine's
                 out.push_back(entry.path());
             }
         }

@@ -6,6 +6,7 @@
 name = "heif"
 program = "nordend-heif"
 protocol = 11
+helpers = 4  # a 48 MP photo takes some 400 MB to decode
 
 [[family]]
 name = "heif"

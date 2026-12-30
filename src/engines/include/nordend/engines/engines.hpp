@@ -26,6 +26,7 @@
 //   name = "base"
 //   program = "nordend-preview"    # a file name, in <libexecdir>/nordend
 //   protocol = 4
+//   helpers = 4                    # how many may run at once, at most (optional)
 //
 //   [[family]]
 //   name = "image"
@@ -58,8 +59,9 @@ struct Family {
 };
 
 struct Manifest {
-    std::string name;     // [a-z0-9-], for logs and --about
-    std::string program;  // a file name, never a path
+    std::string name;                      // [a-z0-9-], for logs and --about
+    std::string program;                   // a file name, never a path
+    std::optional<std::size_t> helpers{};  // how many may run at once; else as many as Nordend runs
     std::vector<Family> families;
 };
 

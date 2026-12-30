@@ -142,12 +142,12 @@ private:
 };
 
 // Sends pictures, photo information and texts to the engines of registry that make them, each
-// engine through its own helpers (options.program is set from the engine): pictures to the engine
-// whose family lists their type (LoadRequest::mime), or to the first engine with a family showing
-// pictures when none lists it; the information the same way, from families with info; texts to
-// the first engine with a family showing text, archives to the first with a family showing
-// archives. A warning in the log for each that no engine makes. The helpers live as long as the
-// loaders set.
+// engine through its own helpers (options.program is set from the engine, and max_helpers lowered
+// to what its manifest allows): pictures to the engine whose family lists their type
+// (LoadRequest::mime), or to the first engine with a family showing pictures when none lists it;
+// the information the same way, from families with info; texts to the first engine with a family
+// showing text, archives to the first with a family showing archives. A warning in the log for
+// each that no engine makes. The helpers live as long as the loaders set.
 void use_engines(const engines::Registry& registry, HelperOptions options = {});
 
 }  // namespace nordend::isolate

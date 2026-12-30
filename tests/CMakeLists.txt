@@ -158,7 +158,7 @@ endif()
 # The optional engine for HEIC and AVIF, when libheif is there to build it.
 if(HEIF_FOUND)
     target_sources(nordend-tests PRIVATE heif_test.cpp)
-    target_link_libraries(nordend-tests PRIVATE nordend::formats::heif)
+    target_link_libraries(nordend-tests PRIVATE nordend::formats::heif PkgConfig::HEIF)
     target_compile_definitions(nordend-tests PRIVATE NORDEND_HEIF_HELPER="$<TARGET_FILE:nordend-heif>")
     add_dependencies(nordend-tests nordend-heif)
 endif()

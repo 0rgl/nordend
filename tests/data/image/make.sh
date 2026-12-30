@@ -45,7 +45,14 @@ heif-enc -q 95 -p chroma=444 -A blocks.png -o blocks.avif
 heif-enc -q 95 -p chroma=444 shot.jpg -o shot.heic
 magick -size 64x64 xc:red xc:blue +append grid.png
 heif-enc -q 95 --cut-tiles 64 grid.png -o grid.heic
-rm grid.png
+# The blocks with their colours multiplied by the alpha, and the file saying so.
+magick blocks.png -channel RGB -fx 'u*u.a' +channel PNG32:premultiplied.png
+heif-enc -q 95 -p chroma=444 -A --premultiplied-alpha premultiplied.png -o premultiplied.avif
+# A red square with a thumbnail, a second image; and in a codec Nordend does not read.
+magick -size 64x64 xc:red red.png
+heif-enc -q 95 -A -t 16 red.png -o with-thumbnail.avif
+heif-enc -q 95 --jpeg2000 red.png -o jpeg2000.heif
+rm grid.png premultiplied.png red.png
 for name in blocks.avif shot.heic; do
     head -c "$(($(stat -c %s "$name") / 2))" "$name" > "truncated.${name##*.}"
 done
