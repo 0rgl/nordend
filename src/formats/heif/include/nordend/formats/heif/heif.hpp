@@ -5,8 +5,8 @@
 #include "nordend/picture/load.hpp"
 #include "nordend/picture/photo_info.hpp"
 
-// HEIC and AVIF photos, read with libheif: the file's primary image only. Runs in the isolated
-// helper only (nordend-heif).
+// HEIC and AVIF photos, read with libheif: the file's primary image, or the preview stored with it.
+// Runs in the isolated helper only (nordend-heif).
 namespace nordend::formats::heif {
 
 // Loads one AV1 and one HEVC decoder, those libheif does not carry itself: by name, never every
@@ -15,7 +15,7 @@ namespace nordend::formats::heif {
 void load_decoders();
 
 // The picture of the file open as fd (the caller's), upright, within max_width x max_height.
-// Starts no thread.
+// From the preview stored with the photo when it is large enough. Starts no thread.
 [[nodiscard]] picture::Loaded load(int fd, std::uint32_t max_width, std::uint32_t max_height);
 
 // What the file says about itself: its size, and its EXIF through Nordend's own reader.

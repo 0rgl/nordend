@@ -131,12 +131,11 @@ Photo open(int fd) {
     return photo;
 }
 
-// How the primary image is coded ("hvc1", "av01"...): a grid, or another image made of others, as
+// How an image is coded ("hvc1", "av01"...): a grid, or another image made of others, as
 // the first of them is.
-std::uint32_t codec_of(const Photo& photo) {
+std::uint32_t codec_of(const heif_context* context, const heif_image_handle* image) {
     constexpr int kMostNested = 8;
-    const heif_context* const context = photo.context.get();
-    heif_item_id item = heif_image_handle_get_item_id(photo.primary.get());
+    heif_item_id item = heif_image_handle_get_item_id(image);
     for (int depth = 0; depth < kMostNested; ++depth) {
         const std::uint32_t type = heif_item_get_item_type(context, item);
         if (type != heif_fourcc('g', 'r', 'i', 'd') && type != heif_fourcc('i', 'o', 'v', 'l') &&
@@ -176,16 +175,50 @@ void make_straight(picture::Image& image) {
     }
 }
 
-// The primary image's pixels, turned as the file says; empty with photo's failure set.
-picture::Image decode(Photo& photo) {
-    const auto width = static_cast<std::uint64_t>(heif_image_handle_get_width(photo.primary.get()));
-    const auto height =
-        static_cast<std::uint64_t>(heif_image_handle_get_height(photo.primary.get()));
+// The preview stored with the photo, if it is large enough for a box of max_width x max_height (the
+// rule of a camera JPEG's): the smallest that is; empty when none is. One of another shape, or
+// without the photo's transparency, would not look like the photo.
+Handle preview_for(const Photo& photo, std::uint32_t max_width, std::uint32_t max_height) {
+    constexpr int kMostPreviews = 16;
+    const heif_image_handle* const primary = photo.primary.get();
+    const std::int64_t width = heif_image_handle_get_width(primary);
+    const std::int64_t height = heif_image_handle_get_height(primary);
+    std::array<heif_item_id, kMostPreviews> ids{};
+    const int count =
+        heif_image_handle_get_list_of_thumbnail_IDs(primary, ids.data(), kMostPreviews);
+    Handle best;
+    std::int64_t best_side = 0;
+    for (const heif_item_id id : std::span{ids}.first(static_cast<std::size_t>(count))) {
+        heif_image_handle* found = nullptr;
+        if (heif_image_handle_get_thumbnail(primary, id, &found).code != heif_error_Ok) {
+            continue;
+        }
+        Handle preview{found};
+        const std::int64_t across = heif_image_handle_get_width(found);
+        const std::int64_t down = heif_image_handle_get_height(found);
+        const std::int64_t side = std::max(across, down);
+        // Its sides are rounded, to even numbers by some.
+        const bool same_shape =
+            std::abs((across * height) - (down * width)) <= 2 * std::max(width, height);
+        if (side >= std::max(max_width, max_height) && (!best || side < best_side) && same_shape &&
+            heif_image_handle_has_alpha_channel(found) ==
+                heif_image_handle_has_alpha_channel(primary)) {
+            best = std::move(preview);
+            best_side = side;
+        }
+    }
+    return best;
+}
+
+// The image's pixels, turned as the file says; empty with photo's failure set.
+picture::Image decode(Photo& photo, const heif_image_handle* handle) {
+    const auto width = static_cast<std::uint64_t>(heif_image_handle_get_width(handle));
+    const auto height = static_cast<std::uint64_t>(heif_image_handle_get_height(handle));
     if (width * height > kMaxPixels) {
         photo.fail(Failure::too_large, picture::kTooLarge);
         return {};
     }
-    const std::uint32_t codec = codec_of(photo);
+    const std::uint32_t codec = codec_of(photo.context.get(), handle);
     const bool hevc = codec == heif_fourcc('h', 'v', 'c', '1');
     const bool av1 = codec == heif_fourcc('a', 'v', '0', '1');
     if ((hevc && heif_have_decoder_for_format(heif_compression_HEVC) == 0) ||
@@ -200,7 +233,7 @@ picture::Image decode(Photo& photo) {
     // own, and 0 for 1: only a negative number starts none. The AV1 ones take 1 for their own.
     options->num_codec_threads = hevc ? -1 : 1;
     heif_image* made = nullptr;
-    const heif_error error = heif_decode_image(photo.primary.get(), &made, heif_colorspace_RGB,
+    const heif_error error = heif_decode_image(handle, &made, heif_colorspace_RGB,
                                                heif_chroma_interleaved_RGBA, options.get());
     const Pixels pixels{made};
     if (error.code != heif_error_Ok) {
@@ -224,7 +257,7 @@ picture::Image decode(Photo& photo) {
     for (std::size_t y = 0; y < image.height; ++y) {
         std::copy_n(rows + (y * stride), row, image.rgba.data() + (y * row));
     }
-    if (heif_image_handle_is_premultiplied_alpha(photo.primary.get()) != 0) {
+    if (heif_image_handle_is_premultiplied_alpha(handle) != 0) {
         make_straight(image);
     }
     return image;
@@ -279,7 +312,14 @@ Loaded load(int fd, std::uint32_t max_width, std::uint32_t max_height) {
     Loaded result;
     picture::Image image;
     if (photo.failure == Failure::none) {
-        image = decode(photo);
+        if (const Handle preview = preview_for(photo, max_width, max_height)) {
+            image = decode(photo, preview.get());
+            result.from_preview = !image.empty();
+            photo.fail(Failure::none, {});
+        }
+        if (image.empty()) {
+            image = decode(photo, photo.primary.get());
+        }
     }
     if (photo.failure != Failure::none) {
         result.failure = photo.failure;
@@ -287,8 +327,12 @@ Loaded load(int fd, std::uint32_t max_width, std::uint32_t max_height) {
         return result;
     }
     const Clock::time_point decoded = Clock::now();
-    result.full_width = result.shown_width = result.stages.decoded_width = image.width;
-    result.full_height = result.shown_height = result.stages.decoded_height = image.height;
+    result.full_width = result.shown_width =
+        static_cast<std::uint32_t>(heif_image_handle_get_width(photo.primary.get()));
+    result.full_height = result.shown_height =
+        static_cast<std::uint32_t>(heif_image_handle_get_height(photo.primary.get()));
+    result.stages.decoded_width = image.width;
+    result.stages.decoded_height = image.height;
     result.image = picture::scale_to_fit(image, max_width, max_height);
     result.stages.decode_ms = ms(started, decoded);
     result.stages.scale_ms = ms(decoded, Clock::now());
