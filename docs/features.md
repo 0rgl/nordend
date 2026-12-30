@@ -288,7 +288,9 @@ README's [What's next](../README.md#whats-next).
   aperture, ISO, focal length, when), and for PDF files a **DOCUMENT** section (pages, title,
   author, encrypted flag; subject, creator, producer and PDF version under "More details"). "More
   details" also adds permissions, owner and group, link target and item count. In the grid and the
-  details Ctrl+I hides it, and its edge can be dragged from 240 to 720 px.
+  details Ctrl+I hides it, and its edge can be dragged from 240 to 720 px. When another file is
+  selected, the pane shows the previous one until the next is ready, for a tenth of a second at
+  most, so it does not flash.
 - **A folder's size** in the info pane: once the cursor rests on a folder for a quarter of a
   second, a parallel `getdents64` + `fstatat` walk adds up everything inside ("Counting… 1.2 GB" as
   it grows), then "Size" and "Contains" (files and folders). Several entries selected with folders
@@ -860,7 +862,7 @@ README's [What's next](../README.md#whats-next).
   folder named after it when it holds more than one item), and Enter on a file inside opens it from
   a private, read-only copy, deleted after a day unless something in its folder has changed. With
   several archives one Ctrl+Z undoes all of them, and one that cannot be read does not stop the
-  others. Ctrl+Z leaves a `.xmp` that was in the folder before. Nordend makes
+  others. Entries whose names would lead outside are left out, and the message says how many. Ctrl+Z leaves a `.xmp` that was in the folder before. Nordend makes
   every file itself in a hidden folder where nothing can lead out (no `..`, no link followed), and
   moves the items in only when all is written, never over anything ("x 2"); setuid bits are
   dropped, a program keeps its execute bits for a terminal but carries `user.xdg.origin.url`
