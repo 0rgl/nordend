@@ -28,6 +28,8 @@ struct PhotoInfo {
     // Nordend's own rating (ROADMAP 5, not yet read: nullopt): 1-5 stars, -1 rejected. Editors'
     // sidecars (darktable's FILE.xmp) are left to a plugin (decided with the author, 2026-11-08).
     std::optional<int> rating;
+
+    bool operator==(const PhotoInfo&) const = default;
 };
 
 }  // namespace nordend::picture
