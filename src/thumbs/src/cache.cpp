@@ -121,6 +121,26 @@ bool png_fits(std::span<const std::uint8_t> png, std::uint32_t max_side) noexcep
     return picture::png_dimensions(png, width, height) && width <= max_side && height <= max_side;
 }
 
+std::span<const Size> larger_sizes(Size size) noexcept {
+    static constexpr std::array kLarger{Size::large, Size::x_large, Size::xx_large};
+    switch (size) {
+        case Size::normal:
+            return kLarger;
+        case Size::large:
+            return std::span{kLarger}.subspan(1);
+        case Size::x_large:
+            return std::span{kLarger}.subspan(2);
+        case Size::xx_large:
+            break;
+    }
+    return {};
+}
+
+bool is_inside(const std::filesystem::path& file, const std::filesystem::path& root) {
+    const std::filesystem::path relative = file.lexically_relative(root);
+    return !relative.empty() && *relative.begin() != "..";
+}
+
 // Requested size first, then larger (closest upward), then smaller (largest downward).
 std::array<Size, 4> lookup_order(Size size) noexcept {
     switch (size) {
@@ -314,6 +334,50 @@ Thumbnail failure(std::string error) {
     return thumbnail;
 }
 
+// Reuses the closest valid larger cached thumbnail so get() avoids re-decoding the source.
+std::optional<Thumbnail> scale_from_larger(const std::filesystem::path& root,
+                                           const std::filesystem::path& file, Size size,
+                                           const std::string& uri, std::int64_t mtime) {
+    if (is_inside(file, root)) {
+        return std::nullopt;
+    }
+    const std::uint32_t target_side = pixels(size);
+    const std::string name = md5_hex(uri) + ".png";
+    for (const Size candidate : larger_sizes(size)) {
+        const std::vector<std::uint8_t> cached = read_file(root / directory_name(candidate) / name);
+        if (cached.empty() || !png_fits(cached, pixels(candidate))) {
+            continue;
+        }
+        const Match match = matches(cached, uri, mtime);
+        if (!match.ok || match.stale || match.full_width == 0 || match.full_height == 0) {
+            continue;
+        }
+        std::string error;
+        const std::optional<picture::Image> stored = picture::decode_png(cached, error);
+        if (!stored || stored->empty()) {
+            continue;
+        }
+        const std::uint32_t expected_long =
+            std::min(target_side, std::max(match.full_width, match.full_height));
+        if (std::max(stored->width, stored->height) < expected_long) {
+            continue;
+        }
+        picture::Image image = picture::scale_to_fit(*stored, target_side, target_side);
+        static_cast<void>(store(root / directory_name(size) / name, image, uri, mtime,
+                                match.full_width, match.full_height, match.shown_width,
+                                match.shown_height));
+        return Thumbnail{.image = std::move(image),
+                         .size = size,
+                         .full_width = match.full_width,
+                         .full_height = match.full_height,
+                         .shown_width = match.shown_width,
+                         .shown_height = match.shown_height,
+                         .source = Source::cache,
+                         .error = {}};
+    }
+    return std::nullopt;
+}
+
 }  // namespace
 
 std::uint32_t pixels(Size size) noexcept {
@@ -481,6 +545,10 @@ Thumbnail Cache::get(const std::filesystem::path& file, Size size,
                     .error = {}};
         }
     }
+    if (std::optional<Thumbnail> scaled =
+            scale_from_larger(root_, file, size, uri, info.st_mtime)) {
+        return std::move(*scaled);
+    }
     const std::vector<std::uint8_t> failed = read_file(fail_path(file));
     if (!failed.empty() && matches(failed, uri, info.st_mtime, kFailureKey).ok) {
         return failure("failed before, and unchanged since");
@@ -513,8 +581,7 @@ Thumbnail Cache::lookup_cached(const std::filesystem::path& file, std::int64_t m
 
 Thumbnail Cache::lookup_for_mtime(const std::filesystem::path& file, std::int64_t mtime,
                                   Size size) const {
-    const std::filesystem::path relative = file.lexically_relative(root_);
-    if (!relative.empty() && *relative.begin() != "..") {
+    if (is_inside(file, root_)) {
         return failure("a thumbnail itself");
     }
     const std::string uri = file_uri(file);
@@ -628,8 +695,7 @@ bool Cache::skipped(const std::filesystem::path& file) const {
 Thumbnail Cache::make(const std::filesystem::path& file, Size size, bool kept, std::int64_t mtime,
                       const std::function<bool()>& stopped, std::string_view mime) const {
     const std::string uri = file_uri(file);
-    const std::filesystem::path relative = file.lexically_relative(root_);
-    if (!relative.empty() && *relative.begin() != "..") {
+    if (is_inside(file, root_)) {
         return failure("a thumbnail itself");  // the spec: never thumbnail the cache
     }
     const std::uint32_t side = pixels(size);

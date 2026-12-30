@@ -1138,3 +1138,42 @@ TEST_CASE("thumbs: cache rejects oversized PNGs and downscales larger fallback h
     CHECK(portrait.image.width == 72);
     CHECK(portrait.image.height == 128);
 }
+
+TEST_CASE("thumbs: get() makes a smaller thumbnail from a valid larger cached one") {
+    TempDir dir;
+    const fs::path root = dir.path / "thumbnails";
+    thumbs::Cache cache{root, "nordend-test"};
+    const LoaderBack back;
+    std::atomic<int> calls{0};
+    nordend::picture::set_loader([&calls](const nordend::picture::LoadRequest& request) {
+        calls.fetch_add(1);
+        return nordend::formats::image::load(request);
+    });
+
+    const fs::path photo = dir.path / "photo.jpg";
+    fs::copy_file(kData / "with-thumbnail.jpg", photo);
+
+    const thumbs::Thumbnail xl = cache.get(photo, thumbs::Size::x_large);
+    REQUIRE(xl.source == thumbs::Source::decoded);
+    REQUIRE(calls.load() == 1);
+
+    const thumbs::Thumbnail small = cache.get(photo, thumbs::Size::normal);
+    CHECK(small.source == thumbs::Source::cache);
+    CHECK(small.size == thumbs::Size::normal);
+    CHECK(small.image.width == 85);
+    CHECK(small.image.height == 128);
+    CHECK(small.full_width == 320);
+    CHECK(small.full_height == 480);
+    CHECK(calls.load() == 1);
+    CHECK(fs::exists(cache.path_for(photo, thumbs::Size::normal)));
+    // Intermediate sizes are not created on the side.
+    CHECK_FALSE(fs::exists(cache.path_for(photo, thumbs::Size::large)));
+    CHECK_FALSE(fs::exists(cache.path_for(photo, thumbs::Size::xx_large)));
+
+    // After the file's mtime changes, the stale larger thumbnail is ignored and the loader runs.
+    fs::last_write_time(photo, fs::last_write_time(photo) + std::chrono::seconds{10});
+
+    const thumbs::Thumbnail refreshed = cache.get(photo, thumbs::Size::large);
+    CHECK(refreshed.source == thumbs::Source::decoded);
+    CHECK(calls.load() == 2);
+}
