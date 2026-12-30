@@ -516,6 +516,117 @@ TEST_CASE("helpers: a picture goes to the engine that shows its type") {
     CHECK(picture::load_photo_info(kData / "shot.jpg", "image/heic").camera.empty());
 }
 
+TEST_CASE("helpers: an unknown picture falls back once to the other image engine") {
+    namespace engines = nordend::engines;
+
+    const Back back;
+    const TempDir dir;
+    dir.write("plain.heic", "not an image");
+    const auto engine = [](const char* name, const char* program, const char* type, bool info) {
+        engines::Family family;
+        family.name = "image";
+        family.info = info;
+        family.thumbnails = true;
+        family.mime = {type};
+        return engines::Engine{
+            .manifest = {.name = name, .program = name, .families = {std::move(family)}},
+            .program = program,
+            .manifest_path = {}};
+    };
+
+    engines::Registry registry;
+    REQUIRE(registry.add(engine("base", NORDEND_PREVIEW_HELPER, "image/jpeg", true)));
+    REQUIRE(registry.add(engine("second", NORDEND_FAKE_HELPER, "image/heif", true)));
+    isolate::HelperOptions options = fake("unknown");
+    options.timeout = std::chrono::milliseconds{3000};
+    isolate::use_engines(registry, options);
+
+    // JPEG named .heic: the second engine reports unknown_format, so base decodes it and its EXIF.
+    auto wrong_ext = request(kData / "shot.jpg");
+    wrong_ext.mime = "image/heif";
+    CHECK(picture::load_picture(wrong_ext).failure == Failure::none);
+    CHECK(picture::load_photo_info(kData / "shot.jpg", "image/heif").camera == "OM-1");
+
+    // Both engines report unknown_format: keep the first engine's answer.
+    auto unknown = request(dir.path / "plain.heic");
+    unknown.mime = "image/heif";
+    const picture::Loaded kept = picture::load_picture(unknown);
+    CHECK(kept.failure == Failure::unknown_format);
+    CHECK(kept.detail == "fake unknown");
+
+    // Fonts do not fall back to another image engine.
+    auto font = request(fs::path{NORDEND_TEST_DATA} / "font" / "test.ttf");
+    font.font = true;
+    font.mime = "image/heif";
+    const picture::Loaded font_reply = picture::load_picture(font);
+    CHECK(font_reply.failure == Failure::unknown_format);
+    CHECK(font_reply.detail == "fake unknown");
+
+    // Cancellation is checked between the first and second engine.
+    int checks = 0;
+    auto cancelled = request(kData / "shot.jpg");
+    cancelled.mime = "image/heif";
+    cancelled.stopped = [&checks] { return ++checks > 1; };
+    const picture::Loaded stopped = picture::load_picture(cancelled);
+    CHECK(stopped.failure == Failure::unavailable);
+    CHECK(stopped.detail == "stopped");
+
+    // At most one extra engine is asked when more than two exist.
+    engines::Registry three;
+    REQUIRE(three.add(engine("first", NORDEND_FAKE_HELPER, "image/heif", true)));
+    REQUIRE(three.add(engine("second", NORDEND_FAKE_HELPER, "image/avif", true)));
+    REQUIRE(three.add(engine("third", NORDEND_PREVIEW_HELPER, "image/png", true)));
+    isolate::use_engines(three, options);
+    CHECK(picture::load_picture(wrong_ext).failure == Failure::unknown_format);
+
+    // A lone engine does not ask anyone else.
+    engines::Registry single;
+    REQUIRE(single.add(engine("base", NORDEND_PREVIEW_HELPER, "image/jpeg", true)));
+    isolate::use_engines(single, options);
+    unknown.mime = "image/jpeg";
+    CHECK(picture::load_picture(unknown).failure == Failure::unknown_format);
+}
+
+#ifdef NORDEND_HEIF_HELPER
+TEST_CASE("helpers: a photo with a wrong extension falls back between base and heif engines") {
+    namespace engines = nordend::engines;
+
+    const Back back;
+    const engines::Registry registry =
+        engines::Registry::load(NORDEND_ENGINES, [](std::string_view program) {
+            return program == "nordend-preview" ? fs::path{NORDEND_PREVIEW_HELPER}
+                                                : fs::path{NORDEND_HEIF_HELPER};
+        });
+    REQUIRE(registry.engines().size() == 2);
+    isolate::use_engines(registry);
+
+    const auto load_as = [](const fs::path& path, const char* mime) {
+        picture::LoadRequest asked = request(path);
+        asked.mime = mime;
+        return picture::load_picture(asked);
+    };
+    CHECK(load_as(kData / "shot.jpg", "image/heif").failure == Failure::none);
+    CHECK(load_as(kData / "blocks.png", "image/avif").failure == Failure::none);
+    CHECK(load_as(kData / "blocks.avif", "image/jpeg").failure == Failure::none);
+    const Failure direct_heic = load_as(kData / "shot.heic", "image/heif").failure;
+    CHECK((direct_heic == Failure::none || direct_heic == Failure::no_hevc_decoder));
+    CHECK(load_as(kData / "shot.heic", "image/jpeg").failure == direct_heic);
+    CHECK(load_as(kData / "blocks.png", "image/png").failure == Failure::none);
+    CHECK(load_as(kData / "blocks.avif", "image/avif").failure == Failure::none);
+
+    CHECK(picture::load_photo_info(kData / "shot.jpg", "image/heif").camera == "OM-1");
+    CHECK(picture::load_photo_info(kData / "shot.heic", "image/jpeg").camera == "OM-1");
+    const picture::PhotoInfo avif_info =
+        picture::load_photo_info(kData / "blocks.avif", "image/jpeg");
+    CHECK(avif_info.width == 48);
+    CHECK(avif_info.height == 32);
+
+    const TempDir dir;
+    dir.write("plain.jpg", "not an image");
+    CHECK(load_as(dir.path / "plain.jpg", "image/jpeg").failure == Failure::unknown_format);
+}
+#endif
+
 TEST_CASE("helpers: an engine runs no more helpers than its manifest allows") {
     namespace engines = nordend::engines;
     const Back back;

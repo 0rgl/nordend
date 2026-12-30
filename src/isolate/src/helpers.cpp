@@ -940,31 +940,74 @@ void use_engines(const engines::Registry& registry, HelperOptions options) {
 
         // By type; shared, as a loader is copied for every picture.
         const auto makers = std::make_shared<std::map<std::string, Maker, std::less<>>>();
+        const auto picture_engines = std::make_shared<std::vector<Maker>>();
         for (const engines::Engine& each : registry.engines()) {
+            bool shows_picture = false;
+            bool has_info = false;
             for (const engines::Family& family : each.manifest.families) {
                 if (family.shows != engines::Shows::picture) {
                     continue;
                 }
+                shows_picture = true;
+                has_info = has_info || family.info;
                 const Maker maker{.helpers = helpers_of(each), .info = family.info};
                 for (const std::string& type : family.mime) {
                     makers->emplace(type, maker);
                 }
             }
+            if (shows_picture) {
+                picture_engines->push_back({.helpers = helpers_of(each), .info = has_info});
+            }
         }
         const Maker first{
             .helpers = helpers_of(*engine),
-            .info = std::ranges::any_of(engine->manifest.families, &engines::Family::info)};
+            .info = std::ranges::any_of(engine->manifest.families, [](const engines::Family& f) {
+                return f.shows == engines::Shows::picture && f.info;
+            })};
         const auto maker_of = [makers, first](std::string_view mime) {
             const auto found = makers->find(mime);
             return found != makers->end() ? found->second : first;
         };
-        picture::set_loader([maker_of](const picture::LoadRequest& request) {
-            return maker_of(request.mime).helpers->load(request);
+        const auto other_of = [picture_engines](const Helpers* tried,
+                                                bool need_info) -> std::shared_ptr<Helpers> {
+            for (const Maker& candidate : *picture_engines) {
+                if (candidate.helpers.get() != tried && (!need_info || candidate.info)) {
+                    return candidate.helpers;
+                }
+            }
+            return nullptr;
+        };
+        picture::set_loader([maker_of, other_of](const picture::LoadRequest& request) {
+            const Maker chosen = maker_of(request.mime);
+            picture::Loaded loaded = chosen.helpers->load(request);
+            if (loaded.failure != picture::Failure::unknown_format || request.font) {
+                return loaded;
+            }
+            const std::shared_ptr<Helpers> other = other_of(chosen.helpers.get(), false);
+            if (!other) {
+                return loaded;
+            }
+            if (request.stopped && request.stopped()) {
+                return failed(picture::Failure::unavailable, "stopped");
+            }
+            // A file named with another image format's extension: ask one other engine.
+            picture::Loaded retry = other->load(request);
+            return retry.failure != picture::Failure::unknown_format ? retry : loaded;
         });
         picture::set_info_loader(
-            [maker_of](const std::filesystem::path& path, std::string_view mime) {
-                const Maker maker = maker_of(mime);
-                return maker.info ? maker.helpers->photo_info(path) : picture::PhotoInfo{};
+            [maker_of, other_of](const std::filesystem::path& path, std::string_view mime) {
+                const Maker chosen = maker_of(mime);
+                if (!chosen.info) {
+                    return picture::PhotoInfo{};
+                }
+                picture::PhotoInfo info = chosen.helpers->photo_info(path);
+                if (info != picture::PhotoInfo{}) {
+                    return info;
+                }
+                if (const std::shared_ptr<Helpers> other = other_of(chosen.helpers.get(), true)) {
+                    return other->photo_info(path);
+                }
+                return info;
             });
     } else {
         log::warn("no engine makes pictures: no previews of pictures");

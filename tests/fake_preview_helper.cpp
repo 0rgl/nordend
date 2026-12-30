@@ -11,6 +11,8 @@
 // entry-long: an archive entry with more written than said; entry-later: an entry written as
 // said, then more through a copy of its descriptor at the next request.
 // slow: a right 1x1 picture, 300 ms after each request (a long decode).
+// unknown: replies unknown_format to picture requests and empty PhotoInfo to photo_info.
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <csignal>
@@ -25,7 +27,9 @@
 #include <sys/prctl.h>
 #include <thread>
 #include <unistd.h>
+#include <vector>
 
+#include "nordend/picture/load.hpp"
 #include "protocol.hpp"
 
 namespace protocol = nordend::isolate::protocol;
@@ -149,6 +153,26 @@ int main(int argc, char** argv) {
             static_cast<void>(
                 protocol::send_packet(protocol::kSocketFd, std::as_bytes(std::span{&goodbye, 1})));
             return 0;
+        }
+        if (mode == "unknown") {
+            protocol::Request ask;
+            if (packet->length == sizeof(ask)) {
+                std::memcpy(&ask, packet->bytes.data(), sizeof(ask));
+                if (ask.kind == protocol::Kind::photo_info) {
+                    const std::vector<std::byte> empty = protocol::encode_info({});
+                    static_cast<void>(protocol::send_packet(protocol::kSocketFd, empty));
+                    continue;
+                }
+            }
+            constexpr std::string_view detail = "fake unknown";
+            protocol::Response response;
+            response.failure = static_cast<std::uint8_t>(nordend::picture::Failure::unknown_format);
+            response.detail_length = static_cast<std::uint32_t>(detail.size());
+            std::array<std::byte, sizeof(response) + detail.size()> bytes{};
+            std::memcpy(bytes.data(), &response, sizeof(response));
+            std::ranges::copy(std::as_bytes(std::span{detail}), bytes.begin() + sizeof(response));
+            static_cast<void>(protocol::send_packet(protocol::kSocketFd, bytes));
+            continue;
         }
         if (mode == "text-lie") {
             // Three lines said, two sent.
