@@ -232,6 +232,19 @@ TEST_CASE("heif: a file too large for a photo is refused before it is read") {
     CHECK(with_file(path, [](int fd) { return heif::read_photo_info(fd); }).camera.empty());
 }
 
+TEST_CASE("heif: a large file without an ftyp header is refused as unknown format") {
+    const TempDir dir;
+    const fs::path path = dir.path / "huge.bin";
+    dir.write("huge.bin", "not a HEIF file");
+    fs::resize_file(path, (std::uintmax_t{512} << 20U) + 1);  // a hole: no room taken
+    const picture::Loaded loaded = load(path);
+    CHECK(loaded.failure == Failure::unknown_format);
+    const picture::PhotoInfo info =
+        with_file(path, [](int fd) { return heif::read_photo_info(fd); });
+    CHECK(info.width == 0);
+    CHECK(info.camera.empty());
+}
+
 TEST_CASE("heif: broken files fail with their reason") {
     const bool hevc = !no_hevc();
     const TempDir dir;

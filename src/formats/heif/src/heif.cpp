@@ -80,17 +80,34 @@ Failure failure_of(const heif_error& error) {
 Photo open(int fd) {
     Photo photo;
     const std::optional<image::detail::FdFile> file = image::detail::FdFile::of(fd);
-    if (file && file->size() == 0) {
+    if (!file) {
+        photo.fail(Failure::unreadable, "cannot read the file");
+        return photo;
+    }
+    if (file->size() == 0) {
         photo.fail(Failure::damaged, "empty file");
         return photo;
     }
-    if (file && file->size() > kMaxFile) {
+    // Check the ISO BMFF box header before reading the file or enforcing its size limit.
+    constexpr std::size_t kHeader = 12;
+    if (file->size() >= kHeader) {
+        std::array<std::uint8_t, kHeader> head{};
+        const std::optional<std::size_t> got = file->read_into(0, head);
+        if (!got) {
+            photo.fail(Failure::unreadable, "cannot read the file");
+            return photo;
+        }
+        if (*got == kHeader &&
+            (head[4] != 'f' || head[5] != 't' || head[6] != 'y' || head[7] != 'p')) {
+            photo.fail(Failure::unknown_format, "not a HEIF file");
+            return photo;
+        }
+    }
+    if (file->size() > kMaxFile) {
         photo.fail(Failure::too_large, "file too large");
         return photo;
     }
-    if (file) {
-        photo.bytes = file->read_exactly(0, file->size());
-    }
+    photo.bytes = file->read_exactly(0, file->size());
     if (photo.bytes.empty()) {
         photo.fail(Failure::unreadable, "cannot read the file");
         return photo;
