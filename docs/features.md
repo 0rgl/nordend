@@ -860,7 +860,7 @@ README's [What's next](../README.md#whats-next).
   folder named after it when it holds more than one item), and Enter on a file inside opens it from
   a private, read-only copy, deleted after a day unless something in its folder has changed. With
   several archives one Ctrl+Z undoes all of them, and one that cannot be read does not stop the
-  others. Nordend makes
+  others. Ctrl+Z leaves a `.xmp` that was in the folder before. Nordend makes
   every file itself in a hidden folder where nothing can lead out (no `..`, no link followed), and
   moves the items in only when all is written, never over anything ("x 2"); setuid bits are
   dropped, a program keeps its execute bits for a terminal but carries `user.xdg.origin.url`
