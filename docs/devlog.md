@@ -4,6 +4,27 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-30 — Fixes before 0.22.0
+
+**Done**
+- Ctrl+Z after extracting a photo leaves a `.xmp` that was already in the folder. It used to go to
+  the trash with the photo.
+- After several archives the message covers all of them. When one was refused, it says how many
+  were extracted.
+- When the folder of a clicked notification is there but cannot be read, the message says so. It
+  used to say that the folder no longer exists.
+- The info pane shows a font's icon and asks for no thumbnail.
+- A photo named with another format's extension, such as a JPEG called `.heic`, has a preview.
+- `nordend-heif` knows a file of another format by its first 12 bytes and does not read the rest.
+- A cancelled photo no longer waits for a free helper.
+- A test notices when the folder read at startup is not used.
+
+**Decisions**
+- When the folder cannot be read before extracting into it, Ctrl+Z is off for that operation.
+  Nordend cannot tell which `.xmp` files were there.
+
+---
+
 ## 2026-12-30 — HEIC and AVIF photos
 
 **Done**
