@@ -11,13 +11,13 @@
 
 namespace nordend::formats::archive::detail {
 
-// zip: the central directory, checked against each entry's local header; entries that overlap
-// (a "zip bomb" sharing its data) or reach into the directory are refused.
+// zip: the central directory alone; entries whose minimum spans overlap (a "zip bomb" sharing its
+// data) or reach into the directory are refused.
 void list_zip(const File& file, const nordend::archive::Limits& limits,
               nordend::archive::Listing& listing);
 
-// The bytes of a zip entry (its locator: its central directory record), checked against its
-// size and CRC-32.
+// The bytes of a zip entry (its locator: its central directory record), checked against its local
+// header, size and CRC-32.
 void read_zip(const File& file, const nordend::archive::Entry& entry, Sink& sink);
 
 // tar (ustar, GNU long names, pax), read in order from stream; locators are data offsets in it.

@@ -1,7 +1,7 @@
-// zip (PKWARE's APPNOTE 6.3): the central directory at the end is the archive's list; each entry's
-// local header is checked against it, and no two entries may share bytes. Stored and deflated
-// entries are read; others are listed as a method Nordend does not read yet, encrypted ones as
-// encrypted.
+// zip (PKWARE's APPNOTE 6.3): listing reads only the central directory at the end and refuses
+// entries that overlap or reach into it; each entry's local header is checked when it is read.
+// Stored and deflated entries are read; others are listed as a method Nordend does not read yet,
+// encrypted ones as encrypted.
 
 #include <algorithm>
 #include <array>
@@ -416,11 +416,12 @@ void list_zip(const File& file, const Limits& limits, Listing& listing) {
         if (central.raw_name.size() > limits.max_path_bytes) {
             throw Problem{Failure::too_large, core::translatable("an entry's name is too long")};
         }
-        const std::uint64_t start = data_start(file, central);
-        if (start > directory.offset || central.packed > directory.offset - start) {
+        const std::uint64_t header = kLocalSize + central.raw_name.size();
+        if (central.local > directory.offset || header > directory.offset - central.local ||
+            central.packed > directory.offset - central.local - header) {
             damaged(core::translatable("an entry reaches into the directory"));
         }
-        spans.push_back({central.local, start + central.packed});
+        spans.push_back({central.local, central.local + header + central.packed});
         listing.entries.push_back(entry_of(file, central, directory.offset + at));
         at += central.length;
     }
