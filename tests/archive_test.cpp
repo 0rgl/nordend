@@ -115,6 +115,11 @@ void put32(std::string& out, std::uint32_t value) {
     put16(out, value >> 16U);
 }
 
+void put64(std::string& out, std::uint64_t value) {
+    put32(out, static_cast<std::uint32_t>(value & 0xFFFFFFFFU));
+    put32(out, static_cast<std::uint32_t>(value >> 32U));
+}
+
 std::string raw_deflate(std::string_view data) {
     z_stream z{};
     REQUIRE(deflateInit2(&z, 9, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY) == Z_OK);
@@ -137,6 +142,10 @@ struct ZipItem {
     std::optional<std::uint32_t> said_crc;
     std::optional<std::size_t> same_as;  // its record points at that item's local header
     std::uint16_t flags{0};
+    std::optional<std::uint32_t> local_magic;
+    std::optional<std::string> local_name;
+    std::optional<std::uint64_t> said_packed;
+    std::optional<std::uint64_t> said_local;
 };
 
 ZipItem zip_item(std::string name, std::string data, bool deflate = false) {
@@ -156,8 +165,9 @@ std::string make_zip(const std::vector<ZipItem>& items) {
         const auto crc = static_cast<std::uint32_t>(
             crc32(0, reinterpret_cast<const Bytef*>(item.data.data()),  // NOLINT: zlib's API
                   static_cast<uInt>(item.data.size())));
+        const std::string& local_name = item.local_name.value_or(item.name);
         locals.push_back(static_cast<std::uint32_t>(out.size()));
-        put32(out, 0x04034B50);
+        put32(out, item.local_magic.value_or(0x04034B50));
         put16(out, 20);
         put16(out, item.flags);
         put16(out, item.deflate ? 8 : 0);
@@ -166,9 +176,9 @@ std::string make_zip(const std::vector<ZipItem>& items) {
         put32(out, item.said_crc.value_or(crc));
         put32(out, static_cast<std::uint32_t>(data.size()));
         put32(out, item.said_size.value_or(static_cast<std::uint32_t>(item.data.size())));
-        put16(out, static_cast<std::uint32_t>(item.name.size()));
+        put16(out, static_cast<std::uint32_t>(local_name.size()));
         put16(out, 0);
-        out += item.name;
+        out += local_name;
         out += data;
         packed.push_back(data);
     }
@@ -178,6 +188,21 @@ std::string make_zip(const std::vector<ZipItem>& items) {
         const auto crc = static_cast<std::uint32_t>(
             crc32(0, reinterpret_cast<const Bytef*>(item.data.data()),  // NOLINT: zlib's API
                   static_cast<uInt>(item.data.size())));
+        const std::uint64_t packed_size = item.said_packed.value_or(packed[i].size());
+        const std::uint64_t local_at = item.said_local.value_or(locals[item.same_as.value_or(i)]);
+        std::string extra;
+        if (packed_size >= 0xFFFFFFFFU || local_at >= 0xFFFFFFFFU) {
+            std::string body;
+            if (packed_size >= 0xFFFFFFFFU) {
+                put64(body, packed_size);
+            }
+            if (local_at >= 0xFFFFFFFFU) {
+                put64(body, local_at);
+            }
+            put16(extra, 0x0001);
+            put16(extra, static_cast<std::uint32_t>(body.size()));
+            extra += body;
+        }
         put32(out, 0x02014B50);
         put16(out, (3U << 8U) | 20U);  // made on Unix
         put16(out, 20);
@@ -186,16 +211,18 @@ std::string make_zip(const std::vector<ZipItem>& items) {
         put16(out, 0);
         put16(out, 0x5B6F);
         put32(out, item.said_crc.value_or(crc));
-        put32(out, static_cast<std::uint32_t>(packed[i].size()));
+        put32(out,
+              packed_size >= 0xFFFFFFFFU ? 0xFFFFFFFFU : static_cast<std::uint32_t>(packed_size));
         put32(out, item.said_size.value_or(static_cast<std::uint32_t>(item.data.size())));
         put16(out, static_cast<std::uint32_t>(item.name.size()));
-        put16(out, 0);
+        put16(out, static_cast<std::uint32_t>(extra.size()));
         put16(out, 0);
         put16(out, 0);
         put16(out, 0);
         put32(out, 0100644U << 16U);
-        put32(out, locals[item.same_as.value_or(i)]);
+        put32(out, local_at >= 0xFFFFFFFFU ? 0xFFFFFFFFU : static_cast<std::uint32_t>(local_at));
         out += item.name;
+        out += extra;
     }
     const auto directory_size = static_cast<std::uint32_t>(out.size()) - directory;
     put32(out, 0x06054B50);
@@ -487,6 +514,166 @@ TEST_CASE("archive: more entries or longer names than the limits are too large")
     const std::string zip = make_zip({zip_item("a", "1"), zip_item("b", "2")});
     CHECK(list_bytes(zip, {.max_entries = 1, .max_path_bytes = 4096}).failure ==
           Failure::too_large);
+}
+
+TEST_CASE("archive: a zip's bad local header is listed, then refused when read") {
+    ZipItem bad_magic = zip_item("bad-magic", "secret");
+    bad_magic.local_magic = 0xDEADBEEFU;
+    ZipItem bad_name = zip_item("bad-name", "secret");
+    bad_name.local_name = "else-xxx";
+    ZipItem bad_len = zip_item("short", "secret");
+    bad_len.local_name = "longer-name";
+
+    const std::string bytes = make_zip({zip_item("ok", "hello"), bad_magic, bad_name, bad_len});
+    const Listing listing = list_bytes(bytes);
+    REQUIRE(listing.failure == Failure::none);
+    REQUIRE(listing.entries.size() == 4);
+
+    const Got ok = read_bytes(bytes, listing.format, listing.entries[0]);
+    CHECK(ok.read.failure == Failure::none);
+    CHECK(ok.bytes == "hello");
+
+    const Got magic = read_bytes(bytes, listing.format, listing.entries[1]);
+    CHECK(magic.read.failure == Failure::damaged);
+    CHECK(magic.read.detail == "an entry's header is missing");
+    CHECK(magic.bytes.empty());
+
+    const Got name = read_bytes(bytes, listing.format, listing.entries[2]);
+    CHECK(name.read.failure == Failure::damaged);
+    CHECK(name.read.detail == "an entry's names do not match");
+    CHECK(name.bytes.empty());
+
+    const Got len = read_bytes(bytes, listing.format, listing.entries[3]);
+    CHECK(len.read.failure == Failure::damaged);
+    CHECK(len.read.detail == "an entry's names do not match");
+    CHECK(len.bytes.empty());
+}
+
+TEST_CASE("archive: a zip entry reaching the directory passes, one byte past is damaged") {
+    const std::string exact = make_zip({zip_item("a", "hello")});
+    const Listing ok = list_bytes(exact);
+    REQUIRE(ok.failure == Failure::none);
+    REQUIRE(ok.entries.size() == 1);
+    CHECK(read_bytes(exact, ok.format, ok.entries[0]).bytes == "hello");
+
+    ZipItem packed_past = zip_item("a", "hello");
+    packed_past.said_packed = 6;
+    const Listing past_packed = list_bytes(make_zip({packed_past}));
+    CHECK(past_packed.failure == Failure::damaged);
+    CHECK(past_packed.detail == "an entry reaches into the directory");
+
+    ZipItem local_past = zip_item("a", "hello");
+    local_past.said_local = 1;
+    const Listing past_local = list_bytes(make_zip({local_past}));
+    CHECK(past_local.failure == Failure::damaged);
+    CHECK(past_local.detail == "an entry reaches into the directory");
+}
+
+TEST_CASE("archive: ZIP64 offsets and packed sizes near UINT64_MAX do not overflow") {
+    for (const std::uint64_t bad_local : {UINT64_MAX - 10U, UINT64_MAX}) {
+        CAPTURE(bad_local);
+        ZipItem item = zip_item("a", "x");
+        item.said_local = bad_local;
+        const Listing listing = list_bytes(make_zip({item}));
+        CHECK(listing.failure == Failure::damaged);
+        CHECK(listing.detail == "an entry reaches into the directory");
+    }
+    for (const std::uint64_t bad_packed : {UINT64_MAX - 30U, UINT64_MAX}) {
+        CAPTURE(bad_packed);
+        ZipItem item = zip_item("a", "x");
+        item.said_packed = bad_packed;
+        const Listing listing = list_bytes(make_zip({item}));
+        CHECK(listing.failure == Failure::damaged);
+        CHECK(listing.detail == "an entry reaches into the directory");
+    }
+}
+
+TEST_CASE("archive: entries overlapping only through local extra fields list and stay bounded") {
+    std::string out;
+    // Entry 1's minimum span [0, 35) ends where entry 2 starts; its 5-byte extra shifts its data
+    // to [36, 40), inside entry 2's local header.
+    put32(out, 0x04034B50);
+    put16(out, 20);
+    put16(out, 0);
+    put16(out, 0);
+    put16(out, 0);
+    put16(out, 0x5B6F);
+    put32(out, 0);
+    put32(out, 4);
+    put32(out, 4);
+    put16(out, 1);
+    put16(out, 5);
+    out += "a";
+    out.append(4, '\0');
+    REQUIRE(out.size() == 35);
+
+    const auto local2 = static_cast<std::uint32_t>(out.size());
+    const std::string data2 = "bbbb";
+    const auto crc2 = static_cast<std::uint32_t>(
+        crc32(0, reinterpret_cast<const Bytef*>(data2.data()),  // NOLINT: zlib's API
+              static_cast<uInt>(data2.size())));
+    put32(out, 0x04034B50);
+    put16(out, 20);
+    put16(out, 0);
+    put16(out, 0);
+    put16(out, 0);
+    put16(out, 0x5B6F);
+    put32(out, crc2);
+    put32(out, 4);
+    put32(out, 4);
+    put16(out, 1);
+    put16(out, 0);
+    out += "b";
+    out += data2;
+
+    const std::string overlap = out.substr(36, 4);
+    const auto crc1 = static_cast<std::uint32_t>(
+        crc32(0, reinterpret_cast<const Bytef*>(overlap.data()),  // NOLINT: zlib's API
+              static_cast<uInt>(overlap.size())));
+
+    const auto directory = static_cast<std::uint32_t>(out.size());
+    const auto central = [&](std::string_view name, std::uint32_t crc, std::uint32_t local) {
+        put32(out, 0x02014B50);
+        put16(out, (3U << 8U) | 20U);
+        put16(out, 20);
+        put16(out, 0);
+        put16(out, 0);
+        put16(out, 0);
+        put16(out, 0x5B6F);
+        put32(out, crc);
+        put32(out, 4);
+        put32(out, 4);
+        put16(out, static_cast<std::uint32_t>(name.size()));
+        put16(out, 0);
+        put16(out, 0);
+        put16(out, 0);
+        put16(out, 0);
+        put32(out, 0100644U << 16U);
+        put32(out, local);
+        out += name;
+    };
+    central("a", crc1, 0);
+    central("b", crc2, local2);
+    const auto directory_size = static_cast<std::uint32_t>(out.size()) - directory;
+    put32(out, 0x06054B50);
+    put16(out, 0);
+    put16(out, 0);
+    put16(out, 2);
+    put16(out, 2);
+    put32(out, directory_size);
+    put32(out, directory);
+    put16(out, 0);
+
+    const Listing listing = list_bytes(out);
+    REQUIRE(listing.failure == Failure::none);
+    REQUIRE(listing.entries.size() == 2);
+    CHECK(listing.entries[0].packed + listing.entries[1].packed <= out.size());
+    const Got first = read_bytes(out, listing.format, listing.entries[0]);
+    CHECK(first.read.failure == Failure::none);
+    CHECK(first.bytes == overlap);
+    const Got second = read_bytes(out, listing.format, listing.entries[1]);
+    CHECK(second.read.failure == Failure::none);
+    CHECK(second.bytes == data2);
 }
 
 TEST_CASE("archive: a tar volume label with an overflowing base-256 size is damaged") {
