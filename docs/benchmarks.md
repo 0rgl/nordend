@@ -445,6 +445,25 @@ in a fedora:45 container:
 The last column is one `SidecarIndex` and a lookup for each photo, what the trash, copies, moves
 and deletes now do, and the loop thread for what goes with a selection.
 
+## Listing a zip (0.22.0)
+
+### 2026-12-30
+
+Zips of small stored files, on ext4, read in a Fedora 45 podman container. Warm is the median of 7
+runs, cold the median of 5 with the file dropped from the page cache (`POSIX_FADV_DONTNEED`). The
+last two columns add 1 ms to every `pread`, to stand in for a network share (3 runs).
+
+| Entries | Warm, before | Warm, after | Cold, before | Cold, after | 1 ms per read, before | After |
+|---:|---:|---:|---:|---:|---:|---:|
+| 100 | 0.061 ms | 0.011 ms | 0.081 ms | 0.018 ms | 213 ms | 3.2 ms |
+| 1,000 | 0.65 ms | 0.065 ms | 0.69 ms | 0.10 ms | 2106 ms | 3.2 ms |
+| 10,000 | 6.6 ms | 0.90 ms | 7.1 ms | 1.0 ms | not run | 4.1 ms |
+| 100,000 | 66 ms | 8.7 ms | 68 ms | 9.5 ms | not run | 13 ms |
+
+- Before, every entry took two reads for its own header: 200,004 for 100,000 entries, against 4 now.
+- The test files lie close together, so readahead hides most of the cost of those reads on a local
+  disk.
+
 ## Archives (0.9.0)
 
 ### 2026-11-16: extracting against tar and unzip

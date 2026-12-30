@@ -4,6 +4,23 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-30 — Zips listed from the directory alone
+
+**Done**
+- Listing a zip reads the directory at the end of the file, and the data of symbolic links to get
+  their targets. Before, it also read the header in front of every entry.
+- An entry's own header is checked when the entry is read. One that does not match the directory is
+  now reported when the file is opened or extracted, and the listing does not see it.
+- A zip whose entries share bytes gives no entries, and the targets of its links are not read.
+  Before, it was reported as damaged but could still be extracted.
+- An entry's data may not reach into the directory.
+
+**Measured**
+- 10,000 entries: 0.9 ms instead of 6.6 ms, with 3 reads instead of 20,003.
+- 1,000 entries with 1 ms added to each read, as on a network share: 3 ms instead of 2.1 s.
+
+---
+
 ## 2026-12-30 — Font previews and engines chosen by type
 
 **Done**
