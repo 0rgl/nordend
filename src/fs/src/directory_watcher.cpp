@@ -20,6 +20,23 @@ namespace {
 constexpr std::uint32_t kWatchMask = IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO |
                                      IN_CLOSE_WRITE | IN_ATTRIB | IN_DELETE_SELF | IN_MOVE_SELF |
                                      IN_ONLYDIR | IN_EXCL_UNLINK;
+constexpr std::size_t kMaxEarlyEventsPerWatch = 256;
+
+void append_early_event(std::vector<DirectoryEvent>& queued, const DirectoryEvent& event) {
+    if (event.kind == DirectoryEvent::Kind::directory_gone) {
+        queued = {event};
+        return;
+    }
+    if (queued.size() == 1 && (queued.front().kind == DirectoryEvent::Kind::overflow ||
+                               queued.front().kind == DirectoryEvent::Kind::directory_gone)) {
+        return;
+    }
+    if (queued.size() >= kMaxEarlyEventsPerWatch) {
+        queued = {{.kind = DirectoryEvent::Kind::overflow, .name = {}}};
+        return;
+    }
+    queued.push_back(event);
+}
 
 struct Added {
     int descriptor{-1};
@@ -78,6 +95,7 @@ bool DirectoryWatcher::start() {
 DirectoryWatcher::Instance::~Instance() { close(fd); }  // drops every watch
 
 DirectoryWatcher::~DirectoryWatcher() {
+    drop_preload();
     *alive_ = false;
     probes_.reset();
     if (fd_ >= 0) {
@@ -86,7 +104,7 @@ DirectoryWatcher::~DirectoryWatcher() {
 }
 
 DirectoryWatcher::WatchId DirectoryWatcher::watch(std::filesystem::path directory, Handler handler,
-                                                  Ready ready) {
+                                                  Ready ready, AfterAdd after_add) {
     if (fd_ < 0 && start()) {
         log::info("directory watcher: an inotify instance again, new folders are followed");
     }
@@ -94,59 +112,159 @@ DirectoryWatcher::WatchId DirectoryWatcher::watch(std::filesystem::path director
     pending_.emplace(id, Pending{.directory = std::move(directory),
                                  .handler = std::move(handler),
                                  .ready = std::move(ready),
+                                 .after_add = std::move(after_add),
                                  .since = removals_count_});
     add(id);
     return id;
 }
 
+bool DirectoryWatcher::rebind(WatchId id, Handler handler, Ready ready) {
+    if (const auto pending = pending_.find(id); pending != pending_.end()) {
+        pending->second.handler = std::move(handler);
+        pending->second.ready = std::move(ready);
+        return true;
+    }
+    const auto it = descriptor_of_.find(id);
+    if (it == descriptor_of_.end()) {
+        return false;
+    }
+    auto& subscribers = by_descriptor_[it->second];
+    for (Subscriber& subscriber : subscribers) {
+        if (subscriber.id == id) {
+            subscriber.handler = std::move(handler);
+            return true;
+        }
+    }
+    return false;
+}
+
+void DirectoryWatcher::set_preload(Preload preload) {
+    drop_preload();
+    preload_ = std::move(preload);
+}
+
+std::shared_ptr<void> DirectoryWatcher::take_preload(const std::filesystem::path& path) {
+    if (!preload_ || preload_->path != path) {
+        return nullptr;
+    }
+    std::shared_ptr<void> state = std::move(preload_->state);
+    preload_.reset();
+    return state;
+}
+
+void DirectoryWatcher::drop_preload() {
+    if (!preload_) {
+        return;
+    }
+    std::function<void()> cancel = std::move(preload_->cancel);
+    preload_.reset();
+    if (cancel) {
+        cancel();
+    }
+}
+
 void DirectoryWatcher::add(WatchId id) {
-    const std::filesystem::path& directory = pending_.at(id).directory;
+    Pending& pending = pending_.at(id);
+    const std::filesystem::path& directory = pending.directory;
+    AfterAdd after = std::exchange(pending.after_add, {});
     probes_->submit(
         directory,
-        [instance = instance_, directory](const core::CancelToken& /*token*/) {
+        [instance = instance_, directory,
+         after = std::move(after)](const core::CancelToken& token) {
             Added result;
             if (!instance) {
                 result.error = unfollowed(directory);
-                return result;
+            } else {
+                result.descriptor = inotify_add_watch(instance->fd, directory.c_str(), kWatchMask);
+                if (result.descriptor < 0) {
+                    result.error = {errno, std::generic_category()};
+                }
             }
-            result.descriptor = inotify_add_watch(instance->fd, directory.c_str(), kWatchMask);
-            if (result.descriptor < 0) {
-                result.error = {errno, std::generic_category()};
+            if (after && !token.cancelled()) {
+                after(result.error);
             }
             return result;
         },
-        [this, id](const Added& result) { added(id, result.descriptor, result.error); });
+        [this, id, directory](const Added& result) {
+            added(id, result.descriptor, result.error, directory);
+        });
 }
 
-void DirectoryWatcher::added(WatchId id, int descriptor, std::error_code error) {
+void DirectoryWatcher::added(WatchId id, int descriptor, std::error_code error,
+                             const std::filesystem::path& directory) {
+    if (descriptor >= 0 && fd_ >= 0) {
+        // Drain queued kernel events before registering so stale IN_MOVE_SELF lands in early.
+        on_readable();
+    }
     const auto it = pending_.find(id);
     if (it == pending_.end()) {
         if (descriptor >= 0 && !by_descriptor_.contains(descriptor)) {
-            remove(descriptor);  // unwatched meanwhile
+            const bool awaited = std::ranges::any_of(
+                pending_, [&](const auto& item) { return item.second.directory == directory; });
+            if (awaited) {
+                spared_[descriptor] = directory;
+            } else if (!spared_.contains(descriptor)) {
+                remove(descriptor);  // unwatched meanwhile
+            }
         }
+        release_spared();
         forget_removals();
         return;
     }
     Pending& pending = it->second;
-    // inotify gave it the descriptor of a watch on the same folder that was removed meanwhile:
-    // the kernel has none now, so add it again (descriptors are not reused soon).
-    if (descriptor >= 0 && std::ranges::any_of(removals_, [&](const auto& removal) {
+    const bool unmounted = descriptor >= 0 && std::ranges::contains(pending.unmounted, descriptor);
+    // Re-add by path when our wd was removed meanwhile or saw directory_gone (replaced folder or
+    // stale IN_MOVE_SELF on a shared wd); retried emits overflow to reload.
+    const bool removed_meanwhile =
+        descriptor >= 0 && std::ranges::any_of(removals_, [&](const auto& removal) {
             return removal.first > pending.since && removal.second == descriptor;
-        })) {
+        });
+    const auto queued = descriptor >= 0 ? pending.early.find(descriptor) : pending.early.end();
+    const bool gone_meanwhile = queued != pending.early.end() && !queued->second.empty() &&
+                                queued->second.front().kind == DirectoryEvent::Kind::directory_gone;
+    if (!unmounted && (removed_meanwhile || gone_meanwhile)) {
+        if (gone_meanwhile && !removed_meanwhile && !by_descriptor_.contains(descriptor)) {
+            spared_.erase(descriptor);
+            remove(descriptor);
+        }
+        pending.early.clear();
+        pending.unmounted.clear();
         pending.since = removals_count_;
+        pending.retried = true;
         add(id);
         forget_removals();
         return;
     }
     Pending done = std::move(pending);
     pending_.erase(it);
+    std::vector<DirectoryEvent> early;
     if (descriptor >= 0) {
         by_descriptor_[descriptor].push_back({.id = id, .handler = std::move(done.handler)});
         descriptor_of_[id] = descriptor;
+        if (unmounted) {
+            early = {{.kind = DirectoryEvent::Kind::directory_gone, .name = {}}};
+        } else if (done.overflow || done.retried) {
+            early = {{.kind = DirectoryEvent::Kind::overflow, .name = {}}};
+        } else if (const auto found = done.early.find(descriptor); found != done.early.end()) {
+            early = std::move(found->second);
+        }
     }
+    release_spared();
     forget_removals();
     if (done.ready) {
         done.ready(error);
+    }
+    if (!early.empty() && descriptor_of_.contains(id)) {
+        const auto subs = by_descriptor_.find(descriptor);
+        if (subs != by_descriptor_.end()) {
+            for (const Subscriber& subscriber : subs->second) {
+                if (subscriber.id == id) {
+                    const Handler handler = subscriber.handler;
+                    handler(early);
+                    break;
+                }
+            }
+        }
     }
 }
 
@@ -155,6 +273,22 @@ void DirectoryWatcher::remove(int descriptor) {
     if (!pending_.empty()) {
         removals_.emplace_back(++removals_count_, descriptor);
     }
+}
+
+void DirectoryWatcher::release_spared() {
+    std::erase_if(spared_, [this](const auto& entry) {
+        const auto& [descriptor, directory] = entry;
+        if (by_descriptor_.contains(descriptor)) {
+            return true;
+        }
+        const bool still_pending = std::ranges::any_of(
+            pending_, [&](const auto& item) { return item.second.directory == directory; });
+        if (still_pending) {
+            return false;
+        }
+        remove(descriptor);
+        return true;
+    });
 }
 
 void DirectoryWatcher::forget_removals() {
@@ -171,6 +305,7 @@ void DirectoryWatcher::forget_removals() {
 
 void DirectoryWatcher::unwatch(WatchId id) {
     if (pending_.erase(id) > 0) {
+        release_spared();
         forget_removals();
         return;
     }
@@ -213,6 +348,7 @@ void DirectoryWatcher::on_readable() {
                 continue;
             }
             using Kind = DirectoryEvent::Kind;
+            const bool unmounted = (event.mask & IN_UNMOUNT) != 0U;
             Kind kind{};
             if ((event.mask & (IN_DELETE_SELF | IN_MOVE_SELF | IN_UNMOUNT)) != 0U) {
                 kind = Kind::directory_gone;
@@ -229,20 +365,31 @@ void DirectoryWatcher::on_readable() {
             } else {
                 continue;  // IN_IGNORED and anything else
             }
+            DirectoryEvent item{.kind = kind,
+                                .name = event.len > 0 ? std::string{name_bytes} : std::string{},
+                                .cookie = event.cookie};
+            for (auto& [id, pending] : pending_) {
+                if (unmounted) {
+                    pending.unmounted.push_back(event.wd);
+                } else {
+                    append_early_event(pending.early[event.wd], item);
+                }
+            }
             if (!by_descriptor_.contains(event.wd)) {
-                continue;  // unwatched meanwhile
+                continue;  // pending or unwatched meanwhile
             }
             if (!batches.contains(event.wd)) {
                 order.push_back(event.wd);
             }
-            batches[event.wd].push_back(
-                {.kind = kind,
-                 .name = event.len > 0 ? std::string{name_bytes} : std::string{},
-                 .cookie = event.cookie});
+            batches[event.wd].push_back(std::move(item));
         }
     }
     if (overflow) {
         log::warn("directory watcher: inotify queue overflow, directories will be re-read");
+        for (auto& [id, pending] : pending_) {
+            pending.overflow = true;
+            pending.early.clear();
+        }
         for (const auto& [descriptor, subscribers] : by_descriptor_) {
             if (!batches.contains(descriptor)) {
                 order.push_back(descriptor);

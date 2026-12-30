@@ -6,7 +6,8 @@
 
 namespace nordend::core {
 
-WorkerPool::WorkerPool(EventLoop& loop, unsigned threads) : loop_{loop} {
+WorkerPool::WorkerPool(EventLoop& loop, unsigned threads)
+    : state_{std::make_shared<State>(loop, this)} {
     if (threads == 0) {
         threads = std::max(2U, std::thread::hardware_concurrency() / 2);
     }
@@ -18,45 +19,55 @@ WorkerPool::WorkerPool(EventLoop& loop, unsigned threads) : loop_{loop} {
 }
 
 WorkerPool::~WorkerPool() {
-    alive_->store(false);
+    state_->alive.store(false);
     {
-        const std::scoped_lock lock{mutex_};
-        stopping_ = true;
-        for (auto& queue : queues_) {
+        const std::scoped_lock lock{state_->mutex};
+        state_->stopping = true;
+        for (auto& queue : state_->queues) {
             for (const Job& job : queue) {
                 job.token.cancel();
             }
             queue.clear();
         }
     }
-    wake_.notify_all();
+    state_->wake.notify_all();
     for (std::thread& thread : threads_) {
         thread.join();
     }
 }
 
-void WorkerPool::enqueue(Priority priority, CancelToken token, std::function<void()> run) {
+bool WorkerPool::enqueue_in(const std::shared_ptr<State>& state, Priority priority,
+                            CancelToken token, std::function<void()> run) {
     {
-        const std::scoped_lock lock{mutex_};
-        queues_.at(static_cast<std::size_t>(priority))
+        const std::scoped_lock lock{state->mutex};
+        if (state->stopping) {
+            return false;
+        }
+        state->queues.at(static_cast<std::size_t>(priority))
             .push_back({.token = std::move(token), .run = std::move(run)});
     }
-    wake_.notify_one();
+    state->wake.notify_one();
+    return true;
+}
+
+void WorkerPool::enqueue(Priority priority, CancelToken token, std::function<void()> run) {
+    static_cast<void>(enqueue_in(state_, priority, std::move(token), std::move(run)));
 }
 
 void WorkerPool::worker_main() {
     while (true) {
         Job job;
         {
-            std::unique_lock lock{mutex_};
-            wake_.wait(lock, [this] {
-                return stopping_ || std::ranges::any_of(
-                                        queues_, [](const auto& queue) { return !queue.empty(); });
+            std::unique_lock lock{state_->mutex};
+            state_->wake.wait(lock, [this] {
+                return state_->stopping ||
+                       std::ranges::any_of(state_->queues,
+                                           [](const auto& queue) { return !queue.empty(); });
             });
-            if (stopping_) {
+            if (state_->stopping) {
                 return;
             }
-            for (auto& queue : queues_) {  // highest priority first
+            for (auto& queue : state_->queues) {  // highest priority first
                 if (!queue.empty()) {
                     job = std::move(queue.front());
                     queue.pop_front();

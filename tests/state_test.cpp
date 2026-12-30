@@ -18,7 +18,10 @@
 #include "nordend/core/file.hpp"
 #include "nordend/core/worker_pool.hpp"
 #include "nordend/fs/directory_watcher.hpp"
+#include "nordend/fs/measure.hpp"
 #include "nordend/fs/mime.hpp"
+#include "nordend/fs/search.hpp"
+#include "nordend/fs/trash.hpp"
 #include "nordend/views/browser.hpp"
 #include "temp_dir.hpp"
 
@@ -709,4 +712,214 @@ TEST_CASE("state: details column widths outside range clamp instead of reverting
     const StateResult invalid = parse("[details]\ntype_width = -5\n");
     CHECK(invalid.state.details_widths[2] == State{}.details_widths[2]);
     CHECK(invalid.problems.size() == 1);
+}
+
+TEST_CASE("state: plan_startup_preload resolves paths, symlinks, dotdot, tabs, and home") {
+    using nordend::views::plan_startup_preload;
+    using nordend::views::StartupPreload;
+
+    const TempDir dir;
+    const std::filesystem::path base = std::filesystem::canonical(dir.path);
+    const std::filesystem::path sub = base / "sub";
+    const std::filesystem::path real = base / "real";
+    const std::filesystem::path deep = real / "deep";
+    std::filesystem::create_directories(sub);
+    std::filesystem::create_directories(deep);
+    std::filesystem::create_directory_symlink(real, base / "abs_link");
+    std::filesystem::create_directory_symlink("../real", sub / "rel_link");
+    std::filesystem::create_directory_symlink(base / "loop_b", base / "loop_a");
+    std::filesystem::create_directory_symlink(base / "loop_a", base / "loop_b");
+
+    const std::string mounts = "20 1 8:1 / / rw,relatime - ext4 /dev/nvme0n1p1 rw\n";
+    State state;
+    state.sort_key = SortKey::size;
+    state.sort_descending = true;
+
+    // Absolute argument.
+    const StartupPreload abs = plan_startup_preload(real, state, false, nullptr, sub, base, mounts);
+    CHECK(abs.directory == real);
+    CHECK(abs.order.key == SortKey::size);
+    CHECK(abs.order.descending);
+
+    // Relative argument and ".." traversal.
+    const StartupPreload rel =
+        plan_startup_preload("../real/deep/..", state, false, nullptr, sub, base, mounts);
+    CHECK(rel.directory == real);
+
+    // Absolute and relative symlinks.
+    CHECK(plan_startup_preload(base / "abs_link", state, false, nullptr, sub, base, mounts)
+              .directory == real);
+    CHECK(plan_startup_preload("rel_link", state, false, nullptr, sub, base, mounts).directory ==
+          real);
+    CHECK(plan_startup_preload(base / "abs_link/deep/..", state, false, nullptr, sub, base, mounts)
+              .directory == real);
+
+    // Symlink loop is rejected cleanly.
+    CHECK(plan_startup_preload(base / "loop_a", state, false, nullptr, sub, base, mounts)
+              .directory.empty());
+
+    // Home fallback when no CLI target and no restorable tabs.
+    State virtual_only = state;
+    virtual_only.tabs = {
+        {.folder = nordend::fs::trash_path(), .root = {}, .cursor = {}},
+        {.folder = nordend::fs::search_path(real, "foo"), .root = {}, .cursor = {}},
+    };
+    CHECK(plan_startup_preload({}, virtual_only, false, nullptr, sub, real, mounts).directory ==
+          real);
+
+    // Restored tabs: active tab with split view, columns unfolding from root, and per-folder sort.
+    State tabbed = state;
+    tabbed.folder_views = State::FolderViews{{{.folder = deep,
+                                               .mode = State::Mode::columns,
+                                               .sort_key = SortKey::modified,
+                                               .sort_descending = false}}};
+    State::Tab first_tab{.folder = sub, .mode = State::Mode::details, .root = {}, .cursor = {}};
+    State::Tab active_tab{
+        .folder = real,
+        .mode = State::Mode::grid,
+        .root = {},
+        .cursor = {},
+        .split =
+            State::Tab::Split{
+                .folder = deep, .mode = State::Mode::columns, .root = real, .cursor = {}},
+        .split_active = true,
+    };
+    tabbed.tabs = {
+        {.folder = nordend::fs::trash_path(), .root = {}, .cursor = {}},  // skipped before active
+        first_tab,
+        active_tab,
+    };
+    tabbed.shown_tab = 2;
+
+    // Active split is in columns mode with root=real containing deep -> preload opens root first,
+    // using the folder view's sort order for deep.
+    const StartupPreload split_cols =
+        plan_startup_preload({}, tabbed, true, nullptr, sub, base, mounts);
+    CHECK(split_cols.directory == real);
+    CHECK(split_cols.order.key == SortKey::modified);
+    CHECK_FALSE(split_cols.order.descending);
+
+    // With split_active=false, the primary pane (real, grid) is chosen.
+    tabbed.tabs[2].split_active = false;
+    const StartupPreload primary =
+        plan_startup_preload({}, tabbed, true, nullptr, sub, base, mounts);
+    CHECK(primary.directory == real);
+    CHECK(primary.order.key == SortKey::size);
+
+    // Columns root outside folder does not unfold from root: opens folder directly.
+    tabbed.tabs[2].split_active = true;
+    tabbed.tabs[2].split =
+        State::Tab::Split{.folder = deep, .mode = State::Mode::columns, .root = sub, .cursor = {}};
+    CHECK(plan_startup_preload({}, tabbed, false, nullptr, sub, base, mounts).directory == deep);
+}
+
+TEST_CASE("state: plan_startup_preload skips virtual, remote, FUSE, autofs, and removable paths") {
+    using nordend::views::plan_startup_preload;
+
+    const TempDir dir;
+    const std::filesystem::path base = std::filesystem::canonical(dir.path);
+    const std::filesystem::path nfs = base / "nfs";
+    const std::filesystem::path sshfs = base / "sshfs";
+    const std::filesystem::path gvfs = base / "gvfs";
+    const std::filesystem::path fuseblk = base / "fuseblk";
+    const std::filesystem::path fuse = base / "fuse";
+    const std::filesystem::path autofs = base / "autofs";
+    std::filesystem::create_directories(nfs);
+    std::filesystem::create_directories(sshfs);
+    std::filesystem::create_directories(gvfs);
+    std::filesystem::create_directories(fuseblk);
+    std::filesystem::create_directories(fuse);
+    std::filesystem::create_directories(autofs);
+    std::filesystem::create_directory_symlink(nfs, base / "link_to_nfs");
+    std::filesystem::create_directory_symlink(autofs, base / "link_to_autofs");
+
+    const std::string mounts = std::format(
+        "20 1 8:1 / / rw,relatime - ext4 /dev/nvme0n1p1 rw\n"
+        "21 20 0:40 / {} rw - nfs4 server:/share rw\n"
+        "22 20 0:41 / {} rw - fuse.sshfs user@host:/ rw\n"
+        "23 20 0:42 / {} rw - fuse.gvfsd-fuse gvfsd-fuse rw\n"
+        "24 20 8:17 / {} rw - fuseblk /dev/sdb1 rw\n"
+        "25 20 0:43 / {} rw - fuse custom rw\n"
+        "26 20 0:44 / {} rw - autofs systemd-1 rw\n",
+        nfs.string(), sshfs.string(), gvfs.string(), fuseblk.string(), fuse.string(),
+        autofs.string());
+
+    const State state;
+    const auto check_rejected = [&](const std::filesystem::path& target) {
+        CHECK(plan_startup_preload(target, state, false, nullptr, base, base, mounts)
+                  .directory.empty());
+    };
+
+    // Network URI, virtual trash and search.
+    check_rejected("smb://server/share");
+    check_rejected("sftp://host/home");
+    check_rejected(nordend::fs::trash_path());
+    check_rejected(nordend::fs::search_path(base, "query"));
+
+    // Mounted network share, FUSE variants, autofs, and symlinks pointing into them.
+    check_rejected(nfs);
+    check_rejected(nfs / "sub");
+    check_rejected(base / "link_to_nfs");
+    check_rejected(sshfs);
+    check_rejected(gvfs / "smb-share:server=x");
+    check_rejected(fuseblk);
+    check_rejected(fuse);
+    check_rejected(autofs);
+    check_rejected(base / "link_to_autofs");
+
+    // Removable mount trees even when backed by a local filesystem type.
+    check_rejected("/run/media/user/USB");
+    check_rejected("/media/disk/photos");
+
+    // Empty mountinfo is rejected safely.
+    CHECK(plan_startup_preload(base, state, false, nullptr, base, base, "").directory.empty());
+}
+
+TEST_CASE("state: saved-tab preload checks mount text only and keeps raw paths") {
+    using nordend::views::plan_startup_preload;
+
+    const TempDir dir;
+    const std::filesystem::path base = std::filesystem::canonical(dir.path);
+    const std::filesystem::path real = base / "real";
+    const std::filesystem::path nfs = base / "nfs";
+    const std::filesystem::path sshfs = base / "sshfs";
+    const std::filesystem::path fuseblk = base / "fuseblk";
+    std::filesystem::create_directories(real);
+    std::filesystem::create_directories(nfs);
+    std::filesystem::create_directories(sshfs);
+    std::filesystem::create_directories(fuseblk);
+    std::filesystem::create_directory_symlink(real, base / "local_link");
+    std::filesystem::create_directory_symlink(nfs, base / "link_to_nfs");
+    std::filesystem::create_directory_symlink(base / "loop_b", base / "loop_a");
+    std::filesystem::create_directory_symlink(base / "loop_a", base / "loop_b");
+
+    const std::string mounts = std::format(
+        "20 1 8:1 / / rw,relatime - ext4 /dev/nvme0n1p1 rw\n"
+        "21 20 8:16 / /mnt/sleeping-hdd rw,relatime - ext4 /dev/sda1 rw\n"
+        "22 20 0:40 / {} rw - nfs4 server:/share rw\n"
+        "23 20 0:41 / {} rw - fuse.sshfs user@host:/ rw\n"
+        "24 20 8:17 / {} rw - fuseblk /dev/sdb1 rw\n",
+        nfs.string(), sshfs.string(), fuseblk.string());
+
+    const auto plan_tab = [&](const std::filesystem::path& folder) {
+        State state;
+        state.tabs = {{.folder = folder, .mode = State::Mode::details, .root = {}, .cursor = {}}};
+        state.shown_tab = 0;
+        return plan_startup_preload({}, state, false, nullptr, base, base, mounts);
+    };
+
+    // Missing path on a fast mount and symlinks on a fast mount (including one pointing to NFS or
+    // looping) return the raw path verbatim without calling readlink on disk.
+    const std::filesystem::path missing = "/mnt/sleeping-hdd/projects/missing";
+    CHECK(plan_tab(missing).directory == missing);
+    CHECK(plan_tab(base / "local_link").directory == base / "local_link");
+    CHECK(plan_tab(base / "link_to_nfs").directory == base / "link_to_nfs");
+    CHECK(plan_tab(base / "loop_a").directory == base / "loop_a");
+
+    // Saved tabs directly on network, FUSE, or removable mounts still produce an empty plan.
+    CHECK(plan_tab(nfs).directory.empty());
+    CHECK(plan_tab(nfs / "sub").directory.empty());
+    CHECK(plan_tab(sshfs).directory.empty());
+    CHECK(plan_tab(fuseblk).directory.empty());
+    CHECK(plan_tab("/run/media/user/USB").directory.empty());
 }

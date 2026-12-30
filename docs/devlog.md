@@ -4,6 +4,31 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-30 — The startup folder read while the window is being made
+
+**Done**
+- The folder Nordend starts in (command line, active saved tab or home) is watched and read right
+  after the config and the saved state, in parallel with Wayland, EGL and the fonts.
+  `DirectoryModel::preload` starts it, and the first `open()` of the same path takes it over.
+- Network shares, FUSE mounts, autofs, phones and removable disks are left out. For a saved tab only
+  the text of its path and the mount table decide, so a sleeping disk does not hold up the window.
+- Every folder is read right after `inotify_add_watch`, before the window's thread hears of it.
+  Events that come in between are kept for each pending watch. If the folder was moved or replaced
+  meanwhile, the watch is added again by path. An unmount is passed on as it is.
+- The worker that reads a chunk of entries sorts it, and the window's thread only merges.
+
+**Measured**
+- From the start to the whole folder on screen, with 200, 10,000 and 100,000 files: 28.3, 27.6 and
+  55.5 ms. In 0.21.1 it was 34.7, 45.0 and 63.4 ms, for the same processor time.
+- Merging the waiting chunks outside the lock, in growing runs, made no difference even with
+  1,000,000 files, so the simple merge stays.
+
+**Open**
+- With 1,000,000 files `inotify_add_watch` alone takes 37 ms, and the first frame comes about 40 ms
+  later than without the early read.
+
+---
+
 ## 2026-12-29 — Faster commands on large selections
 
 **Done**

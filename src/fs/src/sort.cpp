@@ -92,6 +92,13 @@ std::string folder_key(std::string_view folder) {
     return key;
 }
 
+// True when two orders produce the same entry ordering (mime only matters for SortKey::type).
+bool same_order(const SortOrder& a, const SortOrder& b) noexcept {
+    return a.key == b.key && a.descending == b.descending &&
+           a.directories_first == b.directories_first &&
+           (a.key != SortKey::type || a.mime == b.mime);
+}
+
 }  // namespace
 
 bool set_collation(const char* locale) {
@@ -213,17 +220,27 @@ void Listing::add_folder_keys(const std::vector<Entry>& entries) {
     }
 }
 
-void Listing::merge(std::vector<Entry> chunk) {
+void Listing::merge(std::vector<Entry> chunk, bool already_sorted) {
+    if (chunk.empty()) {
+        return;
+    }
     add_folder_keys(chunk);
     const auto order = [this](const Entry& a, const Entry& b) { return before(a, b); };
-    std::ranges::sort(chunk, order);
+    if (!already_sorted) {
+        std::ranges::sort(chunk, order);
+    }
+    if (entries_.empty()) {
+        entries_ = std::move(chunk);
+        return;
+    }
     const auto middle = static_cast<std::ptrdiff_t>(entries_.size());
     entries_.insert(entries_.end(), std::make_move_iterator(chunk.begin()),
                     std::make_move_iterator(chunk.end()));
     std::ranges::inplace_merge(entries_, entries_.begin() + middle, order);
 }
 
-void Listing::add(std::vector<Entry> chunk) {
+void Listing::add(std::vector<Entry> chunk, const SortOrder* sorted_by) {
+    const bool already_sorted = sorted_by != nullptr && same_order(*sorted_by, order_);
     if (!show_hidden_ || only_) {
         const auto out = std::ranges::stable_partition(
             chunk, [this](const Entry& entry) { return !left_out(entry); });
@@ -231,7 +248,7 @@ void Listing::add(std::vector<Entry> chunk) {
                        std::make_move_iterator(out.end()));
         chunk.erase(out.begin(), out.end());
     }
-    merge(std::move(chunk));
+    merge(std::move(chunk), already_sorted);
 }
 
 void Listing::replace(const std::unordered_set<std::string>& remove, std::vector<Entry> insert) {

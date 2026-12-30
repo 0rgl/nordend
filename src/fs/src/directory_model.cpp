@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <format>
 #include <initializer_list>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <string_view>
@@ -96,6 +97,92 @@ std::unordered_set<std::string_view> listed_among(const Listing& listing, const 
     return listed;
 }
 
+// True when a watch error still allows reading the directory (no live updates, or no error).
+bool can_read_after_watch(std::error_code error) noexcept {
+    return !error || error == std::errc::no_space_on_device ||
+           error == std::errc::too_many_files_open;
+}
+
+// Shared state for a watched directory read, preloaded before open() or started directly inside it.
+struct EarlyRead {
+    core::WorkerPool::Handle pool;
+    std::filesystem::path path;
+    ReadOptions options;
+    SortOrder order;
+    core::CancelToken token;
+    DirectoryWatcher::WatchId watch{0};
+
+    // Loop-thread-only state.
+    bool adopted{false};
+    bool watch_done{false};
+    std::error_code watch_error;
+    std::vector<DirectoryEvent> events;
+    std::vector<std::vector<Entry>> buffered;
+    bool read_done{false};
+    ReadResult read_result;
+    std::function<void(std::vector<Entry>, const SortOrder&)> on_chunk;
+    std::function<void(const ReadResult&)> on_done;
+};
+
+// Ensures SortOrder carries the MimeDatabase pointer used by Listing::add's same_order check.
+SortOrder with_mime(SortOrder order, const std::shared_ptr<const MimeDatabase>& mime) noexcept {
+    if (order.mime == nullptr && mime) {
+        order.mime = mime.get();
+    }
+    return order;
+}
+
+std::shared_ptr<EarlyRead> start_watch_and_read(core::WorkerPool& pool, DirectoryWatcher& watcher,
+                                                const std::filesystem::path& path,
+                                                ReadOptions options, SortOrder order) {
+    order = with_mime(order, options.mime);
+    options.sort_order = order;
+    auto early = std::make_shared<EarlyRead>();
+    early->pool = pool.handle();
+    early->path = path;
+    early->options = std::move(options);
+    early->order = order;
+
+    auto after_add = [early](std::error_code error) {
+        if (early->token.cancelled() || !can_read_after_watch(error)) {
+            return;
+        }
+        static_cast<void>(load_directory(
+            early->pool, early->token, early->path,
+            [early](std::vector<Entry> batch) {
+                if (batch.empty()) {
+                    return;
+                }
+                if (early->adopted && early->on_chunk) {
+                    early->on_chunk(std::move(batch), early->order);
+                } else {
+                    early->buffered.push_back(std::move(batch));
+                }
+            },
+            [early](const ReadResult& result) {
+                if (early->adopted && early->on_done) {
+                    early->on_done(result);
+                } else {
+                    early->read_result = result;
+                    early->read_done = true;
+                }
+            },
+            early->options));
+    };
+
+    early->watch = watcher.watch(
+        path,
+        [early](const std::vector<DirectoryEvent>& events) {
+            early->events.insert(early->events.end(), events.begin(), events.end());
+        },
+        [early](std::error_code error) {
+            early->watch_done = true;
+            early->watch_error = error;
+        },
+        std::move(after_add));
+    return early;
+}
+
 }  // namespace
 
 DirectoryModel::DirectoryModel(core::EventLoop& loop, core::WorkerPool& pool,
@@ -105,11 +192,27 @@ DirectoryModel::DirectoryModel(core::EventLoop& loop, core::WorkerPool& pool,
       pool_{pool},
       watcher_{watcher},
       watcher_alive_{watcher.alive()},
-      settle_{settle} {
+      settle_{settle},
+      listing_{SortOrder{.mime = mime.get()}} {
     options_.mime = std::move(mime);
 }
 
 DirectoryModel::~DirectoryModel() { stop(); }
+
+void DirectoryModel::preload(core::WorkerPool& pool, DirectoryWatcher& watcher,
+                             std::filesystem::path path, ReadOptions options, SortOrder order) {
+    std::shared_ptr<EarlyRead> early =
+        start_watch_and_read(pool, watcher, path, std::move(options), order);
+    watcher.set_preload({.path = std::move(path),
+                         .state = early,
+                         .cancel = [&watcher, alive = watcher.alive(), early] {
+                             early->token.cancel();
+                             if (*alive && early->watch != 0) {
+                                 watcher.unwatch(early->watch);
+                                 early->watch = 0;
+                             }
+                         }});
+}
 
 void DirectoryModel::open(std::filesystem::path path) {
     stop();
@@ -133,10 +236,46 @@ void DirectoryModel::open(std::filesystem::path path) {
         load_search();
         return;
     }
+    std::shared_ptr<EarlyRead> early =
+        std::static_pointer_cast<EarlyRead>(watcher_.take_preload(path_));
+    if (!early) {
+        early = start_watch_and_read(pool_, watcher_, path_, options_, listing_.order());
+    }
     loading_ = true;
-    watch_ = watcher_.watch(
-        path_, [this](const std::vector<DirectoryEvent>& events) { on_events(events); },
+    watch_ = early->watch;
+    load_ = early->token;
+    early->adopted = true;
+    watcher_.rebind(
+        watch_, [this](const std::vector<DirectoryEvent>& events) { on_events(events); },
         [this](std::error_code error) { watched(error); });
+    if (early->watch_done) {
+        watched(early->watch_error);
+        if (early->token.cancelled() || !can_read_after_watch(early->watch_error)) {
+            return;
+        }
+    }
+    early->on_chunk = [this](std::vector<Entry> chunk, const SortOrder& order) {
+        add_chunk(std::move(chunk), &order);
+    };
+    early->on_done = [this](const ReadResult& result) { finish_load(result); };
+    if (!early->events.empty()) {
+        std::vector<DirectoryEvent> events = std::move(early->events);
+        early->events.clear();
+        on_events(events);
+        if (early->token.cancelled()) {
+            return;
+        }
+    }
+    for (std::vector<Entry>& ready : early->buffered) {
+        add_chunk(std::move(ready), &early->order);
+        if (early->token.cancelled()) {
+            return;
+        }
+    }
+    early->buffered.clear();
+    if (early->read_done) {
+        finish_load(early->read_result);
+    }
 }
 
 void DirectoryModel::watched(std::error_code error) {
@@ -151,13 +290,11 @@ void DirectoryModel::watched(std::error_code error) {
         // No inotify instance at all (said once by the watcher): shown without live updates.
     } else if (error) {
         fail(error);
-        return;
     }
-    start_load();
 }
 
 void DirectoryModel::set_order(SortOrder order) {
-    listing_.set_order(order);
+    listing_.set_order(with_mime(order, options_.mime));
     notify(reset_change());
 }
 
@@ -185,33 +322,38 @@ void DirectoryModel::moved(Listing::Moved moved) {
 
 void DirectoryModel::start_load() {
     loading_ = true;
+    ReadOptions load_options = options_;
+    const SortOrder order = listing_.order();
+    load_options.sort_order = order;
     load_ = load_directory(
-        pool_, path_, [this](std::vector<Entry> chunk) { add_chunk(std::move(chunk)); },
-        [this](const ReadResult& result) {
-            loading_ = false;
-            if (result.error) {
-                fail_with(result.error, result.problem);
-                return;
-            }
-            writable_ = result.writable;
-            phone_ = result.phone;
-            phone_root_ = result.phone_root;
-            gvfs_share_ = result.gvfs_share;
-            if (result.cut_short) {
-                problem_ = core::tr("the server stopped responding, some files may be missing");
-            }
-            loaded();
-        },
-        options_);
+        pool_, path_,
+        [this, order](std::vector<Entry> chunk) { add_chunk(std::move(chunk), &order); },
+        [this](const ReadResult& result) { finish_load(result); }, std::move(load_options));
 }
 
-void DirectoryModel::add_chunk(std::vector<Entry> chunk) {
+void DirectoryModel::finish_load(const ReadResult& result) {
+    loading_ = false;
+    if (result.error) {
+        fail_with(result.error, result.problem);
+        return;
+    }
+    writable_ = result.writable;
+    phone_ = result.phone;
+    phone_root_ = result.phone_root;
+    gvfs_share_ = result.gvfs_share;
+    if (result.cut_short) {
+        problem_ = core::tr("the server stopped responding, some files may be missing");
+    }
+    loaded();
+}
+
+void DirectoryModel::add_chunk(std::vector<Entry> chunk, const SortOrder* sorted_by) {
     ModelChange change;
     change.added.reserve(chunk.size());
     for (const Entry& entry : chunk) {
         change.added.push_back(entry.name);
     }
-    listing_.add(std::move(chunk));
+    listing_.add(std::move(chunk), sorted_by);
     notify(change);
 }
 

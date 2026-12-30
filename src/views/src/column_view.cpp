@@ -47,7 +47,7 @@ ColumnView::~ColumnView() {
 
 std::shared_ptr<Folder> ColumnView::make_folder(const std::filesystem::path& directory) {
     auto folder = std::make_shared<Folder>(loop_, pool_, watcher_, mime_, directory, redraw_,
-                                           show_hidden_, only_, mount_table_);
+                                           show_hidden_, only_, mount_table_, order_);
     if (folder_release_) {
         folder->set_destroy_handler(folder_release_);
     }

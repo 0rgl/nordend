@@ -29,6 +29,25 @@ container without network, with `cachestat` allowed:
 
 The processor is the limit, not the disk. Peak memory grew by 0.5 MB.
 
+### 2026-12-30: opening a folder at startup, against 0.21.1
+
+Measured in the rootless podman `fedora:45` container (headless Weston, `/dev/dri`, RX 9070 XT,
+radeonsi) with a warm cache on ext4: 9 starts for each folder, 3 times for each version in turns.
+The middle one of the three medians, from the start of the program.
+
+| | Files | 0.21.1 | Now |
+|---|---:|---:|---:|
+| Whole folder on screen | 200 | 34.7 ms | 28.3 ms |
+| | 10,000 | 45.0 ms | 27.6 ms |
+| | 100,000 | 63.4 ms | 55.5 ms |
+| First frame shown | 200 | 28.6 ms | 28.3 ms |
+| | 10,000 | 26.8 ms | 27.6 ms |
+| | 100,000 | 26.8 ms | 33.5 ms |
+| Processor time | 100,000 | 174.6 ms | 175.0 ms |
+| Peak RSS | 100,000 | 121 MB | 113-116 MB |
+
+The first frame of 0.21.1 had no files in it.
+
 ### 2026-12-29: 0.21.0 against 0.20.0
 
 Measured in the rootless podman `fedora:45` container (headless Weston, `/dev/dri`, RX 9070 XT,

@@ -76,6 +76,11 @@ public:
     // Shows another directory: clears the listing (a reset change), watches and loads it.
     void open(std::filesystem::path path);
 
+    // Starts watching and reading a local directory before any DirectoryModel exists; the first
+    // DirectoryModel::open() for the same path adopts the watch, buffered events, and entries.
+    static void preload(core::WorkerPool& pool, DirectoryWatcher& watcher,
+                        std::filesystem::path path, ReadOptions options, SortOrder order = {});
+
     // Mount table read on workers when checking whether a directory is writable (tests).
     void set_mount_table(std::filesystem::path path) { options_.mount_table = std::move(path); }
 
@@ -160,10 +165,11 @@ public:
     }
 
 private:
-    void moved(Listing::Moved moved);     // tells the change handler what a filter moved
-    void watched(std::error_code error);  // the directory's watch is in place, or failed
+    void moved(Listing::Moved moved);  // tells the change handler what a filter moved
+    void watched(std::error_code error);
     void start_load();
-    void add_chunk(std::vector<Entry> chunk);
+    void finish_load(const ReadResult& result);
+    void add_chunk(std::vector<Entry> chunk, const SortOrder* sorted_by = nullptr);
     void loaded();
     void stop();
     [[nodiscard]] SearchOptions search_options() const;

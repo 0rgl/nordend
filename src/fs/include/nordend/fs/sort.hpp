@@ -58,8 +58,9 @@ class Listing {
 public:
     explicit Listing(SortOrder order = {}) : order_{order} {}
 
-    // Sorts the chunk and merges it in: O(chunk log chunk + size).
-    void add(std::vector<Entry> chunk);
+    // Sorts the chunk and merges it in: O(chunk log chunk + size). When sorted_by matches the
+    // current order, the chunk is already sorted and only merged (or moved in if empty).
+    void add(std::vector<Entry> chunk, const SortOrder* sorted_by = nullptr);
 
     // Removes the entries named in remove and those named like an entry of insert, then merges
     // insert in: one pass for a whole batch of changes.
@@ -117,7 +118,7 @@ private:
 
     Moved refilter();
 
-    void merge(std::vector<Entry> chunk);
+    void merge(std::vector<Entry> chunk, bool already_sorted = false);
 
     void add_folder_keys(const std::vector<Entry>& entries);
 
