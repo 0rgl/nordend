@@ -35,9 +35,9 @@ struct Packet;
 }  // namespace protocol
 
 struct HelperOptions {
-    std::filesystem::path program;            // nordend-preview
-    std::vector<std::string> args;            // extra arguments (tests)
-    std::size_t max_helpers{8};               // one for each worker: no picture waits for a helper
+    std::filesystem::path program;  // nordend-preview
+    std::vector<std::string> args;  // extra arguments (tests)
+    std::size_t max_helpers{8};     // at most this many helpers at once (a manifest may lower it)
     std::chrono::milliseconds timeout{3000};  // for one picture
     std::chrono::milliseconds idle{30'000};   // a helper without work is closed after this
     // Pictures in files of large_file bytes or more are made at most large_at_once at a time (one
@@ -109,7 +109,7 @@ private:
     enum class Outcome : std::uint8_t { done, again, failed };
     class Sequence;
 
-    [[nodiscard]] std::optional<Helper> take();
+    [[nodiscard]] std::optional<Helper> take(const std::function<bool()>& stopped = {});
     void give_back(Helper helper);
     static int end(const Helper& helper);  // its wait status
     int discard(Helper helper);            // the same, and its place is free

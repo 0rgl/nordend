@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <csignal>
 #include <cstddef>
@@ -648,6 +649,42 @@ TEST_CASE("helpers: an engine runs no more helpers than its manifest allows") {
     CHECK(load().failure == Failure::none);
     CHECK(other.get().failure == Failure::none);
     CHECK(std::chrono::steady_clock::now() - start >= std::chrono::milliseconds{600});
+}
+
+TEST_CASE("helpers: a cancelled request stops waiting when every helper is busy") {
+    isolate::HelperOptions options = fake("hang");
+    options.max_helpers = 1;
+    options.timeout = std::chrono::seconds{30};
+    isolate::Helpers helpers{options};
+
+    std::atomic<bool> stop_busy{false};
+    std::atomic<bool> busy_done{false};
+    picture::LoadRequest busy_request = request(kData / "blocks.png");
+    busy_request.stopped = [&stop_busy] { return stop_busy.load(); };
+    auto busy = std::async(std::launch::async, [&] {
+        static_cast<void>(helpers.load(busy_request));
+        busy_done.store(true);
+    });
+    while (helpers.running() < 1) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+
+    // First check is at Helpers::load entry (passes to reach take()); the next runs inside take().
+    std::atomic<int> checks{0};
+    picture::LoadRequest waiting_request = request(kData / "blocks.png");
+    waiting_request.stopped = [&checks] { return checks.fetch_add(1) >= 1; };
+    auto waiting = std::async(std::launch::async, [&] { return helpers.load(waiting_request); });
+
+    const std::future_status status = waiting.wait_for(std::chrono::seconds{5});
+    const bool busy_still_running = !busy_done.load();
+    stop_busy.store(true);
+    busy.get();
+    REQUIRE(status == std::future_status::ready);
+    const picture::Loaded loaded = waiting.get();
+    CHECK(busy_still_running);
+    CHECK(checks.load() >= 2);
+    CHECK(loaded.failure == Failure::unavailable);
+    CHECK(loaded.detail == "stopped");
 }
 
 TEST_CASE("helpers: the helper reads the same text as this process") {
