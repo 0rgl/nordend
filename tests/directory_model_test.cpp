@@ -460,11 +460,13 @@ bool has_no_duplicates(const nordend::fs::Listing& listing) {
 }  // namespace
 
 TEST_CASE("model: preload adopts live changes made before model open") {
+    const TempDir other;
     Fixture f;
     f.dir.write("keep.txt", "1");
     f.dir.write("gone.txt", "bye");
     f.dir.write("mod.txt", "a");
 
+    const std::size_t watches_before = kernel_inotify_watches();
     const auto mime = nordend::fs::MimeDatabase::load();
     DirectoryModel::preload(f.pool, f.watcher, f.dir.path, {.mime = mime});
 
@@ -484,6 +486,18 @@ TEST_CASE("model: preload adopts live changes made before model open") {
     CHECK(has_no_duplicates(f.model.listing()));
     CHECK(std::ranges::is_sorted(f.model.listing().entries(), f.model.listing().order()));
     CHECK(names(f.model) == std::vector<std::string>{"added.txt", "keep.txt", "mod.txt"});
+
+    // Leaving f.dir.path must drop its only watch: if open() had not adopted the preload, the
+    // orphaned preload watch would stay alive until drop_preload().
+    f.loaded = false;
+    f.model.open(other.path);
+    REQUIRE(run_until(f.loop, [&] { return f.loaded && f.model.watching(); }));
+    bool drained = false;
+    static_cast<void>(f.watcher.probe(
+        f.dir.path, [](const nordend::core::CancelToken&) { return true; },
+        [&](bool) { drained = true; }));
+    REQUIRE(run_until(f.loop, [&] { return drained; }));
+    CHECK(kernel_inotify_watches() == watches_before + 1);
 }
 
 TEST_CASE("model: preload adopts changes made after watch is armed before open") {
