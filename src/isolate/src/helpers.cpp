@@ -930,8 +930,9 @@ void use_engines(const engines::Registry& registry, HelperOptions options) {
                 if (family.shows != engines::Shows::picture) {
                     continue;
                 }
+                const Maker maker{.helpers = helpers_of(each), .info = family.info};
                 for (const std::string& type : family.mime) {
-                    makers->emplace(type, Maker{.helpers = helpers_of(each), .info = family.info});
+                    makers->emplace(type, maker);
                 }
             }
         }
