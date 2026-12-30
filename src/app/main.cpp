@@ -1300,6 +1300,19 @@ int main(int argc, char** argv) {
         std::unique_ptr<platform::Udisks> udisks;
         std::unique_ptr<platform::SystemdMounts> systemd_mounts;
         std::unique_ptr<platform::SleepInhibitor> sleep_inhibitor;
+        bool window_drawn = false;
+        bool pending_present = false;
+        const auto present_window = [&window_drawn, &pending_present, &startup_token, &activation,
+                                     &window](const std::string& token) {
+            if (window_drawn) {
+                activation.activate(token, window.surface());
+                return;
+            }
+            if (!token.empty() || startup_token.empty()) {
+                startup_token = token;
+            }
+            pending_present = true;
+        };
         platform::Notifier notifier{loop};
         if (columns) {
             sleep_inhibitor = std::make_unique<platform::SleepInhibitor>(loop);
@@ -1310,10 +1323,22 @@ int main(int argc, char** argv) {
             });
             columns->set_operations_done_handler(
                 [&](const views::Browser::OperationsDone& operations) {
-                    if (notify_long_operations && !window.state().activated &&
-                        operations.time >= kLongOperation) {
-                        notifier.show(done_notification(operations));
+                    if (!notify_long_operations || window.state().activated ||
+                        operations.time < kLongOperation) {
+                        return;
                     }
+                    if (operations.quitting) {
+                        notifier.show(done_notification(operations));
+                        return;
+                    }
+                    notifier.show(done_notification(operations),
+                                  [present_window, &columns,
+                                   result = operations.result](const std::string& token) {
+                                      present_window(token);
+                                      if (result && columns) {
+                                          columns->show_operation_result(*result);
+                                      }
+                                  });
                 });
             const auto show_places = [&] {
                 if (places && !places->places().empty()) {
@@ -1350,7 +1375,7 @@ int main(int argc, char** argv) {
                 if (!activated) {
                     return;
                 }
-                notifier.close();
+                notifier.close_after(std::chrono::milliseconds{500});
                 if (usb_devices) {
                     usb_devices->recheck_gone();
                 }
@@ -1497,8 +1522,6 @@ int main(int argc, char** argv) {
 
         // Start timing: the first frame, then the first frame drawn with the folder loaded
         // (listed, its thumbnails made), each when the compositor shows it.
-        bool window_drawn = false;
-        bool pending_present = false;
         bool first_drawn = false;
         bool first_shown = false;
         bool ready_drawn = false;
@@ -1617,17 +1640,6 @@ int main(int argc, char** argv) {
         // startup; secondary windows queue behind the owner and take over when it closes.
         std::unique_ptr<platform::ApplicationService> app_service;
         if (normal_window && columns) {
-            const auto present_window = [&window_drawn, &pending_present, &startup_token,
-                                         &activation, &window](const std::string& token) {
-                if (window_drawn) {
-                    activation.activate(token, window.surface());
-                    return;
-                }
-                if (!token.empty() || startup_token.empty()) {
-                    startup_token = token;
-                }
-                pending_present = true;
-            };
             app_service = std::make_unique<platform::ApplicationService>(
                 loop,
                 platform::ApplicationHandlers{

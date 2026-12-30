@@ -279,6 +279,10 @@ void DirectoryModel::open(std::filesystem::path path) {
 }
 
 void DirectoryModel::watched(std::error_code error) {
+    if (!error) {
+        watching_ = true;
+        return;
+    }
     if (error == std::errc::not_a_directory) {
         load_archive();  // a file, or a path through one: an archive's folder, or an error
         return;
@@ -594,6 +598,7 @@ void DirectoryModel::stop() {
     }
     watch_ = 0;
     loading_ = false;
+    watching_ = false;
     writable_ = true;
     check_writable_ = false;
     dirty_.clear();

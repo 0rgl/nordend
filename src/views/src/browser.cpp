@@ -175,6 +175,28 @@ constexpr std::size_t kMaxRechecked = 1'000;
 // The trash and search results: no folder on disk for a session or a view of its own to keep.
 bool is_virtual(const Folder& folder) { return folder.is_trash() || folder.is_search(); }
 
+// Selects only the names currently listed in folder, leaving the selection untouched if none are.
+void select_present(Folder& folder, const std::vector<std::string>& names,
+                    Folder::PickClock::time_point started) {
+    if (names.empty() || folder.picked_since(started)) {
+        return;
+    }
+    std::unordered_set<std::string_view> wanted;
+    wanted.reserve(names.size());
+    for (const std::string& name : names) {
+        wanted.insert(name);
+    }
+    std::vector<std::string> present;
+    for (const fs::Entry& entry : folder.entries()) {
+        if (wanted.contains(entry.name)) {
+            present.push_back(entry.name);
+        }
+    }
+    if (!present.empty()) {
+        folder.select_arrived(present, started);
+    }
+}
+
 }  // namespace
 
 Browser::Browser(core::EventLoop& loop, core::WorkerPool& pool, fs::DirectoryWatcher& watcher,
@@ -815,11 +837,114 @@ void Browser::open_or_select_tab(const std::filesystem::path& directory,
     }
     path_entry_.close();
     stop_typing();
-    if (tabs_.size() < kMaxTabs) {
+    if (!pick_ && tabs_.size() < kMaxTabs) {
         open_tab(directory, true);
     } else {
         open(directory);  // asked for from outside: shown all the same, Back returns
     }
+}
+
+void Browser::cancel_operation_result() {
+    if (result_probing_) {
+        result_probe_job_.cancel();
+        ++result_probe_id_;
+        result_probing_ = false;
+    }
+    if (pending_result_selection_ && pending_result_selection_->folder.lock() == current_folder()) {
+        pending_result_selection_.reset();
+    }
+}
+
+bool Browser::busy_for_result() const {
+    return menu_.is_open() || drag_.has_value() || band_.has_value() || press_.has_value() ||
+           band_press_.has_value() || split_divider_drag_ || split_info_drag_.has_value() ||
+           drop_to_.has_value() || rename_panel_.is_open() || settings_.is_open() ||
+           palette_.is_open() || path_entry_.active() || sidebar_.renaming() ||
+           editor_.modified() || editor_.busy();
+}
+
+void Browser::refresh_current_folder() {
+    if (const std::shared_ptr<Folder> shown = current_folder(); shown) {
+        shown->reload();
+        if (network_.probe_phone) {
+            network_.probe_phone(shown->path(), {});
+        }
+        redraw_();
+    }
+}
+
+void Browser::show_operation_result(const OperationsDone::Result& result) {
+    const std::filesystem::path normal = result.folder.lexically_normal();
+    if (normal.empty() || busy_for_result()) {
+        return;
+    }
+
+    struct Probed {
+        bool exists{false};
+        std::filesystem::path resolved;
+    };
+
+    result_probe_job_.cancel();
+    const std::uint64_t request_id = ++result_probe_id_;
+    result_probing_ = true;
+    const std::size_t started_tab = active_;
+    const std::uint64_t started_pane = pane().serial;
+    const std::shared_ptr<Folder> started_folder = current_folder();
+    const std::filesystem::path started_path =
+        started_folder ? started_folder->path() : std::filesystem::path{};
+
+    result_probe_job_ = watcher_.probe(
+        normal,
+        [normal](const core::CancelToken& token) {
+            if (token.cancelled()) {
+                return Probed{};
+            }
+            std::error_code error;
+            if (!std::filesystem::is_directory(normal, error)) {
+                return Probed{};
+            }
+            const std::filesystem::path canonical =
+                std::filesystem::weakly_canonical(normal, error);
+            return Probed{.exists = true, .resolved = error ? normal : canonical};
+        },
+        [this, alive = alive_, request_id, started_tab, started_pane, started_path, normal,
+         names = result.names, started = result.started](Probed probed) mutable {
+            if (!*alive || request_id != result_probe_id_) {
+                return;
+            }
+            result_probing_ = false;
+            const std::shared_ptr<Folder> active_folder = current_folder();
+            const std::filesystem::path current_path =
+                active_folder ? active_folder->path() : std::filesystem::path{};
+            if (active_ != started_tab || pane().serial != started_pane ||
+                current_path != started_path || busy_for_result()) {
+                return;
+            }
+            if (!probed.exists) {
+                const std::string name = normal.filename().string();
+                show_message(
+                    core::trf("{} no longer exists", name.empty() ? normal.string() : name), true);
+                return;
+            }
+            pending_result_selection_.reset();
+            open_or_select_tab(probed.resolved, normal);
+            if (const std::shared_ptr<Folder> shown = current_folder();
+                shown && (shown->path() == probed.resolved || shown->path() == normal)) {
+                if (!shown->model().loading() &&
+                    (shown->model().error() || !shown->model().watching())) {
+                    refresh_current_folder();
+                }
+                if (!names.empty()) {
+                    if (shown->model().loading()) {
+                        pending_result_selection_ = PendingResultSelection{
+                            .folder = shown, .names = std::move(names), .started = started};
+                    } else {
+                        select_present(*shown, names, started);
+                    }
+                }
+            }
+            redraw_();
+        });
 }
 
 void Browser::open_or_select_tabs(const std::vector<std::filesystem::path>& folders) {
@@ -3499,8 +3624,8 @@ void Browser::finish_batch(std::map<std::uint64_t, Batch>::iterator batch) {
         }
         update_transfer_bar();
         sync_operations();
-        sync_quit_confirm();
         flush_operations_done();
+        sync_quit_confirm();
     }
 }
 
@@ -3527,7 +3652,7 @@ void Browser::transfer_done(fs::TransferId id, const fs::TransferRequest& reques
         }
     }
     const bool was_active = !active_transfer_ || *active_transfer_ == id;
-    count_operation(result, was_active);
+    count_operation(request, result, submitted.at, was_active);
     if (was_active) {
         active_transfer_.reset();
         active_detail_.clear();
@@ -3629,20 +3754,55 @@ void Browser::transfer_done(fs::TransferId id, const fs::TransferRequest& reques
 
 void Browser::flush_operations_done() {
     if (transfers_pending() == 0) {
-        const OperationsDone done = std::exchange(operations_done_, {});
+        OperationsDone done = std::exchange(operations_done_, {});
+        done.quitting = quit_confirm_.is_open() && pending_cleanups() == 0 && lock_pending_.empty();
         if (done.count > 0 && operations_done_handler_) {
             operations_done_handler_(done);
         }
     }
 }
 
-void Browser::count_operation(const fs::TransferResult& result, bool was_active) {
+void Browser::count_operation(const fs::TransferRequest& request, const fs::TransferResult& result,
+                              Folder::PickClock::time_point submitted, bool was_active) {
     const auto now = std::chrono::steady_clock::now();
     if (!result.cancelled && !result.not_run) {
         ++operations_done_.count;
         operations_done_.problems = operations_done_.problems || !result.errors.empty() ||
                                     !result.refused.empty() || !result.warnings.empty();
         operations_done_.time += now - operation_started_;
+        switch (request.kind) {
+            case fs::TransferKind::copy:
+            case fs::TransferKind::move:
+            case fs::TransferKind::compress:
+            case fs::TransferKind::link:
+                if (result.placed.empty() || request.destination.empty()) {
+                    break;
+                }
+                if (operations_done_.result &&
+                    operations_done_.result->folder == request.destination) {
+                    operations_done_.result->names.insert(operations_done_.result->names.end(),
+                                                          result.placed.begin(),
+                                                          result.placed.end());
+                    operations_done_.result->started =
+                        std::max(operations_done_.result->started, submitted);
+                } else {
+                    operations_done_.result = OperationsDone::Result{
+                        .folder = request.destination,
+                        .names = result.placed,
+                        .started = submitted,
+                    };
+                }
+                break;
+            case fs::TransferKind::trash:
+            case fs::TransferKind::erase:
+            case fs::TransferKind::empty_trash:
+            case fs::TransferKind::restore:
+            case fs::TransferKind::swap:
+                if (!result.placed.empty() || !result.erased.empty() || result.files_done > 0) {
+                    operations_done_.result.reset();
+                }
+                break;
+        }
     }
     if (was_active) {
         operation_started_ = now;  // the next one's
@@ -4730,6 +4890,7 @@ Browser::~Browser() {
         }
     }
     pick_ask_job_.cancel();
+    result_probe_job_.cancel();
     erase_.reset();
     pending_exit_ = nullptr;
     confirm_.close();
@@ -6904,8 +7065,8 @@ bool Browser::loading() const {
         return true;
     }
     if (operations_ > 0 || looking_ > 0 || menu_loads_ > 0 || transfers_pending() > 0 ||
-        pick_asking_.has_value() || quick_look_.loading() || info_pane_.loading() ||
-        status_bar_.loading()) {
+        pick_asking_.has_value() || result_probing_ || quick_look_.loading() ||
+        info_pane_.loading() || status_bar_.loading()) {
         return true;
     }
     const Tab& tab = tabs_.at(active_);
@@ -6914,6 +7075,9 @@ bool Browser::loading() const {
 
 void Browser::pointer(const ui::PointerEvent& event, Clock::time_point now) {
     idle_trim_.note_activity();
+    if (event.kind == ui::PointerEvent::Kind::press) {
+        cancel_operation_result();
+    }
     const bool button = event.kind == ui::PointerEvent::Kind::press ||
                         event.kind == ui::PointerEvent::Kind::release;
     if (button) {
@@ -8041,6 +8205,9 @@ std::optional<Browser::DropTarget> Browser::allowed_target(const Carried& with) 
 void Browser::drop_event(const ui::DropEvent& event) {
     idle_trim_.note_activity();
     using Kind = ui::DropEvent::Kind;
+    if (event.kind == Kind::enter || event.kind == Kind::drop) {
+        cancel_operation_result();
+    }
     const bool moved = event.x != drop_x_ || event.y != drop_y_;
     drop_x_ = event.x;
     drop_y_ = event.y;
@@ -9399,6 +9566,18 @@ void Browser::leave_unplugged_device(const std::filesystem::path& mount_point) {
 }
 
 void Browser::on_folder_settled(const std::shared_ptr<Folder>& folder) {
+    if (pending_result_selection_) {
+        const std::shared_ptr<Folder> target = pending_result_selection_->folder.lock();
+        if (!target) {
+            pending_result_selection_.reset();
+        } else if (target == folder) {
+            const PendingResultSelection pending =
+                std::exchange(pending_result_selection_, std::nullopt).value();
+            if (!folder->model().error()) {
+                select_present(*folder, pending.names, pending.started);
+            }
+        }
+    }
     if (folder->model().error()) {
         if (network_.probe_phone) {
             network_.probe_phone(folder->path(), {});
@@ -10111,6 +10290,7 @@ std::shared_ptr<Folder> Browser::current_folder() const { return folder_of(pane(
 
 bool Browser::key(const ui::KeyEvent& event, Clock::time_point now) {
     idle_trim_.note_activity();
+    cancel_operation_result();
     note_location();  // the cursor of the folder the key may leave
     const bool waits = conflict_.is_open() && !conflict_asks();
     const bool handled = take_key(event, now);
@@ -10562,13 +10742,7 @@ void Browser::run(Command command, Clock::time_point now) {
             open_finder();
             break;
         case Command::refresh:
-            if (const std::shared_ptr<Folder> shown = current_folder(); shown) {
-                shown->reload();
-                if (network_.probe_phone) {
-                    network_.probe_phone(shown->path(), {});
-                }
-                redraw_();
-            }
+            refresh_current_folder();
             break;
         case Command::select_pattern:
             open_pattern();

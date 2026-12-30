@@ -1038,15 +1038,27 @@ public:
 
     // The operations done until none was left, without those cancelled.
     struct OperationsDone {
+        struct Result {
+            std::filesystem::path folder;
+            std::vector<std::string> names;
+            Folder::PickClock::time_point started{};
+        };
+
         std::size_t count{0};
         bool problems{false};  // something could not be done, or came with a warning
+        bool quitting{false};  // the window closes once this operation finishes
         std::chrono::steady_clock::duration time{};
+        std::optional<Result> result;
     };
 
     // Called when the last operation is done, unless all of them were cancelled.
     void set_operations_done_handler(std::function<void(const OperationsDone&)> done) {
         operations_done_handler_ = std::move(done);
     }
+
+    // Opens or switches to the operation's destination and selects what arrived unless the user
+    // changed the selection meanwhile.
+    void show_operation_result(const OperationsDone::Result& result);
 
     // Leaving a folder with at least this many entries (shown + hidden) schedules an idle heap
     // trim so freed listing and sort-key blocks return to the system.
@@ -1505,7 +1517,11 @@ private:
     // For the operations card.
     void remember_finished(std::string title, const fs::TransferResult& result);
     void push_recent_operation(FinishedOperation finished);
-    void count_operation(const fs::TransferResult& result, bool was_active);
+    void count_operation(const fs::TransferRequest& request, const fs::TransferResult& result,
+                         Folder::PickClock::time_point submitted, bool was_active);
+    void cancel_operation_result();
+    [[nodiscard]] bool busy_for_result() const;
+    void refresh_current_folder();
     void flush_operations_done();
     [[nodiscard]] std::size_t pending_extract_archives() const noexcept;
     void extract_next(std::uint64_t batch_id);
@@ -1942,6 +1958,17 @@ private:
     OperationsDone operations_done_;
     std::chrono::steady_clock::time_point operation_started_;
     std::function<void(const OperationsDone&)> operations_done_handler_;
+
+    struct PendingResultSelection {
+        std::weak_ptr<Folder> folder;
+        std::vector<std::string> names;
+        Folder::PickClock::time_point started{};
+    };
+
+    core::CancelToken result_probe_job_;
+    std::uint64_t result_probe_id_{0};
+    bool result_probing_{false};
+    std::optional<PendingResultSelection> pending_result_selection_;
     std::optional<fs::TransferId> active_transfer_;
     std::string active_detail_;
     float active_fraction_{-1.0F};
