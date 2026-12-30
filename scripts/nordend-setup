@@ -22,23 +22,27 @@ pkg_modules='wayland-client wayland-egl wayland-cursor wayland-scanner wayland-p
 glesv2 xkbcommon harfbuzz freetype2 fontconfig tomlplusplus libwebp libwebpdemux libjxl libpcre2-8
 zlib'
 
-# Each package manager's package names for the tools and libraries above.
+# Each package manager's package names for the tools and libraries above, and for libheif, which is
+# optional (HEIC and AVIF photos).
 packages_apt='g++ cmake ninja-build pkg-config git ca-certificates gettext libwayland-dev
 wayland-protocols libegl-dev libgles-dev libxkbcommon-dev libharfbuzz-dev libfreetype-dev
-libfontconfig-dev libtomlplusplus-dev libwebp-dev libjxl-dev libpcre2-dev zlib1g-dev'
+libfontconfig-dev libtomlplusplus-dev libwebp-dev libjxl-dev libpcre2-dev zlib1g-dev
+libheif-dev libheif-plugin-libde265 libheif-plugin-dav1d libheif-plugin-aomdec'
 packages_dnf='gcc-c++ cmake ninja-build pkgconf-pkg-config git gettext wayland-devel
 wayland-protocols-devel libglvnd-devel libxkbcommon-devel harfbuzz-devel freetype-devel
-fontconfig-devel tomlplusplus-devel libwebp-devel libjxl-devel pcre2-devel zlib-ng-compat-devel'
+fontconfig-devel tomlplusplus-devel libwebp-devel libjxl-devel pcre2-devel zlib-ng-compat-devel
+libheif-devel'
 packages_pacman='gcc cmake ninja pkgconf git gettext wayland wayland-protocols libglvnd libxkbcommon
-harfbuzz freetype2 fontconfig tomlplusplus libwebp libjxl pcre2 zlib'
+harfbuzz freetype2 fontconfig tomlplusplus libwebp libjxl pcre2 zlib libheif'
 packages_zypper="gcc-c++ cmake ninja pkgconf git gettext-tools pkgconfig(wayland-client)
 pkgconfig(wayland-egl) pkgconfig(wayland-cursor) pkgconfig(wayland-protocols) pkgconfig(egl)
 pkgconfig(glesv2) pkgconfig(xkbcommon) pkgconfig(harfbuzz) pkgconfig(freetype2)
 pkgconfig(fontconfig) pkgconfig(tomlplusplus) pkgconfig(libwebp) pkgconfig(libwebpdemux)
-pkgconfig(libjxl) pkgconfig(libpcre2-8) pkgconfig(zlib) Mesa-libGLESv3-devel"
+pkgconfig(libjxl) pkgconfig(libpcre2-8) pkgconfig(zlib) pkgconfig(libheif)
+Mesa-libGLESv3-devel"
 packages_xbps='gcc cmake ninja pkgconf git gettext wayland-devel wayland-protocols libglvnd-devel
 libxkbcommon-devel harfbuzz-devel freetype-devel fontconfig-devel tomlplusplus-devel
-libwebp-devel libjxl-devel pcre2-devel zlib-devel'
+libwebp-devel libjxl-devel pcre2-devel zlib-devel libheif-devel'
 
 # ---------------------------------------------------------------------------------------------
 # Output: colours only on a terminal, never with NO_COLOR (no-color.org) or --no-color; the

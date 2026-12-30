@@ -177,7 +177,8 @@ README's [What's next](../README.md#whats-next).
   AVIF needs libheif's aom decoder, which takes about three times the memory of dav1d. Photos are turned the way the file says, and
   the info pane shows their EXIF. Colour profiles are not applied, and HDR photos are only cut down
   to 8 bits. A 200 MP photo without a stored picture large enough can take longer than the 3 s a
-  preview gets, and then it has none.
+  preview gets, and then it has none. On Fedora, openSUSE, Debian and Ubuntu it is a package of its
+  own, `nordend-heif`, which `nordend` recommends, so you can remove it.
 - **Pictures made apart:** the code that reads photos (libwebp, libjxl, wuffs, and Nordend's own
   TIFF, DNG and camera-file readers) run in small `nordend-preview` processes (HEIC and AVIF in
   `nordend-heif`), not in Nordend: a

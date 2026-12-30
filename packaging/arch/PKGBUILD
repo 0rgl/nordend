@@ -16,6 +16,7 @@ depends=(
   hicolor-icon-theme
   libgcc
   libglvnd
+  libheif
   libjxl.so
   libstdc++
   libtomlplusplus.so
@@ -73,7 +74,7 @@ build() {
   CFLAGS+=' -DNDEBUG'
   CXXFLAGS+=' -DNDEBUG'
   cmake "${cmake_options[@]}"
-  cmake --build build --target nordend nordend-preview nordend-portal
+  cmake --build build --target nordend nordend-preview nordend-heif nordend-portal
 }
 
 check() {

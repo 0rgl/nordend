@@ -66,8 +66,11 @@ jobs:
       - name: Install, start, remove
         run: |
           dnf install -y --setopt=install_weak_deps=False \
-            /home/builder/rpmbuild/RPMS/x86_64/nordend-[0-9]*.rpm
+            /home/builder/rpmbuild/RPMS/x86_64/nordend-[0-9]*.rpm \
+            /home/builder/rpmbuild/RPMS/x86_64/nordend-heif-[0-9]*.rpm
           nordend --version
+          rpm -V nordend nordend-heif
+          dnf remove -y nordend-heif
           rpm -V nordend
           dnf remove -y nordend
           test ! -e /usr/bin/nordend
