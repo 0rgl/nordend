@@ -120,6 +120,83 @@ void put64(std::string& out, std::uint64_t value) {
     put32(out, static_cast<std::uint32_t>(value >> 32U));
 }
 
+std::uint32_t zip_crc(std::string_view data) {
+    return static_cast<std::uint32_t>(
+        crc32(0, reinterpret_cast<const Bytef*>(data.data()),  // NOLINT: zlib's API
+              static_cast<uInt>(data.size())));
+}
+
+void put_local(std::string& out, std::string_view name, std::uint32_t size, std::uint32_t crc = 0,
+               std::uint16_t extra_len = 0) {
+    put32(out, 0x04034B50);
+    put16(out, 20);
+    put16(out, 0);
+    put16(out, 0);
+    put16(out, 0);
+    put16(out, 0x5B6F);
+    put32(out, crc);
+    put32(out, size);
+    put32(out, size);
+    put16(out, static_cast<std::uint32_t>(name.size()));
+    put16(out, extra_len);
+    out += name;
+}
+
+void put_central(std::string& out, std::string_view name, std::uint32_t size, std::uint32_t crc,
+                 std::uint32_t local, std::uint32_t mode = 0100644U) {
+    put32(out, 0x02014B50);
+    put16(out, (3U << 8U) | 20U);
+    put16(out, 20);
+    put16(out, 0);
+    put16(out, 0);
+    put16(out, 0);
+    put16(out, 0x5B6F);
+    put32(out, crc);
+    put32(out, size);
+    put32(out, size);
+    put16(out, static_cast<std::uint32_t>(name.size()));
+    put16(out, 0);
+    put16(out, 0);
+    put16(out, 0);
+    put16(out, 0);
+    put32(out, mode << 16U);
+    put32(out, local);
+    out += name;
+}
+
+void put_end(std::string& out, std::uint32_t directory, std::uint16_t count) {
+    const auto directory_size = static_cast<std::uint32_t>(out.size()) - directory;
+    put32(out, 0x06054B50);
+    put16(out, 0);
+    put16(out, 0);
+    put16(out, count);
+    put16(out, count);
+    put32(out, directory_size);
+    put32(out, directory);
+    put16(out, 0);
+}
+
+std::string make_overlapping_zip(std::uint16_t said_count = 2,
+                                 std::string_view trailing_record = {}) {
+    std::string out;
+    // "one" spans [0, 73), overlapping "two" at [40, 83); both local headers carry matching names.
+    put_local(out, "one", 40);
+    out += "1234567";
+    REQUIRE(out.size() == 40);
+    const std::string data2 = "0123456789";
+    const std::uint32_t crc2 = zip_crc(data2);
+    put_local(out, "two", static_cast<std::uint32_t>(data2.size()), crc2);
+    out += data2;
+    const std::uint32_t crc1 = zip_crc(std::string_view{out}.substr(33, 40));
+
+    const auto directory = static_cast<std::uint32_t>(out.size());
+    put_central(out, "one", 40, crc1, 0);
+    put_central(out, "two", static_cast<std::uint32_t>(data2.size()), crc2, 40);
+    out += trailing_record;
+    put_end(out, directory, said_count);
+    return out;
+}
+
 std::string raw_deflate(std::string_view data) {
     z_stream z{};
     REQUIRE(deflateInit2(&z, 9, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY) == Z_OK);
@@ -592,77 +669,23 @@ TEST_CASE("archive: entries overlapping only through local extra fields list and
     std::string out;
     // Entry 1's minimum span [0, 35) ends where entry 2 starts; its 5-byte extra shifts its data
     // to [36, 40), inside entry 2's local header.
-    put32(out, 0x04034B50);
-    put16(out, 20);
-    put16(out, 0);
-    put16(out, 0);
-    put16(out, 0);
-    put16(out, 0x5B6F);
-    put32(out, 0);
-    put32(out, 4);
-    put32(out, 4);
-    put16(out, 1);
-    put16(out, 5);
-    out += "a";
+    put_local(out, "a", 4, 0, 5);
     out.append(4, '\0');
     REQUIRE(out.size() == 35);
 
     const auto local2 = static_cast<std::uint32_t>(out.size());
     const std::string data2 = "bbbb";
-    const auto crc2 = static_cast<std::uint32_t>(
-        crc32(0, reinterpret_cast<const Bytef*>(data2.data()),  // NOLINT: zlib's API
-              static_cast<uInt>(data2.size())));
-    put32(out, 0x04034B50);
-    put16(out, 20);
-    put16(out, 0);
-    put16(out, 0);
-    put16(out, 0);
-    put16(out, 0x5B6F);
-    put32(out, crc2);
-    put32(out, 4);
-    put32(out, 4);
-    put16(out, 1);
-    put16(out, 0);
-    out += "b";
+    const std::uint32_t crc2 = zip_crc(data2);
+    put_local(out, "b", 4, crc2);
     out += data2;
 
     const std::string overlap = out.substr(36, 4);
-    const auto crc1 = static_cast<std::uint32_t>(
-        crc32(0, reinterpret_cast<const Bytef*>(overlap.data()),  // NOLINT: zlib's API
-              static_cast<uInt>(overlap.size())));
+    const std::uint32_t crc1 = zip_crc(overlap);
 
     const auto directory = static_cast<std::uint32_t>(out.size());
-    const auto central = [&](std::string_view name, std::uint32_t crc, std::uint32_t local) {
-        put32(out, 0x02014B50);
-        put16(out, (3U << 8U) | 20U);
-        put16(out, 20);
-        put16(out, 0);
-        put16(out, 0);
-        put16(out, 0);
-        put16(out, 0x5B6F);
-        put32(out, crc);
-        put32(out, 4);
-        put32(out, 4);
-        put16(out, static_cast<std::uint32_t>(name.size()));
-        put16(out, 0);
-        put16(out, 0);
-        put16(out, 0);
-        put16(out, 0);
-        put32(out, 0100644U << 16U);
-        put32(out, local);
-        out += name;
-    };
-    central("a", crc1, 0);
-    central("b", crc2, local2);
-    const auto directory_size = static_cast<std::uint32_t>(out.size()) - directory;
-    put32(out, 0x06054B50);
-    put16(out, 0);
-    put16(out, 0);
-    put16(out, 2);
-    put16(out, 2);
-    put32(out, directory_size);
-    put32(out, directory);
-    put16(out, 0);
+    put_central(out, "a", 4, crc1, 0);
+    put_central(out, "b", 4, crc2, local2);
+    put_end(out, directory, 2);
 
     const Listing listing = list_bytes(out);
     REQUIRE(listing.failure == Failure::none);
@@ -674,6 +697,132 @@ TEST_CASE("archive: entries overlapping only through local extra fields list and
     const Got second = read_bytes(out, listing.format, listing.entries[1]);
     CHECK(second.read.failure == Failure::none);
     CHECK(second.bytes == data2);
+}
+
+TEST_CASE("archive: overlapping zip entries with valid local headers yield no entries") {
+    for (const std::string& bytes :
+         {make_overlapping_zip(), make_overlapping_zip(3), make_overlapping_zip(3, "XXXX")}) {
+        const Listing listing = list_bytes(bytes);
+        CHECK(listing.failure == Failure::damaged);
+        CHECK(listing.detail == "two entries share their bytes");
+        CHECK(listing.entries.empty());
+    }
+
+    // Disjoint entries before a broken trailing record are still kept.
+    std::string partial;
+    put_local(partial, "one", 3, zip_crc("aaa"));
+    partial += "aaa";
+    const auto local2 = static_cast<std::uint32_t>(partial.size());
+    put_local(partial, "two", 3, zip_crc("bbb"));
+    partial += "bbb";
+    const auto directory = static_cast<std::uint32_t>(partial.size());
+    put_central(partial, "one", 3, zip_crc("aaa"), 0);
+    put_central(partial, "two", 3, zip_crc("bbb"), local2);
+    partial += "XXXX";
+    put_end(partial, directory, 3);
+
+    const Listing kept = list_bytes(partial);
+    CHECK(kept.failure == Failure::damaged);
+    CHECK(kept.detail == "its directory is broken");
+    REQUIRE(kept.entries.size() == 2);
+    CHECK(kept.entries[0].path == "one");
+    CHECK(kept.entries[1].path == "two");
+}
+
+TEST_CASE("archive: a zip entry whose local extra pushes its data into the directory is damaged") {
+    const auto make_extra_into_dir = [](std::string_view name, std::uint32_t mode) {
+        // Local extra (10 B) shifts the 5-byte payload so its last byte lands on directory.offset.
+        std::string out;
+        put_local(out, name, 5, 0, 10);
+        out.append(10, '\0');
+        out += "abcd";  // 4 bytes before directory; 5th byte would be the central header's 'P'
+
+        const auto directory = static_cast<std::uint32_t>(out.size());
+        put_central(out, name, 5, zip_crc("abcdP"), 0, mode);
+        put_end(out, directory, 1);
+        return out;
+    };
+
+    const std::string file_zip = make_extra_into_dir("a", 0100644U);
+    const Listing listed = list_bytes(file_zip);
+    REQUIRE(listed.failure == Failure::none);
+    REQUIRE(listed.entries.size() == 1);
+    const Got got = read_bytes(file_zip, listed.format, listed.entries[0]);
+    CHECK(got.read.failure == Failure::damaged);
+    CHECK(got.bytes.empty());
+
+    const std::string link_zip = make_extra_into_dir("link", 0120777U);
+    const Listing link_listed = list_bytes(link_zip);
+    CHECK(link_listed.failure == Failure::damaged);
+}
+
+TEST_CASE("archive: overlapping zip symlinks are refused before reading their targets") {
+    std::string out;
+    put_local(out, "anchor", 1, zip_crc("x"));
+    out += "x";
+    const auto shared = static_cast<std::uint32_t>(out.size());
+    // Broken local header (bad magic) so reading any symlink target would fail with a header error.
+    put32(out, 0xDEADBEEFU);
+    out.append(26, '\0');
+    out += "link_00";
+    out += "target";
+
+    const auto directory = static_cast<std::uint32_t>(out.size());
+    put_central(out, "anchor", 1, zip_crc("x"), 0);
+    constexpr std::uint16_t kLinks = 32;
+    for (std::uint16_t i = 0; i < kLinks; ++i) {
+        const std::string name = "link_" + std::string{static_cast<char>('0' + (i / 10)),
+                                                       static_cast<char>('0' + (i % 10))};
+        put_central(out, name, 6, 0x12345678U, shared, 0120777U);
+    }
+    put_end(out, directory, static_cast<std::uint16_t>(1 + kLinks));
+
+    const Listing listing = list_bytes(out);
+    CHECK(listing.failure == Failure::damaged);
+    CHECK(listing.detail == "two entries share their bytes");
+    CHECK(listing.entries.empty());
+}
+
+TEST_CASE("archive: a broken zip symlink keeps earlier entries and preserves deferred errors") {
+    std::string out;
+    const auto add_link = [&](std::string_view name, std::string_view target) {
+        const auto local = static_cast<std::uint32_t>(out.size());
+        put_local(out, name, static_cast<std::uint32_t>(target.size()), zip_crc(target));
+        out += target;
+        return local;
+    };
+    const std::uint32_t local1 = add_link("first", "one.txt");
+    const std::uint32_t local2 = add_link("broken", "two.txt");
+    const std::uint32_t local3 = add_link("third", "three.txt");
+
+    const auto directory = static_cast<std::uint32_t>(out.size());
+    put_central(out, "first", 7, zip_crc("one.txt"), local1, 0120777U);
+    put_central(out, "broken", 7, zip_crc("two.txt") ^ 1U, local2, 0120777U);
+    put_central(out, "third", 9, zip_crc("three.txt"), local3, 0120777U);
+    put_end(out, directory, 3);
+
+    const Listing listing = list_bytes(out);
+    CHECK(listing.failure == Failure::damaged);
+    CHECK(listing.detail == "an entry's bytes do not match its checksum");
+    REQUIRE(listing.entries.size() == 1);
+    CHECK(listing.entries[0].path == "first");
+    CHECK(listing.entries[0].link == "one.txt");
+
+    // A valid symlink before a broken trailing record still gets its target and returns that error.
+    std::string partial;
+    put_local(partial, "first", 7, zip_crc("one.txt"));
+    partial += "one.txt";
+    const auto partial_dir = static_cast<std::uint32_t>(partial.size());
+    put_central(partial, "first", 7, zip_crc("one.txt"), 0, 0120777U);
+    partial += "XXXX";
+    put_end(partial, partial_dir, 2);
+
+    const Listing kept = list_bytes(partial);
+    CHECK(kept.failure == Failure::damaged);
+    CHECK(kept.detail == "its directory is broken");
+    REQUIRE(kept.entries.size() == 1);
+    CHECK(kept.entries[0].path == "first");
+    CHECK(kept.entries[0].link == "one.txt");
 }
 
 TEST_CASE("archive: a tar volume label with an overflowing base-256 size is damaged") {
