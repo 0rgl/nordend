@@ -3744,9 +3744,10 @@ void Browser::transfer_done(fs::TransferId id, const fs::TransferRequest& reques
                 }
                 if (!detail.empty()) {
                     const std::string archive = request.source.filename().string();
-                    series.problems.push_back(archive.empty()
+                    const std::string prefix = archive.empty() ? std::string{} : archive + ": ";
+                    series.problems.push_back(prefix.empty() || detail.starts_with(prefix)
                                                   ? std::move(detail)
-                                                  : std::format("{}: {}", archive, detail));
+                                                  : prefix + detail);
                     series.any_error = true;
                 }
             }
@@ -9859,35 +9860,42 @@ void Browser::extract_next(std::uint64_t batch_id) {
     series.listing = true;
     series.list_cancel = core::CancelToken{};
     const core::CancelToken cancel = series.list_cancel;
+
+    struct Found {
+        std::vector<std::string> names;
+        std::string problem;
+        std::size_t left_out{0};
+    };
+
     // Which entries are at the archive's top is the tree's to say: on a worker.
     ++operations_;
     pool_.submit(
         core::Priority::visible,
         [archive, mime = mime_, closing = closing_, cancel](const core::CancelToken& /*token*/) {
-            std::vector<std::string> names;
+            Found found;
             const auto stop = [&closing, &cancel] {
                 return closing.cancelled() || cancel.cancelled();
             };
             if (stop()) {
-                return std::pair{std::move(names), std::string{}};
+                return found;
             }
             const std::shared_ptr<const fs::ArchiveTree> tree =
                 fs::archive_tree(archive, mime.get(), stop);
             if (stop()) {
-                return std::pair{std::move(names), std::string{}};
+                return found;
             }
             if (const std::vector<fs::Entry>* top = tree->folder(""); top != nullptr) {
-                names.reserve(top->size());
+                found.names.reserve(top->size());
                 for (const fs::Entry& entry : *top) {
-                    names.push_back(entry.name);
+                    found.names.push_back(entry.name);
                 }
             }
-            return std::pair{std::move(names), tree->failure() == archive::Failure::none
-                                                   ? std::string{}
-                                                   : tree->detail()};
+            found.problem =
+                tree->failure() == archive::Failure::none ? std::string{} : tree->detail();
+            found.left_out = tree->left_out();
+            return found;
         },
-        [this, alive = alive_, batch_id,
-         archive](std::pair<std::vector<std::string>, std::string> found) {
+        [this, alive = alive_, batch_id, archive](Found found) {
             if (!*alive) {
                 return;
             }
@@ -9904,11 +9912,27 @@ void Browser::extract_next(std::uint64_t batch_id) {
                 }
                 return;
             }
-            auto& [names, problem] = found;
+            auto& [names, problem, left_out] = found;
             if (names.empty()) {
                 const bool unread = !problem.empty();
-                if (current.many()) {
-                    const std::string name = archive.filename().string();
+                const std::string name = archive.filename().string();
+                if (!unread && left_out > 0) {
+                    const std::string unsafe =
+                        core::trnf("{} entry with unsafe names left out",
+                                   "{} entries with unsafe names left out", left_out, left_out);
+                    const std::string line =
+                        name.empty() ? unsafe : std::format("{}: {}", name, unsafe);
+                    current.any_error = true;
+                    current.problems.push_back(line);
+                    if (current.many()) {
+                        current.deferred_recent.push_back(
+                            {.title = core::trf("Extracting “{}”", name),
+                             .status = line,
+                             .error = true});
+                        ++operations_done_.count;
+                        operations_done_.problems = true;
+                    }
+                } else if (current.many()) {
                     current.any_error = current.any_error || unread;
                     current.deferred_recent.push_back(
                         {.title = core::trf("Extracting “{}”", name),
@@ -9950,7 +9974,8 @@ void Browser::extract_next(std::uint64_t batch_id) {
                                                .destination = archive.parent_path(),
                                                .force_copy = false,
                                                .extract_into = std::move(into),
-                                               .from_archive = true},
+                                               .from_archive = true,
+                                               .whole_archive = true},
                                               batch_id);
             set_initial_transfer_detail(std::string{core::tr("Getting ready to extract…")});
             redraw_();
