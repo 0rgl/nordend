@@ -1,6 +1,7 @@
 #include "nordend/views/thumbnails.hpp"
 
 #include <GLES3/gl3.h>
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -19,13 +20,20 @@
 #include "nordend/core/event_loop.hpp"
 #include "nordend/core/worker_pool.hpp"
 #include "nordend/formats/image/load.hpp"
+#include "nordend/fs/directory_watcher.hpp"
 #include "nordend/fs/mime.hpp"
 #include "nordend/picture/image.hpp"
 #include "nordend/picture/load.hpp"
 #include "nordend/picture/png.hpp"
+#include "nordend/theme/palette.hpp"
 #include "nordend/thumbs/cache.hpp"
+#include "nordend/ui/icons.hpp"
 #include "nordend/ui/offscreen.hpp"
+#include "nordend/ui/renderer.hpp"
+#include "nordend/ui/text.hpp"
 #include "nordend/ui/texture.hpp"
+#include "nordend/views/folder.hpp"
+#include "nordend/views/info_pane.hpp"
 #include "temp_dir.hpp"
 
 namespace fs = std::filesystem;
@@ -657,4 +665,88 @@ TEST_CASE("thumbnails: the file's type reaches the loader, in the cache and in s
     CHECK(thumbnails.get(skipped, 0, nordend::thumbs::Size::normal, "image/heic") == nullptr);
     REQUIRE(run_until(loop, [&arrived] { return arrived == 2; }));
     CHECK(right.load() == 2);
+}
+
+TEST_CASE("info pane: fonts get a plain icon with no thumbnail request or failure marker") {
+    std::unique_ptr<nordend::ui::Offscreen> gl;
+    try {
+        gl = std::make_unique<nordend::ui::Offscreen>(400, 700);
+    } catch (const std::runtime_error& error) {
+        MESSAGE("no offscreen OpenGL: " << error.what());
+        return;
+    }
+    const nordend::test::TempDir dir;
+    const fs::path root = dir.path / "root";
+    const fs::path cache_dir = dir.path / "cache";
+    fs::create_directories(root);
+    fs::copy_file(fs::path{NORDEND_TEST_DATA} / "font" / "test.ttf", root / "test.ttf");
+    fs::copy_file(fs::path{NORDEND_TEST_DATA} / "font" / "test.otf", root / "test.otf");
+    fs::copy_file(kData / "blocks.png", root / "blocks.png");
+
+    std::atomic<int> picture_loads{0};
+    const LoaderGuard restore_loader;
+    nordend::picture::set_loader([&picture_loads](const nordend::picture::LoadRequest& request) {
+        if (!request.font) {
+            picture_loads.fetch_add(1);
+        }
+        return nordend::formats::image::load(request);
+    });
+
+    nordend::core::EventLoop loop;
+    nordend::core::WorkerPool pool{loop, 2};
+    nordend::fs::DirectoryWatcher watcher{loop};
+    nordend::ui::FontSystem fonts;
+    nordend::ui::Renderer renderer{fonts};
+    nordend::ui::IconSet icons{fonts};
+    const auto cache = std::make_shared<nordend::thumbs::Cache>(cache_dir, "nordend-test");
+    int arrived = 0;
+    nordend::views::Thumbnails thumbnails{pool, cache, [&arrived] { ++arrived; }};
+    nordend::views::Folder folder{loop, pool, watcher, nordend::fs::MimeDatabase::load(),
+                                  root, [] {}};
+    REQUIRE(run_until(loop, [&folder] { return !folder.model().loading(); }));
+    // Rows are not drawn here, so sniff ambiguous file types from content first.
+    folder.sniff(0, folder.entries().size());
+    REQUIRE(run_until(loop, [&folder] {
+        return std::ranges::none_of(folder.entries(), [&folder](const nordend::fs::Entry& entry) {
+            return !entry.is_directory() && folder.mime_of(entry) == nordend::fs::kUnknownMime;
+        });
+    }));
+    nordend::views::InfoPane pane{loop, pool, &thumbnails, [] {}};
+
+    const auto draw = [&] {
+        renderer.begin_frame(400, 700, 1.0F, {});
+        pane.draw(renderer, {0.0F, 0.0F, 300.0F, 700.0F}, nordend::theme::Palette{}, icons, folder,
+                  nordend::views::InfoPane::Clock::now());
+        thumbnails.end_frame();
+        renderer.end_frame();
+    };
+
+    for (const char* name : {"test.ttf", "test.otf"}) {
+        CAPTURE(name);
+        folder.select_name(name);
+        draw();
+        CHECK(pane.shown_icon() == "typography");
+        CHECK_FALSE(thumbnails.loading());
+        REQUIRE(run_until(loop, [&] { return !pane.loading() && !thumbnails.loading(); }));
+    }
+    CHECK(picture_loads.load() == 0);
+    int markers = 0;
+    std::error_code ignored;
+    for (const auto& entry : fs::recursive_directory_iterator{cache_dir, ignored}) {
+        if (entry.is_regular_file()) {
+            ++markers;
+        }
+    }
+    CHECK(markers == 0);
+
+    // A regular picture still goes through the thumbnail branch.
+    folder.select_name("blocks.png");
+    draw();
+    CHECK(pane.shown_icon().empty());
+    CHECK(thumbnails.loading());
+    REQUIRE(run_until(loop, [&] { return arrived == 1 && !pane.loading(); }));
+    draw();
+    CHECK_FALSE(thumbnails.loading());
+    CHECK(picture_loads.load() == 1);
+    CHECK(thumbnails.usage().textures == 1);
 }
