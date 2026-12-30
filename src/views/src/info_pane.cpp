@@ -12,6 +12,7 @@
 #include "draw_helpers.hpp"
 #include "nordend/archive/archive.hpp"
 #include "nordend/core/i18n.hpp"
+#include "nordend/engines/engines.hpp"
 #include "nordend/fs/icon.hpp"
 #include "nordend/views/breadcrumb.hpp"
 #include "nordend/views/format.hpp"
@@ -575,10 +576,14 @@ void InfoPane::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme:
     const std::filesystem::path path = single == nullptr ? folder.base() : folder.path_of(*single);
     fs::Entry typed;
     preview::Kind kind = preview::Kind::info;
+    const engines::Family* family = nullptr;
     if (single != nullptr) {
         typed = *single;
         typed.mime = folder.mime_of(*single);
         kind = preview::provider_for(mime, typed.mime).kind();
+        if (!single->is_directory()) {
+            family = engines::installed()->find(mime, typed.mime);
+        }
     }
     // Inside an archive (0.9.0) nothing is on disk: no size walked, no summary read; what the
     // archive says is below.
@@ -633,7 +638,7 @@ void InfoPane::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme:
     }
     if (single == nullptr) {
         icon(results ? "files" : (trash ? "trash" : "folder"), palette.primary);
-    } else if (kind == preview::Kind::image) {
+    } else if (kind == preview::Kind::image && family != nullptr && family->thumbnails) {
         // A square as wide as the pane (at most half its height), always reserved: nothing
         // moves when the thumbnail arrives.
         const ui::Texture* thumbnail = nullptr;
