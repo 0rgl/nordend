@@ -169,7 +169,8 @@ README's [What's next](../README.md#whats-next).
   1.21 or newer is there. It works in the same cage as `nordend-preview`, on at most four photos at a
   time, because a 48 MP photo takes about 400 MB to decode. Files over 512 MiB are refused. HEIC
   needs libheif's HEVC decoder, libde265 (on Fedora `libheif-freeworld` from RPM Fusion). Without it
-  AVIF still works, and Quick Look says what to install. Photos are turned the way the file says, and
+  AVIF still works, and Quick Look says what to install. With libheif older than 1.22 (Ubuntu 26.04)
+  AVIF needs libheif's aom decoder, which takes about three times the memory of dav1d. Photos are turned the way the file says, and
   the info pane shows their EXIF. Colour profiles are not applied, and HDR photos are only cut down
   to 8 bits. A 200 MP photo can take longer than the 3 s a preview gets, and then it has none.
 - **Pictures made apart:** the code that reads photos (libwebp, libjxl, wuffs, and Nordend's own

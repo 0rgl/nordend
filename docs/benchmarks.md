@@ -754,7 +754,11 @@ made-up pictures into a 256 px box:
 | HEIC, 48 MP, very noisy | 20.9 MB | 3080 ms | 433 MB |
 | AVIF, 48 MP | 5.5 MB | 825 ms | 402 MB |
 
-With aom instead of dav1d the 48 MP AVIF takes 1319 ms. The 48 MP HEIC of 2.6 MB, several at once:
+With aom instead of dav1d the 48 MP AVIF takes 1319 ms. On Ubuntu 26.04, with libheif 1.21.2 and
+aom, it takes 1138 ms and 1327 MB, and four at once take 5309 MB. With dav1d on Fedora 45 four take
+1610 MB.
+
+The 48 MP HEIC of 2.6 MB, several at once:
 
 | | Eight | Four |
 |---|---|---|

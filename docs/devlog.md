@@ -15,9 +15,12 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 - Files over 512 MiB are refused before they are read.
 - When the HEVC or AV1 decoder is missing, Quick Look says which one to install. Both messages are
   in all eight languages.
+- With libheif older than 1.22 AVIF is decoded with aom. The dav1d plugin of that version starts
+  threads, which the cage does not allow.
 
 **Measured**
 - Eight 48 MP HEIC photos at once took 2.2 GB, and four take 1.05 GB.
+- Four 48 MP AVIF photos at once take 1.6 GB with dav1d and 5.3 GB with aom.
 
 **Open**
 - Photos of 200 MP can go over the 3 s limit. The preview stored in the file could be used instead.
