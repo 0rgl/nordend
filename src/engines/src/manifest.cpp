@@ -116,7 +116,7 @@ Manifest read_manifest(std::string_view source, const toml::table& root) {
     if (engine == nullptr) {
         fail(source, root, "[engine] must be a table");
     }
-    known_keys(source, *engine, "[engine]", {"name", "program", "protocol"});
+    known_keys(source, *engine, "[engine]", {"name", "program", "protocol", "helpers"});
 
     const toml::node& protocol = required(source, *engine, "[engine]", "protocol");
     const auto* number = protocol.as_integer();
@@ -138,6 +138,13 @@ Manifest read_manifest(std::string_view source, const toml::table& root) {
         manifest.program.find('/') != std::string::npos) {
         fail(source, *engine,
              std::format("program '{}' must be a file name, not a path", manifest.program));
+    }
+    if (const toml::node* helpers = engine->get("helpers")) {
+        const auto* count = helpers->as_integer();
+        if (count == nullptr || count->get() < 1) {
+            fail(source, *helpers, "'helpers' must be a whole number, 1 or more");
+        }
+        manifest.helpers = static_cast<std::size_t>(count->get());
     }
 
     const toml::node& families = required(source, root, "the manifest", "family");

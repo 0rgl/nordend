@@ -75,6 +75,22 @@ isolate::HelperOptions fake(const char* mode) {
     return options;
 }
 
+// Sets back, when it goes, what the other tests use: the image family in this process.
+struct Back {
+    Back() = default;
+    Back(const Back&) = delete;
+    Back& operator=(const Back&) = delete;
+    Back(Back&&) = delete;
+    Back& operator=(Back&&) = delete;
+
+    ~Back() {
+        picture::set_loader([](const picture::LoadRequest& r) { return image::load(r); });
+        picture::set_info_loader([](const fs::path& path, std::string_view /*mime*/) {
+            return image::read_photo_info(path);
+        });
+    }
+};
+
 picture::LoadRequest request(const fs::path& path, std::uint32_t side = 128) {
     return {.path = path, .max_width = side, .max_height = side};
 }
@@ -458,21 +474,6 @@ TEST_CASE("helpers: load_picture goes where the loader says") {
 TEST_CASE("helpers: a picture goes to the engine that shows its type") {
     namespace engines = nordend::engines;
 
-    struct Back {
-        Back() = default;
-        Back(const Back&) = delete;
-        Back& operator=(const Back&) = delete;
-        Back(Back&&) = delete;
-        Back& operator=(Back&&) = delete;
-
-        ~Back() {  // what the other tests use: the image family in this process
-            picture::set_loader([](const picture::LoadRequest& r) { return image::load(r); });
-            picture::set_info_loader([](const fs::path& path, std::string_view /*mime*/) {
-                return image::read_photo_info(path);
-            });
-        }
-    };
-
     const Back back;
     const auto engine = [](const char* name, const char* program, const char* type, bool info) {
         engines::Family family;
@@ -513,6 +514,29 @@ TEST_CASE("helpers: a picture goes to the engine that shows its type") {
     CHECK(picture::load_photo_info(kData / "shot.jpg", "image/png").camera == "OM-1");
     CHECK(picture::load_photo_info(kData / "shot.jpg", "").camera == "OM-1");
     CHECK(picture::load_photo_info(kData / "shot.jpg", "image/heic").camera.empty());
+}
+
+TEST_CASE("helpers: an engine runs no more helpers than its manifest allows") {
+    namespace engines = nordend::engines;
+    const Back back;
+    engines::Registry registry;
+    REQUIRE(registry.add(
+        {.manifest = {.name = "one",
+                      .program = "one",
+                      .helpers = 1,
+                      .families = {{.name = "f", .thumbnails = true, .mime = {"image/png"}}}},
+         .program = NORDEND_FAKE_HELPER,
+         .manifest_path = {}}));
+    isolate::HelperOptions options = fake("slow");  // 300 ms a picture
+    options.max_helpers = 4;
+    options.timeout = std::chrono::seconds{5};
+    isolate::use_engines(registry, options);
+    const auto load = [] { return picture::load_picture(request(kData / "blocks.png")); };
+    const auto start = std::chrono::steady_clock::now();
+    auto other = std::async(std::launch::async, load);
+    CHECK(load().failure == Failure::none);
+    CHECK(other.get().failure == Failure::none);
+    CHECK(std::chrono::steady_clock::now() - start >= std::chrono::milliseconds{600});
 }
 
 TEST_CASE("helpers: the helper reads the same text as this process") {

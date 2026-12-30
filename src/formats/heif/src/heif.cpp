@@ -46,6 +46,8 @@ constexpr std::uint64_t kMaxPixels = image::DecodeOptions{}.max_pixels;
 constexpr std::uint64_t kMaxTilePixels = kMaxPixels + (kMaxPixels / 8);
 // Of the cage's 4 GiB: the rest is for the file, and the picture's copy on its way out.
 constexpr std::uint64_t kMaxMemory = std::uint64_t{2} << 30U;
+// Read whole into memory: far more than any photo takes.
+constexpr std::uint64_t kMaxFile = std::uint64_t{512} << 20U;
 constexpr std::size_t kMaxExif = std::size_t{1} << 20U;
 
 struct Photo {
@@ -67,7 +69,8 @@ Failure failure_of(const heif_error& error) {
     }
     if (error.code == heif_error_Unsupported_filetype ||
         error.code == heif_error_Unsupported_feature ||
-        error.subcode == heif_suberror_No_ftyp_box) {
+        error.subcode == heif_suberror_No_ftyp_box ||
+        error.subcode == heif_suberror_No_matching_decoder_installed) {
         return Failure::unknown_format;
     }
     return Failure::damaged;
@@ -79,6 +82,10 @@ Photo open(int fd) {
     const std::optional<image::detail::FdFile> file = image::detail::FdFile::of(fd);
     if (file && file->size() == 0) {
         photo.fail(Failure::damaged, "empty file");
+        return photo;
+    }
+    if (file && file->size() > kMaxFile) {
+        photo.fail(Failure::too_large, "file too large");
         return photo;
     }
     if (file) {
@@ -107,14 +114,49 @@ Photo open(int fd) {
     return photo;
 }
 
-// Whether any image of the file is HEVC; else they are taken for AV1.
-bool holds_hevc(const heif_context* context) {
-    std::vector<heif_item_id> items(
-        static_cast<std::size_t>(std::max(0, heif_context_get_number_of_items(context))));
-    heif_context_get_list_of_item_IDs(context, items.data(), static_cast<int>(items.size()));
-    return std::ranges::any_of(items, [&](heif_item_id item) {
-        return heif_item_get_item_type(context, item) == heif_fourcc('h', 'v', 'c', '1');
-    });
+// How the primary image is coded ("hvc1", "av01"...): a grid, or another image made of others, as
+// the first of them is.
+std::uint32_t codec_of(const Photo& photo) {
+    constexpr int kMostNested = 8;
+    const heif_context* const context = photo.context.get();
+    heif_item_id item = heif_image_handle_get_item_id(photo.primary.get());
+    for (int depth = 0; depth < kMostNested; ++depth) {
+        const std::uint32_t type = heif_item_get_item_type(context, item);
+        if (type != heif_fourcc('g', 'r', 'i', 'd') && type != heif_fourcc('i', 'o', 'v', 'l') &&
+            type != heif_fourcc('i', 'd', 'e', 'n')) {
+            return type;
+        }
+        std::optional<heif_item_id> part;
+        for (int i = 0; !part; ++i) {
+            std::uint32_t kind = 0;
+            heif_item_id* parts = nullptr;
+            const std::size_t count =
+                heif_context_get_item_references(context, item, i, &kind, &parts);
+            if (count > 0 && kind == heif_fourcc('d', 'i', 'm', 'g')) {
+                part = parts[0];
+            }
+            heif_release_item_references(context, &parts);
+            if (count == 0) {
+                return 0;
+            }
+        }
+        item = *part;
+    }
+    return 0;
+}
+
+// Colours that were multiplied by their alpha, divided by it again: picture::Image has them so.
+void make_straight(picture::Image& image) {
+    for (std::size_t at = 0; at < image.rgba.size(); at += 4) {
+        const std::uint32_t alpha = image.rgba[at + 3];
+        if (alpha == 0 || alpha == 255) {
+            continue;
+        }
+        for (std::size_t c = at; c < at + 3; ++c) {
+            image.rgba[c] = static_cast<std::uint8_t>(
+                std::min(255U, ((image.rgba[c] * 255U) + (alpha / 2U)) / alpha));
+        }
+    }
 }
 
 // The primary image's pixels, turned as the file says; empty with photo's failure set.
@@ -126,8 +168,11 @@ picture::Image decode(Photo& photo) {
         photo.fail(Failure::too_large, picture::kTooLarge);
         return {};
     }
-    const bool hevc = holds_hevc(photo.context.get());
-    if (heif_have_decoder_for_format(hevc ? heif_compression_HEVC : heif_compression_AV1) == 0) {
+    const std::uint32_t codec = codec_of(photo);
+    const bool hevc = codec == heif_fourcc('h', 'v', 'c', '1');
+    const bool av1 = codec == heif_fourcc('a', 'v', '0', '1');
+    if ((hevc && heif_have_decoder_for_format(heif_compression_HEVC) == 0) ||
+        (av1 && heif_have_decoder_for_format(heif_compression_AV1) == 0)) {
         photo.fail(hevc ? Failure::no_hevc_decoder : Failure::no_av1_decoder,
                    "libheif has no decoder for it");
         return {};
@@ -162,6 +207,9 @@ picture::Image decode(Photo& photo) {
     for (std::size_t y = 0; y < image.height; ++y) {
         std::copy_n(rows + (y * stride), row, image.rgba.data() + (y * row));
     }
+    if (heif_image_handle_is_premultiplied_alpha(photo.primary.get()) != 0) {
+        make_straight(image);
+    }
     return image;
 }
 
@@ -171,7 +219,10 @@ void load_decoders() {
     std::vector<std::filesystem::path> directories;
     const char* const* const known = heif_get_plugin_directories();
     for (const char* const* each = known; *each != nullptr; ++each) {
-        directories.emplace_back(*each);
+        // The working directory, which may be anyone's, is no place for plugins.
+        if (std::filesystem::path directory{*each}; directory.is_absolute()) {
+            directories.push_back(std::move(directory));
+        }
     }
     heif_free_plugin_directories(known);
     // Nowhere to look: heif_init would load every plugin it finds.

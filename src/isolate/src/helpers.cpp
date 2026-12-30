@@ -916,6 +916,8 @@ void use_engines(const engines::Registry& registry, HelperOptions options) {
         }
         HelperOptions own = options;
         own.program = engine.program;
+        own.max_helpers =
+            std::min(own.max_helpers, engine.manifest.helpers.value_or(own.max_helpers));
         started.emplace_back(&engine, std::make_shared<Helpers>(std::move(own)));
         return started.back().second;
     };

@@ -110,6 +110,8 @@ TEST_CASE("engines: the base engine shows what may_show listed before, text and 
     // HEIC and AVIF: the optional engine's.
     const engines::Engine& heif = registry->engines().back();
     CHECK(heif.manifest.program == "nordend-heif");
+    CHECK(heif.manifest.helpers == 4);
+    CHECK_FALSE(base.manifest.helpers.has_value());
     REQUIRE(heif.manifest.families.size() == 1);
     for (const std::string_view type : {"image/avif", "image/heif", "image/heic"}) {
         CAPTURE(type);
@@ -241,6 +243,11 @@ TEST_CASE("engines: a manifest Nordend cannot trust is refused, saying where") {
               .find("is not [a-z0-9-]") != std::string::npos);
     CHECK(refused("[engine]\nname = \"x\"\nprotocol = \"3\"\nprogram = \"p\"\n" + family)
               .find("whole number") != std::string::npos);
+    for (const char* helpers : {"0", "-1", "\"4\"", "1.5"}) {
+        CAPTURE(helpers);
+        CHECK(refused(std::string{kEngine} + "helpers = " + helpers + "\n" + family)
+                  .find("'helpers' must be a whole number, 1 or more") != std::string::npos);
+    }
     // Families: what they show, their types, booleans.
     CHECK(refused(manifest("[[family]]\nname = \"f\"\nshows = \"video\"\nmime = [\"a/b\"]\n"))
               .find("'shows' must be \"picture\", \"text\", \"archive\" or \"pdf\"") !=
