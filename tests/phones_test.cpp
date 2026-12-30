@@ -1466,6 +1466,7 @@ TEST_CASE("phones: presence polling, transient errors, unlock gating, return and
         std::condition_variable cv;
         bool hold{false};
         UsbPresence next{UsbPresence::present};
+        std::uint64_t answered{0};
 
         ~ProbeGate() {
             {
@@ -1481,9 +1482,21 @@ TEST_CASE("phones: presence polling, transient errors, unlock gating, return and
         [&](std::uint32_t /*bus*/, std::uint32_t /*dev*/) {
             std::unique_lock lock{gate.mu};
             gate.cv.wait(lock, [&] { return !gate.hold; });
+            ++gate.answered;
             return gate.next;
         },
         [&] { return fake_now; }, 30ms, 15ms);
+
+    // Switches the probe result and drains any in-flight probe that already read the old value.
+    const auto set_probe = [&](UsbPresence next) {
+        std::uint64_t pending = 0;
+        {
+            const std::scoped_lock lock{gate.mu};
+            gate.next = next;
+            pending = gate.answered;
+        }
+        REQUIRE(run_until(loop, [&] { return usb.probe_count() >= pending; }));
+    };
 
     bool gvfs_mounted = false;
     bool hang_unmount = false;
@@ -1594,17 +1607,12 @@ TEST_CASE("phones: presence polling, transient errors, unlock gating, return and
 
     // 3. Timeout and permission errors count as present (device stays).
     {
+        set_probe(classify_usb_probe_errno(ETIMEDOUT));
         const std::uint64_t before = usb.probe_count();
-        {
-            const std::scoped_lock lock{gate.mu};
-            gate.next = classify_usb_probe_errno(ETIMEDOUT);
-        }
         REQUIRE(run_until(loop, [&] { return usb.probe_count() >= before + 2; }));
-        {
-            const std::scoped_lock lock{gate.mu};
-            gate.next = classify_usb_probe_errno(EACCES);
-        }
-        REQUIRE(run_until(loop, [&] { return usb.probe_count() >= before + 4; }));
+        set_probe(classify_usb_probe_errno(EACCES));
+        const std::uint64_t mid = usb.probe_count();
+        REQUIRE(run_until(loop, [&] { return usb.probe_count() >= mid + 2; }));
         CHECK(usb.devices().size() == 1);
         CHECK(browser.columns().focused_folder()->path() == phone_mp);
     }
@@ -1612,16 +1620,16 @@ TEST_CASE("phones: presence polling, transient errors, unlock gating, return and
     // 4. Single transient absent error (and an early second absent before confirm_interval)
     // changes nothing; recovering to present clears the pending confirmation.
     {
+        set_probe(UsbPresence::absent);
         const std::uint64_t before = usb.probe_count();
-        {
-            const std::scoped_lock lock{gate.mu};
-            gate.next = UsbPresence::absent;
-        }
         // Press F5 to trigger immediate probe (1st absent at fake_now).
         nordend::ui::KeyEvent f5;
         f5.keysym = XKB_KEY_F5;
         browser.key(f5, Browser::Clock::now());
-        REQUIRE(run_until(loop, [&] { return usb.probe_count() >= before + 1; }));
+        REQUIRE(run_until(loop, [&] {
+            return usb.probe_count() >= before + 1 &&
+                   !browser.columns().focused_folder()->model().loading();
+        }));
         CHECK(usb.devices().size() == 1);
         CHECK(browser.columns().focused_folder()->path() == phone_mp);
         // Empty phone root must NOT flash "Unlock the phone…" when absent.
@@ -1635,12 +1643,10 @@ TEST_CASE("phones: presence polling, transient errors, unlock gating, return and
         CHECK(usb.devices().size() == 1);
 
         // Device recovers on the confirming probe after confirm_interval.
-        {
-            const std::scoped_lock lock{gate.mu};
-            gate.next = UsbPresence::present;
-        }
+        set_probe(UsbPresence::present);
+        const std::uint64_t recover_before = usb.probe_count();
         fake_now += 20ms;
-        REQUIRE(run_until(loop, [&] { return usb.probe_count() >= mid + 2; }));
+        REQUIRE(run_until(loop, [&] { return usb.probe_count() >= recover_before + 1; }));
         CHECK(usb.devices().size() == 1);
         CHECK(browser.columns().focused_folder()->path() == phone_mp);
     }
@@ -1662,11 +1668,8 @@ TEST_CASE("phones: presence polling, transient errors, unlock gating, return and
     // never block even when gvfs Unmount never replies.
     hang_unmount = true;
     {
+        set_probe(UsbPresence::absent);
         const std::uint64_t before = usb.probe_count();
-        {
-            const std::scoped_lock lock{gate.mu};
-            gate.next = UsbPresence::absent;
-        }
         CHECK(usb.probe_path(phone_mp));
         REQUIRE(run_until(loop, [&] { return usb.probe_count() >= before + 1; }));
         CHECK(usb.devices().size() == 1);
@@ -1690,10 +1693,7 @@ TEST_CASE("phones: presence polling, transient errors, unlock gating, return and
         CHECK(usb.devices().empty());
     }
     // Answers again -> udev event restores the row.
-    {
-        const std::scoped_lock lock{gate.mu};
-        gate.next = UsbPresence::present;
-    }
+    set_probe(UsbPresence::present);
     send_uevent(sock_pair[1], make_udev_uevent("change", "usb_device"));
     REQUIRE(run_until(loop, [&] { return usb.devices().size() == 1; }));
     CHECK(std::ranges::any_of(browser.sidebar().places(),
@@ -1704,20 +1704,14 @@ TEST_CASE("phones: presence polling, transient errors, unlock gating, return and
     hang_unmount = false;
     refresh_places();
     {
+        set_probe(UsbPresence::absent);
         const std::uint64_t before = usb.probe_count();
-        {
-            const std::scoped_lock lock{gate.mu};
-            gate.next = UsbPresence::absent;
-        }
         CHECK(usb.probe_path(phone_mp));
         REQUIRE(run_until(loop, [&] { return usb.probe_count() >= before + 1; }));
         fake_now += 20ms;
         REQUIRE(run_until(loop, [&] { return usb.devices().empty(); }));
     }
-    {
-        const std::scoped_lock lock{gate.mu};
-        gate.next = UsbPresence::present;
-    }
+    set_probe(UsbPresence::present);
     usb.recheck_gone();
     REQUIRE(run_until(loop, [&] { return usb.devices().size() == 1; }));
 
@@ -1726,11 +1720,8 @@ TEST_CASE("phones: presence polling, transient errors, unlock gating, return and
     gvfs_mounted = true;
     refresh_places();
     {
+        set_probe(UsbPresence::absent);
         const std::uint64_t before = usb.probe_count();
-        {
-            const std::scoped_lock lock{gate.mu};
-            gate.next = UsbPresence::absent;
-        }
         CHECK(usb.probe_path(phone_mp));
         REQUIRE(run_until(loop, [&] { return usb.probe_count() >= before + 1; }));
         fake_now += 20ms;
