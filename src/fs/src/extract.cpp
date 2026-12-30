@@ -846,6 +846,16 @@ private:
     // never over anything.
     void publish() {
         const std::size_t renamed = windows_names_ ? count_renamed() : 0;
+
+        struct Ready {
+            const Top* top{nullptr};
+            bool folder{false};
+            bool regular{false};
+        };
+
+        std::vector<Ready> ready;
+        ready.reserve(tops_.size());
+        bool any_regular = false;
         for (const Top& top : tops_) {
             struct stat info{};
             if (::fstatat(staging_.get(), top.out.c_str(), &info, AT_SYMLINK_NOFOLLOW) != 0) {
@@ -854,12 +864,27 @@ private:
                 }
                 continue;
             }
-            const bool folder = S_ISDIR(info.st_mode);
+            const bool regular = S_ISREG(info.st_mode);
+            any_regular = any_regular || regular;
+            ready.push_back({.top = &top, .folder = S_ISDIR(info.st_mode), .regular = regular});
+        }
+        // The sidecars there before anything is placed (TransferResult::strangers).
+        std::error_code unread;
+        std::vector<std::string> there_before;
+        if (any_regular) {
+            there_before = names_in(request_.destination, unread);
+            if (unread) {
+                there_before.clear();
+            }
+        }
+        const SidecarIndex sidecars_before{there_before};
+        for (const Ready& item : ready) {
+            const Top& top = *item.top;
             std::string name = top.out;
             bool placed = false;
             for (int attempt = 0; attempt < kMostNames && !placed; ++attempt) {
                 if (attempt > 0) {
-                    name = free_name(request_.destination, top.out, folder, {});
+                    name = free_name(request_.destination, top.out, item.folder, {});
                 }
                 const std::error_code error =
                     place_new_at(staging_.get(), top.out.c_str(), destination_.get(), name.c_str());
@@ -878,6 +903,15 @@ private:
                                                      ? request_.source / top.name
                                                      : request_.source,
                                          .to = request_.destination / name});
+                if (item.regular) {
+                    if (unread) {
+                        result_.no_undo = true;
+                    } else {
+                        for (const std::string& sidecar : sidecars_before.of(name)) {
+                            result_.strangers.push_back(request_.destination / sidecar);
+                        }
+                    }
+                }
             }
         }
         result_.renamed = result_.placed.empty() ? 0 : renamed;

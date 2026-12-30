@@ -38,6 +38,7 @@
 #include "nordend/fs/operations.hpp"
 #include "nordend/fs/origin.hpp"
 #include "nordend/fs/transfer.hpp"
+#include "nordend/fs/trash.hpp"
 #include "nordend/views/browser.hpp"
 #include "temp_dir.hpp"
 
@@ -1657,4 +1658,225 @@ TEST_CASE("extract: overlapping zip entries are refused and create nothing") {
     CHECK(result.placed.empty());
     CHECK(names_in(out).empty());
     CHECK(no_staging(out));
+}
+
+TEST_CASE("extract: undo leaves a pre-existing sidecar and removes one from the archive") {
+    TempDir dir;
+    nordend::fs::forget_archive_trees();
+    const nordend::fs::TrashSources before_trash = nordend::fs::trash_sources();
+
+    struct TrashSourcesGuard {
+        nordend::fs::TrashSources previous;
+
+        ~TrashSourcesGuard() { nordend::fs::set_trash_sources(previous); }
+    } const trash_guard{before_trash};
+
+    nordend::fs::set_trash_sources(
+        {.home = dir.path / "Trash", .tops = std::vector<fs::path>{}, .uid = ::geteuid()});
+
+    nordend::core::EventLoop loop;
+    nordend::core::WorkerPool pool{loop, 2};
+    nordend::fs::DirectoryWatcher watcher{loop};
+    nordend::views::Browser browser{loop,    pool,
+                                    watcher, nordend::fs::MimeDatabase::load(),
+                                    [] {},   [](nordend::ui::CursorShape /*shape*/) {}};
+    browser.set_home_trash(dir.path / "Trash");
+    const auto idle = [&] {
+        return run_until(loop,
+                         [&] { return !browser.loading() && browser.transfers_pending() == 0; });
+    };
+    const auto press = [&](xkb_keysym_t keysym, nordend::ui::Modifiers modifiers = {}) {
+        nordend::ui::KeyEvent event;
+        event.keysym = keysym;
+        event.modifiers = modifiers;
+        browser.key(event, nordend::views::Browser::Clock::now());
+    };
+
+    SUBCASE("Extract Here leaves pre-existing .xmp byte-for-byte on undo") {
+        const fs::path work = dir.path / "single";
+        fs::create_directories(work);
+        dir.write("single/IMG.jpg.xmp", "MY EDITS\n");
+        dir.write("single/one.tar", tar_member("IMG.jpg", "photo") + tar_end());
+
+        browser.extract_here(work / "one.tar");
+        REQUIRE(idle());
+        REQUIRE(fs::exists(work / "IMG.jpg"));
+
+        press(XKB_KEY_z, {.ctrl = true});
+        REQUIRE(idle());
+        CHECK_FALSE(fs::exists(work / "IMG.jpg"));
+        CHECK(fs::exists(work / "IMG.jpg.xmp"));
+        CHECK(read_file(work / "IMG.jpg.xmp") == "MY EDITS\n");
+    }
+
+    SUBCASE("Ctrl+C and Ctrl+V: archive .xmp is undone, pre-existing .xmp stays") {
+        const fs::path out_pair = dir.path / "pair_out";
+        const fs::path out_stranger = dir.path / "stranger_out";
+        fs::create_directories(out_pair);
+        fs::create_directories(out_stranger);
+        dir.write("pair.tar", tar_member("IMG.jpg", "photo") +
+                                  tar_member("IMG.jpg.xmp", "from archive") + tar_end());
+        dir.write("stranger_out/IMG.jpg.xmp", "USER XMP\n");
+
+        browser.go_to(dir.path / "pair.tar", "");
+        REQUIRE(idle());
+        press(XKB_KEY_a, {.ctrl = true});
+        press(XKB_KEY_c, {.ctrl = true});
+        browser.go_to(out_pair, "");
+        REQUIRE(idle());
+        press(XKB_KEY_v, {.ctrl = true});
+        REQUIRE(idle());
+        REQUIRE(fs::exists(out_pair / "IMG.jpg"));
+        REQUIRE(fs::exists(out_pair / "IMG.jpg.xmp"));
+
+        press(XKB_KEY_z, {.ctrl = true});
+        REQUIRE(idle());
+        CHECK_FALSE(fs::exists(out_pair / "IMG.jpg"));
+        CHECK_FALSE(fs::exists(out_pair / "IMG.jpg.xmp"));
+
+        browser.go_to(dir.path / "pair.tar", "IMG.jpg");
+        REQUIRE(idle());
+        press(XKB_KEY_c, {.ctrl = true});
+        browser.go_to(out_stranger, "");
+        REQUIRE(idle());
+        press(XKB_KEY_v, {.ctrl = true});
+        REQUIRE(idle());
+        REQUIRE(fs::exists(out_stranger / "IMG.jpg"));
+
+        press(XKB_KEY_z, {.ctrl = true});
+        REQUIRE(idle());
+        CHECK_FALSE(fs::exists(out_stranger / "IMG.jpg"));
+        CHECK(fs::exists(out_stranger / "IMG.jpg.xmp"));
+        CHECK(read_file(out_stranger / "IMG.jpg.xmp") == "USER XMP\n");
+    }
+
+    SUBCASE("colliding name checks sidecars under the final numbered name") {
+        const fs::path work = dir.path / "numbered";
+        fs::create_directories(work);
+        dir.write("numbered/IMG.jpg", "existing photo");
+        dir.write("numbered/IMG 2.jpg.xmp", "SECOND EDITS\n");
+        dir.write("numbered/one.tar", tar_member("IMG.jpg", "from archive") + tar_end());
+
+        browser.extract_here(work / "one.tar");
+        REQUIRE(idle());
+        REQUIRE(fs::exists(work / "IMG 2.jpg"));
+
+        press(XKB_KEY_z, {.ctrl = true});
+        REQUIRE(idle());
+        CHECK_FALSE(fs::exists(work / "IMG 2.jpg"));
+        CHECK(read_file(work / "IMG.jpg") == "existing photo");
+        CHECK(read_file(work / "IMG 2.jpg.xmp") == "SECOND EDITS\n");
+    }
+
+    SUBCASE("series: undo, redo, undo keeps pre-existing .xmp and cycles extracted ones") {
+        const fs::path work = dir.path / "series";
+        fs::create_directories(work);
+        dir.write("series/A.jpg.xmp", "MY EDITS\n");
+        dir.write("series/a.tar", tar_member("A.jpg", "photo a") + tar_end());
+        dir.write("series/b.tar", tar_member("B.jpg", "photo b") + tar_end());
+        dir.write("series/c.tar", tar_member("B.jpg.xmp", "archive b") + tar_end());
+
+        browser.extract_here({work / "a.tar", work / "b.tar", work / "c.tar"});
+        REQUIRE(idle());
+        REQUIRE(fs::exists(work / "A.jpg"));
+        REQUIRE(fs::exists(work / "B.jpg"));
+        REQUIRE(fs::exists(work / "B.jpg.xmp"));
+
+        press(XKB_KEY_z, {.ctrl = true});
+        REQUIRE(idle());
+        CHECK_FALSE(fs::exists(work / "A.jpg"));
+        CHECK_FALSE(fs::exists(work / "B.jpg"));
+        CHECK_FALSE(fs::exists(work / "B.jpg.xmp"));
+        CHECK(read_file(work / "A.jpg.xmp") == "MY EDITS\n");
+
+        press(XKB_KEY_z, {.ctrl = true, .shift = true});
+        REQUIRE(idle());
+        CHECK(read_file(work / "A.jpg") == "photo a");
+        CHECK(read_file(work / "B.jpg") == "photo b");
+        CHECK(read_file(work / "B.jpg.xmp") == "archive b");
+        CHECK(read_file(work / "A.jpg.xmp") == "MY EDITS\n");
+
+        press(XKB_KEY_z, {.ctrl = true});
+        REQUIRE(idle());
+        CHECK_FALSE(fs::exists(work / "A.jpg"));
+        CHECK_FALSE(fs::exists(work / "B.jpg"));
+        CHECK_FALSE(fs::exists(work / "B.jpg.xmp"));
+        CHECK(read_file(work / "A.jpg.xmp") == "MY EDITS\n");
+
+        const fs::path reverse = dir.path / "series_reverse";
+        fs::create_directories(reverse);
+        dir.write("series_reverse/xmp.tar", tar_member("C.jpg.xmp", "archive c") + tar_end());
+        dir.write("series_reverse/photo.tar", tar_member("C.jpg", "photo c") + tar_end());
+
+        browser.extract_here({reverse / "xmp.tar", reverse / "photo.tar"});
+        REQUIRE(idle());
+        REQUIRE(fs::exists(reverse / "C.jpg"));
+        REQUIRE(fs::exists(reverse / "C.jpg.xmp"));
+
+        press(XKB_KEY_z, {.ctrl = true});
+        REQUIRE(idle());
+        CHECK_FALSE(fs::exists(reverse / "C.jpg"));
+        CHECK_FALSE(fs::exists(reverse / "C.jpg.xmp"));
+
+        press(XKB_KEY_z, {.ctrl = true, .shift = true});
+        REQUIRE(idle());
+        CHECK(read_file(reverse / "C.jpg") == "photo c");
+        CHECK(read_file(reverse / "C.jpg.xmp") == "archive c");
+
+        press(XKB_KEY_z, {.ctrl = true});
+        REQUIRE(idle());
+        CHECK_FALSE(fs::exists(reverse / "C.jpg"));
+        CHECK_FALSE(fs::exists(reverse / "C.jpg.xmp"));
+    }
+
+    SUBCASE("unreadable destination disables undo for files, not for folder extraction") {
+        if (::geteuid() == 0) {
+            return;
+        }
+        const fs::path file_out = dir.path / "locked_file";
+        const fs::path folder_out = dir.path / "locked_folder";
+        fs::create_directories(file_out);
+        fs::create_directories(folder_out);
+        dir.write("one.tar", tar_member("IMG.jpg", "photo") + tar_end());
+        dir.write("two.tar", tar_member("a.txt", "1") + tar_member("b.txt", "2") + tar_end());
+
+        struct RestoreMode {
+            fs::path path;
+
+            ~RestoreMode() { static_cast<void>(::chmod(path.c_str(), 0755)); }
+        };
+
+        const auto run_locking = [&](const fs::path& archive, std::vector<std::string> names,
+                                     const fs::path& out, std::string into) {
+            const RestoreMode restore{out};
+            bool locked = false;
+            nordend::core::CancelToken token;
+            TransferCallbacks callbacks;
+            callbacks.progress = [&](const nordend::fs::TransferProgress& progress) {
+                if (!locked && progress.files_done > 0) {
+                    locked = ::chmod(out.c_str(), 0300) == 0;
+                }
+            };
+            const TransferResult result = run_extract({.kind = TransferKind::copy,
+                                                       .source = archive,
+                                                       .names = std::move(names),
+                                                       .destination = out,
+                                                       .force_copy = false,
+                                                       .extract_into = std::move(into),
+                                                       .from_archive = true},
+                                                      token, callbacks);
+            CHECK(locked);
+            return result;
+        };
+
+        const TransferResult file_result =
+            run_locking(dir.path / "one.tar", {"IMG.jpg"}, file_out, {});
+        CHECK(file_result.placed == std::vector<std::string>{"IMG.jpg"});
+        CHECK(file_result.no_undo);
+
+        const TransferResult folder_result =
+            run_locking(dir.path / "two.tar", {"a.txt", "b.txt"}, folder_out, "two");
+        CHECK(folder_result.placed == std::vector<std::string>{"two"});
+        CHECK_FALSE(folder_result.no_undo);
+    }
 }
