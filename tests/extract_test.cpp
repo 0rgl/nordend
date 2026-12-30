@@ -1140,6 +1140,49 @@ TEST_CASE("extract: Extract Here on several archives, collisions, errors and men
         CHECK_FALSE(fs::exists(single_big / "big.bin"));
         CHECK(browser.status_bar().message() == "Stopped: nothing extracted");
     }
+
+    SUBCASE("unsafe names left out are warned on Extract Here, not on Ctrl+C and Ctrl+V") {
+        const fs::path work = dir.path / "a" / "b" / "work";
+        const fs::path series_work = dir.path / "a" / "b" / "series";
+        const fs::path copy_out = dir.path / "a" / "b" / "copy_out";
+        fs::create_directories(work);
+        fs::create_directories(series_work);
+        fs::create_directories(copy_out);
+        const std::string mix = tar_member("dobry.txt", "ok") + tar_member("../../out.txt", "bad") +
+                                tar_member("/tmp/out.txt", "abs") + tar_end();
+        dir.write("a/b/work/mix.tar", mix);
+        dir.write("a/b/series/ok.tar", tar_member("ok.txt", "1") + tar_end());
+        dir.write("a/b/series/mix.tar", mix);
+
+        browser.extract_here(work / "mix.tar");
+        REQUIRE(idle());
+        CHECK(read_file(work / "mix" / "dobry.txt") == "ok");
+        CHECK(read_file(work / "mix" / "tmp" / "out.txt") == "abs");
+        CHECK_FALSE(fs::exists(work / "mix" / "out.txt"));
+        CHECK_FALSE(fs::exists(work / "out.txt"));
+        CHECK_FALSE(fs::exists(dir.path / "a" / "b" / "out.txt"));
+        CHECK_FALSE(fs::exists(dir.path / "a" / "out.txt"));
+        CHECK_FALSE(fs::exists(dir.path / "out.txt"));
+        CHECK(
+            browser.status_bar().message().contains("mix.tar: 1 entry with unsafe names left out"));
+
+        browser.extract_here({series_work / "ok.tar", series_work / "mix.tar"});
+        REQUIRE(idle());
+        CHECK(read_file(series_work / "ok.txt") == "1");
+        CHECK(read_file(series_work / "mix" / "dobry.txt") == "ok");
+        CHECK(read_file(series_work / "mix" / "tmp" / "out.txt") == "abs");
+        CHECK(browser.status_bar().message() == "mix.tar: 1 entry with unsafe names left out");
+
+        browser.go_to(work / "mix.tar", "dobry.txt");
+        REQUIRE(idle());
+        press(XKB_KEY_c, {.ctrl = true});
+        browser.go_to(copy_out, "");
+        REQUIRE(idle());
+        press(XKB_KEY_v, {.ctrl = true});
+        REQUIRE(idle());
+        CHECK(read_file(copy_out / "dobry.txt") == "ok");
+        CHECK_FALSE(browser.status_bar().message().contains("unsafe names"));
+    }
 }
 
 TEST_CASE("extract: an item is placed without replacing, with or without RENAME_NOREPLACE") {

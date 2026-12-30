@@ -327,6 +327,15 @@ public:
             result_.cancelled = true;
         } else {
             publish();
+            if (request_.whole_archive && tree_->left_out() > 0) {
+                const std::size_t out = tree_->left_out();
+                const std::string archive = where->archive.filename().string();
+                const std::string warning =
+                    core::trnf("{} entry with unsafe names left out",
+                               "{} entries with unsafe names left out", out, out);
+                result_.warnings.push_back(
+                    archive.empty() ? warning : std::format("{}: {}", archive, warning));
+            }
         }
         std::error_code ignored;
         std::filesystem::remove_all(request_.destination / staging_name_, ignored);
