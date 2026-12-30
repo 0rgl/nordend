@@ -791,9 +791,10 @@ public:
     static constexpr const char* kArchiveReadOnly =
         core::translatable("Nothing inside an archive can be changed");
 
-    // "Extract Here" on an archive: its entries into the archive's folder, inside a new folder
-    // named after it unless the archive holds one item only.
+    // "Extract Here" on one or more archives: each archive's entries into its folder, inside a new
+    // folder named after it unless it holds one item only.
     void extract_here(const std::filesystem::path& archive);
+    void extract_here(std::vector<std::filesystem::path> archives);
 
     // "Compress to .zip" / ".tar.gz": the selection (or the cursor's entry) into one archive next
     // to it, renamed at once when it arrives.
@@ -1028,7 +1029,7 @@ public:
 
     [[nodiscard]] const CutMarks& cut_marks() const noexcept { return cut_marks_; }
 
-    [[nodiscard]] std::size_t transfers_pending() const noexcept { return transfers_.pending(); }
+    [[nodiscard]] std::size_t transfers_pending() const noexcept;
 
     // See fs::TransferQueue::set_working_handler().
     void set_working_handler(std::function<void(bool working)> working) {
@@ -1327,8 +1328,8 @@ private:
     // Every transfer goes through here; batch 0: not recorded (a permanent delete).
     // empty_clipboard: another program's cut, read from the clipboard at that generation:
     // emptied once something arrived, unless it changed meanwhile.
-    void submit(fs::TransferRequest request, std::uint64_t batch,
-                std::optional<std::uint64_t> empty_clipboard = std::nullopt);
+    fs::TransferId submit(fs::TransferRequest request, std::uint64_t batch,
+                          std::optional<std::uint64_t> empty_clipboard = std::nullopt);
     // An operation done: what Ctrl+Z undoes now (or, for an undo, what Ctrl+Shift+Z redoes).
     void record(FileOperation operation, Purpose purpose, bool failed);
     // Remembers an operation of the user's for Ctrl+Z, also while an undo is on its way.
@@ -1366,7 +1367,10 @@ private:
     // A change of permissions done (the user's, an undo or a redo): recorded and said.
     void modes_done(const fs::ModeResult& result, Purpose purpose);
     void report_done(const fs::TransferRequest& request, const fs::TransferResult& result,
-                     Folder::PickClock::time_point submitted);
+                     Folder::PickClock::time_point submitted, bool select_arrived = true);
+    void select_arrived_in_active_tab(const std::filesystem::path& destination,
+                                      const std::vector<std::string>& placed,
+                                      Folder::PickClock::time_point since);
 
     // Thumbnails to drop from the cache: those of moved items' old places (and of what was in
     // them, for folders) and of what is gone. One pass at a time on a worker; the next ones wait,
@@ -1500,7 +1504,12 @@ private:
                        const fs::TransferResult& result);
     // For the operations card.
     void remember_finished(std::string title, const fs::TransferResult& result);
+    void push_recent_operation(FinishedOperation finished);
     void count_operation(const fs::TransferResult& result, bool was_active);
+    void flush_operations_done();
+    [[nodiscard]] std::size_t pending_extract_archives() const noexcept;
+    void extract_next(std::uint64_t batch_id);
+    void stop_extract_batch(std::uint64_t batch_id);
     void sync_operations();
     [[nodiscard]] std::string transfer_summary() const;
     void set_initial_transfer_detail(std::string text);
@@ -1940,6 +1949,24 @@ private:
     static constexpr std::size_t kMaxRecentOperations = 10;
     std::deque<FinishedOperation> recent_operations_;
 
+    struct ExtractSeries {
+        std::vector<std::filesystem::path> archives;
+        std::size_t next{0};
+        std::size_t extracted{0};
+        bool listing{false};
+        bool stopped{false};
+        bool submitted_any{false};
+        std::optional<fs::TransferId> current_transfer{};
+        core::CancelToken list_cancel{};
+        Folder::PickClock::time_point started{};
+        std::map<std::filesystem::path, std::vector<std::string>> arrived{};
+        std::vector<FinishedOperation> deferred_recent{};
+        std::vector<std::string> problems{};
+        bool any_error{false};
+
+        [[nodiscard]] bool many() const noexcept { return archives.size() > 1; }
+    };
+
     struct Batch {
         Purpose purpose{Purpose::user};
         FileOperation::Kind kind{FileOperation::Kind::copy};
@@ -1952,10 +1979,13 @@ private:
         std::vector<fs::KeptFile> kept{};
         std::vector<fs::ChangedName> changed_names{};
         std::size_t changed_names_lost{0};
+        std::optional<ExtractSeries> extract{};
         bool failed{false};   // something could not be done, or it was stopped
         bool no_undo{false};  // copied onto an rclone mount (TransferResult::no_undo)
         std::shared_ptr<fs::UndoBatch> undo{};  // of an undo or a redo
     };
+
+    void finish_batch(std::map<std::uint64_t, Batch>::iterator batch);
 
     std::map<std::uint64_t, Batch> batches_;
     std::uint64_t batch_ids_{0};

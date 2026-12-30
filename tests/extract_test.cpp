@@ -3,13 +3,16 @@
 #include "nordend/fs/extract.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <fcntl.h>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <sys/stat.h>
@@ -24,6 +27,7 @@
 
 #include <doctest/doctest.h>
 
+#include "in_process_lister.hpp"
 #include "nordend/archive/archive.hpp"
 #include "nordend/core/event_loop.hpp"
 #include "nordend/core/worker_pool.hpp"
@@ -467,6 +471,623 @@ TEST_CASE("extract: Ctrl+C inside an archive, Ctrl+V outside; Extract Here") {
         return fs::exists(dir.path / "notes.txt") && !browser.status_bar().transfer();
     }));
     CHECK(read_file(dir.path / "notes.txt") == "just one file\n");
+}
+
+TEST_CASE("extract: Extract Here on several archives, collisions, errors and menu") {
+    TempDir dir;
+    nordend::fs::forget_archive_trees();
+    nordend::core::EventLoop loop;
+    nordend::core::WorkerPool pool{loop, 2};
+    nordend::fs::DirectoryWatcher watcher{loop};
+    nordend::views::Browser browser{loop,    pool,
+                                    watcher, nordend::fs::MimeDatabase::load(),
+                                    [] {},   [](nordend::ui::CursorShape /*shape*/) {}};
+    browser.set_home_trash(dir.path / "Trash");
+    const auto idle = [&] {
+        return run_until(loop,
+                         [&] { return !browser.loading() && browser.transfers_pending() == 0; });
+    };
+    const auto press = [&](xkb_keysym_t keysym, nordend::ui::Modifiers modifiers = {}) {
+        nordend::ui::KeyEvent event;
+        event.keysym = keysym;
+        event.modifiers = modifiers;
+        browser.key(event, nordend::views::Browser::Clock::now());
+    };
+
+    SUBCASE("two archives: single-entry and multi-entry, one Ctrl+Z undoes both") {
+        const fs::path work = dir.path / "two";
+        fs::create_directories(work);
+        fs::copy_file(kArchives / "basic.zip", work / "basic.zip");
+        fs::copy_file(kArchives / "notes.txt.gz", work / "notes.txt.gz");
+
+        browser.extract_here({work / "basic.zip", work / "notes.txt.gz"});
+        REQUIRE(idle());
+        CHECK(names_in(work / "basic") == std::vector<std::string>{"a.txt", "città.txt", "docs"});
+        CHECK(read_file(work / "notes.txt") == "just one file\n");
+
+        press(XKB_KEY_z, {.ctrl = true});
+        REQUIRE(idle());
+        CHECK_FALSE(fs::exists(work / "basic"));
+        CHECK_FALSE(fs::exists(work / "notes.txt"));
+        CHECK(fs::exists(work / "basic.zip"));
+        CHECK(fs::exists(work / "notes.txt.gz"));
+    }
+
+    SUBCASE("a.zip and a.tar.gz: separate folders, nothing overwritten") {
+        const fs::path work = dir.path / "same_stem";
+        fs::create_directories(work);
+        fs::copy_file(kArchives / "basic.zip", work / "a.zip");
+        fs::copy_file(kArchives / "pax.tar.gz", work / "a.tar.gz");
+
+        browser.extract_here({work / "a.zip", work / "a.tar.gz"});
+        REQUIRE(idle());
+        CHECK(names_in(work / "a") == std::vector<std::string>{"a.txt", "città.txt", "docs"});
+        CHECK(names_in(work / "a 2") ==
+              std::vector<std::string>{"a.txt", "città.txt", "docs", "link-to-a"});
+        CHECK(fs::exists(work / "a.zip"));
+        CHECK(fs::exists(work / "a.tar.gz"));
+    }
+
+    SUBCASE("damaged archive in the middle: others extract, error visible at the end") {
+        const fs::path work = dir.path / "damaged";
+        fs::create_directories(work);
+        fs::copy_file(kArchives / "basic.zip", work / "basic.zip");
+        dir.write("damaged/broken.zip", "not a zip archive");
+        fs::copy_file(kArchives / "notes.txt.gz", work / "notes.txt.gz");
+
+        std::vector<nordend::views::Browser::OperationsDone> reported;
+        browser.set_operations_done_handler(
+            [&](const nordend::views::Browser::OperationsDone& done) { reported.push_back(done); });
+
+        browser.extract_here({work / "basic.zip", work / "broken.zip", work / "notes.txt.gz"});
+        REQUIRE(idle());
+        CHECK(names_in(work / "basic") == std::vector<std::string>{"a.txt", "città.txt", "docs"});
+        CHECK(read_file(work / "notes.txt") == "just one file\n");
+        CHECK(browser.status_bar().message().contains("broken.zip"));
+        REQUIRE(reported.size() == 1);
+        CHECK(reported.front().problems);
+        const auto& recent = browser.operations_panel().snapshot().recent;
+        CHECK(std::ranges::any_of(recent, [](const nordend::views::FinishedOperation& item) {
+            return item.error && item.title.contains("broken.zip");
+        }));
+
+        // An empty archive in the middle does not stop the rest either.
+        const fs::path empty_work = dir.path / "empty";
+        fs::create_directories(empty_work);
+        dir.write("empty/empty.tar", tar_end());
+        fs::copy_file(kArchives / "notes.txt.gz", empty_work / "notes.txt.gz");
+        browser.extract_here({empty_work / "empty.tar", empty_work / "notes.txt.gz"});
+        REQUIRE(idle());
+        CHECK(read_file(empty_work / "notes.txt") == "just one file\n");
+        CHECK(browser.status_bar().message().contains("empty.tar"));
+    }
+
+    SUBCASE("context menu: shown for all archives, omitted for mixed selection") {
+        const fs::path work = dir.path / "menu";
+        fs::create_directories(work);
+        fs::copy_file(kArchives / "basic.zip", work / "basic.zip");
+        fs::copy_file(kArchives / "notes.txt.gz", work / "notes.txt.gz");
+        dir.write("menu/plain.txt", "hello");
+        fs::create_directories(work / "dir.zip");
+
+        browser.open(work);
+        browser.set_mode(nordend::views::Browser::Mode::details);
+        REQUIRE(run_until(loop, [&] {
+            return browser.details().folder() && browser.details().folder()->path() == work &&
+                   !browser.details().folder()->model().loading() && !browser.loading();
+        }));
+        const auto select = [&](const std::vector<std::string>& names) {
+            const auto folder = browser.details().folder();
+            REQUIRE(folder != nullptr);
+            folder->set_cursor(std::nullopt);
+            for (const std::string& name : names) {
+                const auto& entries = folder->entries();
+                const auto it = std::ranges::find(entries, name, &nordend::fs::Entry::name);
+                REQUIRE(it != entries.end());
+                folder->set_cursor(static_cast<std::size_t>(it - entries.begin()),
+                                   nordend::views::SelectMode::toggle);
+            }
+        };
+        const auto has_extract = [&] {
+            browser.open_menu_from_keyboard();
+            REQUIRE(browser.context_menu().is_open());
+            const bool found = std::ranges::any_of(
+                browser.context_menu().items(),
+                [](const nordend::views::MenuItem& item) { return item.id == "extract"; });
+            browser.context_menu().close();
+            return found;
+        };
+
+        select({"basic.zip", "notes.txt.gz"});
+        CHECK(has_extract());
+
+        select({"basic.zip", "plain.txt"});
+        CHECK_FALSE(has_extract());
+
+        select({"basic.zip", "dir.zip"});
+        CHECK_FALSE(has_extract());
+    }
+
+    SUBCASE("truncated archive between good ones: final message names the archive") {
+        const fs::path work = dir.path / "truncated";
+        fs::create_directories(work);
+        fs::copy_file(kArchives / "basic.zip", work / "basic.zip");
+        std::string cut =
+            tar_member("ok.txt", "hello") + tar_member("half.txt", std::string(1024, 'x'));
+        cut.resize(cut.size() - 500);
+        dir.write("truncated/cut.tar", cut);
+        fs::copy_file(kArchives / "notes.txt.gz", work / "notes.txt.gz");
+
+        browser.extract_here({work / "basic.zip", work / "cut.tar", work / "notes.txt.gz"});
+        REQUIRE(idle());
+        CHECK(names_in(work / "basic") == std::vector<std::string>{"a.txt", "città.txt", "docs"});
+        CHECK(read_file(work / "ok.txt") == "hello");
+        CHECK(read_file(work / "notes.txt") == "just one file\n");
+        CHECK(browser.status_bar().message().starts_with("cut.tar:"));
+    }
+
+    SUBCASE("pasting from two folders keeps the last transfer's message") {
+        const fs::path real_first = dir.path / "paste_real_a";
+        const fs::path first = dir.path / "paste_a";
+        const fs::path second = dir.path / "paste_b";
+        const fs::path dest = dir.path / "paste_dest";
+        fs::create_directories(real_first);
+        fs::create_directory_symlink(real_first, first);  // separate request in by_disk()
+        fs::create_directories(second);
+        fs::create_directories(dest);
+        dir.write("paste_b/good.txt", "hello");
+
+        const std::vector<fs::path> paths{first / "missing.txt", second / "good.txt"};
+        const std::string uris = nordend::views::uri_list(paths);
+        browser.set_system_clipboard({
+            .offer = [](std::vector<nordend::views::SystemClipboard::Format>) {},
+            .clear = [] {},
+            .owned = [] { return false; },
+            .generation = [] { return std::uint64_t{1}; },
+            .types = [] { return std::vector<std::string>{"text/uri-list"}; },
+            .read = [uris](std::string /*type*/,
+                           nordend::views::SystemClipboard::Done done) { done(uris); },
+        });
+
+        browser.open(dest);
+        browser.set_mode(nordend::views::Browser::Mode::details);
+        REQUIRE(run_until(loop, [&] {
+            return browser.details().folder() && browser.details().folder()->path() == dest &&
+                   !browser.details().folder()->model().loading() && !browser.loading();
+        }));
+        browser.paste();
+        REQUIRE(idle());
+        CHECK(read_file(dest / "good.txt") == "hello");
+        CHECK(browser.operations_panel().snapshot().recent.size() == 2);
+        CHECK(browser.status_bar().message() == "Copied 1 file (5 bytes)");
+    }
+
+    SUBCASE("12 good and 2 unreadable archives: both failures stay in operations panel") {
+        const fs::path work = dir.path / "many";
+        fs::create_directories(work);
+        std::vector<fs::path> archives;
+        dir.write("many/bad1.zip", "not a zip archive");
+        archives.push_back(work / "bad1.zip");
+        for (int i = 0; i < 12; ++i) {
+            const fs::path tar = work / std::format("ok{:02}.tar", i);
+            dir.write(std::format("many/ok{:02}.tar", i),
+                      tar_member(std::format("f{:02}.txt", i), "x") + tar_end());
+            archives.push_back(tar);
+        }
+        dir.write("many/bad2.zip", "also broken");
+        archives.push_back(work / "bad2.zip");
+
+        browser.extract_here(std::move(archives));
+        REQUIRE(idle());
+        const auto& recent = browser.operations_panel().snapshot().recent;
+        CHECK(std::ranges::any_of(recent, [](const nordend::views::FinishedOperation& item) {
+            return item.error && item.title.contains("bad1.zip");
+        }));
+        CHECK(std::ranges::any_of(recent, [](const nordend::views::FinishedOperation& item) {
+            return item.error && item.title.contains("bad2.zip");
+        }));
+    }
+
+    struct ArchiveHooksGuard {
+        static nordend::archive::Read default_read(const fs::path& path,
+                                                   nordend::archive::Format format,
+                                                   const nordend::archive::Entry& entry, int out_fd,
+                                                   std::uint64_t max_bytes) {
+            const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+            if (fd < 0) {
+                return {.failure = nordend::archive::Failure::unreadable,
+                        .detail = "it could not be opened",
+                        .bytes = 0};
+            }
+            nordend::archive::Read read =
+                nordend::formats::archive::read_entry(fd, format, entry, out_fd, max_bytes);
+            ::close(fd);
+            return read;
+        }
+
+        ArchiveHooksGuard() = default;
+
+        ~ArchiveHooksGuard() {
+            nordend::archive::set_lister(list_in_process);
+            nordend::archive::set_entry_reader(default_read);
+        }
+
+        ArchiveHooksGuard(const ArchiveHooksGuard&) = delete;
+        ArchiveHooksGuard& operator=(const ArchiveHooksGuard&) = delete;
+    };
+
+    SUBCASE("three archives: all results selected; user selection made in flight stays") {
+        const fs::path work = dir.path / "select_all";
+        fs::create_directories(work);
+        fs::copy_file(kArchives / "basic.zip", work / "a.zip");
+        fs::copy_file(kArchives / "pax.tar.gz", work / "b.tar.gz");
+        fs::copy_file(kArchives / "notes.txt.gz", work / "notes.txt.gz");
+        dir.write("select_all/keep.txt", "keep");
+
+        browser.open(work);
+        browser.set_mode(nordend::views::Browser::Mode::details);
+        REQUIRE(run_until(loop, [&] {
+            return browser.details().folder() && browser.details().folder()->path() == work &&
+                   !browser.details().folder()->model().loading() && !browser.loading();
+        }));
+        const auto folder = browser.details().folder();
+        REQUIRE(folder != nullptr);
+
+        browser.extract_here({work / "a.zip", work / "b.tar.gz", work / "notes.txt.gz"});
+        REQUIRE(idle());
+        REQUIRE(run_until(loop, [&] {
+            return folder->selected_names() == std::vector<std::string>{"a", "b", "notes.txt"};
+        }));
+
+        // User picks something while extraction runs: that selection stays.
+        const fs::path work2 = dir.path / "select_kept";
+        fs::create_directories(work2);
+        fs::copy_file(kArchives / "basic.zip", work2 / "a.zip");
+        fs::copy_file(kArchives / "pax.tar.gz", work2 / "b.tar.gz");
+        fs::copy_file(kArchives / "notes.txt.gz", work2 / "notes.txt.gz");
+        dir.write("select_kept/keep.txt", "keep");
+
+        browser.open(work2);
+        REQUIRE(run_until(loop, [&] {
+            return browser.details().folder() && browser.details().folder()->path() == work2 &&
+                   !browser.details().folder()->model().loading() && !browser.loading();
+        }));
+        const auto folder2 = browser.details().folder();
+        REQUIRE(folder2 != nullptr);
+
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool entered = false;
+        bool release = false;
+        const ArchiveHooksGuard guard;
+        nordend::archive::set_lister([&](const fs::path& archive,
+                                         const nordend::archive::Limits& limits,
+                                         const nordend::archive::Stopped& stopped) {
+            if (archive == work2 / "a.zip") {
+                std::unique_lock lock{mutex};
+                entered = true;
+                cv.wait(lock, [&] { return release || (stopped && stopped()); });
+            }
+            return list_in_process(archive, limits, stopped);
+        });
+
+        browser.extract_here({work2 / "a.zip", work2 / "b.tar.gz", work2 / "notes.txt.gz"});
+        REQUIRE(run_until(loop, [&] {
+            const std::scoped_lock lock{mutex};
+            return entered;
+        }));
+        folder2->select_name("keep.txt");
+        {
+            const std::scoped_lock lock{mutex};
+            release = true;
+        }
+        cv.notify_all();
+        REQUIRE(idle());
+        REQUIRE(run_until(loop, [&] {
+            const auto& entries = folder2->entries();
+            return std::ranges::any_of(
+                entries, [](const nordend::fs::Entry& e) { return e.name == "notes.txt"; });
+        }));
+        CHECK(folder2->selected_names() == std::vector<std::string>{"keep.txt"});
+    }
+
+    SUBCASE("stopping during the second of three archives keeps the first and undoes it") {
+        const fs::path work = dir.path / "stop_second";
+        fs::create_directories(work);
+        fs::copy_file(kArchives / "basic.zip", work / "a.zip");
+        dir.write("stop_second/second.tar",
+                  tar_member("one.txt", "1") + tar_member("two.txt", "2") + tar_end());
+        fs::copy_file(kArchives / "notes.txt.gz", work / "notes.txt.gz");
+
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool reading_second = false;
+        bool release = false;
+        const ArchiveHooksGuard guard;
+        nordend::archive::set_entry_reader(
+            [&](const fs::path& path, nordend::archive::Format format,
+                const nordend::archive::Entry& entry, int out_fd, std::uint64_t max_bytes) {
+                if (path == work / "second.tar") {
+                    std::unique_lock lock{mutex};
+                    reading_second = true;
+                    cv.wait(lock, [&] { return release; });
+                }
+                return ArchiveHooksGuard::default_read(path, format, entry, out_fd, max_bytes);
+            });
+
+        browser.extract_here({work / "a.zip", work / "second.tar", work / "notes.txt.gz"});
+        REQUIRE(run_until(loop, [&] {
+            const std::scoped_lock lock{mutex};
+            return reading_second;
+        }));
+        press(XKB_KEY_Escape, {.shift = true});
+        {
+            const std::scoped_lock lock{mutex};
+            release = true;
+        }
+        cv.notify_all();
+        REQUIRE(idle());
+
+        CHECK(names_in(work / "a") == std::vector<std::string>{"a.txt", "città.txt", "docs"});
+        CHECK_FALSE(fs::exists(work / "second"));
+        CHECK_FALSE(fs::exists(work / "notes.txt"));
+        CHECK(no_staging(work));
+        CHECK(browser.status_bar().message() == "Stopped: 1 of 3 archives extracted");
+
+        press(XKB_KEY_z, {.ctrl = true});
+        REQUIRE(idle());
+        CHECK_FALSE(fs::exists(work / "a"));
+        CHECK(fs::exists(work / "a.zip"));
+        CHECK(fs::exists(work / "second.tar"));
+        CHECK(fs::exists(work / "notes.txt.gz"));
+    }
+
+    SUBCASE("stopping while listing extracts nothing and never starts the next archive") {
+        const fs::path work = dir.path / "stop_list";
+        fs::create_directories(work);
+        dir.write("stop_list/first.tar", tar_member("f1.txt", "1") + tar_end());
+        dir.write("stop_list/second.tar", tar_member("f2.txt", "2") + tar_end());
+
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool listing_first = false;
+        bool second_listed = false;
+        bool release = false;
+        bool saw_stopped = false;
+        const ArchiveHooksGuard guard;
+        nordend::archive::set_lister([&](const fs::path& archive,
+                                         const nordend::archive::Limits& limits,
+                                         const nordend::archive::Stopped& stopped) {
+            if (archive == work / "second.tar") {
+                const std::scoped_lock lock{mutex};
+                second_listed = true;
+            }
+            if (archive == work / "first.tar") {
+                std::unique_lock lock{mutex};
+                listing_first = true;
+                cv.wait(lock, [&] { return release || (stopped && stopped()); });
+                saw_stopped = stopped && stopped();
+                return nordend::archive::Listing{.format = nordend::archive::Format::unknown,
+                                                 .failure = nordend::archive::Failure::unreadable,
+                                                 .detail = "stopped",
+                                                 .entries = {}};
+            }
+            return list_in_process(archive, limits, stopped);
+        });
+
+        browser.extract_here({work / "first.tar", work / "second.tar"});
+        REQUIRE(browser.status_bar().transfer().has_value());
+        CHECK(browser.transfers_pending() == 2);
+        REQUIRE(run_until(loop, [&] {
+            const std::scoped_lock lock{mutex};
+            return listing_first;
+        }));
+        press(XKB_KEY_Escape, {.shift = true});
+        {
+            const std::scoped_lock lock{mutex};
+            release = true;
+        }
+        cv.notify_all();
+        REQUIRE(idle());
+
+        CHECK(saw_stopped);
+        CHECK_FALSE(second_listed);
+        CHECK_FALSE(fs::exists(work / "f1.txt"));
+        CHECK_FALSE(fs::exists(work / "f2.txt"));
+        CHECK(browser.status_bar().message() == "Stopped: nothing extracted");
+    }
+
+    SUBCASE("user operation queued during extraction still finishes when extraction stops") {
+        const fs::path work = dir.path / "stop_keep_user";
+        const fs::path src = dir.path / "user_src";
+        const fs::path dst = dir.path / "user_dst";
+        fs::create_directories(work);
+        fs::create_directories(src);
+        fs::create_directories(dst);
+        dir.write("stop_keep_user/first.tar",
+                  tar_member("a.txt", "1") + tar_member("b.txt", "2") + tar_end());
+        dir.write("stop_keep_user/second.tar", tar_member("c.txt", "3") + tar_end());
+        dir.write("user_src/keep.txt", "mine");
+
+        const std::vector<fs::path> copy_paths{src / "keep.txt"};
+        const std::string uris = nordend::views::uri_list(copy_paths);
+        browser.set_system_clipboard({
+            .offer = [](std::vector<nordend::views::SystemClipboard::Format>) {},
+            .clear = [] {},
+            .owned = [] { return false; },
+            .generation = [] { return std::uint64_t{1}; },
+            .types = [] { return std::vector<std::string>{"text/uri-list"}; },
+            .read = [uris](std::string /*type*/,
+                           nordend::views::SystemClipboard::Done done) { done(uris); },
+        });
+        browser.open(dst);
+        browser.set_mode(nordend::views::Browser::Mode::details);
+        REQUIRE(run_until(loop, [&] {
+            return browser.details().folder() && browser.details().folder()->path() == dst &&
+                   !browser.details().folder()->model().loading() && !browser.loading();
+        }));
+
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool reading_first = false;
+        bool release = false;
+        const ArchiveHooksGuard guard;
+        nordend::archive::set_entry_reader(
+            [&](const fs::path& path, nordend::archive::Format format,
+                const nordend::archive::Entry& entry, int out_fd, std::uint64_t max_bytes) {
+                if (path == work / "first.tar") {
+                    std::unique_lock lock{mutex};
+                    reading_first = true;
+                    cv.wait(lock, [&] { return release; });
+                }
+                return ArchiveHooksGuard::default_read(path, format, entry, out_fd, max_bytes);
+            });
+
+        browser.extract_here({work / "first.tar", work / "second.tar"});
+        REQUIRE(run_until(loop, [&] {
+            const std::scoped_lock lock{mutex};
+            return reading_first;
+        }));
+        browser.paste();
+        REQUIRE(run_until(loop, [&] { return browser.transfers_pending() == 3; }));
+        browser.cancel_transfer();
+        {
+            const std::scoped_lock lock{mutex};
+            release = true;
+        }
+        cv.notify_all();
+        REQUIRE(idle());
+
+        CHECK_FALSE(fs::exists(work / "first"));
+        CHECK_FALSE(fs::exists(work / "c.txt"));
+        CHECK(read_file(dst / "keep.txt") == "mine");
+    }
+
+    SUBCASE("extraction error at start + 12 good: error stays in panel and counts archives") {
+        const fs::path work = dir.path / "extract_err_many";
+        fs::create_directories(work);
+        std::vector<fs::path> archives;
+        // Two bad links in one archive produce two error lines but count as one archive.
+        dir.write("extract_err_many/bad_extract.tar",
+                  tar_member("top/", "", '5') + tar_member("top/a.txt", "ok") +
+                      tar_member("top/bad1", "", '2', "/etc/passwd") +
+                      tar_member("top/bad2", "", '2', "/etc/hosts") + tar_end());
+        archives.push_back(work / "bad_extract.tar");
+        dir.write("extract_err_many/bad_list.zip", "not a zip");
+        archives.push_back(work / "bad_list.zip");
+        for (int i = 0; i < 12; ++i) {
+            const fs::path tar = work / std::format("ok{:02}.tar", i);
+            dir.write(std::format("extract_err_many/ok{:02}.tar", i),
+                      tar_member(std::format("f{:02}.txt", i), "x") + tar_end());
+            archives.push_back(tar);
+        }
+
+        browser.extract_here(std::move(archives));
+        REQUIRE(idle());
+        CHECK(browser.status_bar().message().starts_with("bad_extract.tar:"));
+        CHECK(browser.status_bar().message().ends_with(" and 1 more"));
+        const auto& recent = browser.operations_panel().snapshot().recent;
+        CHECK(std::ranges::any_of(recent, [](const nordend::views::FinishedOperation& item) {
+            return item.error && item.title == "Extracting “bad_extract.tar”";
+        }));
+        CHECK(std::ranges::any_of(recent, [](const nordend::views::FinishedOperation& item) {
+            return item.error && item.title == "Extracting “bad_list.zip”";
+        }));
+    }
+
+    SUBCASE("archive modified before its turn extracts its new contents") {
+        const fs::path work = dir.path / "modified";
+        fs::create_directories(work);
+        dir.write("modified/first.tar", tar_member("a.txt", "first") + tar_end());
+        dir.write("modified/second.tar", tar_member("old.txt", "old") + tar_end());
+
+        bool replaced = false;
+        const ArchiveHooksGuard guard;
+        nordend::archive::set_entry_reader(
+            [&](const fs::path& path, nordend::archive::Format format,
+                const nordend::archive::Entry& entry, int out_fd, std::uint64_t max_bytes) {
+                if (path == work / "first.tar" && !replaced) {
+                    replaced = true;
+                    dir.write("modified/second.tar", tar_member("new1.txt", "one") +
+                                                         tar_member("new2.txt", "two") + tar_end());
+                }
+                return ArchiveHooksGuard::default_read(path, format, entry, out_fd, max_bytes);
+            });
+
+        browser.extract_here({work / "first.tar", work / "second.tar"});
+        REQUIRE(idle());
+        CHECK(read_file(work / "a.txt") == "first");
+        CHECK_FALSE(fs::exists(work / "old.txt"));
+        CHECK(names_in(work / "second") == std::vector<std::string>{"new1.txt", "new2.txt"});
+    }
+
+    SUBCASE("destroying Browser while listing the second archive cancels cleanly") {
+        const fs::path work = dir.path / "destroy_second";
+        fs::create_directories(work);
+        dir.write("destroy_second/first.tar", tar_member("a.txt", "first") + tar_end());
+        dir.write("destroy_second/second.tar", tar_member("b.txt", "second") + tar_end());
+
+        std::mutex mutex;
+        std::condition_variable cv;
+        std::atomic<bool> listing_second{false};
+        std::atomic<bool> lister_exited{false};
+        const ArchiveHooksGuard guard;
+        nordend::archive::set_lister([&](const fs::path& archive,
+                                         const nordend::archive::Limits& limits,
+                                         const nordend::archive::Stopped& stopped) {
+            if (archive == work / "second.tar") {
+                listing_second.store(true);
+                std::unique_lock lock{mutex};
+                while (!(stopped && stopped())) {
+                    cv.wait_for(lock, 1ms);
+                }
+                lister_exited.store(true);
+                return nordend::archive::Listing{.format = nordend::archive::Format::unknown,
+                                                 .failure = nordend::archive::Failure::unreadable,
+                                                 .detail = "stopped",
+                                                 .entries = {}};
+            }
+            return list_in_process(archive, limits, stopped);
+        });
+
+        {
+            nordend::views::Browser doomed{loop,    pool,
+                                           watcher, nordend::fs::MimeDatabase::load(),
+                                           [] {},   [](nordend::ui::CursorShape /*shape*/) {}};
+            doomed.set_home_trash(dir.path / "Trash");
+            doomed.extract_here({work / "first.tar", work / "second.tar"});
+            REQUIRE(run_until(loop, [&] { return listing_second.load(); }));
+        }
+        REQUIRE(run_until(loop, [&] { return lister_exited.load(); }));
+        CHECK(read_file(work / "a.txt") == "first");
+        CHECK_FALSE(fs::exists(work / "b.txt"));
+    }
+
+    SUBCASE("series starting with an unreadable archive does not inherit idle gap time") {
+        const fs::path work = dir.path / "timing";
+        fs::create_directories(work);
+        fs::copy_file(kArchives / "notes.txt.gz", work / "first.txt.gz");
+        dir.write("timing/broken.zip", "not a zip archive");
+        fs::copy_file(kArchives / "notes.txt.gz", work / "second.txt.gz");
+
+        std::vector<nordend::views::Browser::OperationsDone> reported;
+        browser.set_operations_done_handler(
+            [&](const nordend::views::Browser::OperationsDone& done) { reported.push_back(done); });
+
+        browser.extract_here(work / "first.txt.gz");
+        REQUIRE(idle());
+        REQUIRE(reported.size() == 1);
+
+        std::this_thread::sleep_for(20ms);
+
+        const auto before = std::chrono::steady_clock::now();
+        browser.extract_here({work / "broken.zip", work / "second.txt.gz"});
+        REQUIRE(idle());
+        const auto elapsed = std::chrono::steady_clock::now() - before;
+        REQUIRE(reported.size() == 2);
+        CHECK(reported.back().problems);
+        CHECK(reported.back().time <= elapsed);
+    }
 }
 
 TEST_CASE("extract: an item is placed without replacing, with or without RENAME_NOREPLACE") {

@@ -269,9 +269,11 @@ std::vector<PaletteItem> Browser::palette_items() {
         add("command:pause_transfer",
             transfers_.paused() ? core::tr("Resume the Transfer") : core::tr("Pause the Transfer"),
             "", [this] { toggle_pause_transfer(); });
+    }
+    if (transfers_pending() > 0) {
         command(Command::stop_transfer, "stop_transfer", core::tr("Stop the Transfer"));
     }
-    if (!pick_ || transfers_.pending() > 0 || !recent_operations_.empty()) {
+    if (!pick_ || transfers_pending() > 0 || !recent_operations_.empty()) {
         add("command:operations", core::tr("Operations Queue"), "", [this] { open_operations(); });
     }
     if (folder) {
