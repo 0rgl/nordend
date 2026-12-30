@@ -184,7 +184,9 @@ README's [What's next](../README.md#whats-next).
   saying which types it shows and what it gives back. Text files too are read in its cage, never
   by Nordend. Nordend reads them at start-up (about 0.05 ms) and asks them
   who shows a file; a broken manifest or a missing program is skipped with a warning, and the
-  files it would show get the information card. `nordend --about` lists the engines found.
+  files it would show get the information card. A picture goes to the engine whose manifest lists
+  its type, or to the first engine that shows pictures when none does, so another engine can add
+  formats beside the base one. `nordend --about` lists the engines found.
 - **Plain reasons:** a file that cannot be shown says why in one sentence, the same in Quick Look
   and everywhere else: not a kind Nordend shows, no readable preview in a raw file, too large,
   damaged, or unreadable.
@@ -267,6 +269,10 @@ README's [What's next](../README.md#whats-next).
   PDF version, encryption state and size) read by Nordend's own bounded PDF reader inside the caged
   `nordend-preview` helper (zero external PDF libraries, no page rendering; encrypted files are
   flagged without attempting decryption, and damaged or non-PDF files state the reason plainly).
+  **Fonts** (`.ttf`, `.otf`) open as a specimen: the alphabet, the digits and a large sample, with
+  the font's name, style and version in the caption. A font without Latin letters shows its first
+  glyphs. `nordend-preview` reads them with FreeType inside its cage, up to 16 MiB; Nordend itself
+  gets only the picture and the caption.
 - **The info pane** beside every view shows the preview and what the file is: size, pixel size,
   dates (including the birth time), type, for photos the shot itself (camera, lens, exposure,
   aperture, ISO, focal length, when), and for PDF files a **DOCUMENT** section (pages, title,

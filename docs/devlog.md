@@ -4,6 +4,29 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-30 — Font previews and engines chosen by type
+
+**Done**
+- Quick Look shows a specimen of TTF and OTF files, by yugaaank (#349, for #307). FreeType runs only
+  in `nordend-preview`; the engine protocol is 11.
+- A picture's engine is chosen by the file's type, by novakr12 (#362, for #358). This is the first
+  step to HEIC and AVIF in an engine of their own.
+- The two new messages in all eight languages.
+
+**Measured**
+- 526 of the 527 fonts of a Fedora system gave a specimen, usually in about 2 ms. The one left has
+  only colour glyphs.
+- With FreeType the helper starts 0.25 ms later and takes 0.1 MB more memory of its own.
+- Thumbnails in the grid, from the start to all visible ones: 66 ms for 500 small pictures, 42 ms
+  for 60 photos of 12 MP with an EXIF thumbnail, 566 ms for 60 without one. From the cache it is 43,
+  31 and 30 ms. The slow case is the decoding of whole JPEGs, so nothing changes here for now.
+
+**Open**
+- The limits on helpers and on large files count for each engine. To look at again when there is a
+  second one.
+
+---
+
 ## 2026-12-30 — The startup folder read while the window is being made
 
 **Done**
