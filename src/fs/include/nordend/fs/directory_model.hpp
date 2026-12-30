@@ -105,6 +105,9 @@ public:
 
     [[nodiscard]] bool loading() const noexcept { return loading_; }
 
+    // True when inotify is watching this directory for live updates.
+    [[nodiscard]] bool watching() const noexcept { return watching_; }
+
     // Counts the changes notified: a new value means the listing changed (or was replaced).
     [[nodiscard]] std::uint64_t revision() const noexcept { return revision_; }
 
@@ -212,6 +215,7 @@ private:
     Listing listing_;
     std::error_code error_;
     bool loading_{false};
+    bool watching_{false};
     bool writable_{true};
     bool phone_{false};
     bool phone_root_{false};

@@ -1,6 +1,7 @@
 // The sleep lock held while transfers run and the notification after them: a private dbus-daemon
 // with a logind and a notification server of our own, never the system's.
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <condition_variable>
@@ -213,6 +214,7 @@ struct Notified {
     std::string icon;
     std::string summary;
     std::string body;
+    std::vector<std::string> actions;
     std::map<std::string, std::string> hints;
     std::int32_t timeout{0};
 };
@@ -252,7 +254,38 @@ public:
 
     [[nodiscard]] const std::vector<Notified>& shown() const { return shown_; }
 
+    void emit_activation_token(std::uint32_t id, std::string_view token) {
+        dbus::Writer body;
+        REQUIRE(body.uint32(id).has_value());
+        REQUIRE(body.string(token).has_value());
+        emit_signal("ActivationToken", body);
+    }
+
+    void emit_action_invoked(std::uint32_t id, std::string_view action) {
+        dbus::Writer body;
+        REQUIRE(body.uint32(id).has_value());
+        REQUIRE(body.string(action).has_value());
+        emit_signal("ActionInvoked", body);
+    }
+
+    void emit_closed(std::uint32_t id, std::uint32_t reason = 2) {
+        dbus::Writer body;
+        REQUIRE(body.uint32(id).has_value());
+        REQUIRE(body.uint32(reason).has_value());
+        emit_signal("NotificationClosed", body);
+    }
+
 private:
+    void emit_signal(std::string_view member, const dbus::Writer& body) {
+        dbus::Header header{};
+        header.type = dbus::MessageType::signal;
+        header.path = "/org/freedesktop/Notifications";
+        header.interface = "org.freedesktop.Notifications";
+        header.member = member;
+        REQUIRE(connection_->send(header, body).has_value());
+        bus_->sync();
+    }
+
     void notify(const dbus::ReceivedMessage& message, dbus::MethodReply reply) {
         dbus::Reader reader = message.reader();
         Notified got;
@@ -262,7 +295,9 @@ private:
         got.summary = std::string{reader.string().value()};
         got.body = std::string{reader.string().value()};
         REQUIRE(reader.enter_array().has_value());
-        CHECK(reader.at_end());
+        while (!reader.at_end()) {
+            got.actions.emplace_back(reader.string().value());
+        }
         REQUIRE(reader.leave().has_value());
         REQUIRE(dbus::read_properties(
                     reader,
@@ -690,6 +725,7 @@ TEST_CASE("notifications: shown over one connection, kept until closed") {
             CHECK(first.icon == "nordend");
             CHECK(first.summary == "Done");
             CHECK(first.body.empty());
+            CHECK(first.actions.empty());
             CHECK(first.timeout == -1);
             CHECK(first.hints ==
                   std::map<std::string, std::string>{{"category", "transfer.complete"},
@@ -715,7 +751,120 @@ TEST_CASE("notifications: shown over one connection, kept until closed") {
             server_loop.post([&] { server_loop.quit(0); });
             serving.join();
             CHECK(server.shown().size() == 1);
+            CHECK(server.shown().front().actions.empty());
             CHECK_FALSE(notifier.connected());
+        }
+
+        SUBCASE("action in Notify, click with and without token") {
+            FakeNotifications server{loop, address};
+            Notifier notifier{loop, address};
+            std::vector<std::string> clicked;
+            notifier.show({.summary = "Done", .body = {}},
+                          [&](const std::string& token) { clicked.push_back(token); });
+            REQUIRE(run_until(loop, [&] { return server.shown().size() == 1; }));
+            CHECK(server.shown().front().actions == std::vector<std::string>{"default", "Show"});
+
+            server.emit_action_invoked(1, "default");
+            REQUIRE(run_until(loop, [&] { return clicked.size() == 1; }));
+            CHECK(clicked.back().empty());
+
+            server.emit_activation_token(1, "tok-42");
+            server.emit_action_invoked(1, "default");
+            REQUIRE(run_until(loop, [&] { return clicked.size() == 2; }));
+            CHECK(clicked.back() == "tok-42");
+
+            server.emit_activation_token(1, std::string(2048, 'x'));
+            server.emit_action_invoked(1, "default");
+            REQUIRE(run_until(loop, [&] { return clicked.size() == 3; }));
+            CHECK(clicked.back().empty());
+        }
+
+        SUBCASE("foreign id, other key, foreign sender and closed notification do nothing") {
+            FakeNotifications server{loop, address};
+            Notifier notifier{loop, address};
+            std::vector<std::string> clicked;
+            notifier.show({.summary = "Done", .body = {}},
+                          [&](const std::string& token) { clicked.push_back(token); });
+            REQUIRE(run_until(loop, [&] { return server.shown().size() == 1; }));
+            run_for(loop, 10ms);
+
+            server.emit_activation_token(99, "wrong-id");
+            server.emit_action_invoked(99, "default");
+            server.emit_action_invoked(1, "open");
+
+            auto stranger_conn = dbus::Connection::connect(address);
+            REQUIRE(stranger_conn.has_value());
+            DbusLoop stranger_bus{loop, **stranger_conn, "stranger"};
+            REQUIRE(run_until(loop, [&] { return (*stranger_conn)->ready(); }));
+            {
+                dbus::Writer body;
+                REQUIRE(body.uint32(1).has_value());
+                REQUIRE(body.string("default").has_value());
+                dbus::Header header{};
+                header.type = dbus::MessageType::signal;
+                header.path = "/org/freedesktop/Notifications";
+                header.interface = "org.freedesktop.Notifications";
+                header.member = "ActionInvoked";
+                REQUIRE((*stranger_conn)->send(header, body).has_value());
+                stranger_bus.sync();
+            }
+            run_for(loop, 30ms);
+            CHECK(clicked.empty());
+
+            server.emit_closed(1);
+            run_for(loop, 10ms);
+            server.emit_action_invoked(1, "default");
+            run_for(loop, 30ms);
+            CHECK(clicked.empty());
+
+            notifier.show({.summary = "Second", .body = {}},
+                          [&](const std::string& token) { clicked.push_back(token); });
+            REQUIRE(run_until(loop, [&] { return server.shown().size() == 2; }));
+            run_for(loop, 10ms);
+            notifier.close();
+            server.emit_action_invoked(2, "default");
+            run_for(loop, 30ms);
+            CHECK(clicked.empty());
+        }
+
+        SUBCASE("restarted server cannot trigger an old notification id") {
+            std::optional<FakeNotifications> server;
+            server.emplace(loop, address);
+            Notifier notifier{loop, address};
+            std::vector<std::string> clicked;
+            notifier.show({.summary = "Old", .body = {}},
+                          [&](const std::string& token) { clicked.push_back(token); });
+            REQUIRE(run_until(loop, [&] { return server->shown().size() == 1; }));
+            run_for(loop, 10ms);
+
+            server.reset();
+            server.emplace(loop, address);
+            server->emit_action_invoked(1, "default");
+            run_for(loop, 30ms);
+            CHECK(clicked.empty());
+
+            notifier.show({.summary = "New", .body = {}},
+                          [&](const std::string& token) { clicked.push_back(token); });
+            REQUIRE(run_until(loop, [&] { return server->shown().size() == 1; }));
+            server->emit_action_invoked(1, "default");
+            REQUIRE(run_until(loop, [&] { return clicked.size() == 1; }));
+        }
+
+        SUBCASE("close_after keeps the connection open for an in-flight click") {
+            FakeNotifications server{loop, address};
+            Notifier notifier{loop, address};
+            std::vector<std::string> clicked;
+            notifier.show({.summary = "Done", .body = {}},
+                          [&](const std::string& token) { clicked.push_back(token); });
+            REQUIRE(run_until(loop, [&] { return server.shown().size() == 1; }));
+            run_for(loop, 10ms);
+
+            notifier.close_after(80ms);
+            server.emit_activation_token(1, "late-tok");
+            server.emit_action_invoked(1, "default");
+            REQUIRE(run_until(loop, [&] { return clicked.size() == 1; }));
+            CHECK(clicked.front() == "late-tok");
+            CHECK(run_until(loop, [&] { return !notifier.connected(); }));
         }
 
         SUBCASE("a server that does not answer holds the end up only for the time given") {
@@ -795,6 +944,404 @@ TEST_CASE("browser: operations are reported when the last one is done, unless ca
         CHECK(reported.front().count == 2);
         CHECK_FALSE(reported.front().problems);
         CHECK(reported.front().time >= 30ms);
+        REQUIRE(reported.front().result.has_value());
+        CHECK(reported.front().result->folder == to);
+        CHECK(reported.front().result->names == std::vector<std::string>{"a 2.txt", "b.txt"});
+    }
+
+    SUBCASE("copy, compress, extract and trash report the right destination") {
+        copy("b.txt");
+        REQUIRE(run_until(loop, idle));
+        REQUIRE(reported.size() == 1);
+        REQUIRE(reported.back().result.has_value());
+        CHECK(reported.back().result->folder == to);
+        CHECK(reported.back().result->names == std::vector<std::string>{"b.txt"});
+        CHECK_FALSE(reported.back().quitting);
+
+        show(from);
+        browser.details().folder()->select_name("b.txt");
+        browser.compress(false);
+        REQUIRE(run_until(loop, [&] { return reported.size() == 2 && idle(); }));
+        REQUIRE(reported.back().result.has_value());
+        CHECK(reported.back().result->folder == from);
+        CHECK(reported.back().result->names == std::vector<std::string>{"b.zip"});
+        nordend::ui::KeyEvent escape;
+        escape.keysym = XKB_KEY_Escape;
+        browser.key(escape, Browser::Clock::now());
+
+        const fs::path unpack = dir.path / "unpack";
+        fs::create_directories(unpack);
+        fs::rename(from / "b.zip", unpack / "b.zip");
+        browser.extract_here(unpack / "b.zip");
+        REQUIRE(run_until(loop, [&] { return reported.size() == 3 && idle(); }));
+        REQUIRE(reported.back().result.has_value());
+        CHECK(reported.back().result->folder == unpack);
+        CHECK(reported.back().result->names == std::vector<std::string>{"b.txt"});
+
+        show(to);
+        browser.details().folder()->select_name("b.txt");
+        nordend::ui::KeyEvent del;
+        del.keysym = XKB_KEY_Delete;
+        CHECK(browser.key(del, Browser::Clock::now()));
+        REQUIRE(run_until(loop, [&] { return reported.size() == 4 && idle(); }));
+        CHECK_FALSE(reported.back().result.has_value());
+    }
+
+    SUBCASE("show_operation_result reuses open tab, respects selection and keeps dialogs open") {
+        copy("b.txt");
+        REQUIRE(run_until(loop, idle));
+        REQUIRE(reported.size() == 1);
+        REQUIRE(reported.back().result.has_value());
+        const Browser::OperationsDone::Result copied = *reported.back().result;
+
+        browser.open_tab(from, true);
+        REQUIRE(run_until(loop, [&] {
+            return browser.details().folder() && browser.details().folder()->path() == from &&
+                   !browser.details().folder()->model().loading();
+        }));
+        browser.close_tab(0);
+        REQUIRE(browser.tab_count() == 1);
+
+        browser.show_operation_result(copied);
+        REQUIRE(run_until(loop, [&] {
+            return browser.details().folder() && browser.details().folder()->path() == to &&
+                   !browser.details().folder()->model().loading();
+        }));
+        CHECK(browser.tab_count() == 2);
+        CHECK(browser.details().folder()->selected_names() == std::vector<std::string>{"b.txt"});
+
+        browser.select_tab(0);
+        browser.show_operation_result(copied);
+        REQUIRE(run_until(loop, [&] {
+            return browser.details().folder() && browser.details().folder()->path() == to;
+        }));
+        CHECK(browser.tab_count() == 2);
+        CHECK(browser.details().folder()->selected_names() == std::vector<std::string>{"b.txt"});
+
+        browser.details().folder()->select_name("a.txt");
+        browser.select_tab(0);
+        browser.show_operation_result(copied);
+        REQUIRE(run_until(loop, [&] {
+            return browser.details().folder() && browser.details().folder()->path() == to;
+        }));
+        CHECK(browser.details().folder()->selected_names() == std::vector<std::string>{"a.txt"});
+
+        nordend::ui::KeyEvent shift_del;
+        shift_del.keysym = XKB_KEY_Delete;
+        shift_del.modifiers.shift = true;
+        CHECK(browser.key(shift_del, Browser::Clock::now()));
+        REQUIRE(browser.confirm_dialog().is_open());
+        browser.select_tab(0);
+        browser.show_operation_result(copied);
+        REQUIRE(run_until(loop, [&] {
+            return browser.details().folder() && browser.details().folder()->path() == to;
+        }));
+        CHECK(browser.confirm_dialog().is_open());
+        CHECK(fs::exists(to / "a.txt"));
+
+        browser.show_operation_result(
+            {.folder = dir.path / "gone", .names = {"x.txt"}, .started = {}});
+        REQUIRE(run_until(loop, [&] { return browser.status_bar().message().contains("gone"); }));
+        CHECK(browser.tab_count() == 2);
+    }
+
+    SUBCASE("refused operation does not replace an earlier result") {
+        const fs::path sub = from / "sub";
+        const fs::path inside = sub / "inside";
+        fs::create_directories(inside);
+
+        copy("a.txt");  // waits for conflict answer
+        REQUIRE(run_until(loop, [&] { return browser.conflict_dialog().is_open(); }));
+        show(from);
+        browser.details().folder()->select_name("sub");
+        browser.take_selection(false);
+        show(inside);
+        browser.paste();  // refused: copying sub into itself
+
+        nordend::ui::KeyEvent enter;
+        enter.keysym = XKB_KEY_Return;
+        CHECK(browser.key(enter, Browser::Clock::now()));
+        REQUIRE(run_until(loop, idle));
+        REQUIRE(reported.size() == 1);
+        CHECK(reported.front().count == 2);
+        CHECK(reported.front().problems);
+        REQUIRE(reported.front().result.has_value());
+        CHECK(reported.front().result->folder == to);
+        CHECK(reported.front().result->names == std::vector<std::string>{"a 2.txt"});
+    }
+
+    SUBCASE("renamed item before click leaves selection alone and ignores a later file") {
+        copy("b.txt");
+        REQUIRE(run_until(loop, idle));
+        REQUIRE(reported.size() == 1);
+        REQUIRE(reported.back().result.has_value());
+
+        fs::rename(to / "b.txt", to / "renamed.txt");
+        REQUIRE(run_until(loop, [&] {
+            const auto& entries = browser.details().folder()->entries();
+            return std::ranges::any_of(entries,
+                                       [](const auto& e) { return e.name == "renamed.txt"; }) &&
+                   std::ranges::none_of(entries, [](const auto& e) { return e.name == "b.txt"; });
+        }));
+        browser.details().folder()->select_name("a.txt");
+        const Browser::OperationsDone::Result stale{
+            .folder = to,
+            .names = {"b.txt"},
+            .started = nordend::views::Folder::PickClock::now(),
+        };
+
+        browser.open_tab(from, true);
+        REQUIRE(run_until(loop, [&] {
+            return browser.details().folder() && browser.details().folder()->path() == from &&
+                   !browser.details().folder()->model().loading();
+        }));
+        browser.show_operation_result(stale);
+        REQUIRE(run_until(loop, [&] {
+            return browser.details().folder() && browser.details().folder()->path() == to;
+        }));
+        CHECK(browser.details().folder()->selected_names() == std::vector<std::string>{"a.txt"});
+
+        std::ofstream{to / "b.txt"} << "later";
+        REQUIRE(run_until(loop, [&] {
+            const auto& entries = browser.details().folder()->entries();
+            return std::ranges::any_of(entries, [](const auto& e) { return e.name == "b.txt"; });
+        }));
+        CHECK_FALSE(browser.details().folder()->is_selected("b.txt"));
+        CHECK(browser.details().folder()->selected_names() == std::vector<std::string>{"a.txt"});
+
+        // Same for a freshly opened tab whose listing loads after the click.
+        browser.select_tab(1);
+        browser.close_tab(0);
+        fs::remove(to / "b.txt");
+        browser.show_operation_result(stale);
+        REQUIRE(run_until(loop, [&] {
+            return browser.details().folder() && browser.details().folder()->path() == to &&
+                   !browser.details().folder()->model().loading();
+        }));
+        CHECK(browser.details().folder()->selected_names().empty());
+        CHECK_FALSE(browser.details().folder()->is_selected("b.txt"));
+
+        std::ofstream{to / "b.txt"} << "later2";
+        REQUIRE(run_until(loop, [&] {
+            const auto& entries = browser.details().folder()->entries();
+            return std::ranges::any_of(entries, [](const auto& e) { return e.name == "b.txt"; });
+        }));
+        CHECK_FALSE(browser.details().folder()->is_selected("b.txt"));
+        CHECK(browser.details().folder()->selected_names().empty());
+    }
+
+    SUBCASE("stale probe is dropped when the user navigates, and the latest click wins") {
+        const fs::path other = dir.path / "other";
+        fs::create_directories(other);
+        std::ofstream{other / "c.txt"} << "other";
+        show(from);
+
+        struct Gate {
+            std::mutex mutex;
+            std::condition_variable cv;
+            bool entered{false};
+            bool open{false};
+        };
+
+        const auto hold_lane = [&](const fs::path& path) {
+            auto gate = std::make_shared<Gate>();
+            watcher.probe(
+                path,
+                [gate](const nordend::core::CancelToken& /*token*/) {
+                    std::unique_lock lock{gate->mutex};
+                    gate->entered = true;
+                    gate->cv.notify_all();
+                    gate->cv.wait(lock, [&] { return gate->open; });
+                    return 0;
+                },
+                [](int) {});
+            std::unique_lock lock{gate->mutex};
+            gate->cv.wait(lock, [&] { return gate->entered; });
+            return gate;
+        };
+        const auto release = [](const std::shared_ptr<Gate>& gate) {
+            {
+                const std::scoped_lock lock{gate->mutex};
+                gate->open = true;
+            }
+            gate->cv.notify_all();
+        };
+
+        // User changes folder while the probe is waiting: the late reply does not switch tabs.
+        auto gate = hold_lane(to);
+        browser.show_operation_result({.folder = to, .names = {"a.txt"}, .started = {}});
+        browser.open(other);
+        release(gate);
+        REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+        run_for(loop, 20ms);
+        CHECK(browser.details().folder()->path() == other);
+        CHECK(browser.tab_count() == 1);
+
+        // Two clicks while the probe is held: only the second one takes effect.
+        show(from);
+        gate = hold_lane(to);
+        browser.show_operation_result({.folder = to, .names = {"a.txt"}, .started = {}});
+        browser.show_operation_result({.folder = other, .names = {"c.txt"}, .started = {}});
+        release(gate);
+        REQUIRE(run_until(loop, [&] {
+            return browser.details().folder() && browser.details().folder()->path() == other &&
+                   !browser.details().folder()->model().loading() && !browser.loading();
+        }));
+        run_for(loop, 20ms);
+        CHECK(browser.details().folder()->path() == other);
+        CHECK(browser.details().folder()->selected_names() == std::vector<std::string>{"c.txt"});
+        CHECK(browser.tab_count() == 2);
+
+        // Key press and pointer press while the probe is held cancel it.
+        browser.close_tab(1);
+        show(from);
+        browser.details().folder()->select_name("a.txt");
+        gate = hold_lane(to);
+        browser.show_operation_result({.folder = to, .names = {"a.txt"}, .started = {}});
+        nordend::ui::KeyEvent down;
+        down.keysym = XKB_KEY_Down;
+        browser.key(down, Browser::Clock::now());
+        release(gate);
+        REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+        run_for(loop, 20ms);
+        CHECK(browser.details().folder()->path() == from);
+        CHECK(browser.tab_count() == 1);
+        CHECK(browser.details().folder()->selected_names() == std::vector<std::string>{"b.txt"});
+
+        gate = hold_lane(to);
+        browser.show_operation_result({.folder = to, .names = {"a.txt"}, .started = {}});
+        browser.pointer({.kind = nordend::ui::PointerEvent::Kind::press,
+                         .x = 10.0F,
+                         .y = 10.0F,
+                         .button = nordend::ui::PointerButton::left},
+                        Browser::Clock::now());
+        browser.pointer({.kind = nordend::ui::PointerEvent::Kind::release,
+                         .x = 10.0F,
+                         .y = 10.0F,
+                         .button = nordend::ui::PointerButton::left},
+                        Browser::Clock::now());
+        release(gate);
+        REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+        run_for(loop, 20ms);
+        CHECK(browser.details().folder()->path() == from);
+        CHECK(browser.tab_count() == 1);
+        CHECK(browser.details().folder()->selected_names() == std::vector<std::string>{"b.txt"});
+    }
+
+    SUBCASE("untouched compress rename field allows switching, modified text keeps it") {
+        copy("b.txt");
+        REQUIRE(run_until(loop, idle));
+        REQUIRE(reported.size() == 1);
+        REQUIRE(reported.back().result.has_value());
+        const Browser::OperationsDone::Result copied = *reported.back().result;
+
+        show(from);
+        browser.details().folder()->select_name("b.txt");
+        browser.compress(false);
+        REQUIRE(run_until(loop, [&] { return reported.size() == 2 && idle(); }));
+        // Compress opens the inline rename field untouched: clicking shows the result.
+        browser.show_operation_result(copied);
+        REQUIRE(run_until(loop, [&] {
+            return browser.details().folder() && browser.details().folder()->path() == to &&
+                   !browser.details().folder()->model().loading() && !browser.loading();
+        }));
+        CHECK(browser.details().folder()->selected_names() == std::vector<std::string>{"b.txt"});
+        CHECK(fs::exists(from / "b.zip"));
+
+        // Reopen compress rename in from, edit its text, then click: no switch, name untouched.
+        fs::remove(from / "b.zip");
+        show(from);
+        browser.details().folder()->select_name("b.txt");
+        browser.compress(false);
+        REQUIRE(run_until(loop, [&] { return reported.size() == 3 && idle(); }));
+        nordend::ui::KeyEvent type_x;
+        type_x.keysym = XKB_KEY_x;
+        type_x.text = "x";
+        CHECK(browser.key(type_x, Browser::Clock::now()));
+        browser.show_operation_result(copied);
+        REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+        run_for(loop, 20ms);
+        CHECK(browser.details().folder()->path() == from);
+        CHECK(fs::exists(from / "b.zip"));
+        CHECK_FALSE(fs::exists(from / "x.zip"));
+        nordend::ui::KeyEvent escape;
+        escape.keysym = XKB_KEY_Escape;
+        browser.key(escape, Browser::Clock::now());
+    }
+
+    SUBCASE("selection between two operations to the same folder does not block the result") {
+        show(to);
+        const std::shared_ptr<nordend::views::Folder> to_folder = browser.details().folder();
+        browser.open_tab(from, true);
+        REQUIRE(run_until(loop, [&] {
+            return browser.details().folder() && browser.details().folder()->path() == from &&
+                   !browser.details().folder()->model().loading();
+        }));
+
+        browser.details().folder()->select_name("a.txt");
+        browser.take_selection(false);
+        browser.select_tab(0);
+        browser.paste();  // waits on conflict for a.txt
+        REQUIRE(run_until(loop, [&] { return browser.conflict_dialog().is_open(); }));
+
+        // User picks something in to before the second operation starts.
+        to_folder->select_name("a.txt");
+
+        browser.select_tab(1);
+        browser.details().folder()->select_name("b.txt");
+        browser.take_selection(false);
+        browser.select_tab(0);
+        browser.paste();
+        browser.select_tab(1);
+
+        nordend::ui::KeyEvent enter;
+        enter.keysym = XKB_KEY_Return;
+        CHECK(browser.key(enter, Browser::Clock::now()));
+        REQUIRE(run_until(loop, idle));
+        REQUIRE(reported.size() == 1);
+        REQUIRE(reported.front().result.has_value());
+        REQUIRE(run_until(loop, [&] {
+            const auto& entries = to_folder->entries();
+            return std::ranges::any_of(entries,
+                                       [](const auto& e) { return e.name == "a 2.txt"; }) &&
+                   std::ranges::any_of(entries, [](const auto& e) { return e.name == "b.txt"; });
+        }));
+
+        browser.show_operation_result(*reported.front().result);
+        REQUIRE(run_until(loop, [&] {
+            return browser.details().folder() && browser.details().folder()->path() == to &&
+                   !browser.loading();
+        }));
+        CHECK(browser.tab_count() == 2);
+        CHECK(to_folder->selected_names() == std::vector<std::string>{"a 2.txt", "b.txt"});
+    }
+
+    SUBCASE("errored open tab reloads and selects the arrived item on click") {
+        copy("b.txt");
+        REQUIRE(run_until(loop, idle));
+        REQUIRE(reported.size() == 1);
+        REQUIRE(reported.back().result.has_value());
+        const Browser::OperationsDone::Result copied = *reported.back().result;
+
+        browser.details().folder()->mark_disconnected("Disconnected");
+        REQUIRE(browser.details().folder()->model().error());
+        REQUIRE(browser.details().folder()->entries().empty());
+
+        browser.open_tab(from, true);
+        REQUIRE(run_until(loop, [&] {
+            return browser.details().folder() && browser.details().folder()->path() == from &&
+                   !browser.details().folder()->model().loading();
+        }));
+        REQUIRE(browser.tab_count() == 2);
+
+        browser.show_operation_result(copied);
+        REQUIRE(run_until(loop, [&] {
+            return browser.details().folder() && browser.details().folder()->path() == to &&
+                   !browser.details().folder()->model().loading() && !browser.loading();
+        }));
+        CHECK(browser.tab_count() == 2);
+        CHECK_FALSE(browser.details().folder()->model().error());
+        CHECK(browser.details().folder()->selected_names() == std::vector<std::string>{"b.txt"});
     }
 
     SUBCASE("cancelled: nothing") {

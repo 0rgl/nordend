@@ -51,6 +51,9 @@ public:
 
     [[nodiscard]] bool active() const noexcept { return folder_ != nullptr; }
 
+    // True when the user has changed the text in the open field.
+    [[nodiscard]] bool modified() const noexcept { return active() && field_.text() != original_; }
+
     // A rename is on its way.
     [[nodiscard]] bool busy() const noexcept { return busy_; }
 
