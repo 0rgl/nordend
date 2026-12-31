@@ -942,3 +942,92 @@ TEST_CASE("info pane: holds previous file until the next one is ready") {
     CHECK(pane.shown_icon() == "files");
     CHECK(pane.shown_name().empty());
 }
+
+TEST_CASE("info pane: pauses thumbnail requests under Quick Look without stalling hold") {
+    std::unique_ptr<nordend::ui::Offscreen> gl;
+    try {
+        gl = std::make_unique<nordend::ui::Offscreen>(400, 700);
+    } catch (const std::runtime_error& error) {
+        MESSAGE("no offscreen OpenGL: " << error.what());
+        return;
+    }
+
+    const nordend::test::TempDir dir;
+    const fs::path root = dir.path / "root";
+    fs::create_directories(root);
+    fs::copy_file(kData / "blocks.png", root / "p1.png");
+    fs::copy_file(kData / "blocks.png", root / "p2.png");
+
+    std::atomic<int> picture_loads{0};
+    const LoaderGuard restore_loader;
+    nordend::picture::set_loader([&picture_loads](const nordend::picture::LoadRequest& request) {
+        if (!request.font) {
+            ++picture_loads;
+        }
+        return nordend::formats::image::load(request);
+    });
+
+    nordend::core::EventLoop loop;
+    nordend::core::WorkerPool pool{loop, 2};
+    nordend::fs::DirectoryWatcher watcher{loop};
+    nordend::ui::FontSystem fonts;
+    nordend::ui::Renderer renderer{fonts};
+    nordend::ui::IconSet icons{fonts};
+    const auto cache = std::make_shared<nordend::thumbs::Cache>(dir.path / "cache", "nordend-test");
+    int arrived = 0;
+    nordend::views::Thumbnails thumbnails{pool, cache, [&arrived] { ++arrived; }};
+    const auto mime = nordend::fs::MimeDatabase::load();
+    nordend::views::Folder folder{loop, pool, watcher, mime, root, [] {}};
+    REQUIRE(run_until(loop, [&] { return !folder.model().loading(); }));
+    folder.sniff(0, folder.entries().size());
+    REQUIRE(run_until(loop, [&] {
+        return std::ranges::none_of(folder.entries(), [&folder](const nordend::fs::Entry& entry) {
+            return folder.mime_of(entry) == nordend::fs::kUnknownMime;
+        });
+    }));
+
+    nordend::views::InfoPane pane{loop, pool, &thumbnails, [] {}};
+    const auto t0 = nordend::views::InfoPane::Clock::now();
+    const auto draw = [&](nordend::views::InfoPane::Clock::time_point now) {
+        renderer.begin_frame(400, 700, 1.0F, {});
+        pane.draw(renderer, {0.0F, 0.0F, 300.0F, 700.0F}, nordend::theme::Palette{}, icons, folder,
+                  now);
+        thumbnails.end_frame();
+        renderer.end_frame();
+    };
+
+    // Pre-load p1.png so peek() can reuse it while paused.
+    const auto& p1 = folder.entries()[0];
+    REQUIRE(thumbnails.get(folder.path_of(p1), p1.modified_ns, nordend::thumbs::Size::normal,
+                           "image/png") == nullptr);
+    thumbnails.end_frame();
+    REQUIRE(run_until(loop, [&] { return arrived == 1; }));
+    REQUIRE(thumbnails.get(folder.path_of(p1), p1.modified_ns, nordend::thumbs::Size::normal,
+                           "image/png") != nullptr);
+    thumbnails.end_frame();
+
+    // Paused: reuses p1.png via peek(), starts no thumbnail for p2.png, and hold ends with summary.
+    pane.set_thumbnails_paused(true);
+    folder.select_name("p1.png");
+    draw(t0);
+    REQUIRE(run_until(loop, [&] { return !pane.loading(); }));
+    draw(t0 + 1ms);
+    CHECK(pane.shown_name() == "p1.png");
+    CHECK(picture_loads.load() == 1);
+
+    folder.select_name("p2.png");
+    draw(t0 + 10ms);
+    CHECK_FALSE(thumbnails.loading());
+    CHECK(pane.shown_name() == "p1.png");
+    REQUIRE(run_until(loop, [&] { return !pane.loading(); }));
+    draw(t0 + 11ms);
+    CHECK(pane.shown_name() == "p2.png");
+    CHECK(picture_loads.load() == 1);
+
+    // Unpausing requests p2.png's thumbnail normally.
+    pane.set_thumbnails_paused(false);
+    draw(t0 + 20ms);
+    CHECK(thumbnails.loading());
+    REQUIRE(run_until(loop, [&] { return arrived == 2 && !pane.loading(); }));
+    CHECK(picture_loads.load() == 2);
+}

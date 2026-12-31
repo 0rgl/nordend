@@ -151,6 +151,12 @@ public:
 
     void set_expanded(bool expanded);
 
+    // While true (Quick Look is open), reuses already-loaded textures via peek() without starting
+    // thumbnail requests.
+    void set_thumbnails_paused(bool paused) noexcept { thumbnails_paused_ = paused; }
+
+    [[nodiscard]] bool thumbnails_paused() const noexcept { return thumbnails_paused_; }
+
     // What it shows is still being read, a folder's size included (snapshots, tests).
     [[nodiscard]] bool loading() const noexcept;
 
@@ -278,6 +284,7 @@ private:
     std::optional<Clock::time_point> hold_since_;
     core::EventLoop::SourceId hold_timer_{0};
     std::optional<ThumbKey> hold_thumb_;
+    bool thumbnails_paused_{false};
     bool drawn_{true};
     ui::Scroller scroller_;
     float content_height_{0.0F};  // of the last draw

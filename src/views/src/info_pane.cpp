@@ -688,15 +688,22 @@ void InfoPane::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme:
         const thumbs::Size thumb_size = preview_size();
         const ui::Texture* new_thumbnail = nullptr;
         bool thumb_pending = false;
-        if (current.wants_thumbnail) {
-            new_thumbnail = thumbnails_->get(current.path, single->modified_ns, thumb_size,
-                                             mime.name(current.entry.mime));
-            thumb_pending = new_thumbnail == nullptr &&
-                            thumbnails_->pending(current.path, single->modified_ns, thumb_size);
-        } else if (current.wants_video_thumbnail) {
-            new_thumbnail = thumbnails_->lookup(current.path, single->modified_ns, thumb_size);
-            thumb_pending = new_thumbnail == nullptr &&
-                            thumbnails_->pending(current.path, single->modified_ns, thumb_size);
+        if (current.wants_thumbnail || current.wants_video_thumbnail) {
+            if (thumbnails_paused_) {
+                if (const std::optional<Thumbnails::Ready> cached =
+                        thumbnails_->peek(current.path, single->modified_ns)) {
+                    new_thumbnail = cached->texture;
+                }
+            } else if (current.wants_thumbnail) {
+                new_thumbnail = thumbnails_->get(current.path, single->modified_ns, thumb_size,
+                                                 mime.name(current.entry.mime));
+                thumb_pending = new_thumbnail == nullptr &&
+                                thumbnails_->pending(current.path, single->modified_ns, thumb_size);
+            } else {
+                new_thumbnail = thumbnails_->lookup(current.path, single->modified_ns, thumb_size);
+                thumb_pending = new_thumbnail == nullptr &&
+                                thumbnails_->pending(current.path, single->modified_ns, thumb_size);
+            }
         }
 
         const bool same_folder = last_shown_ && last_shown_->folder_id == current.folder_id &&
