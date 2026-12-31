@@ -209,8 +209,12 @@ Loaded load(int fd, std::uint32_t max_width, std::uint32_t max_height) {
         icc = std::move(decoded.icc);
         if (icc.empty() && camera_jpeg) {
             // An EXIF thumbnail seldom repeats the photo's profile. It is within the segments
-            // before the image data: at most 64 kB of EXIF, then the profile.
-            icc = detail::jpeg_icc(file->read(0, std::size_t{256} << 10U));
+            // before the image data: at most 64 kB of EXIF, then the profile. Read again only
+            // when head ends among them, as each read counts on a network share.
+            icc = detail::jpeg_icc(head);
+            if (icc.empty() && !detail::has_every_segment(head)) {
+                icc = detail::jpeg_icc(file->read(0, std::size_t{256} << 10U));
+            }
         }
         orientation = preview.orientation;
         result.from_preview = true;

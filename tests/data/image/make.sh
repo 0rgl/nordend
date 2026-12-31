@@ -67,6 +67,11 @@ magick p3.png -scale 500% -quality 90 -strip thumbnail.jpg
 exiftool -q -overwrite_original '-ThumbnailImage<=thumbnail.jpg' p3-thumbnail.jpg
 rm thumbnail.jpg
 heif-enc -q 95 -p chroma=444 -A p3.png -o p3.avif
+# 64x64 with a 16x16 preview: the profile on the photo only, an nclx (sRGB's curve) on both.
+magick p3.png -scale 200% PNG24:large.png
+heif-enc -q 95 -p chroma=444 -A -t 16 --enable-two-colr-boxes --colour_primaries 12 \
+    --transfer_characteristic 13 large.png -o p3-preview.avif
+rm large.png
 rm opaque.ppm
 # The blocks as AVIF, shot.jpg as HEIC (turned by the file's own rotation, its EXIF still saying
 # orientation 6 too), and 128x64 in a grid of two 64x64 tiles, as phones store their photos.

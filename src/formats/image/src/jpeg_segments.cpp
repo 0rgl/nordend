@@ -6,6 +6,8 @@
 #include <map>
 #include <string_view>
 
+#include "icc.hpp"
+
 namespace nordend::formats::image::detail {
 namespace {
 
@@ -15,17 +17,17 @@ constexpr std::uint8_t kStartOfScan = 0xDA;  // the image data
 constexpr std::array<std::uint8_t, 6> kExif{'E', 'x', 'i', 'f', 0, 0};
 
 // Calls visit(marker, payload, payload offset) for each segment from SOI up to the image data,
-// until visit returns true. Stops quietly on anything malformed.
-void walk(
+// until visit returns true. Stops quietly on anything malformed. Whether it reached the image data.
+bool walk(
     std::span<const std::uint8_t> data,
     const std::function<bool(std::uint8_t, std::span<const std::uint8_t>, std::size_t)>& visit) {
     if (data.size() < 4 || data[0] != 0xFF || data[1] != 0xD8) {
-        return;
+        return false;
     }
     std::size_t at = 2;  // after SOI
     while (at + 4 <= data.size()) {
         if (data[at] != 0xFF) {
-            return;  // not a marker
+            return false;  // not a marker
         }
         const std::uint8_t marker = data[at + 1];
         if (marker == 0xFF) {
@@ -33,17 +35,18 @@ void walk(
             continue;
         }
         if (marker == kStartOfScan) {
-            return;
+            return true;
         }
         const std::size_t length = (std::size_t{data[at + 2]} << 8) | data[at + 3];
         if (length < 2 || length - 2 > data.size() - (at + 4)) {
-            return;
+            return false;
         }
         if (visit(marker, data.subspan(at + 4, length - 2), at + 4)) {
-            return;
+            return false;
         }
         at += 2 + length;
     }
+    return false;
 }
 
 }  // namespace
@@ -82,10 +85,23 @@ std::vector<std::uint8_t> jpeg_icc(std::span<const std::uint8_t> data) {
         parts.rbegin()->first != count) {
         return profile;
     }
+    std::size_t size = 0;
+    for (const auto& [number, part] : parts) {
+        size += part.size();
+    }
+    if (size > kMaxIcc) {
+        return profile;
+    }
+    profile.reserve(size);
     for (const auto& [number, part] : parts) {
         profile.insert(profile.end(), part.begin(), part.end());
     }
     return profile;
+}
+
+bool has_every_segment(std::span<const std::uint8_t> data) {
+    return walk(data,
+                [](std::uint8_t, std::span<const std::uint8_t>, std::size_t) { return false; });
 }
 
 std::optional<JpegSize> jpeg_size(std::span<const std::uint8_t> data) {

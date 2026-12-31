@@ -4,6 +4,7 @@
 #include <webp/demux.h>
 
 #include "decoders.hpp"
+#include "icc.hpp"
 
 namespace nordend::formats::image::detail {
 namespace {
@@ -26,7 +27,8 @@ void read_chunks(const WebPData& data, Decoded& result) {
     }
     WebPDemuxReleaseChunkIterator(&chunk);
     chunk = {};
-    if ((has & ICCP_FLAG) != 0 && WebPDemuxGetChunk(demux.get(), "ICCP", 1, &chunk) != 0) {
+    if ((has & ICCP_FLAG) != 0 && WebPDemuxGetChunk(demux.get(), "ICCP", 1, &chunk) != 0 &&
+        chunk.chunk.size <= kMaxIcc) {
         result.icc.assign(chunk.chunk.bytes, chunk.chunk.bytes + chunk.chunk.size);
     }
     WebPDemuxReleaseChunkIterator(&chunk);
