@@ -9,6 +9,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -52,6 +53,8 @@ public:
     static constexpr std::chrono::milliseconds kHoldLimit{150};
     static constexpr std::chrono::milliseconds kResizeDebounce{200};
     static constexpr float kDownscaleReloadThreshold = 0.5F;
+    static constexpr std::size_t kRetainedBudgetBytes = std::size_t{256} << 20;
+    static constexpr std::size_t kMaxRetainedPhotos = 8;
 
     enum class ImageStage : std::uint8_t {
         own,
@@ -100,6 +103,9 @@ public:
     // Overrides resize debounce timing for tests.
     void set_resize_debounce(std::chrono::milliseconds delay) noexcept;
     void set_resize_clock(NowFn now);
+
+    // Overrides the retained-photo memory budget for tests.
+    void set_retained_budget(std::size_t bytes) noexcept { retained_budget_ = bytes; }
 
     [[nodiscard]] bool is_open() const noexcept { return folder_ != nullptr; }
 
@@ -229,6 +235,7 @@ private:
         std::filesystem::path path;
         preview::Kind kind{preview::Kind::info};
         bool cached_video{false};
+        std::uint64_t last_shown{0};
         std::optional<core::CancelToken> thumbnail_job;
         std::optional<core::CancelToken> content_job;
         std::uint64_t content_generation{0};
@@ -301,6 +308,11 @@ private:
     void release_held();
     void submit_content(const std::string& key, Slot& slot, const fs::Entry& entry, bool current,
                         bool keep_existing);
+    [[nodiscard]] static bool has_ready_sharp_image(const Slot& slot) noexcept;
+    [[nodiscard]] static std::size_t slot_bytes(const Slot& slot) noexcept;
+    [[nodiscard]] std::unordered_set<std::string> active_keys() const;
+    void trim_retained(const std::unordered_set<std::string>& keep);
+    void clear_slots();
     [[nodiscard]] bool can_reload_for_resize(const Slot& slot, const ui::Rect& area,
                                              float scale) const noexcept;
     void note_resize(const ui::Rect& area, float scale, Slot& slot);
@@ -362,9 +374,11 @@ private:
     std::string shown_key_;
     Clock::time_point opened_;
     Clock::time_point shown_since_;
-    std::unordered_map<std::string, Slot> slots_;  // the shown entry and its neighbours
-    ui::Scroller text_scroller_;                   // the shown text page
-    ui::Scroller text_sideways_;                   // its long lines, sideways
+    std::unordered_map<std::string, Slot> slots_;  // shown, neighbours, and recently shown photos
+    std::uint64_t shown_order_{0};
+    std::size_t retained_budget_{kRetainedBudgetBytes};
+    ui::Scroller text_scroller_;  // the shown text page
+    ui::Scroller text_sideways_;  // its long lines, sideways
     ScrollBar text_bar_{ScrollBar::Axis::vertical, 4.0F};
     ScrollBar sideways_bar_{ScrollBar::Axis::horizontal, 4.0F};
     // The widest line of the text it was counted for, in characters.
