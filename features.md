@@ -28,9 +28,10 @@ Nordend covers what you expect from a desktop file manager and adds a few things
   <div class="card">
     <h3>Photos and previews</h3>
     <ul>
-      <li>Quick Look (<kbd>Space</kbd>): photos fill the window, the arrow keys walk the folder.</li>
+      <li>Quick Look (<kbd>Space</kbd>): photos fill the window, the arrow keys walk the folder, and the photos you saw last come back at once.</li>
       <li>Raw files from most cameras (ORF, CR2, NEF, ARW, RAF, RW2, DNG and more), read by Nordend's own code.</li>
-      <li>PNG, JPEG, GIF, WebP, JPEG XL, TIFF and more, with thumbnails in the shared freedesktop cache.</li>
+      <li>PNG, JPEG, GIF, WebP, JPEG XL, HEIC, AVIF, TIFF and more, with thumbnails in the shared freedesktop cache. HEIC needs a decoder that some distributions package separately.</li>
+      <li>TTF and OTF fonts, shown as a sample of their letters with the name, style and version.</li>
       <li>Text and code with syntax colours, ready to select and copy.</li>
       <li>Documents: Word, Writer, Excel, Calc, PowerPoint, Impress, EPUB, RTF, CSV tables, rendered Markdown and PDF details.</li>
       <li>darktable sidecars travel with their photo through every rename, copy and move.</li>
@@ -43,9 +44,9 @@ Nordend covers what you expect from a desktop file manager and adds a few things
       <li>Clear conflict questions: replace, skip, keep both or merge folders.</li>
       <li>Names that FAT, exFAT and NTFS refuse are changed as files are copied there, and undoing a move gives the old ones back.</li>
       <li>Undo and redo (<kbd>Ctrl</kbd>+<kbd>Z</kbd>), also for replaced files, and a real freedesktop trash with restore.</li>
-      <li>A notification when a long operation ends in the background. Until then the computer does not go to sleep by itself.</li>
+      <li>A notification when a long operation ends in the background. Until then the computer does not go to sleep by itself. A click on the notification opens the folder with the result.</li>
       <li>Batch renaming with find and replace, regular expressions and numbering, all shown before anything moves.</li>
-      <li>Archives (zip, tar, tar.gz, .gz) open like folders. Extracting can never write outside the folder you chose.</li>
+      <li>Archives (zip, tar, tar.gz, .gz) open like folders, and several can be extracted at once. Extracting can never write outside the folder you chose.</li>
       <li>Your own actions in the context menu, like Thunar's custom actions.</li>
       <li>Drag and drop with other applications. Files held over a folder or a tab for a second open it.</li>
     </ul>

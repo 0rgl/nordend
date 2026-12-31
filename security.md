@@ -16,11 +16,13 @@ Nordend never parses a file from outside in its main process. Photos, raw files,
 - **landlock** closes the file system, and resource limits cap its memory.
 - Each file is read by a process of its own. It receives that one file, already open, returns pixels or text in sealed memory, and ends. It cannot see other files or fake their previews.
 
+HEIC and AVIF photos are read by `nordend-heif`, a second helper in the same cage. It is a package of its own on most distributions, so you can remove it.
+
 If a file crashes the helper, you lose that one preview. Nordend keeps running.
 
 ## Our own readers, fuzzed
 
-TIFF, DNG, the raw camera containers, lossless JPEG, archives, text, documents, Markdown and PDF are read by Nordend's own code. Each reader runs under libFuzzer whenever it changes and again before the release that ships the change, and every real finding becomes a test. PNG, JPEG and GIF are decoded by [wuffs](https://github.com/google/wuffs), a library whose language rules out out-of-bounds reads and writes.
+TIFF, DNG, the raw camera containers, lossless JPEG, archives, text, documents, Markdown and PDF are read by Nordend's own code. Each reader runs under libFuzzer whenever it changes and again before the release that ships the change, and every real finding becomes a test. PNG, JPEG and GIF are decoded by [wuffs](https://github.com/google/wuffs), a library whose language rules out out-of-bounds reads and writes. Fonts are read by FreeType, inside the cage.
 
 ## Your files are never overwritten
 
@@ -39,6 +41,7 @@ TIFF, DNG, the raw camera containers, lossless JPEG, archives, text, documents, 
 - Files written to gvfs or kio-fuse folders are checked afterwards. Nordend names the ones that did not arrive or could not be checked.
 - Extracting an archive can never write outside the folder you chose, and archive bombs are asked about first.
 - An archive with more than 256 levels of folders, or with a file list over 256 MB, is not opened.
+- A zip whose entries share the same bytes is refused.
 
 ## Nothing runs or connects by surprise
 
