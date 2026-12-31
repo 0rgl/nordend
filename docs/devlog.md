@@ -4,6 +4,15 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-31 — Nordend 0.22.2
+
+**Done**
+- 0.22.2 released: newer files on NFS and Samba shares are no longer deleted by a move (#382), and
+  very deep folders no longer crash Nordend with musl (#383).
+- Version, spec, Debian changelog, nordend-setup, README, CHANGELOG and features.md updated.
+
+---
+
 ## 2026-12-31 — Newer files on a share, deep folders with musl
 
 **Done**
