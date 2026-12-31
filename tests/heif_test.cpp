@@ -242,6 +242,39 @@ TEST_CASE("heif: a preview that is broken or not like the photo is passed over")
     }
 }
 
+TEST_CASE("heif: a preview turned another way than the photo is passed over") {
+    const TempDir dir;
+    const std::string both = bytes_of(kData / "turned-thumbnail.avif");
+    // "ipma" ends with the preview's: item 2, its 5 properties, the last the turn it shares with
+    // the photo. There it gets one of the others again.
+    std::string photo_only = both;
+    const std::size_t turn = both.find(std::string_view{"\0\x02\x05\x81", 4}) + 7;
+    REQUIRE(turn < both.size());
+    REQUIRE(both[turn] == '\x85');
+    photo_only[turn] = '\x04';
+    for (const std::string_view kind : {"irot", "imir"}) {  // upside down either way
+        CAPTURE(kind);
+        for (const bool alike : {true, false}) {
+            CAPTURE(alike);
+            std::string bytes = alike ? both : photo_only;
+            bytes.replace(bytes.find("irot"), 4, kind);
+            dir.write("turned.avif", bytes);
+            const picture::Loaded loaded = load(dir.path / "turned.avif", 16);
+            REQUIRE_MESSAGE(loaded.failure == Failure::none, loaded.detail);
+            CHECK(loaded.from_preview == alike);
+            CHECK(near(loaded.image, 8, 3, kBlue));
+            CHECK(near(loaded.image, 8, 12, kRed));
+        }
+    }
+}
+
+TEST_CASE("heif: a preview that does not say its colours are multiplied is passed over") {
+    const picture::Loaded loaded = load(kData / "premultiplied-thumbnail.avif", 16);
+    REQUIRE_MESSAGE(loaded.failure == Failure::none, loaded.detail);
+    CHECK_FALSE(loaded.from_preview);
+    CHECK(near(loaded.image, 8, 8, {255, 0, 0, 128}));
+}
+
 TEST_CASE("heif: the primary image says which decoder is needed, not the others") {
     const TempDir dir;
     std::string bytes = bytes_of(kData / "with-thumbnail.avif");

@@ -9,6 +9,7 @@
 #include <initializer_list>
 #include <libheif/heif.h>
 #include <libheif/heif_items.h>
+#include <libheif/heif_properties.h>
 #include <memory>
 #include <optional>
 #include <span>
@@ -175,14 +176,38 @@ void make_straight(picture::Image& image) {
     }
 }
 
+// How the file turns and mirrors an image, in order: degrees of "irot", or 1 and 2 for an "imir"
+// that flips it vertically and horizontally.
+std::vector<int> turns_of(const heif_context* context, heif_item_id item) {
+    constexpr int kMostTurns = 8;
+    std::array<heif_property_id, kMostTurns> ids{};
+    const int count =
+        heif_item_get_transformation_properties(context, item, ids.data(), kMostTurns);
+    std::vector<int> turns;
+    for (const heif_property_id id : std::span{ids}.first(static_cast<std::size_t>(count))) {
+        const heif_item_property_type type = heif_item_get_property_type(context, item, id);
+        if (type == heif_item_property_type_transform_mirror) {
+            turns.push_back(1 + heif_item_get_property_transform_mirror(context, item, id));
+        } else if (type == heif_item_property_type_transform_rotation) {
+            const int degrees = heif_item_get_property_transform_rotation_ccw(context, item, id);
+            if (degrees != 0) {
+                turns.push_back(degrees);
+            }
+        }
+    }
+    return turns;
+}
+
 // The preview stored with the photo, if it is large enough for a box of max_width x max_height (the
-// rule of a camera JPEG's): the smallest that is; empty when none is. One of another shape, or
-// without the photo's transparency, would not look like the photo.
+// rule of a camera JPEG's): the smallest that is; empty when none is. One of another shape,
+// turned another way, or without the photo's transparency would not look like the photo.
 Handle preview_for(const Photo& photo, std::uint32_t max_width, std::uint32_t max_height) {
     constexpr int kMostPreviews = 16;
     const heif_image_handle* const primary = photo.primary.get();
     const std::int64_t width = heif_image_handle_get_width(primary);
     const std::int64_t height = heif_image_handle_get_height(primary);
+    const heif_context* const context = photo.context.get();
+    const std::vector<int> turns = turns_of(context, heif_image_handle_get_item_id(primary));
     std::array<heif_item_id, kMostPreviews> ids{};
     const int count =
         heif_image_handle_get_list_of_thumbnail_IDs(primary, ids.data(), kMostPreviews);
@@ -202,7 +227,10 @@ Handle preview_for(const Photo& photo, std::uint32_t max_width, std::uint32_t ma
             std::abs((across * height) - (down * width)) <= 2 * std::max(width, height);
         if (side >= std::max(max_width, max_height) && (!best || side < best_side) && same_shape &&
             heif_image_handle_has_alpha_channel(found) ==
-                heif_image_handle_has_alpha_channel(primary)) {
+                heif_image_handle_has_alpha_channel(primary) &&
+            heif_image_handle_is_premultiplied_alpha(found) ==
+                heif_image_handle_is_premultiplied_alpha(primary) &&
+            turns_of(context, id) == turns) {
             best = std::move(preview);
             best_side = side;
         }

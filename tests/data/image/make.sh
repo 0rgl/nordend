@@ -51,6 +51,13 @@ heif-enc -q 95 -p chroma=444 -A --premultiplied-alpha premultiplied.png -o premu
 # A red square with a thumbnail, a second image; and in a codec Nordend does not read.
 magick -size 64x64 xc:red red.png
 heif-enc -q 95 -A -t 16 red.png -o with-thumbnail.avif
+# Red above blue with a thumbnail, both turned upside down by the file; and a half transparent red
+# multiplied by its alpha, with a thumbnail that does not say so.
+magick -size 64x32 xc:red xc:blue -append halves.png
+heif-enc -q 95 -A -t 16 --rotate-cw 180 halves.png -o turned-thumbnail.avif
+magick -size 64x64 'xc:rgba(128,0,0,0.502)' PNG32:halves.png
+heif-enc -q 95 -A -t 16 --premultiplied-alpha halves.png -o premultiplied-thumbnail.avif
+rm halves.png
 heif-enc -q 95 --jpeg2000 red.png -o jpeg2000.heif
 rm grid.png premultiplied.png red.png
 for name in blocks.avif shot.heic; do
