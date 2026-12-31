@@ -74,6 +74,8 @@ BuildRequires:  Mesa-dri
 BuildRequires:  Mesa-libEGL1
 BuildRequires:  dejavu-fonts
 BuildRequires:  adwaita-icon-theme
+# heif_test decodes AVIF photos
+BuildRequires:  libheif-dav1d
 %else
 BuildRequires:  dbus-daemon
 BuildRequires:  mesa-dri-drivers
