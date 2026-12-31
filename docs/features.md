@@ -1223,7 +1223,8 @@ logind's inhibitor locks; Desktop Notifications.
 
 ## Next
 
-0.22.1 is out (photos in the colours of their ICC profile),
+0.22.2 is out (newer files on a share survive a move; deep folders with musl),
+after 0.22.1 (photos in the colours of their ICC profile),
 after 0.22.0 (HEIC and AVIF photos; TTF and OTF fonts in Quick Look; "Extract Here" on several
 archives; a click on a notification that opens the result; zips and the first folder read faster;
 Quick Look that keeps the photos shown last),

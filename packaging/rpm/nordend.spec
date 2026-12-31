@@ -19,7 +19,7 @@
 %endif
 
 Name:           nordend
-Version:        0.22.1
+Version:        0.22.2
 Release:        1%{?dist}
 Summary:        Native Wayland file manager
 
@@ -191,6 +191,10 @@ test -x %{_vpath_builddir}/tests/nordend-tests
 %{_datadir}/nordend/engines/heif.toml
 
 %changelog
+* Thu Dec 31 2026 0rgl <30941756+0rgl@users.noreply.github.com> - 0.22.2-1
+- Newer files on NFS and Samba shares survive a move; very deep folders no
+  longer crash with musl
+
 * Thu Dec 31 2026 0rgl <30941756+0rgl@users.noreply.github.com> - 0.22.1-1
 - Photos in the colours of their ICC profile; the openSUSE package builds
   again
