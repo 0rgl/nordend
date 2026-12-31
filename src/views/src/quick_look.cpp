@@ -520,8 +520,35 @@ void QuickLook::submit_content(const std::string& key, Slot& slot, const fs::Ent
             arrived.made = made.made;
             arrived.delivered = Clock::now();
             trim_retained(active_keys());
+            if (key == shown_key_) {
+                ensure_neighbours();
+            }
             redraw_();
         });
+}
+
+void QuickLook::ensure_neighbours() {
+    if (!is_open() || !neighbours_) {
+        return;
+    }
+    const std::optional<std::size_t> cursor = folder_->cursor();
+    if (!cursor) {
+        return;
+    }
+    const std::vector<fs::Entry>& entries = folder_->entries();
+    const std::size_t index = *cursor;
+    if (index >= entries.size() || key_of(entries[index]) != shown_key_) {
+        return;
+    }
+    const auto it = slots_.find(shown_key_);
+    if (it == slots_.end() || it->second.content_job) {
+        return;
+    }
+    for (const std::size_t neighbour : {index - 1, index + 1}) {
+        if (neighbour < entries.size()) {
+            ensure(entries[neighbour], false);
+        }
+    }
 }
 
 bool QuickLook::has_ready_sharp_image(const Slot& slot) noexcept {
@@ -944,14 +971,29 @@ void QuickLook::follow(std::shared_ptr<Folder> folder, Clock::time_point now) {
             release_held();
         }
     }
-    // The neighbours, so that the next arrow finds them ready.
+    // Keep neighbour slots in the active set, but start making them only once the current entry
+    // is ready so neighbours never compete with the photo on screen.
+    const bool ready_now = !current.content_job;
     for (const std::size_t neighbour : {index - 1, index + 1}) {
         if (neighbours_ && neighbour < entries.size()) {
-            ensure(entries[neighbour], false);
-            keep.insert(key_of(entries[neighbour]));
+            const std::string neighbour_key = key_of(entries[neighbour]);
+            keep.insert(neighbour_key);
+            if (!ready_now) {
+                if (const auto it = slots_.find(neighbour_key); it != slots_.end()) {
+                    if (it->second.content_job) {
+                        it->second.content_job->cancel();
+                        it->second.content_job.reset();
+                        ++it->second.content_generation;
+                        it->second.resize_job_active = false;
+                    }
+                }
+            }
         }
     }
     trim_retained(keep);
+    if (ready_now) {
+        ensure_neighbours();
+    }
     if (moved) {
         redraw_();
     }

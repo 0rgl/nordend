@@ -308,6 +308,7 @@ private:
     void release_held();
     void submit_content(const std::string& key, Slot& slot, const fs::Entry& entry, bool current,
                         bool keep_existing);
+    void ensure_neighbours();
     [[nodiscard]] static bool has_ready_sharp_image(const Slot& slot) noexcept;
     [[nodiscard]] static std::size_t slot_bytes(const Slot& slot) noexcept;
     [[nodiscard]] std::unordered_set<std::string> active_keys() const;
