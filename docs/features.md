@@ -164,22 +164,28 @@ README's [What's next](../README.md#whats-next).
   (8 and 16 bits), and **TIFF** with Nordend's own reader (BigTIFF too; uncompressed, LZW,
   Deflate, PackBits, JPEG; 1 to 16-bit and floating-point samples; grey, RGB, YCbCr, palette,
   CMYK, alpha; strips and tiles), with EXIF orientation. The format is told by the file's bytes, not its name
-  (a PNG called `.jpg` still shows), and only camera files are searched for stored previews.
+  (a PNG called `.jpg` still shows), and only camera files, HEIC and AVIF are searched for stored
+  previews.
 - **HEIC and AVIF:** read with libheif by `nordend-heif`, an engine of its own, built when libheif
   1.21 or newer is there. It works in the same cage as `nordend-preview`, on at most four photos at a
-  time, because a 48 MP photo takes about 400 MB to decode. Files over 512 MiB are refused. HEIC
+  time (or half the number of processor threads when that is less), because a 48 MP photo takes
+  about 400 MB to decode. Thumbnails use the small picture stored in the file when it is large
+  enough and looks like the photo. Otherwise the whole photo is decoded: a HEIC shown in Quick Look
+  on up to four threads, the others on one. Files over 512 MiB are refused. HEIC
   needs libheif's HEVC decoder, libde265 (on Fedora `libheif-freeworld` from RPM Fusion). Without it
   AVIF still works, and Quick Look says what to install. With libheif older than 1.22 (Ubuntu 26.04)
   AVIF needs libheif's aom decoder, which takes about three times the memory of dav1d. Photos are turned the way the file says, and
   the info pane shows their EXIF. Colour profiles are not applied, and HDR photos are only cut down
-  to 8 bits. A 200 MP photo can take longer than the 3 s a preview gets, and then it has none.
+  to 8 bits. A 200 MP photo without a stored picture large enough can take longer than the 3 s a
+  preview gets, and then it has none.
 - **Pictures made apart:** the code that reads photos (libwebp, libjxl, wuffs, and Nordend's own
   TIFF, DNG and camera-file readers) run in small `nordend-preview` processes (HEIC and AVIF in
   `nordend-heif`), not in Nordend: a
   file that crashes or hangs one costs only its preview ("Preview unavailable"), and Nordend
   carries on. Each one lives in a cage of Nordend's own (seccomp and landlock, no library): it
   cannot open a file, reach the network, start a program or signal another one, or make memory
-  executable (issue #70), has at most 4 GiB of memory, and marks itself non-dumpable
+  executable (issue #70), has at most 4 GiB of memory (`nordend-heif` may start threads, but only
+  inside the process that reads the photo), and marks itself non-dumpable
   (`PR_SET_DUMPABLE`) so crashes skip core dumps and same-user processes cannot inspect it
   through `ptrace` or `/proc`. Before uploading pixels to OpenGL, Nordend checks dimensions and
   buffer length against `GL_MAX_TEXTURE_SIZE`, scales oversized images down on a worker thread,
@@ -206,7 +212,8 @@ README's [What's next](../README.md#whats-next).
   preview is smaller than the sensor, and `X-Nordend::Thumb::Version` so pre-0.16.6 Nordend
   thumbnails without dimension keys are refreshed once at `large` and larger sizes while leaving
   grid (`normal`), 0.16.6 and other apps' thumbnails untouched), so they are made once for all of
-  them. Files that fail are remembered. For `video/*` files, Nordend also shows valid thumbnails
+  them. A smaller thumbnail is made from a larger one that is already there and up to date. Files
+  that fail are remembered. For `video/*` files, Nordend also shows valid thumbnails
   that other applications already put in the shared cache, in the grid, info pane and Quick Look,
   falling back across cache sizes without ever making video thumbnails or writing failure markers.
   When a file goes to the trash, is deleted, renamed or moved, its thumbnails at its old place are
@@ -226,7 +233,10 @@ README's [What's next](../README.md#whats-next).
   dimensions when known, using the largest embedded preview's size for raw files, so small images
   and small raw previews do not flash stretched; full-size thumbnails without dimension keys wait
   150 ms before appearing so small images never flash stretched even on legacy foreign caches). The
-  arrows walk the folder without closing it, and the next photo is already loading: if the grid or
+  arrows walk the folder without closing it, and the next photo is loaded once the shown one is
+  ready. The last eight photos shown, up to 256 MiB, are kept until Quick Look closes, so going back
+  to one decodes nothing. When photos pass quickly, only their thumbnails show, and the full photo
+  is decoded 120 ms after the last key press. If the grid or
   info pane already holds its thumbnail on the GPU, Quick Look draws that texture on the very first
   frame when its display size is known (skipping a second cache read when it is already large
   enough, and skipping legacy `normal` thumbnails without dimension keys), and otherwise keeps the

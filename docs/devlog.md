@@ -4,6 +4,61 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-31 — HEIC photos with less processor work
+
+**Done**
+- Thumbnails of HEIC and AVIF photos use the small picture stored in the file when it is large
+  enough and looks like the photo, by novakr12 (#372).
+- Quick Look keeps the last eight photos it showed, up to 256 MiB, until it is closed. Going back to
+  one of them decodes nothing.
+- The photos next to the shown one are loaded only once it is ready.
+- When photos pass quickly, Quick Look shows their thumbnails and decodes the full photo 120 ms
+  after the last key press.
+- The info pane makes no thumbnail while Quick Look covers it.
+- `nordend-heif` decodes the photo shown in Quick Look on up to four threads. A photo made of tiles,
+  as phones store them, has several tiles decoded at once. One without tiles is split by libde265
+  itself.
+- A smaller thumbnail is made from a larger one that is in the cache and up to date, for every
+  format.
+- The number of HEIC and AVIF photos decoded at once is at most half the number of processor
+  threads, and never more than four.
+- The process that reads the photo may start threads of its own. The filter lets `clone` through
+  only with the exact flags glibc and musl use for a thread, and `clone3` fails with ENOSYS.
+  `nordend-preview` has the same filter as before.
+- The number of cores is read, and one empty thread started and ended, before the cage closes. Both
+  need system calls that the cage does not allow.
+
+**Measured** (Ryzen 7 9800X3D)
+
+| Quick Look, 12 MP HEIC photos | processor time before | after |
+|---|---|---|
+| eight photos forward | 10.6 s | 6.6 s |
+| eight forward and eight back | 10.3 s | 6.8 s |
+| sixteen passed quickly | 8.4 s | 2.7 s |
+
+| One HEIC photo, in the cage | one thread | four threads | peak memory |
+|---|---|---|---|
+| 12 MP in tiles | 580 ms | 199 ms | 109 MB |
+| 48 MP in tiles | 2.35 s | 0.80 s | 434 MB |
+| 200 MP | 7.6 s | 2.7 s | 1.7 GB |
+
+- A 256 px thumbnail of a 12 MP photo takes 5 ms from a stored picture of 320 px and 11 ms from one
+  of 512 px. Decoding the whole photo takes about 0.5 s.
+- AVIF gains nothing from threads (105 ms for 12 MP), so it stays on one.
+
+**Decisions**
+- Four threads finish sooner but take as much processor time as one. With four photos of a folder
+  decoded at a time that was 16 threads and a hot processor, so only the photo shown in Quick Look
+  gets them.
+
+**Open**
+- Phones often store a picture of only 320 px, so thumbnails larger than that still decode the
+  whole photo.
+- A 200 MP photo without a stored picture takes longer than 3 s on one thread and has no thumbnail.
+  Quick Look shows it in 2.7 s.
+
+---
+
 ## 2026-12-31 — Info pane without a flash
 
 **Done**
