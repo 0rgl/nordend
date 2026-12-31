@@ -19,7 +19,7 @@
 %endif
 
 Name:           nordend
-Version:        0.21.1
+Version:        0.22.0
 Release:        1%{?dist}
 Summary:        Native Wayland file manager
 
@@ -189,6 +189,11 @@ test -x %{_vpath_builddir}/tests/nordend-tests
 %{_datadir}/nordend/engines/heif.toml
 
 %changelog
+* Thu Dec 31 2026 0rgl <30941756+0rgl@users.noreply.github.com> - 0.22.0-1
+- HEIC and AVIF photos, in the new nordend-heif package; TTF and OTF fonts
+  in Quick Look; Extract Here on several archives; a click on a
+  notification opens the folder with the result
+
 * Tue Dec 29 2026 0rgl <30941756+0rgl@users.noreply.github.com> - 0.21.1-1
 - Commands in the trash, the question about a taken name and a drag act
   only on the files that were chosen; nordend-setup keeps the installed
