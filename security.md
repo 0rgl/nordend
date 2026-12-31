@@ -38,6 +38,7 @@ TIFF, DNG, the raw camera containers, lossless JPEG, ICC colour profiles, archiv
 - Nordend does not write to phones and cameras or delete files on them. It only copies files from them.
 - Files are copied to and from gvfs and kio-fuse folders, never moved, because a failed write there can look like a finished one.
 - Delete on a network share asks first, because a share has no trash.
+- Before a move deletes a file from a network share, Nordend asks the server whether another computer has changed it.
 - Files written to gvfs or kio-fuse folders are checked afterwards. Nordend names the ones that did not arrive or could not be checked.
 - Extracting an archive can never write outside the folder you chose, and archive bombs are asked about first.
 - An archive with more than 256 levels of folders, or with a file list over 256 MB, is not opened.
