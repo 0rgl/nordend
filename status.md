@@ -10,10 +10,6 @@ Nordend is young software. It is built with safety in mind, but it may still hav
 
 The latest release is **[{{ site.data.release.version }}]({{ site.repo }}/releases/tag/{{ site.data.release.tag }})**, from {{ site.data.release.date }}. Everything each release brought is on the [changelog]({{ '/changelog/' | relative_url }}) page.
 
-## In progress: 0.22.1
-
-- Photos in the colours of their ICC profile, such as Adobe RGB and Display P3.
-
 ## Next
 
 Roughly in this order:

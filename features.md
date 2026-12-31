@@ -31,6 +31,7 @@ Nordend covers what you expect from a desktop file manager and adds a few things
       <li>Quick Look (<kbd>Space</kbd>): photos fill the window, the arrow keys walk the folder, and the photos you saw last come back at once.</li>
       <li>Raw files from most cameras (ORF, CR2, NEF, ARW, RAF, RW2, DNG and more), read by Nordend's own code.</li>
       <li>PNG, JPEG, GIF, WebP, JPEG XL, HEIC, AVIF, TIFF and more, with thumbnails in the shared freedesktop cache. HEIC needs a decoder that some distributions package separately.</li>
+      <li>Photos with an ICC profile, such as Display P3 or Adobe RGB, in their own colours.</li>
       <li>TTF and OTF fonts, shown as a sample of their letters with the name, style and version.</li>
       <li>Text and code with syntax colours, ready to select and copy.</li>
       <li>Documents: Word, Writer, Excel, Calc, PowerPoint, Impress, EPUB, RTF, CSV tables, rendered Markdown and PDF details.</li>

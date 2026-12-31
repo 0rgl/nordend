@@ -22,7 +22,7 @@ If a file crashes the helper, you lose that one preview. Nordend keeps running.
 
 ## Our own readers, fuzzed
 
-TIFF, DNG, the raw camera containers, lossless JPEG, archives, text, documents, Markdown and PDF are read by Nordend's own code. Each reader runs under libFuzzer whenever it changes and again before the release that ships the change, and every real finding becomes a test. PNG, JPEG and GIF are decoded by [wuffs](https://github.com/google/wuffs), a library whose language rules out out-of-bounds reads and writes. Fonts are read by FreeType, inside the cage.
+TIFF, DNG, the raw camera containers, lossless JPEG, ICC colour profiles, archives, text, documents, Markdown and PDF are read by Nordend's own code. Each reader runs under libFuzzer whenever it changes and again before the release that ships the change, and every real finding becomes a test. PNG, JPEG and GIF are decoded by [wuffs](https://github.com/google/wuffs), a library whose language rules out out-of-bounds reads and writes. Fonts are read by FreeType, inside the cage.
 
 ## Your files are never overwritten
 
