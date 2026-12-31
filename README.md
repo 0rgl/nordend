@@ -9,10 +9,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/0rgl/nordend/releases/tag/v0.22.0"><img src="https://img.shields.io/badge/release-v0.22.0-2a6a9e" alt="release v0.22.0"></a>
+  <a href="https://github.com/0rgl/nordend/releases/tag/v0.22.1"><img src="https://img.shields.io/badge/release-v0.22.1-2a6a9e" alt="release v0.22.1"></a>
   <img src="https://img.shields.io/badge/C%2B%2B-23-00599C?logo=cplusplus&logoColor=white" alt="C++23">
   <img src="https://img.shields.io/badge/Wayland-native-FFBC00?logo=wayland&logoColor=black" alt="Wayland native">
-  <img src="https://img.shields.io/badge/tests-1628%20%C2%B7%20ASan%20%C2%B7%20TSan-4B32C3" alt="1628 tests, ASan, TSan">
+  <img src="https://img.shields.io/badge/tests-1640%20%C2%B7%20ASan%20%C2%B7%20TSan-4B32C3" alt="1640 tests, ASan, TSan">
   <img src="https://img.shields.io/badge/fuzzed-17%20parsers-c0392b" alt="17 parsers fuzzed">
   <a href="https://github.com/0rgl/nordend/actions/workflows/ci.yml"><img src="https://github.com/0rgl/nordend/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <img src="https://img.shields.io/badge/license-MIT-3DA639" alt="MIT license">
@@ -25,11 +25,10 @@
 </p>
 
 > [!NOTE]
-> **Latest update · Nordend 0.22.0**
+> **Latest update · Nordend 0.22.1**
 >
-> **HEIC and AVIF photos, font previews, and several archives at once.** HEIC and AVIF photos and
-> TTF and OTF fonts open in Quick Look. "Extract Here" works on several archives, and a click on a
-> notification opens the folder with the result.
+> **Photos in their own colours.** Photos with an ICC profile, such as Display P3 from a phone or
+> Adobe RGB from a camera, are converted to sRGB. The openSUSE package builds again.
 > [Install it](#install).
 
 ## Install
@@ -202,7 +201,7 @@ cp -r /tmp/nordend/packaging/void/nordend srcpkgs/
 sudo xbps-install -R hostdir/binpkgs nordend
 ```
 
-The package is the latest release, **0.22.0**. What `main` gains after it comes with the next
+The package is the latest release, **0.22.1**. What `main` gains after it comes with the next
 release; to have it at once, build from source.
 
 </details>
@@ -298,7 +297,7 @@ command it shows where things stand and asks what to do, or name the command:
 A new release, when Nordend was built from source:
 
 ```sh
-nordend-setup check     # ✓ Nordend 0.22.0 is out: nordend-setup update
+nordend-setup check     # ✓ Nordend 0.22.1 is out: nordend-setup update
 nordend-setup update    # builds and installs it; your settings stay
 ```
 
@@ -444,9 +443,9 @@ Everything it does, area by area: [docs/features.md](docs/features.md).
 
 | | |
 |---|---|
-| Binary | **12.3 MB** (10.3 MB stripped), x86-64 (Fedora 45, GCC 16); the decoders and the text and archive readers in `nordend-preview`, 1.78 MB, a separate caged helper; HEIC and AVIF in `nordend-heif`, 0.26 MB; the file chooser's service `nordend-portal`, 2.36 MB, started only when an application asks |
+| Binary | **12.3 MB** (10.3 MB stripped), x86-64 (Fedora 45, GCC 16); the decoders and the text and archive readers in `nordend-preview`, 1.80 MB, a separate caged helper; HEIC and AVIF in `nordend-heif`, 0.28 MB; the file chooser's service `nordend-portal`, 2.36 MB, started only when an application asks |
 | Libraries | 16 direct (the helper 8, the service 6); no GTK, no Qt, no GLib |
-| Code | about 141 000 lines of C++, 93 000 of tests (1628 test cases, under ASan and TSan too) |
+| Code | about 141 000 lines of C++, 93 000 of tests (1640 test cases, under ASan and TSan too) |
 | Memory | **21 MB** of its own at start (21.2 MB anonymous); pictures are decoded in processes of their own, whose memory is free as soon as each one is done |
 | Idle | **0 CPU**: nothing is drawn while nothing moves |
 
@@ -618,9 +617,9 @@ The latest three; every release is in [CHANGELOG.md](CHANGELOG.md):
 
 | Version | What it brought |
 |---|---|
+| [0.22.1](https://github.com/0rgl/nordend/releases/tag/v0.22.1), 2026-12-31 | Photos with an ICC profile, such as Display P3 or Adobe RGB, shown in their own colours, by novakr12 (#374); the description of "Run programs" says what Enter does when it is off (#378); the openSUSE package builds again (#379) |
 | [0.22.0](https://github.com/0rgl/nordend/releases/tag/v0.22.0), 2026-12-31 | HEIC and AVIF photos in thumbnails, Quick Look and the info pane, by novakr12 (#362, #368, #372), from their #358; TTF and OTF fonts in Quick Look, by yugaaank (#349), from their #307; "Extract Here" on several archives (#366); a zip of 10,000 entries listed in 0.9 ms instead of 6.6 ms (#365); a click on a notification opens the folder with the result (#367); a folder of 10,000 files on screen 28 ms after the start instead of 45 ms (#363); Quick Look keeps the photos it showed last (#375) |
 | [0.21.1](https://github.com/0rgl/nordend/releases/tag/v0.21.1), 2026-12-29 | Shift+Delete and Restore in the trash no longer take another file of the same name; the question about a taken name waits until you finish typing or answer "Delete permanently?"; a drag takes the file that was pressed; files that arrive leave your selection alone; `nordend-setup update` keeps the new Nordend when the disk is full (#355); `nordend-setup` installs the package where there is one, and runs from a pipe (#352) |
-| [0.21.0](https://github.com/0rgl/nordend/releases/tag/v0.21.0), 2026-12-29 | Ctrl+Z brings back a file replaced by a copy, a move, a link or a restore (#344), and an undo that was stopped can be finished (#348); a folder of 100,000 files is listed in 33 ms instead of 91 ms (#342); the computer stays awake during long operations, and a notification says that they ended (#343); folders open while files are dragged over them, and the info pane calculates SHA-256 (#345); each previewed file is read by a process of its own (#347) |
 
 ## What's next
 
