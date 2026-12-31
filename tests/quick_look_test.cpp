@@ -4055,3 +4055,116 @@ TEST_CASE("quick look: info pane requests no thumbnails while Quick Look is open
     CHECK_FALSE(browser.info_pane().thumbnails_paused());
     REQUIRE(run_until(loop, [&] { return info_thumb_loads.load() == 1 && !browser.loading(); }));
 }
+
+TEST_CASE("quick look: waits for a pause when stepping past slow photos") {
+    const nordend::test::TempDir dir;
+    const fs::path work = dir.path / "work";
+    fs::create_directory(work);
+    for (int i = 0; i < 6; ++i) {
+        fs::copy_file(kData / "blocks.png", work / std::format("{:02d}.png", i));
+    }
+
+    // Synchronization primitives and LoaderGuard outlive WorkerPool.
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::unordered_set<std::string> blocked{"00.png", "02.png", "04.png"};
+    std::unordered_set<std::string> entered;
+    std::unordered_map<std::string, int> loads;
+    bool shutdown = false;
+
+    struct ReleaseAll {
+        std::mutex& mutex;
+        std::condition_variable& cv;
+        bool& shutdown;
+
+        ~ReleaseAll() {
+            {
+                const std::scoped_lock lock{mutex};
+                shutdown = true;
+            }
+            cv.notify_all();
+        }
+    };
+
+    const LoaderGuard restore_loader;
+    nordend::picture::set_loader([&](const nordend::picture::LoadRequest& req) {
+        const std::string name = req.path.filename().string();
+        {
+            std::unique_lock lock{mutex};
+            ++loads[name];
+            entered.insert(name);
+            cv.notify_all();
+            while (!shutdown && blocked.contains(name) && !(req.stopped && req.stopped())) {
+                cv.wait_for(lock, 2ms);
+            }
+        }
+        return synthetic_loaded(req, 48.0F, 32.0F);
+    });
+    const auto count = [&](const std::string& name) {
+        const std::scoped_lock lock{mutex};
+        return loads[name];
+    };
+    const auto has_entered = [&](const std::string& name) {
+        const std::scoped_lock lock{mutex};
+        return entered.contains(name);
+    };
+    const auto unblock = [&](const std::string& name) {
+        {
+            const std::scoped_lock lock{mutex};
+            blocked.erase(name);
+        }
+        cv.notify_all();
+    };
+
+    const auto cache = std::make_shared<nordend::thumbs::Cache>(dir.path / "cache", "nordend-test");
+    EventLoop loop;
+    WorkerPool pool{loop, 2};
+    nordend::fs::DirectoryWatcher watcher{loop};
+    const auto mime = nordend::fs::MimeDatabase::load();
+    const ReleaseAll release_guard{mutex, cv, shutdown};
+    const auto run_for = [&](std::chrono::milliseconds time) {
+        const auto stop = loop.add_timer(time, 0ms, [&loop] { loop.quit(0); });
+        loop.run();
+        loop.remove(stop);
+    };
+    auto folder = open_sniffed_folder(loop, pool, watcher, mime, work);
+    QuickLook look{loop, pool, mime, cache, [] {}};
+
+    // Fast stepping through three slow photos (00 -> 01 -> 02) skips the middle photo completely.
+    folder->set_cursor(0);
+    look.open(folder, QuickLook::Clock::now());
+    REQUIRE(run_until(loop, [&] { return has_entered("00.png"); }));
+    folder->set_cursor(1);
+    look.follow(folder);
+    folder->set_cursor(2);
+    look.follow(folder);
+    CHECK(look.settle_pending());
+    CHECK(look.loading());
+    CHECK(count("01.png") == 0);
+    CHECK(count("02.png") == 0);
+
+    REQUIRE(run_until(loop, [&] { return has_entered("02.png"); }));
+    CHECK_FALSE(look.settle_pending());
+    CHECK(count("01.png") == 0);
+    CHECK(count("02.png") == 1);
+    unblock("00.png");
+    unblock("02.png");
+    REQUIRE(run_until(loop, [&] { return !look.loading(); }));
+
+    // A single step from a finished photo (02 -> 04) starts immediately without arming the timer.
+    folder->set_cursor(4);
+    look.follow(folder);
+    CHECK_FALSE(look.settle_pending());
+    REQUIRE(run_until(loop, [&] { return has_entered("04.png"); }));
+
+    // Closing Quick Look during the settle delay cancels the timer and starts nothing for 05.
+    folder->set_cursor(5);
+    look.follow(folder);
+    CHECK(look.settle_pending());
+    CHECK(look.loading());
+    look.close();
+    CHECK_FALSE(look.settle_pending());
+    unblock("04.png");
+    run_for(QuickLook::kSettleDelay + 40ms);
+    CHECK(count("05.png") == 0);
+}

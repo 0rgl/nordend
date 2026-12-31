@@ -51,6 +51,7 @@ public:
     static constexpr float kTextLineHeight = 20.0F;  // a text page's line, logical pixels
     static constexpr std::chrono::milliseconds kNoticeTime{2500};
     static constexpr std::chrono::milliseconds kHoldLimit{150};
+    static constexpr std::chrono::milliseconds kSettleDelay{120};
     static constexpr std::chrono::milliseconds kResizeDebounce{200};
     static constexpr float kDownscaleReloadThreshold = 0.5F;
     static constexpr std::size_t kRetainedBudgetBytes = std::size_t{256} << 20;
@@ -97,6 +98,8 @@ public:
     [[nodiscard]] bool notice_pending() const noexcept { return notice_timer_ != 0; }
 
     [[nodiscard]] bool hold_pending() const noexcept { return hold_timer_ != 0; }
+
+    [[nodiscard]] bool settle_pending() const noexcept { return settle_timer_ != 0; }
 
     [[nodiscard]] bool resize_pending() const noexcept { return resize_timer_ != 0; }
 
@@ -306,6 +309,13 @@ private:
     [[nodiscard]] Thumbnails::Ready peek_thumbnail(const fs::Entry& entry) const;
     void arm_hold_timer(std::chrono::milliseconds delay = kHoldLimit);
     void release_held();
+    void arm_settle_timer(std::string key);
+    void cancel_settle_timer();
+
+    [[nodiscard]] bool settling() const noexcept {
+        return settle_timer_ != 0 && settle_key_ == shown_key_;
+    }
+
     void submit_content(const std::string& key, Slot& slot, const fs::Entry& entry, bool current,
                         bool keep_existing);
     void ensure_neighbours();
@@ -320,7 +330,8 @@ private:
     void arm_resize_timer(std::chrono::milliseconds wait);
     void cancel_resize_timer();
     void on_resize_timer();
-    Slot& ensure(const fs::Entry& entry, bool current, bool skip_thumbnail = false);
+    Slot& ensure(const fs::Entry& entry, bool current, bool skip_thumbnail = false,
+                 bool defer_content = false);
     void drop(std::string_view key, Slot& slot);
     [[nodiscard]] ui::Rect held_rect(const ui::Rect& area, const ui::Texture& texture,
                                      float scale) const noexcept;
@@ -410,6 +421,8 @@ private:
     std::vector<std::unique_ptr<ui::Texture>> retired_;
     HeldImage held_;
     core::EventLoop::SourceId hold_timer_{0};
+    core::EventLoop::SourceId settle_timer_{0};
+    std::string settle_key_;
     // The size images are made for: the last drawn image area, in physical pixels.
     std::uint32_t target_width_{2560};
     std::uint32_t target_height_{1440};

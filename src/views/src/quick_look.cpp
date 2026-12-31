@@ -230,6 +230,7 @@ QuickLook::~QuickLook() {
     *alive_ = false;
     loop_.remove(notice_timer_);
     loop_.remove(resize_timer_);
+    cancel_settle_timer();
     release_held();
     for (auto& [key, slot] : slots_) {
         drop(key, slot);
@@ -319,6 +320,35 @@ void QuickLook::release_held() {
     held_ = {};
 }
 
+void QuickLook::arm_settle_timer(std::string key) {
+    cancel_settle_timer();
+    settle_key_ = std::move(key);
+    settle_timer_ = loop_.add_timer(kSettleDelay, std::chrono::milliseconds{0}, [this] {
+        const std::string target = std::move(settle_key_);
+        settle_timer_ = 0;
+        settle_key_.clear();
+        if (!is_open() || target != shown_key_) {
+            return;
+        }
+        const fs::Entry* const entry = folder_->cursor_entry();
+        const auto it = slots_.find(shown_key_);
+        if (entry == nullptr || it == slots_.end() || key_of(*entry) != shown_key_) {
+            return;
+        }
+        if (!it->second.content && !it->second.content_job) {
+            submit_content(shown_key_, it->second, *entry, true, false);
+        }
+    });
+}
+
+void QuickLook::cancel_settle_timer() {
+    if (settle_timer_ != 0) {
+        loop_.remove(settle_timer_);
+        settle_timer_ = 0;
+    }
+    settle_key_.clear();
+}
+
 void QuickLook::drop(std::string_view key, Slot& slot) {
     for (std::optional<core::CancelToken>* job : {&slot.thumbnail_job, &slot.content_job}) {
         if (*job) {
@@ -368,6 +398,7 @@ void QuickLook::close() {
     const bool was_open = is_open();
     clear_notice();
     cancel_resize_timer();
+    cancel_settle_timer();
     release_held();
     text_bar_.reset();
     sideways_bar_.reset();
@@ -392,6 +423,7 @@ void QuickLook::close() {
 
 void QuickLook::on_context_lost() {
     cancel_resize_timer();
+    cancel_settle_timer();
     release_held();
     clear_slots();
     for (std::unique_ptr<ui::Texture>& texture : retired_) {
@@ -541,7 +573,7 @@ void QuickLook::ensure_neighbours() {
         return;
     }
     const auto it = slots_.find(shown_key_);
-    if (it == slots_.end() || it->second.content_job) {
+    if (it == slots_.end() || it->second.content_job || settling()) {
         return;
     }
     for (const std::size_t neighbour : {index - 1, index + 1}) {
@@ -751,14 +783,15 @@ void QuickLook::on_resize_timer() {
     submit_content(shown_key_, slot, *entry, true, true);
 }
 
-QuickLook::Slot& QuickLook::ensure(const fs::Entry& entry, bool current, bool skip_thumbnail) {
+QuickLook::Slot& QuickLook::ensure(const fs::Entry& entry, bool current, bool skip_thumbnail,
+                                   bool defer_content) {
     const preview::Provider& provider = provider_of(entry);
     const std::string key = key_of(entry);
     Slot& slot = slots_[key];
     slot.path = folder_->path_of(entry);
     slot.kind = provider.kind();
     slot.cached_video = is_cached_video(entry);
-    if (!slot.content && !slot.content_job) {
+    if (!slot.content && !slot.content_job && !defer_content) {
         submit_content(key, slot, entry, current, false);
     }
 
@@ -772,7 +805,7 @@ QuickLook::Slot& QuickLook::ensure(const fs::Entry& entry, bool current, bool sk
     };
 
     // The first stage of an image, while the sharp one is made: the thumbnail, usually cached
-    // already.
+    // already. During fast stepping (defer_content), read only cached thumbnails without decoding.
     if (current && slot.kind == preview::Kind::image && thumbnails_ && !folder_->is_archive() &&
         !preview::is_font(mime_->name(folder_->mime_of(entry))) && !slot.content &&
         !slot.thumbnail_job && !slot.thumbnail_done && !slot.thumbnail_pixels &&
@@ -783,9 +816,16 @@ QuickLook::Slot& QuickLook::ensure(const fs::Entry& entry, bool current, bool sk
             slot.thumbnail_job = pool_.submit(
                 core::Priority::visible,
                 [cache = thumbnails_, path = slot.path,
-                 mime = std::string{mime_->name(folder_->mime_of(entry))}](
-                    const core::CancelToken& /*token*/) {
-                    thumbs::Thumbnail thumb = cache->get(path, thumbs::Size::large, {}, mime);
+                 mime = std::string{mime_->name(folder_->mime_of(entry))},
+                 cache_only = defer_content](const core::CancelToken& token) {
+                    if (token.cancelled()) {
+                        return ReadyThumb{};
+                    }
+                    thumbs::Thumbnail thumb =
+                        cache_only ? cache->lookup(path, thumbs::Size::large)
+                                   : cache->get(
+                                         path, thumbs::Size::large,
+                                         [&token] { return token.cancelled(); }, mime);
                     auto pixels = std::make_shared<picture::Image>(std::move(thumb.image));
                     prepare_for_gpu(*pixels, ui::Texture::max_size());
                     return ReadyThumb{.pixels = std::move(pixels),
@@ -806,7 +846,7 @@ QuickLook::Slot& QuickLook::ensure(const fs::Entry& entry, bool current, bool sk
                     Slot& arrived = it->second;
                     arrived.thumbnail_job.reset();
                     arrived.thumbnail_done = true;
-                    if (!arrived.content && !ready.pixels->empty()) {
+                    if (!arrived.content && ready.pixels && !ready.pixels->empty()) {
                         arrived.thumbnail_pixels = std::move(ready.pixels);
                         arrived.thumbnail_size = ready.size;
                         arrived.thumbnail_full_width = ready.full_width;
@@ -882,6 +922,13 @@ void QuickLook::follow(std::shared_ptr<Folder> folder, Clock::time_point now) {
     // once its content has been sniffed, and the key changes then.
     const std::string key = key_of(*entry);
     const bool moved = key != shown_key_;
+    bool prev_image_busy = false;
+    if (moved && !shown_key_.empty()) {
+        if (const auto prev = slots_.find(shown_key_);
+            prev != slots_.end() && prev->second.kind == preview::Kind::image) {
+            prev_image_busy = prev->second.content_job.has_value() || settling();
+        }
+    }
     shown_name_ = entry->name;
     shown_key_ = key;
     const std::vector<fs::Entry>& entries = folder_->entries();
@@ -927,9 +974,18 @@ void QuickLook::follow(std::shared_ptr<Folder> folder, Clock::time_point now) {
                              thumbs::pixels(peek.size));
     const bool has_large_peek =
         peek.texture != nullptr && thumbs::pixels(peek.size) >= thumbs::pixels(thumbs::Size::large);
-    Slot& current = ensure(*entry, true, has_large_peek);
+    const bool defer_content =
+        provider_of(*entry).kind() == preview::Kind::image && (prev_image_busy || settling());
+    Slot& current = ensure(*entry, true, has_large_peek, defer_content);
     if (moved || current.last_shown == 0) {
         current.last_shown = ++shown_order_;
+    }
+    if (defer_content && !current.content && !current.content_job) {
+        if (moved) {
+            arm_settle_timer(key);
+        }
+    } else if (moved) {
+        cancel_settle_timer();
     }
     if (moved) {
         if (held_.holding && now - held_.since >= kHoldLimit) {
@@ -943,7 +999,7 @@ void QuickLook::follow(std::shared_ptr<Folder> folder, Clock::time_point now) {
                                  current.thumbnail_shown_height,
                                  thumbs::pixels(thumbs::Size::large));
         const bool has_certain_own = current.image_texture != nullptr || slot_thumb_certain;
-        const bool coming = current.content_job.has_value() ||
+        const bool coming = settling() || current.content_job.has_value() ||
                             (current.thumbnail_job.has_value() && !current.content);
         const auto* const loaded =
             current.content ? std::get_if<picture::Loaded>(current.content.get()) : nullptr;
@@ -973,7 +1029,7 @@ void QuickLook::follow(std::shared_ptr<Folder> folder, Clock::time_point now) {
     }
     // Keep neighbour slots in the active set, but start making them only once the current entry
     // is ready so neighbours never compete with the photo on screen.
-    const bool ready_now = !current.content_job;
+    const bool ready_now = !current.content_job && !settling();
     for (const std::size_t neighbour : {index - 1, index + 1}) {
         if (neighbours_ && neighbour < entries.size()) {
             const std::string neighbour_key = key_of(entries[neighbour]);
@@ -985,6 +1041,10 @@ void QuickLook::follow(std::shared_ptr<Folder> folder, Clock::time_point now) {
                         it->second.content_job.reset();
                         ++it->second.content_generation;
                         it->second.resize_job_active = false;
+                    }
+                    if (it->second.kind == preview::Kind::image && it->second.thumbnail_job) {
+                        it->second.thumbnail_job->cancel();
+                        it->second.thumbnail_job.reset();
                     }
                 }
             }
@@ -1324,7 +1384,7 @@ bool QuickLook::loading() const {
     if (it == slots_.end()) {
         return false;
     }
-    return it->second.content_job.has_value() ||
+    return settling() || it->second.content_job.has_value() ||
            (it->second.cached_video && it->second.thumbnail_job.has_value());
 }
 
@@ -1769,8 +1829,8 @@ void QuickLook::draw_image(ui::Renderer& renderer, const ui::Rect& area,
                              thumbs::pixels(slot.thumbnail_size));
     const bool has_certain_own = has_sharp || slot_thumb_certain;
     const bool has_uncertain_own = has_slot_thumb && !slot_thumb_certain;
-    const bool coming =
-        slot.content_job.has_value() || (slot.thumbnail_job.has_value() && !slot.content);
+    const bool coming = settling() || slot.content_job.has_value() ||
+                        (slot.thumbnail_job.has_value() && !slot.content);
 
     const ImageStage stage =
         draw_picture_stage(renderer, area, palette, entry,
