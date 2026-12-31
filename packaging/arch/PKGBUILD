@@ -1,7 +1,7 @@
 # Maintainer: 0rgl <30941756+0rgl at users dot noreply dot github dot com>
 
 pkgname=nordend
-pkgver=0.22.1
+pkgver=0.22.2
 pkgrel=1
 pkgdesc='Fast, native file manager for Wayland, made for photographers'
 arch=('x86_64')
@@ -51,7 +51,7 @@ optdepends=(
   'gvfs-gphoto2: cameras'
 )
 source=("$pkgname-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz")
-b2sums=('fee0dcfabd2a3f32631698132d9a09e961e30124edd584fd610d78e2668fbad810dbab912bcc12c8aeb3a8367d7e184236e17b1a7b2e3bedd6f49231f75b84f9')
+b2sums=('fcfc9ff55c5733ee9f581935c42001546b0114bdd22e90c719e3c9fd72f1c858f352fff8e7eedd3bd1916948ea52b06a05ff126ba5c7e7180b3ec80ee0761702')
 
 # The Open Build Service rebuilds this when a library changes. With its build number as pkgrel,
 # pacman sees the rebuild as an update.
