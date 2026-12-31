@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cerrno>
 #include <charconv>
 #include <csignal>
@@ -20,6 +21,7 @@
 #include <sys/resource.h>
 #include <sys/syscall.h>
 #include <system_error>
+#include <thread>
 #include <ucontext.h>
 #include <unistd.h>
 #include <vector>
@@ -162,6 +164,19 @@ constexpr std::array kForking{
 // For the thread of its own that TSan starts again in each forked process.
 constexpr std::array kForkingSanitized{__NR_clone3, __NR_rseq, __NR_gettimeofday};
 
+// What starting and ending a worker thread in the same process needs on top (glibc and musl).
+constexpr std::array kThreads{
+    __NR_set_robust_list,
+#ifdef __NR_rseq
+    __NR_rseq,
+#endif
+};
+
+// Exact pthread_create clone flags for glibc and musl; compared across all 64 bits of args[0].
+constexpr std::uint32_t kGlibcThreadClone = 0x3d0f00U;
+constexpr std::uint32_t kMuslThreadClone = 0x7d0f00U;
+static_assert(std::endian::native == std::endian::little);
+
 using Program = std::vector<sock_filter>;
 
 void add(Program& program, std::uint16_t code, std::uint32_t k, std::uint8_t jt = 0,
@@ -176,7 +191,7 @@ void load(Program& program, std::size_t offset) {
 
 void ret(Program& program, std::uint32_t action) { add(program, BPF_RET | BPF_K, action); }
 
-Program filter(Unexpected unexpected, Processes processes) {
+Program filter(Unexpected unexpected, Processes processes, Threads threads) {
     const std::uint32_t otherwise =
         unexpected == Unexpected::kill ? SECCOMP_RET_KILL_PROCESS : SECCOMP_RET_TRAP;
     const std::uint32_t refuse = SECCOMP_RET_ERRNO | (EACCES & SECCOMP_RET_DATA);
@@ -201,6 +216,27 @@ Program filter(Unexpected unexpected, Processes processes) {
         allow_each(kForking);
         if constexpr (kSanitized) {
             allow_each(kForkingSanitized);
+        }
+    }
+    if (threads == Threads::same_process) {
+        allow_each(kThreads);
+#ifdef __NR_clone3
+        // Filters stack with strictest winning, so return ENOSYS in both the outer and narrowed
+        // filters to make glibc fall back to clone where flags can be inspected.
+        if (!(kSanitized && processes == Processes::one_a_file)) {
+            add(program, BPF_JMP | BPF_JEQ | BPF_K, static_cast<std::uint32_t>(__NR_clone3), 0, 1);
+            ret(program, SECCOMP_RET_ERRNO | (ENOSYS & SECCOMP_RET_DATA));
+        }
+#endif
+        if (processes == Processes::none) {
+            add(program, BPF_JMP | BPF_JEQ | BPF_K, static_cast<std::uint32_t>(__NR_clone), 0, 7);
+            load(program, offsetof(seccomp_data, args) + sizeof(std::uint32_t));
+            add(program, BPF_JMP | BPF_JEQ | BPF_K, 0U, 0, 4);
+            load(program, offsetof(seccomp_data, args));
+            add(program, BPF_JMP | BPF_JEQ | BPF_K, kGlibcThreadClone, 1, 0);
+            add(program, BPF_JMP | BPF_JEQ | BPF_K, kMuslThreadClone, 0, 1);
+            ret(program, SECCOMP_RET_ALLOW);
+            ret(program, otherwise);
         }
     }
     if constexpr (kSanitized) {
@@ -309,9 +345,16 @@ int restrict_file_system_and_network() {
     return restricted == 0 ? static_cast<int>(abi) : 0;
 }
 
-bool narrow_sandbox(Unexpected unexpected) { return install(filter(unexpected, Processes::none)); }
+bool narrow_sandbox(Unexpected unexpected, Threads threads) {
+    return install(filter(unexpected, Processes::none, threads));
+}
 
-SandboxStatus enter_sandbox(Unexpected unexpected, Processes processes) {
+SandboxStatus enter_sandbox(Unexpected unexpected, Processes processes, Threads threads) {
+    if (threads == Threads::same_process) {
+        // Trigger one-time pthread_create setup (rt_sigaction in glibc, membarrier in musl) before
+        // installing the filter.
+        std::thread{[] {}}.join();
+    }
     SandboxStatus status;
     const rlimit no_core{.rlim_cur = 0, .rlim_max = 0};
     const rlimit files{.rlim_cur = kFiles, .rlim_max = kFiles};
@@ -347,7 +390,7 @@ SandboxStatus enter_sandbox(Unexpected unexpected, Processes processes) {
         action.sa_flags = SA_SIGINFO;
         ::sigaction(SIGSYS, &action, nullptr);
     }
-    if (!install(filter(unexpected, processes))) {
+    if (!install(filter(unexpected, processes, threads))) {
         status.error = "seccomp: " + std::error_code{errno, std::generic_category()}.message();
         return status;
     }

@@ -3,10 +3,12 @@
 // socket, exec, fork, memory (5 GiB), mmap-exec and mprotect-exec (executable memory),
 // implied-exec (READ_IMPLIES_EXEC set before the cage: a writable page run as code), dumpable
 // (reports whether PR_SET_DUMPABLE=0 is in force and waits for stdin EOF), or landlock
-// (landlock alone: a file and a TCP connection), or one-a-file (a process started in the helper's
-// own cage, which narrows it and tries to start another).
+// (landlock alone: a file and a TCP connection), one-a-file (a process started in the helper's
+// own cage, which narrows it and tries to start another), thread (std::thread in the default
+// cage), or threaded-* (actions inside the narrowed cage with Threads::same_process).
 #include <arpa/inet.h>
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <csignal>
 #include <cstdint>
@@ -22,8 +24,10 @@
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <system_error>
+#include <thread>
 #include <unistd.h>
 
 #include "sandbox.hpp"
@@ -134,6 +138,77 @@ int main(int argc, char** argv) {
         say(WIFSIGNALED(status) && WTERMSIG(status) == SIGSYS ? "killed" : "not killed");
         return 0;
     }
+    if (what.starts_with("threaded-")) {
+        const std::string_view sub = what.substr(std::string_view{"threaded-"}.size());
+        if (!isolate::enter_sandbox(isolate::Unexpected::kill, isolate::Processes::one_a_file,
+                                    isolate::Threads::same_process)
+                 .seccomp) {
+            say("no sandbox");
+            return 1;
+        }
+        const pid_t child = ::fork();
+        if (child < 0) {
+            say("no fork");
+            return 1;
+        }
+        if (child == 0) {
+            if (!isolate::narrow_sandbox(isolate::Unexpected::kill,
+                                         isolate::Threads::same_process)) {
+                say("not narrowed");
+                ::_exit(1);
+            }
+            if (sub == "thread") {
+                std::atomic<int> value{0};
+                std::thread worker{[&value] { value.store(42); }};
+                worker.join();
+                say(value.load() == 42 ? "ok" : "failed");
+            } else if (sub == "open") {
+                say_errno(::open("/etc/hostname", O_RDONLY | O_CLOEXEC));
+            } else if (sub == "clone3") {
+#ifdef __NR_clone3
+                std::array<std::uint64_t, 8> args{};  // CLONE_ARGS_SIZE_VER0, flags = 0
+                const long result = ::syscall(__NR_clone3, args.data(), sizeof(args));
+                if (result == 0) {
+                    ::_exit(1);
+                }
+                say(result < 0 && errno == ENOSYS ? "ENOSYS" : "other");
+#else
+                say("ENOSYS");
+#endif
+            } else if (sub == "fork") {
+                say_errno(::fork());  // killed
+            } else if (sub == "clone-bad") {
+                const long result = ::syscall(__NR_clone, SIGCHLD, 0UL, 0UL, 0UL, 0UL);  // killed
+                if (result == 0) {
+                    ::_exit(1);
+                }
+                say("returned");
+            } else if (sub == "clone-high") {
+                // Valid glibc flags in low 32 bits, non-zero bit in high 32 bits: must be killed.
+                const std::uint64_t flags = (std::uint64_t{1} << 32U) | 0x3d0f00ULL;
+                const long result = ::syscall(__NR_clone, flags, 0UL, 0UL, 0UL, 0UL);  // killed
+                if (result == 0) {
+                    ::_exit(1);
+                }
+                say("returned");
+            } else if (sub == "exec") {
+                ::execl("/bin/true", "true", nullptr);  // killed
+                say("returned");
+            } else if (sub == "socket") {
+                say_errno(::socket(AF_INET, SOCK_STREAM, 0));  // killed
+            }
+            ::_exit(0);
+        }
+        int child_status = 0;
+        while (::waitpid(child, &child_status, 0) < 0 && errno == EINTR) {
+        }
+        if (WIFSIGNALED(child_status) && WTERMSIG(child_status) == SIGSYS) {
+            say("killed");
+        } else if (!WIFEXITED(child_status) || WEXITSTATUS(child_status) != 0) {
+            say("failed");
+        }
+        return 0;
+    }
     const isolate::SandboxStatus status = isolate::enter_sandbox(isolate::Unexpected::kill);
     if (!status.seccomp) {
         say("no sandbox");
@@ -173,6 +248,10 @@ int main(int argc, char** argv) {
         say("returned");
     } else if (what == "fork") {
         say_errno(::fork());  // killed
+    } else if (what == "thread") {
+        std::thread worker{[] {}};  // killed
+        worker.join();
+        say("ok");
     } else if (what == "mmap-exec") {
         void* code = ::mmap(nullptr, 4096, PROT_READ | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1,
                             0);  // killed

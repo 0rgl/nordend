@@ -27,6 +27,7 @@ struct Engine {
     // and what it lets go of a second after them. nullptr: every file in a process of its own.
     bool (*keeps)(const protocol::Packet& packet){nullptr};
     void (*forget)(){nullptr};
+    bool threads{false};  // allow worker threads in the per-file cage
 };
 
 // The program itself: it leaves after --idle-ms without work (a goodbye first), or when Nordend

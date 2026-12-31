@@ -234,6 +234,19 @@ TEST_CASE("helpers: shown dimensions round-trip over IPC and out-of-range values
     }
 }
 
+TEST_CASE("helpers: jumps_queue reaches the engine in the picture request") {
+    isolate::Helpers helpers{fake("report-flags")};
+    picture::LoadRequest ask = request(kData / "blocks.png");
+    const picture::Loaded normal = helpers.load(ask);
+    REQUIRE(normal.failure == Failure::none);
+    CHECK(normal.full_width == 1);
+
+    ask.jumps_queue = true;
+    const picture::Loaded priority = helpers.load(ask);
+    REQUIRE(priority.failure == Failure::none);
+    CHECK(priority.full_width == 2);
+}
+
 TEST_CASE("helpers: a photo's information from the helper") {
     isolate::Helpers helpers{real(1)};
     for (const char* name : {"shot.jpg", "with-thumbnail.jpg", "blocks.png", "truncated.jpg"}) {

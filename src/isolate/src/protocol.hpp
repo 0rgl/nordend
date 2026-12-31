@@ -56,12 +56,17 @@ enum class Kind : std::uint32_t {  // NOLINT(performance-enum-size)
     font = 6,          // bounded specimen, with family, style and version in the response detail
 };
 
+inline constexpr std::uint32_t kFlagJumpsQueue = 1U;  // picture currently shown in Quick Look
+
 struct Request {
     std::uint32_t magic{kRequestMagic};
     Kind kind{Kind::picture};
     std::uint32_t max_width{0};
     std::uint32_t max_height{0};
+    std::uint32_t flags{0};
 };
+
+static_assert(sizeof(Request) == 20);
 
 struct Response {
     std::uint32_t magic{kResponseMagic};

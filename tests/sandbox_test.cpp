@@ -69,7 +69,7 @@ TEST_CASE("sandbox: no file can be opened, no path looked at") {
 }
 
 TEST_CASE("sandbox: no network, no programs, no new processes") {
-    for (const char* what : {"socket", "exec", "fork"}) {
+    for (const char* what : {"socket", "exec", "fork", "thread"}) {
         INFO(what);
         const Probed probed = probe(what);
         CHECK(killed_by_seccomp(probed));
@@ -81,6 +81,23 @@ TEST_CASE("sandbox: the helper starts a process for a file, that process none") 
     const Probed probed = probe("one-a-file");
     CHECK(probed.out == "EACCES\nnarrowed\nkilled\n");
     CHECK(WIFEXITED(probed.status));
+}
+
+TEST_CASE("sandbox: threaded per-file cage allows std::thread and blocks everything else") {
+    const Probed thread = probe("threaded-thread");
+    CHECK(thread.out == "ok\n");
+    CHECK(WIFEXITED(thread.status));
+
+    CHECK(probe("threaded-open").out == "EACCES\n");
+    CHECK(probe("threaded-clone3").out == "ENOSYS\n");
+
+    for (const char* what : {"threaded-fork", "threaded-clone-bad", "threaded-clone-high",
+                             "threaded-exec", "threaded-socket"}) {
+        INFO(what);
+        const Probed probed = probe(what);
+        CHECK(probed.out == "killed\n");
+        CHECK(WIFEXITED(probed.status));
+    }
 }
 
 TEST_CASE("sandbox: no executable memory once closed" * doctest::skip(kSanitized)) {

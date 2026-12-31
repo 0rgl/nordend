@@ -14,6 +14,14 @@ namespace protocol = nordend::isolate::protocol;
 
 namespace {
 
+nordend::picture::Loaded load_single(int fd, std::uint32_t max_width, std::uint32_t max_height) {
+    return heif::load(fd, max_width, max_height, false);
+}
+
+nordend::picture::Loaded load_parallel(int fd, std::uint32_t max_width, std::uint32_t max_height) {
+    return heif::load(fd, max_width, max_height, true);
+}
+
 bool answer(int socket, const protocol::Packet& packet, int traced) {
     protocol::Request request;
     const int file = packet.fds[0];
@@ -29,7 +37,9 @@ bool answer(int socket, const protocol::Packet& packet, int traced) {
         return true;
     }
     if (request.kind == protocol::Kind::picture) {
-        isolate::answer_picture(socket, file, request, heif::load, traced);
+        const bool parallel = (request.flags & protocol::kFlagJumpsQueue) != 0;
+        isolate::answer_picture(socket, file, request, parallel ? load_parallel : load_single,
+                                traced);
         return true;
     }
     return false;
@@ -42,8 +52,9 @@ int main(int argc, char** argv) {
                           {.warm_up =
                                [] {
                                    heif::load_decoders();
-                                   isolate::warm_up_pictures(heif::load, heif::read_photo_info,
+                                   isolate::warm_up_pictures(load_parallel, heif::read_photo_info,
                                                              "shot.heic");
                                },
-                           .answer = answer});
+                           .answer = answer,
+                           .threads = true});
 }

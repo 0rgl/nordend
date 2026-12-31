@@ -30,6 +30,12 @@ enum class Processes : std::uint8_t {
     one_a_file,  // the helper itself, which never reads a file
 };
 
+// Whether the per-file cage allows worker threads in the same process.
+enum class Threads : std::uint8_t {
+    none,
+    same_process,
+};
+
 // Landlock alone (tests): no file system, no TCP, no abstract sockets or signals outward. The
 // ABI enforced, 0 when not available.
 [[nodiscard]] int restrict_file_system_and_network();
@@ -37,9 +43,10 @@ enum class Processes : std::uint8_t {
 // Builds the cage around this process, for good. Single-threaded processes only. On failure the
 // caller must not go on (the helper exits).
 [[nodiscard]] SandboxStatus enter_sandbox(Unexpected unexpected,
-                                          Processes processes = Processes::none);
+                                          Processes processes = Processes::none,
+                                          Threads threads = Threads::none);
 
 // From a cage with Processes::one_a_file to the one without, for good: before a file is read.
-[[nodiscard]] bool narrow_sandbox(Unexpected unexpected);
+[[nodiscard]] bool narrow_sandbox(Unexpected unexpected, Threads threads = Threads::none);
 
 }  // namespace nordend::isolate
