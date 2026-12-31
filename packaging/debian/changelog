@@ -1,3 +1,10 @@
+nordend (0.22.0-1) unstable; urgency=medium
+
+  * New upstream release 0.22.0.
+  * New package nordend-heif, for HEIC and AVIF photos.
+
+ -- 0rgl <30941756+0rgl@users.noreply.github.com>  Thu, 31 Dec 2026 12:00:00 +0100
+
 nordend (0.21.1-1) unstable; urgency=medium
 
   * New upstream release 0.21.1.

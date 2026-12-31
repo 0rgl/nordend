@@ -4,6 +4,20 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-31 — Nordend 0.22.0
+
+**Done**
+- 0.22.0 released: HEIC and AVIF photos (#362, #368, #372, #375), font previews (#349), "Extract
+  Here" on several archives (#366), a click on the notification (#367), zips listed from their
+  directory (#365), a faster start (#363) and fixes (#371, #373).
+- Fedora, openSUSE, Debian and Ubuntu get a `nordend-heif` package.
+- Version, spec, Debian changelog, nordend-setup, README, CHANGELOG and features.md updated.
+
+**Next**
+- 0.22.1: photos in the colours of their ICC profile (#374).
+
+---
+
 ## 2026-12-31 — HEIC photos with less processor work
 
 **Done**

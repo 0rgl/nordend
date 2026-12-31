@@ -1215,7 +1215,10 @@ logind's inhibitor locks; Desktop Notifications.
 
 ## Next
 
-0.21.1 is out (commands in the trash, the question about a taken name and a drag act only on the
+0.22.0 is out (HEIC and AVIF photos; TTF and OTF fonts in Quick Look; "Extract Here" on several
+archives; a click on a notification that opens the result; zips and the first folder read faster;
+Quick Look that keeps the photos shown last),
+after 0.21.1 (commands in the trash, the question about a taken name and a drag act only on the
 files that were chosen; `nordend-setup` installs the package where there is one),
 after 0.21.0 (Ctrl+Z after Replace; an undo that was stopped can be finished; faster large folders;
 notifications and no automatic sleep during long operations; folders that open while files are
