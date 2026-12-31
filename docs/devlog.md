@@ -4,6 +4,25 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-31 — Newer files on a share, deep folders with musl
+
+**Done**
+- A move between disks deletes a source file only if it is still the one that was copied. On a
+  network share the kernel could answer from its attribute cache, so a file saved from another
+  computer during the move was deleted. The check now uses `statx` with `AT_STATX_FORCE_SYNC`,
+  which asks the server. In a test that saved 400 files again halfway through a move, about 200
+  newer versions were lost on NFSv3, NFSv4.2 and Samba. Now none are.
+- This costs one more request per file. Moving 10,000 small files off an NFS server on the same
+  machine takes 1.6 to 2.0 s, up from 1.2 to 1.7 s. Local disks are as fast as before.
+- musl gives a thread 128 KiB of stack, which overflowed when merging folders about 40 levels
+  deep, copying or moving about 130 levels, or deleting about 180. `nordend` is now linked with an
+  8 MiB `stack-size`. musl uses it for new threads, glibc ignores it, and memory use is the same.
+
+**Open**
+- A file saved in the instant between the check and the delete can still be lost.
+
+---
+
 ## 2026-12-31 — Nordend 0.22.1
 
 **Done**
