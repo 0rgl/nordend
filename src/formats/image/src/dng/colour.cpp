@@ -4,15 +4,14 @@
 #include <cmath>
 #include <cstddef>
 
+#include "../srgb.hpp"
+
 namespace nordend::formats::image::dng {
 namespace {
 
 constexpr Matrix kIdentity{1, 0, 0, 0, 1, 0, 0, 0, 1};
 // The profile connection space's white, D50.
 constexpr Vector kD50{0.96422, 1.0, 0.82521};
-// XYZ (D50) to linear sRGB, Bradford-adapted to sRGB's D65.
-constexpr Matrix kD50ToSrgb{3.1338561, -1.6168667, -0.4906146, -0.9787684, 1.9161415,
-                            0.0334540, 0.0719453,  -0.2289914, 1.4052427};
 constexpr Matrix kBradford{0.8951, 0.2664, -0.1614, -0.7502, 1.7135,
                            0.0367, 0.0389, -0.0685, 1.0296};
 constexpr double kMinTemperature = 2000.0;

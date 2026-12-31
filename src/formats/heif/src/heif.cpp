@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "fd_file.hpp"
+#include "icc.hpp"
 #include "nordend/formats/image/decode.hpp"
 #include "nordend/formats/image/photo.hpp"
 #include "nordend/picture/scale.hpp"
@@ -312,6 +313,18 @@ picture::Image decode(Photo& photo, const heif_image_handle* handle, bool parall
     return image;
 }
 
+// The photo's ICC profile; empty when it has none.
+std::vector<std::uint8_t> icc_of(const Photo& photo) {
+    const heif_image_handle* const primary = photo.primary.get();
+    const std::size_t size = heif_image_handle_get_raw_color_profile_size(primary);
+    std::vector<std::uint8_t> profile(size <= image::detail::kMaxIcc ? size : 0);
+    if (!profile.empty() &&
+        heif_image_handle_get_raw_color_profile(primary, profile.data()).code != heif_error_Ok) {
+        profile.clear();
+    }
+    return profile;
+}
+
 }  // namespace
 
 void load_decoders() {
@@ -386,6 +399,7 @@ Loaded load(int fd, std::uint32_t max_width, std::uint32_t max_height, bool para
     result.stages.decoded_height = image.height;
     result.image = picture::scale_to_fit(image, max_width, max_height);
     result.stages.decode_ms = ms(started, decoded);
+    image::detail::to_srgb(result.image, icc_of(photo));
     result.stages.scale_ms = ms(decoded, Clock::now());
     return result;
 }

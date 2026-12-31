@@ -547,6 +547,7 @@ Decoded decode(const Source& source, const DecodeOptions& options) {
     Decoded result;
     result.format = Format::tiff;
     result.orientation = l.orientation;
+    result.icc = ifd.bytes(tag::kIccProfile);
     Image& image = result.image;
     image.width = static_cast<std::uint32_t>(l.width);
     image.height = static_cast<std::uint32_t>(l.height);

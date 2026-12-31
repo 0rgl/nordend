@@ -2,14 +2,15 @@
 #include <jxl/decode_cxx.h>
 
 #include "decoders.hpp"
+#include "icc.hpp"
 
 namespace nordend::formats::image::detail {
 
 void decode_jxl(std::span<const std::uint8_t> data, const DecodeOptions& options, Decoded& result) {
     const JxlDecoderPtr decoder = JxlDecoderMake(nullptr);
     if (!decoder ||
-        JxlDecoderSubscribeEvents(decoder.get(), JXL_DEC_BASIC_INFO | JXL_DEC_FULL_IMAGE) !=
-            JXL_DEC_SUCCESS ||
+        JxlDecoderSubscribeEvents(decoder.get(), JXL_DEC_BASIC_INFO | JXL_DEC_COLOR_ENCODING |
+                                                     JXL_DEC_FULL_IMAGE) != JXL_DEC_SUCCESS ||
         // The pixels as stored, and the orientation reported: decode() turns them like the other
         // formats', when asked to.
         JxlDecoderSetKeepOrientation(decoder.get(), JXL_TRUE) != JXL_DEC_SUCCESS ||
@@ -39,6 +40,21 @@ void decode_jxl(std::span<const std::uint8_t> data, const DecodeOptions& options
                 image.width = info.xsize;
                 image.height = info.ysize;
                 result.orientation = static_cast<std::uint8_t>(info.orientation);
+                break;
+            }
+            case JXL_DEC_COLOR_ENCODING: {
+                // Of the pixels given back, not of the image they were made from.
+                std::size_t size = 0;
+                if (JxlDecoderGetICCProfileSize(decoder.get(), JXL_COLOR_PROFILE_TARGET_DATA,
+                                                &size) == JXL_DEC_SUCCESS &&
+                    size <= kMaxIcc) {
+                    result.icc.resize(size);
+                    if (JxlDecoderGetColorAsICCProfile(decoder.get(), JXL_COLOR_PROFILE_TARGET_DATA,
+                                                       result.icc.data(),
+                                                       size) != JXL_DEC_SUCCESS) {
+                        result.icc.clear();
+                    }
+                }
                 break;
             }
             case JXL_DEC_NEED_IMAGE_OUT_BUFFER: {

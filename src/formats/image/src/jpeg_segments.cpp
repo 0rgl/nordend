@@ -3,11 +3,14 @@
 #include <algorithm>
 #include <array>
 #include <functional>
+#include <map>
+#include <string_view>
 
 namespace nordend::formats::image::detail {
 namespace {
 
 constexpr std::uint8_t kApp1 = 0xE1;         // the EXIF segment
+constexpr std::uint8_t kApp2 = 0xE2;         // the ICC profile's segments
 constexpr std::uint8_t kStartOfScan = 0xDA;  // the image data
 constexpr std::array<std::uint8_t, 6> kExif{'E', 'x', 'i', 'f', 0, 0};
 
@@ -56,6 +59,33 @@ std::optional<JpegExif> jpeg_exif(std::span<const std::uint8_t> data) {
         return true;
     });
     return exif;
+}
+
+std::vector<std::uint8_t> jpeg_icc(std::span<const std::uint8_t> data) {
+    using namespace std::string_view_literals;
+    constexpr std::string_view kName = "ICC_PROFILE\0"sv;
+    // Then the segment's number, from 1, and how many there are.
+    constexpr std::size_t kHeader = kName.size() + 2;
+    std::map<std::uint8_t, std::span<const std::uint8_t>> parts;
+    std::uint8_t count = 0;
+    walk(data, [&](std::uint8_t marker, std::span<const std::uint8_t> payload, std::size_t) {
+        if (marker == kApp2 && payload.size() > kHeader &&
+            std::equal(kName.begin(), kName.end(), payload.begin(),
+                       [](char a, std::uint8_t b) { return static_cast<std::uint8_t>(a) == b; })) {
+            count = payload[kHeader - 1];
+            parts.emplace(payload[kHeader - 2], payload.subspan(kHeader));
+        }
+        return false;
+    });
+    std::vector<std::uint8_t> profile;
+    if (parts.empty() || parts.size() != count || parts.begin()->first != 1 ||
+        parts.rbegin()->first != count) {
+        return profile;
+    }
+    for (const auto& [number, part] : parts) {
+        profile.insert(profile.end(), part.begin(), part.end());
+    }
+    return profile;
 }
 
 std::optional<JpegSize> jpeg_size(std::span<const std::uint8_t> data) {

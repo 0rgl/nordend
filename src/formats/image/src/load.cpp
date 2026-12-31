@@ -16,6 +16,7 @@
 
 #include "dng/develop.hpp"
 #include "fd_file.hpp"
+#include "icc.hpp"
 #include "jpeg_segments.hpp"
 #include "nordend/formats/image/preview.hpp"
 #include "nordend/picture/scale.hpp"
@@ -169,12 +170,14 @@ Loaded load(int fd, std::uint32_t max_width, std::uint32_t max_height) {
     const std::uint32_t side = std::max(max_width, max_height);
     Image picture;
     std::uint8_t orientation = 1;
+    std::vector<std::uint8_t> icc;
     std::optional<Failure> tiff_failure;  // a TIFF that did not decode, if previews fail too
 
     if (kind == Kind::plain_tiff) {
         Decoded decoded = tiff::decode(tiff::Source{*file}, {.apply_orientation = false});
         if (decoded.error.empty()) {
             picture = std::move(decoded.image);
+            icc = std::move(decoded.icc);
             orientation = decoded.orientation;
             result.full_width = picture.width;
             result.full_height = picture.height;
@@ -203,6 +206,12 @@ Loaded load(int fd, std::uint32_t max_width, std::uint32_t max_height) {
             return false;
         }
         picture = std::move(decoded.image);
+        icc = std::move(decoded.icc);
+        if (icc.empty() && camera_jpeg) {
+            // An EXIF thumbnail seldom repeats the photo's profile. It is within the segments
+            // before the image data: at most 64 kB of EXIF, then the profile.
+            icc = detail::jpeg_icc(file->read(0, std::size_t{256} << 10U));
+        }
         orientation = preview.orientation;
         result.from_preview = true;
         return true;
@@ -243,6 +252,7 @@ Loaded load(int fd, std::uint32_t max_width, std::uint32_t max_height) {
         }
         if (decoded.error.empty()) {
             picture = std::move(decoded.image);
+            icc = std::move(decoded.icc);
             orientation = decoded.orientation;
             result.full_width = picture.width;
             result.full_height = picture.height;
@@ -311,6 +321,7 @@ Loaded load(int fd, std::uint32_t max_width, std::uint32_t max_height) {
     const bool quarter_turn = orientation >= 5 && orientation <= 8;
     Image scaled = scale_to_fit(picture, quarter_turn ? max_height : max_width,
                                 quarter_turn ? max_width : max_height);
+    detail::to_srgb(scaled, icc);
     const Clock::time_point scaled_at = Clock::now();
     result.image = apply_orientation(std::move(scaled), orientation);
     const Clock::time_point turned = Clock::now();

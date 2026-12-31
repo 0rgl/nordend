@@ -16,19 +16,20 @@ struct AnimDecoderDeleter {
     void operator()(WebPAnimDecoder* decoder) const { WebPAnimDecoderDelete(decoder); }
 };
 
-// The orientation in the file's EXIF chunk, if it has one.
-std::uint8_t orientation_of(const WebPData& data) {
+// The orientation in the file's EXIF chunk and its ICC profile, if it has them.
+void read_chunks(const WebPData& data, Decoded& result) {
     const std::unique_ptr<WebPDemuxer, DemuxDeleter> demux{WebPDemux(&data)};
-    if (!demux || (WebPDemuxGetI(demux.get(), WEBP_FF_FORMAT_FLAGS) & EXIF_FLAG) == 0) {
-        return 1;
-    }
+    const std::uint32_t has = demux ? WebPDemuxGetI(demux.get(), WEBP_FF_FORMAT_FLAGS) : 0;
     WebPChunkIterator chunk{};
-    std::uint8_t orientation = 1;
-    if (WebPDemuxGetChunk(demux.get(), "EXIF", 1, &chunk) != 0) {
-        orientation = exif_orientation({chunk.chunk.bytes, chunk.chunk.size});
+    if ((has & EXIF_FLAG) != 0 && WebPDemuxGetChunk(demux.get(), "EXIF", 1, &chunk) != 0) {
+        result.orientation = exif_orientation({chunk.chunk.bytes, chunk.chunk.size});
     }
     WebPDemuxReleaseChunkIterator(&chunk);
-    return orientation;
+    chunk = {};
+    if ((has & ICCP_FLAG) != 0 && WebPDemuxGetChunk(demux.get(), "ICCP", 1, &chunk) != 0) {
+        result.icc.assign(chunk.chunk.bytes, chunk.chunk.bytes + chunk.chunk.size);
+    }
+    WebPDemuxReleaseChunkIterator(&chunk);
 }
 
 }  // namespace
@@ -72,7 +73,7 @@ void decode_webp(std::span<const std::uint8_t> data, const DecodeOptions& option
         result.error = "cannot decode the WebP image";
         return;
     }
-    result.orientation = orientation_of(webp);
+    read_chunks(webp, result);
 }
 
 }  // namespace nordend::formats::image::detail

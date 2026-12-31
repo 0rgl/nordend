@@ -38,6 +38,35 @@ exiftool -q -overwrite_original -Make='OM Digital Solutions' -Model=OM-1 \
     -FocalLength=25 -DateTimeOriginal='2026:08:31 16:34:10' -Orientation#=6 shot.jpg
 rm -f shot.jpg.xmp
 exiftool -q -o shot.jpg.xmp -XMP-xmp:Rating=3 shot.jpg
+# A flat colour with a Display P3 profile (its primaries, sRGB's curve): sRGB's own red.
+python3 - <<'PY'
+import struct
+def fixed(*values):
+    return b"".join(struct.pack(">i", round(v * 65536)) for v in values)
+curve = b"para\0\0\0\0" + struct.pack(">HH", 3, 0) + fixed(2.4, 1 / 1.055, 0.055 / 1.055, 1 / 12.92, 0.04045)
+xyz = lambda *v: b"XYZ \0\0\0\0" + fixed(*v)
+tags = {b"wtpt": xyz(0.9642, 1, 0.8249), b"rXYZ": xyz(0.51512, 0.2412, -0.00105),
+        b"gXYZ": xyz(0.29198, 0.69225, 0.04189), b"bXYZ": xyz(0.1571, 0.06657, 0.78407),
+        b"rTRC": curve, b"gTRC": curve, b"bTRC": curve}
+at, table, data = 132 + 12 * len(tags), b"", b""
+for name, value in tags.items():
+    table += name + struct.pack(">II", at + len(data), len(value))
+    data += value
+head = struct.pack(">I4xI", at + len(data), 0x04000000) + b"mntrRGB XYZ " + bytes(12) + b"acsp"
+head = head.ljust(68, b"\0") + fixed(0.9642, 1, 0.8249)
+open("p3.icc", "wb").write(head.ljust(128, b"\0") + struct.pack(">I", len(tags)) + table + data)
+PY
+magick -size 32x32 "xc:rgb(234,51,35)" -depth 8 -define png:exclude-chunks=date,time \
+    -profile p3.icc PNG24:p3.png
+for name in p3.jpg p3.webp p3.jxl p3.tif; do
+    magick p3.png -quality 100 -define webp:lossless=true $name
+done
+# The same with an EXIF thumbnail, which has no profile of its own.
+magick p3.png -scale 1000% -quality 90 p3-thumbnail.jpg
+magick p3.png -scale 500% -quality 90 -strip thumbnail.jpg
+exiftool -q -overwrite_original '-ThumbnailImage<=thumbnail.jpg' p3-thumbnail.jpg
+rm thumbnail.jpg
+heif-enc -q 95 -p chroma=444 -A p3.png -o p3.avif
 rm opaque.ppm
 # The blocks as AVIF, shot.jpg as HEIC (turned by the file's own rotation, its EXIF still saying
 # orientation 6 too), and 128x64 in a grid of two 64x64 tiles, as phones store their photos.

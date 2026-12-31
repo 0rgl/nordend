@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "decoders.hpp"
+#include "icc.hpp"
 #include "jpeg_segments.hpp"
 #include "tiff/decode.hpp"
 
@@ -116,8 +117,12 @@ Decoded decode(std::span<const std::uint8_t> data, const DecodeOptions& options)
         case Format::jpeg:
             detail::decode_wuffs(data, options, result);
             result.orientation = jpeg_orientation(data);
+            result.icc = detail::jpeg_icc(data);
             break;
         case Format::png:
+            detail::decode_wuffs(data, options, result);
+            result.icc = detail::png_icc(data);
+            break;
         case Format::gif:
             detail::decode_wuffs(data, options, result);
             break;

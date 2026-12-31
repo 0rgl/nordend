@@ -8,6 +8,7 @@
 #include <span>
 #include <vector>
 
+#include "../srgb.hpp"
 #include "colour.hpp"
 #include "opcodes.hpp"
 #include "raw.hpp"
@@ -21,8 +22,6 @@
 
 namespace nordend::formats::image::dng {
 namespace {
-
-constexpr std::size_t kCurveSize = 16384;  // linear 0-1 in steps of 1/16383
 
 // The larger and the smaller of two floats, without a branch (with SSE one instruction; GCC
 // makes std::max and std::min of floats into compares and jumps, which the data mispredicts).
@@ -63,10 +62,6 @@ inline std::size_t index_of(float v) {
     return static_cast<std::size_t>(std::clamp(i, 0, static_cast<std::int32_t>(kCurveSize - 1)));
 }
 
-double srgb_encode(double linear) {
-    return linear <= 0.0031308 ? linear * 12.92 : (1.055 * std::pow(linear, 1.0 / 2.4)) - 0.055;
-}
-
 // Nordend's light curve, on sRGB-encoded values: a little more contrast in the middle, ends
 // untouched (to be settled by eye next to darktable).
 double light_curve(double v) {
@@ -90,10 +85,6 @@ double tone_at(const std::vector<std::array<double, 2>>& curve, double x) {
     return a[1] + (t * (b[1] - a[1]));
 }
 
-double srgb_decode(double encoded) {
-    return encoded <= 0.04045 ? encoded / 12.92 : std::pow((encoded + 0.055) / 1.055, 2.4);
-}
-
 // The look's tone curve, linear light to linear light, both in steps of 1/16383 (the table's
 // index and values): the file's ProfileToneCurve, else Nordend's light curve.
 std::vector<float> tone_table(const Colour& colour) {
@@ -103,16 +94,6 @@ std::vector<float> tone_table(const Colour& colour) {
         const double toned = colour.tone_curve.empty() ? srgb_decode(light_curve(srgb_encode(v)))
                                                        : tone_at(colour.tone_curve, v);
         out[i] = static_cast<float>(std::clamp(toned, 0.0, 1.0) * (kCurveSize - 1));
-    }
-    return out;
-}
-
-// Linear light in steps of 1/16383 to 8-bit sRGB.
-std::vector<std::uint8_t> encode_table() {
-    std::vector<std::uint8_t> out(kCurveSize);
-    for (std::size_t i = 0; i < kCurveSize; ++i) {
-        const double v = srgb_encode(static_cast<double>(i) / static_cast<double>(kCurveSize - 1));
-        out[i] = static_cast<std::uint8_t>(std::lround(std::clamp(v, 0.0, 1.0) * 255.0));
     }
     return out;
 }
