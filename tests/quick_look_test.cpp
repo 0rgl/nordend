@@ -3840,3 +3840,137 @@ TEST_CASE("quick look: retained photo reloads on disk change, larger window and 
     REQUIRE(look.image_texture() != nullptr);
     CHECK(glGetError() == GL_NO_ERROR);
 }
+
+TEST_CASE("quick look: neighbours start only after the current photo finishes or fails") {
+    const nordend::test::TempDir dir;
+    const fs::path work = dir.path / "work";
+    fs::create_directory(work);
+    for (const char* name :
+         {"00_first.png", "01_second.png", "02_third.png", "03_bad.png", "04_after_bad.png"}) {
+        fs::copy_file(kData / "blocks.png", work / name);
+    }
+
+    // Synchronization primitives and LoaderGuard outlive WorkerPool.
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::unordered_set<std::string> blocked{"00_first.png", "03_bad.png"};
+    std::unordered_set<std::string> entered;
+    std::unordered_set<std::string> cancelled;
+    std::unordered_map<std::string, int> loads;
+    bool shutdown = false;
+
+    struct ReleaseAll {
+        std::mutex& mutex;
+        std::condition_variable& cv;
+        bool& shutdown;
+
+        ~ReleaseAll() {
+            {
+                const std::scoped_lock lock{mutex};
+                shutdown = true;
+            }
+            cv.notify_all();
+        }
+    };
+
+    const LoaderGuard restore_loader;
+    nordend::picture::set_loader([&](const nordend::picture::LoadRequest& req) {
+        const std::string name = req.path.filename().string();
+        {
+            std::unique_lock lock{mutex};
+            ++loads[name];
+            entered.insert(name);
+            cv.notify_all();
+            while (!shutdown && blocked.contains(name) && !(req.stopped && req.stopped())) {
+                cv.wait_for(lock, 2ms);
+            }
+            if (req.stopped && req.stopped()) {
+                cancelled.insert(name);
+            }
+        }
+        if (name == "03_bad.png") {
+            nordend::picture::Loaded failed;
+            failed.failure = nordend::picture::Failure::damaged;
+            return failed;
+        }
+        return synthetic_loaded(req, 48.0F, 32.0F);
+    });
+    const auto count = [&](const std::string& name) {
+        const std::scoped_lock lock{mutex};
+        return loads[name];
+    };
+    const auto has_entered = [&](const std::string& name) {
+        const std::scoped_lock lock{mutex};
+        return entered.contains(name);
+    };
+    const auto unblock = [&](const std::string& name) {
+        {
+            const std::scoped_lock lock{mutex};
+            blocked.erase(name);
+        }
+        cv.notify_all();
+    };
+
+    EventLoop loop;
+    WorkerPool pool{loop, 2};
+    nordend::fs::DirectoryWatcher watcher{loop};
+    const auto mime = nordend::fs::MimeDatabase::load();
+    const ReleaseAll release_guard{mutex, cv, shutdown};
+    const auto run_for = [&](std::chrono::milliseconds time) {
+        const auto stop = loop.add_timer(time, 0ms, [&loop] { loop.quit(0); });
+        loop.run();
+        loop.remove(stop);
+    };
+    auto folder = open_sniffed_folder(loop, pool, watcher, mime, work);
+    QuickLook look{loop, pool, mime, nullptr, [] {}};
+
+    // Neighbour waits until current finishes, then starts automatically and stays intact on step.
+    folder->set_cursor(0);
+    look.open(folder, QuickLook::Clock::now());
+    REQUIRE(run_until(loop, [&] { return has_entered("00_first.png"); }));
+    run_for(30ms);
+    CHECK(count("01_second.png") == 0);
+    unblock("00_first.png");
+    REQUIRE(run_until(loop, [&] { return !look.loading() && count("01_second.png") == 1; }));
+    REQUIRE(
+        run_until(loop, [&] { return look.usage().pixel_bytes == std::size_t{48} * 32 * 4 * 2; }));
+    folder->set_cursor(1);
+    look.follow(folder);
+    CHECK_FALSE(look.loading());
+    CHECK(count("00_first.png") == 1);
+    REQUIRE(run_until(loop, [&] { return count("02_third.png") == 1; }));
+
+    // Neighbour also starts after a failing current photo.
+    folder->set_cursor(3);
+    look.follow(folder);
+    REQUIRE(run_until(loop, [&] { return has_entered("03_bad.png"); }));
+    run_for(30ms);
+    CHECK(count("04_after_bad.png") == 0);
+    unblock("03_bad.png");
+    REQUIRE(run_until(loop, [&] { return !look.loading() && count("04_after_bad.png") == 1; }));
+
+    // Fast step cancels the unfinished previous photo and does not start the next neighbour.
+    look.close();
+    {
+        const std::scoped_lock lock{mutex};
+        blocked = {"00_first.png", "01_second.png"};
+        entered.clear();
+        cancelled.clear();
+        loads.clear();
+    }
+    folder->set_cursor(0);
+    look.open(folder, QuickLook::Clock::now());
+    REQUIRE(run_until(loop, [&] { return has_entered("00_first.png"); }));
+    folder->set_cursor(1);
+    look.follow(folder);
+    REQUIRE(run_until(loop, [&] { return has_entered("01_second.png"); }));
+    REQUIRE(run_until(loop, [&] {
+        const std::scoped_lock lock{mutex};
+        return cancelled.contains("00_first.png");
+    }));
+    run_for(30ms);
+    CHECK(count("02_third.png") == 0);
+    unblock("00_first.png");
+    unblock("01_second.png");
+    REQUIRE(run_until(loop, [&] { return !look.loading() && count("02_third.png") == 1; }));
+}
