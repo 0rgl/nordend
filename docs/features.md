@@ -352,8 +352,9 @@ README's [What's next](../README.md#whats-next).
     Safety first: scripts never start this way (a downloaded `.sh` looks like a document: it
     opens as text), nothing ever runs by itself (a stick plugged in, a folder opened, Quick
     Look), a disk mounted `noexec` stays so (said in the status bar), and `[open] programs =
-    false` in `config.toml` turns it off. A program runs with your permissions, as from a
-    terminal: Nordend's cage is for its own preview helper, not for other people's programs;
+    false` in `config.toml` turns it off: Enter then opens a program in the default application
+    for its type, if there is one. A program runs with your permissions, as from a terminal:
+    Nordend's cage is for its own preview helper, not for other people's programs;
   - the status bar says what happened ("Opening 5 files with Darktable…"), in red when there is
     no app for a type or the app fails at once.
 - **Open in a terminal.** F4 opens a terminal in the folder under the cursor, else in the folder

@@ -4,6 +4,16 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-31 — What Enter does with Run programs off
+
+**Done**
+- The description of the setting said only that Enter runs programs and AppImages. With it off,
+  Enter opens them in the default application, often an AppImage manager, which looked as if the
+  setting did nothing. The settings panel now says so in all eight languages, and so do
+  config.example.toml and features.md.
+
+---
+
 ## 2026-12-31 — Nordend 0.22.0
 
 **Done**

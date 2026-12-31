@@ -68,7 +68,8 @@ follow_accent = true
 # Enter on a program starts it: an ELF executable or an AppImage, named as one (a program named
 # like a document opens as a document), that may already run (its execute bit set). One that may
 # not run is asked about first ("Allow and Run"); one on a disk mounted noexec is reported.
-# Scripts never start this way: they open as text. false: Nordend never starts a program.
+# Scripts never start this way: they open as text. false: Nordend never starts a program, and Enter
+# opens it in the default application.
 programs = true
 
 [view]

@@ -319,8 +319,10 @@ inline constexpr std::array<ConfigKey, kConfigKeyCount> kConfigKeys{
         core::translatable("Terminal emulator for Open in Terminal and terminal apps")),
     ConfigKey::make_string_array(ConfigKeyId::terminal_args, "terminal", "args", true,
                                  "Extra options passed to the terminal before the command"),
-    ConfigKey::make_bool(ConfigKeyId::open_programs, "open", "programs", true, true,
-                         core::translatable("Run executable programs and AppImages on Enter")),
+    ConfigKey::make_bool(
+        ConfigKeyId::open_programs, "open", "programs", true, true,
+        core::translatable(
+            "Run programs and AppImages on Enter; when off, open them in the default application")),
     ConfigKey::make_bool(
         ConfigKeyId::view_per_folder, "view", "per_folder", false, true,
         core::translatable("Remember view mode and sort order separately per folder")),
