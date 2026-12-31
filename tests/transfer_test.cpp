@@ -3421,3 +3421,54 @@ TEST_CASE("transfer: malformed share names, local lookalikes, symlinks and gvfs 
     CHECK((stat_of(out_root / "smb-share:server=nas,share=x").st_mode & S_IXUSR) != 0);
     CHECK((stat_of(out_root / "sftp:host=box" / "run.sh").st_mode & 0777U) == 0755U);
 }
+
+TEST_CASE("transfer: deeply nested folders copy, move and merge on a worker thread") {
+    constexpr int kDepth = 200;
+    fs::path rel;
+    for (int i = 0; i < kDepth; ++i) {
+        rel /= "d";
+    }
+    const auto on_thread = [](const TransferRequest& request,
+                              const TransferCallbacks& callbacks = {}) {
+        TransferResult result;
+        std::thread worker{[&] { result = nordend::fs::run_transfer(request, {}, callbacks); }};
+        worker.join();
+        return result;
+    };
+
+    const TempDir dir;
+    const fs::path from = dir.path / "from";
+    const fs::path to = dir.path / "to";
+    fs::create_directories(from / rel);
+    fs::create_directories(to);
+    std::ofstream{from / rel / "f"} << "deep";
+
+    SUBCASE("copy") {
+        const TransferResult result = on_thread(
+            {.kind = TransferKind::copy, .source = from, .names = {"d"}, .destination = to});
+        CHECK(result.errors.empty());
+        CHECK(read_file(to / rel / "f") == "deep");
+    }
+    SUBCASE("move with force_copy") {
+        const TransferResult result = on_thread({.kind = TransferKind::move,
+                                                 .source = from,
+                                                 .names = {"d"},
+                                                 .destination = to,
+                                                 .force_copy = true});
+        CHECK(result.errors.empty());
+        CHECK_FALSE(fs::exists(from / "d"));
+        CHECK(read_file(to / rel / "f") == "deep");
+    }
+    SUBCASE("merge") {
+        fs::create_directories(to / rel);
+        std::ofstream{to / rel / "keep"} << "keep";
+        Answer replace{.resolution = Resolution::replace};
+        const TransferResult result = on_thread(
+            {.kind = TransferKind::copy, .source = from, .names = {"d"}, .destination = to},
+            replace.callbacks());
+        CHECK(result.errors.empty());
+        CHECK(replace.asked == 1);
+        CHECK(read_file(to / rel / "f") == "deep");
+        CHECK(read_file(to / rel / "keep") == "keep");
+    }
+}

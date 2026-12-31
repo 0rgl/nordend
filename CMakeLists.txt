@@ -185,6 +185,9 @@ target_link_libraries(nordend
     PRIVATE nordend::core nordend::ui nordend::theme nordend::views nordend::platform
             nordend::isolate nordend_test_scene nordend_cli nordend_network_shares
             nordend::warnings)
+# musl defaults thread stacks to 128 KiB, too small for deep folder trees; PT_GNU_STACK raises
+# it to 8 MiB without affecting glibc. Helpers stay out because RLIMIT_AS counts thread stacks.
+target_link_options(nordend PRIVATE -Wl,-z,stack-size=8388608)
 
 # Development tool: offscreen render of the test scene or a folder list to a PPM file, and the
 # list scrolling benchmark. Not installed.

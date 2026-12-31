@@ -122,6 +122,8 @@ add_executable(nordend-tests
     worker_pool_test.cpp
     xcursor_test.cpp)
 target_link_libraries(nordend-tests PRIVATE nordend::core nordend::theme nordend::fs nordend::views nordend::picture nordend::formats nordend::formats::image nordend::formats::text nordend::formats::archive nordend::formats::document nordend::archive nordend::text nordend::thumbs nordend::preview nordend::engines nordend::isolate nordend::platform nordend::platform::dbus nordend::portal nordend_cli nordend_network_shares doctest::doctest nordend::warnings)
+# Match nordend's 8 MiB thread stack on musl for deep-tree tests.
+target_link_options(nordend-tests PRIVATE -Wl,-z,stack-size=8388608)
 
 # The helper protocol's private header, for its tests; the image family's private readers (TIFF,
 # DNG, lossless JPEG), the document XML parser, MarkdownView, GlyphAtlas, and platform's
