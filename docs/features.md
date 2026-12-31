@@ -174,11 +174,18 @@ README's [What's next](../README.md#whats-next).
   on up to four threads, the others on one. Files over 512 MiB are refused. HEIC
   needs libheif's HEVC decoder, libde265 (on Fedora `libheif-freeworld` from RPM Fusion). Without it
   AVIF still works, and Quick Look says what to install. With libheif older than 1.22 (Ubuntu 26.04)
-  AVIF needs libheif's aom decoder, which takes about three times the memory of dav1d. Photos are turned the way the file says, and
-  the info pane shows their EXIF. Colour profiles are not applied, and HDR photos are only cut down
-  to 8 bits. A 200 MP photo without a stored picture large enough can take longer than the 3 s a
+  AVIF needs libheif's aom decoder, which takes about three times the memory of dav1d. Photos are
+  turned the way the file says, and the info pane shows their EXIF. HDR photos are only cut down to
+  8 bits. A 200 MP photo without a stored picture large enough can take longer than the 3 s a
   preview gets, and then it has none. On Fedora, openSUSE, Debian and Ubuntu it is a package of its
   own, `nordend-heif`, which `nordend` recommends, so you can remove it.
+- **Colours:** a photo with an ICC profile, such as Display P3 from a phone or Adobe RGB from a
+  camera, is shown in its own colours, converted to sRGB. This works for JPEG, PNG, WebP, JPEG XL,
+  TIFF, HEIC and AVIF. Nordend's own code reads the profile in the cage, and only profiles made of
+  three primaries and tone curves. Photos with other profiles (CMYK, grey, tables) and HDR photos in
+  HEIC and AVIF (PQ, HLG) stay as they are, and so do files that give their colours only as `nclx`
+  (AVIF) or `cICP` (PNG) numbers. The conversion runs after scaling and takes about 0.7 ms for a
+  thumbnail. Thumbnails already in the cache keep their old colours until the photo changes.
 - **Pictures made apart:** the code that reads photos (libwebp, libjxl, wuffs, and Nordend's own
   TIFF, DNG and camera-file readers) run in small `nordend-preview` processes (HEIC and AVIF in
   `nordend-heif`), not in Nordend: a
