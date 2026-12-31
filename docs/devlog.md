@@ -4,6 +4,15 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-31 — Nordend 0.22.1
+
+**Done**
+- 0.22.1 released: photos in the colours of their ICC profile (#374), a clearer description of Run
+  programs (#378) and the AVIF decoder in the openSUSE build (#379).
+- Version, spec, Debian changelog, nordend-setup, README, CHANGELOG and features.md updated.
+
+---
+
 ## 2026-12-31 — Photos in the colours of their profile
 
 **Done**
