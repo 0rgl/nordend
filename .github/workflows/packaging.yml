@@ -94,6 +94,7 @@ jobs:
           gh pr create \
             --base main \
             --head "$BRANCH" \
+            --label "area: packaging" \
             --title "build(packaging): ${VERSION} in the Void template and the PKGBUILD" \
             --body "Automated update for \`v${VERSION}\` (sha256 for Void template, b2sum for Arch PKGBUILD/.SRCINFO)."
 
