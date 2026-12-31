@@ -191,6 +191,7 @@ inline constexpr std::uint16_t kSampleFormat = 339;
 inline constexpr std::uint16_t kJpegTables = 347;
 inline constexpr std::uint16_t kCfaRepeatPatternDim = 33421;
 inline constexpr std::uint16_t kCfaPattern = 33422;
+inline constexpr std::uint16_t kIccProfile = 34675;
 inline constexpr std::uint16_t kDngVersion = 50706;
 inline constexpr std::uint16_t kCfaPlaneColor = 50710;
 inline constexpr std::uint16_t kCfaLayout = 50711;

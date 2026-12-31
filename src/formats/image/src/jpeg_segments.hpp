@@ -1,12 +1,13 @@
 #pragma once
 
 // Walks the segments of a JPEG before its image data: what nordend::image needs from them
-// without decoding (EXIF, size).
+// without decoding (EXIF, ICC profile, size).
 
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <vector>
 
 namespace nordend::formats::image::detail {
 
@@ -18,6 +19,10 @@ struct JpegExif {
 };
 
 [[nodiscard]] std::optional<JpegExif> jpeg_exif(std::span<const std::uint8_t> data);
+
+// The ICC profile, put together from its APP2 segments; empty when there is none, or a part of it
+// is missing.
+[[nodiscard]] std::vector<std::uint8_t> jpeg_icc(std::span<const std::uint8_t> data);
 
 // Width and height from the start-of-frame segment; nullopt when it is not found.
 struct JpegSize {

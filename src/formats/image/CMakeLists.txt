@@ -12,12 +12,14 @@ add_library(nordend_formats_image
     src/dng/opcodes.cpp
     src/dng/raw.cpp
     src/fd_file.cpp
+    src/icc.cpp
     src/jpeg_segments.cpp
     src/jxl_decoder.cpp
     src/load.cpp
     src/photo.cpp
     src/pnm.cpp
     src/preview.cpp
+    src/srgb.cpp
     src/tiff/codecs.cpp
     src/tiff/container.cpp
     src/tiff/decode.cpp

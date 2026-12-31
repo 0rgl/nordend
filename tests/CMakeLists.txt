@@ -45,6 +45,7 @@ add_executable(nordend-tests
     format_test.cpp
     icon_test.cpp
     helpers_test.cpp
+    icc_test.cpp
     sandbox_test.cpp
     tiff_test.cpp
     image_test.cpp

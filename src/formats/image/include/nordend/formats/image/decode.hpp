@@ -37,8 +37,9 @@ enum class Problem : std::uint8_t { none, unknown_format, too_large, damaged, un
 struct Decoded {
     Image image;  // empty on failure
     Format format{Format::unknown};
-    std::uint8_t orientation{1};  // EXIF orientation found in the file, 1-8 (1: as stored)
-    std::string error;            // why it failed, in the decoder's words; empty on success
+    std::uint8_t orientation{1};      // EXIF orientation found in the file, 1-8 (1: as stored)
+    std::vector<std::uint8_t> icc{};  // the ICC profile of its colours; empty when it has none
+    std::string error;                // why it failed, in the decoder's words; empty on success
     Problem problem{Problem::none};
 };
 

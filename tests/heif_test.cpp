@@ -318,6 +318,12 @@ TEST_CASE("heif: a large file without an ftyp header is refused as unknown forma
     CHECK(info.camera.empty());
 }
 
+TEST_CASE("heif: the colours of the photo's profile, shown as sRGB") {
+    const picture::Loaded loaded = load(kData / "p3.avif", 16);  // sRGB's red in Display P3
+    REQUIRE_MESSAGE(loaded.failure == Failure::none, loaded.detail);
+    CHECK(near(loaded.image, 8, 8, kRed));
+}
+
 TEST_CASE("heif: broken files fail with their reason") {
     const bool hevc = !no_hevc();
     const TempDir dir;
