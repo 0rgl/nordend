@@ -3974,3 +3974,84 @@ TEST_CASE("quick look: neighbours start only after the current photo finishes or
     unblock("01_second.png");
     REQUIRE(run_until(loop, [&] { return !look.loading() && count("02_third.png") == 1; }));
 }
+
+TEST_CASE("quick look: info pane requests no thumbnails while Quick Look is open") {
+    constexpr std::int32_t width = 1000;
+    constexpr std::int32_t height = 700;
+    std::unique_ptr<nordend::ui::Offscreen> gl;
+    try {
+        gl = std::make_unique<nordend::ui::Offscreen>(width, height);
+    } catch (const std::runtime_error& error) {
+        MESSAGE("no offscreen OpenGL: " << error.what());
+        return;
+    }
+
+    const nordend::test::TempDir dir;
+    const fs::path work = dir.path / "work";
+    fs::create_directory(work);
+    fs::copy_file(kData / "blocks.png", work / "a.png");
+    fs::copy_file(kData / "blocks.png", work / "b.png");
+
+    // InfoPane asks Thumbnails for x_large (512) or xx_large (1024), whereas Quick Look asks for
+    // 256x256 thumbnails and window-sized (non-square) sharp images.
+    std::atomic<int> info_thumb_loads{0};
+    const LoaderGuard restore_loader;
+    nordend::picture::set_loader([&](const nordend::picture::LoadRequest& req) {
+        if (!req.font && req.max_width == req.max_height && req.max_width >= 512) {
+            ++info_thumb_loads;
+        }
+        return nordend::formats::image::load(req);
+    });
+
+    const auto cache = std::make_shared<nordend::thumbs::Cache>(dir.path / "cache", "nordend-test");
+    EventLoop loop;
+    WorkerPool pool{loop, 2};
+    nordend::fs::DirectoryWatcher watcher{loop};
+    const auto mime = nordend::fs::MimeDatabase::load();
+    Browser browser{loop, pool, watcher, mime, [] {}, [](nordend::ui::CursorShape /*shape*/) {},
+                    cache};
+    browser.open(work);
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+    browser.columns().column(0).folder().sniff(0, 10);
+    REQUIRE(run_until(loop, [&] {
+        const auto& folder = browser.columns().column(0).folder();
+        return folder.entries().size() == 2 &&
+               std::ranges::all_of(folder.entries(),
+                                   [&folder](const nordend::fs::Entry& entry) {
+                                       return folder.mime_of(entry) != nordend::fs::kUnknownMime;
+                                   }) &&
+               !browser.loading();
+    }));
+
+    nordend::ui::FontSystem fonts;
+    nordend::ui::Renderer renderer{fonts};
+    nordend::ui::IconSet icons{fonts};
+    const auto draw = [&](Browser::Clock::time_point now) {
+        renderer.begin_frame(width, height, 1.0F, nordend::ui::Color::rgb(0x000000));
+        browser.draw(renderer, {0.0F, 0.0F, static_cast<float>(width), static_cast<float>(height)},
+                     nordend::theme::Palette{}, icons, now);
+        renderer.end_frame();
+    };
+    const auto press = [&](xkb_keysym_t keysym, Browser::Clock::time_point now) {
+        nordend::ui::KeyEvent event;
+        event.keysym = keysym;
+        browser.key(event, now);
+    };
+
+    const auto t0 = Browser::Clock::now();
+    press(XKB_KEY_Down, t0);
+    press(XKB_KEY_space, t0);
+    draw(t0);
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+    press(XKB_KEY_Down, t0 + 10ms);
+    draw(t0 + 10ms);
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+    CHECK(browser.info_pane().thumbnails_paused());
+    CHECK(info_thumb_loads.load() == 0);
+
+    // Closing Quick Look resumes normal InfoPane thumbnail loading.
+    press(XKB_KEY_Escape, t0 + 20ms);
+    draw(t0 + 20ms);
+    CHECK_FALSE(browser.info_pane().thumbnails_paused());
+    REQUIRE(run_until(loop, [&] { return info_thumb_loads.load() == 1 && !browser.loading(); }));
+}

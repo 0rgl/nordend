@@ -6810,6 +6810,7 @@ void Browser::draw(ui::Renderer& renderer, const ui::Rect& bounds, const theme::
     const float sidebar_width = sidebar_visible_ ? sidebar_.width_in(bounds.width) : 0.0F;
     sidebar_drawn_ = sidebar_width > 0.0F;
     info_pane_.forget_layout();  // drawn again below by the view that shows it
+    info_pane_.set_thumbnails_paused(quick_look_.is_open());
     if (!sidebar_drawn_ && sidebar_.focused()) {
         sidebar_.set_focused(false);  // no room for it: the keyboard goes back to the view
     }
