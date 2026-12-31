@@ -4,6 +4,21 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2026-12-31 — Photos in the colours of their profile
+
+**Done**
+- Photos with an ICC profile are converted to sRGB, by novakr12 (#374). They used to be drawn as if
+  they were sRGB already, so Display P3 and Adobe RGB photos looked dull.
+- The profile reader is Nordend's own and runs in the cage. A preview stored in a HEIC or AVIF uses
+  its own profile, or the photo's when it has none.
+- Compared with Little CMS, the colours of Display P3, Adobe RGB, ProPhoto and Rec. 2020 differ by
+  at most 1 of 255. A thumbnail takes 0.7 ms longer, a 2880x2160 picture about 19 ms.
+
+**Open**
+- `nclx` in AVIF and `cICP` in PNG without an ICC profile, and HDR.
+
+---
+
 ## 2026-12-31 — What Enter does with Run programs off
 
 **Done**
