@@ -534,6 +534,27 @@ std::optional<struct stat> status_of(const std::filesystem::path& path) {
     return info;
 }
 
+// Queries the server rather than a network mount's attribute cache so a file modified elsewhere
+// while being copied is not deleted.
+std::optional<struct stat> fresh_status_of(int dir_fd, const char* path) {
+    struct statx raw{};
+    if (statx(dir_fd, path, AT_SYMLINK_NOFOLLOW | AT_STATX_FORCE_SYNC, STATX_BASIC_STATS, &raw) !=
+        0) {
+        return std::nullopt;
+    }
+    struct stat info{};
+    info.st_dev = makedev(raw.stx_dev_major, raw.stx_dev_minor);
+    info.st_ino = static_cast<ino_t>(raw.stx_ino);
+    info.st_mode = raw.stx_mode;
+    info.st_nlink = raw.stx_nlink;
+    info.st_size = static_cast<off_t>(raw.stx_size);
+    info.st_mtim = {.tv_sec = static_cast<time_t>(raw.stx_mtime.tv_sec),
+                    .tv_nsec = static_cast<decltype(timespec::tv_nsec)>(raw.stx_mtime.tv_nsec)};
+    info.st_ctim = {.tv_sec = static_cast<time_t>(raw.stx_ctime.tv_sec),
+                    .tv_nsec = static_cast<decltype(timespec::tv_nsec)>(raw.stx_ctime.tv_nsec)};
+    return info;
+}
+
 constexpr std::string_view kOpenFolders = "/proc/self/fd/";  // Engine::open_folder()
 
 bool taken(const std::filesystem::path& path) { return status_of(path).has_value(); }
@@ -919,7 +940,7 @@ private:
     // has not changed: the copy is all there is of it.
     bool changed(const std::filesystem::path& source, const struct stat& info,
                  const std::string& where) {
-        const std::optional<struct stat> now = status_of(source);
+        const std::optional<struct stat> now = fresh_status_of(AT_FDCWD, source.c_str());
         if (!now) {
             const std::error_code why = last_error();
             if (why == std::errc::no_such_file_or_directory) {
@@ -2168,8 +2189,8 @@ void Engine::remove_moved(std::deque<Building>& folders) {
             if (at.get() < 0) {
                 break;
             }
-            struct stat now{};
-            if (fstatat(at.get(), file.name.c_str(), &now, AT_SYMLINK_NOFOLLOW) != 0) {
+            const std::optional<struct stat> now = fresh_status_of(at.get(), file.name.c_str());
+            if (!now) {
                 if (errno != ENOENT) {
                     error(std::format("{}/{}", building.where, file.name), last_error());
                     building.failed = true;
@@ -2177,7 +2198,7 @@ void Engine::remove_moved(std::deque<Building>& folders) {
                 continue;
             }
             // Written to since it was copied: the newer one stays.
-            if (!file.same(now)) {
+            if (!file.same(*now)) {
                 error(std::format("{}/{}", building.where, file.name),
                       core::tr("changed while being copied"));
                 building.failed = true;
