@@ -15,6 +15,7 @@
 #include <span>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -50,6 +51,10 @@ constexpr std::uint64_t kMaxMemory = std::uint64_t{2} << 30U;
 // Read whole into memory: far more than any photo takes.
 constexpr std::uint64_t kMaxFile = std::uint64_t{512} << 20U;
 constexpr std::size_t kMaxExif = std::size_t{1} << 20U;
+constexpr int kMaxHevcThreads = 4;
+
+// Read before the cage closes so decoding never calls sched_getaffinity or opens /sys.
+int hevc_threads = 1;
 
 struct Photo {
     std::vector<std::uint8_t> bytes;  // libheif reads from here: it outlives the context
@@ -132,16 +137,24 @@ Photo open(int fd) {
     return photo;
 }
 
-// How an image is coded ("hvc1", "av01"...): a grid, or another image made of others, as
-// the first of them is.
-std::uint32_t codec_of(const heif_context* context, const heif_image_handle* image) {
+struct Coding {
+    std::uint32_t codec{0};
+    bool grid{false};
+};
+
+// How an image is coded ("hvc1", "av01"...) and whether it is assembled from a grid.
+Coding coding_of(const heif_context* context, const heif_image_handle* image) {
     constexpr int kMostNested = 8;
     heif_item_id item = heif_image_handle_get_item_id(image);
+    bool grid = false;
     for (int depth = 0; depth < kMostNested; ++depth) {
         const std::uint32_t type = heif_item_get_item_type(context, item);
+        if (type == heif_fourcc('g', 'r', 'i', 'd')) {
+            grid = true;
+        }
         if (type != heif_fourcc('g', 'r', 'i', 'd') && type != heif_fourcc('i', 'o', 'v', 'l') &&
             type != heif_fourcc('i', 'd', 'e', 'n')) {
-            return type;
+            return {.codec = type, .grid = grid};
         }
         std::optional<heif_item_id> part;
         for (int i = 0; !part; ++i) {
@@ -154,12 +167,12 @@ std::uint32_t codec_of(const heif_context* context, const heif_image_handle* ima
             }
             heif_release_item_references(context, &parts);
             if (count == 0) {
-                return 0;
+                return {};
             }
         }
         item = *part;
     }
-    return 0;
+    return {};
 }
 
 // Colours that were multiplied by their alpha, divided by it again: picture::Image has them so.
@@ -239,16 +252,16 @@ Handle preview_for(const Photo& photo, std::uint32_t max_width, std::uint32_t ma
 }
 
 // The image's pixels, turned as the file says; empty with photo's failure set.
-picture::Image decode(Photo& photo, const heif_image_handle* handle) {
+picture::Image decode(Photo& photo, const heif_image_handle* handle, bool parallel) {
     const auto width = static_cast<std::uint64_t>(heif_image_handle_get_width(handle));
     const auto height = static_cast<std::uint64_t>(heif_image_handle_get_height(handle));
     if (width * height > kMaxPixels) {
         photo.fail(Failure::too_large, picture::kTooLarge);
         return {};
     }
-    const std::uint32_t codec = codec_of(photo.context.get(), handle);
-    const bool hevc = codec == heif_fourcc('h', 'v', 'c', '1');
-    const bool av1 = codec == heif_fourcc('a', 'v', '0', '1');
+    const Coding coding = coding_of(photo.context.get(), handle);
+    const bool hevc = coding.codec == heif_fourcc('h', 'v', 'c', '1');
+    const bool av1 = coding.codec == heif_fourcc('a', 'v', '0', '1');
     if ((hevc && heif_have_decoder_for_format(heif_compression_HEVC) == 0) ||
         (av1 && heif_have_decoder_for_format(heif_compression_AV1) == 0)) {
         photo.fail(hevc ? Failure::no_hevc_decoder : Failure::no_av1_decoder,
@@ -257,9 +270,17 @@ picture::Image decode(Photo& photo, const heif_image_handle* handle) {
     }
     const Options options{heif_decoding_options_alloc()};
     options->convert_hdr_to_8bit = 1;
-    // No thread may start in the cage. libheif's HEVC decoder takes 1 for one thread beside its
-    // own, and 0 for 1: only a negative number starts none. The AV1 ones take 1 for their own.
-    options->num_codec_threads = hevc ? -1 : 1;
+    const int threads = parallel ? hevc_threads : 1;
+    if (hevc && coding.grid) {
+        // Parallelize across grid tiles; keep each tile's HEVC codec single-threaded.
+        heif_context_set_max_decoding_threads(photo.context.get(), threads > 1 ? threads : 0);
+        options->num_codec_threads = -1;
+    } else if (hevc) {
+        // Single-piece HEVC: no tile threads, let libde265 use worker threads when > 1 core.
+        options->num_codec_threads = threads > 1 ? threads : -1;
+    } else {
+        options->num_codec_threads = 1;
+    }
     heif_image* made = nullptr;
     const heif_error error = heif_decode_image(handle, &made, heif_colorspace_RGB,
                                                heif_chroma_interleaved_RGBA, options.get());
@@ -294,6 +315,8 @@ picture::Image decode(Photo& photo, const heif_image_handle* handle) {
 }  // namespace
 
 void load_decoders() {
+    hevc_threads = static_cast<int>(std::clamp(std::thread::hardware_concurrency(), 1U,
+                                               static_cast<unsigned>(kMaxHevcThreads)));
     std::vector<std::filesystem::path> directories;
     const char* const* const known = heif_get_plugin_directories();
     for (const char* const* each = known; *each != nullptr; ++each) {
@@ -330,7 +353,7 @@ void load_decoders() {
     load_one(heif_compression_HEVC, {"libheif-libde265.so"});
 }
 
-Loaded load(int fd, std::uint32_t max_width, std::uint32_t max_height) {
+Loaded load(int fd, std::uint32_t max_width, std::uint32_t max_height, bool parallel) {
     using Clock = std::chrono::steady_clock;
     const auto ms = [](Clock::time_point from, Clock::time_point to) {
         return std::chrono::duration<float, std::milli>(to - from).count();
@@ -341,12 +364,12 @@ Loaded load(int fd, std::uint32_t max_width, std::uint32_t max_height) {
     picture::Image image;
     if (photo.failure == Failure::none) {
         if (const Handle preview = preview_for(photo, max_width, max_height)) {
-            image = decode(photo, preview.get());
+            image = decode(photo, preview.get(), parallel);
             result.from_preview = !image.empty();
             photo.fail(Failure::none, {});
         }
         if (image.empty()) {
-            image = decode(photo, photo.primary.get());
+            image = decode(photo, photo.primary.get(), parallel);
         }
     }
     if (photo.failure != Failure::none) {

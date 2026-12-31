@@ -65,7 +65,7 @@ void wipe(protocol::Packet& packet) { ::explicit_bzero(packet.bytes.data(), pack
 // The request answered by a process of its own, ended after its one answer: a file that takes it
 // over sees no other file and answers for none. False when there was no answer.
 bool answer_apart(int socket, const protocol::Packet& packet, Answer answer, int traced, pid_t self,
-                  Unexpected unexpected) {
+                  Unexpected unexpected, Threads threads) {
     std::array<int, 2> ends{-1, -1};
     if (::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, ends.data()) != 0) {
         return false;
@@ -75,7 +75,7 @@ bool answer_apart(int socket, const protocol::Packet& packet, Answer answer, int
         ::close(socket);
         ::close(ends[0]);
         const bool ready = ::prctl(PR_SET_PDEATHSIG, SIGKILL) == 0 && ::getppid() == self &&
-                           narrow_sandbox(unexpected);
+                           narrow_sandbox(unexpected, threads);
         ::_exit(ready && answer(ends[1], packet, traced) ? 0 : 1);
     }
     ::close(ends[1]);
@@ -227,7 +227,8 @@ int serve(int argc, char** argv, const Engine& engine) {
     const char* report = std::getenv("NORDEND_SANDBOX_REPORT");  // NOLINT(concurrency-mt-unsafe)
     const bool reporting = report != nullptr && std::string_view{report} == "1";
     const Unexpected unexpected = reporting ? Unexpected::report : Unexpected::kill;
-    const SandboxStatus sandbox = enter_sandbox(unexpected, Processes::one_a_file);
+    const Threads threads = engine.threads ? Threads::same_process : Threads::none;
+    const SandboxStatus sandbox = enter_sandbox(unexpected, Processes::one_a_file, threads);
     if (!sandbox.seccomp) {
         std::fprintf(stderr, "%s: sandbox could not be set up: %s\n", program_invocation_short_name,
                      sandbox.error.c_str());
@@ -273,14 +274,14 @@ int serve(int argc, char** argv, const Engine& engine) {
         if (apart && engine.keeps != nullptr && engine.keeps(packet)) {
             // The entries of one archive, each going on from the last: this helper reads them
             // itself, and Nordend ends it after them.
-            if (!narrow_sandbox(unexpected)) {
+            if (!narrow_sandbox(unexpected, threads)) {
                 packet.close_fds();
                 return 1;
             }
             apart = false;
         }
         const bool answered =
-            apart ? answer_apart(socket, packet, engine.answer, traced, pid, unexpected)
+            apart ? answer_apart(socket, packet, engine.answer, traced, pid, unexpected, threads)
                   : engine.answer(socket, packet, traced);
         holding = !apart;
         packet.close_fds();

@@ -474,7 +474,8 @@ picture::Loaded Helpers::load(const picture::LoadRequest& request) {
         .magic = protocol::kRequestMagic,
         .kind = request.font ? protocol::Kind::font : protocol::Kind::picture,
         .max_width = request.max_width,
-        .max_height = request.max_height};
+        .max_height = request.max_height,
+        .flags = request.jumps_queue ? protocol::kFlagJumpsQueue : 0U};
     picture::Loaded result;
     const auto accept = [&](protocol::Packet& reply, std::string& why) {
         protocol::Response response;

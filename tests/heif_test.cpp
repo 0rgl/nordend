@@ -354,7 +354,7 @@ TEST_CASE("heif: a picture over the pixel limit is refused before it is decoded"
 }
 
 TEST_CASE("heif: the caged engine makes the same pictures as this process") {
-    // Its cage kills a process that starts a thread, for HEVC and AV1 alike.
+    // Its cage allows HEVC worker threads while keeping the rest of the sandbox in force.
     isolate::Helpers helpers{caged()};
     for (const char* name :
          {"blocks.avif", "shot.heic", "grid.heic", "truncated.avif", "truncated.heic"}) {
@@ -368,6 +368,26 @@ TEST_CASE("heif: the caged engine makes the same pictures as this process") {
     }
     CHECK(helpers.photo_info(kData / "shot.heic").camera == "OM-1");
     CHECK(helpers.running() == 1);
+}
+
+TEST_CASE("heif: caged HEIC decoding matches single-threaded pixels for grid and single-piece") {
+    isolate::Helpers helpers{caged()};
+    for (const char* name : {"grid.heic", "shot.heic"}) {
+        CAPTURE(name);
+        picture::LoadRequest single_request = request(kData / name);
+        picture::LoadRequest parallel_request = single_request;
+        parallel_request.jumps_queue = true;
+        const picture::Loaded single_loaded = helpers.load(single_request);
+        const picture::Loaded parallel_loaded = helpers.load(parallel_request);
+        const picture::Loaded direct = load(kData / name);
+        CHECK(parallel_loaded.failure == single_loaded.failure);
+        CHECK(parallel_loaded.full_width == single_loaded.full_width);
+        CHECK(parallel_loaded.full_height == single_loaded.full_height);
+        CHECK(parallel_loaded.image.width == single_loaded.image.width);
+        CHECK(parallel_loaded.image.height == single_loaded.image.height);
+        CHECK(parallel_loaded.image.rgba == single_loaded.image.rgba);
+        CHECK(parallel_loaded.image.rgba == direct.image.rgba);
+    }
 }
 
 TEST_CASE("heif: without a decoder, the failure says which one is missing") {

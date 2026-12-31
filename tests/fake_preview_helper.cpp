@@ -12,6 +12,7 @@
 // said, then more through a copy of its descriptor at the next request.
 // slow: a right 1x1 picture, 300 ms after each request (a long decode).
 // unknown: replies unknown_format to picture requests and empty PhotoInfo to photo_info.
+// report-flags: reports jumps_queue via full_width (2 when set, 1 otherwise).
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -220,6 +221,18 @@ int main(int argc, char** argv) {
         }
         if (mode == "shown-ok") {
             if (!send_pixels(1, 1, 4, all_seals, 6000, 4000, 1616, 1080)) {
+                return 1;
+            }
+            continue;
+        }
+        if (mode == "report-flags") {
+            protocol::Request ask;
+            if (packet->length != sizeof(ask)) {
+                return 1;
+            }
+            std::memcpy(&ask, packet->bytes.data(), sizeof(ask));
+            const std::uint32_t mark = (ask.flags & protocol::kFlagJumpsQueue) != 0 ? 2U : 1U;
+            if (!send_pixels(1, 1, 4, all_seals, mark, 1)) {
                 return 1;
             }
             continue;

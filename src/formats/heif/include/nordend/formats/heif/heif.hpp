@@ -15,8 +15,10 @@ namespace nordend::formats::heif {
 void load_decoders();
 
 // The picture of the file open as fd (the caller's), upright, within max_width x max_height.
-// From the preview stored with the photo when it is large enough. Starts no thread.
-[[nodiscard]] picture::Loaded load(int fd, std::uint32_t max_width, std::uint32_t max_height);
+// From the preview stored with the photo when it is large enough.
+// HEVC photos use up to four worker threads only when parallel is true; AVIF stays single-threaded.
+[[nodiscard]] picture::Loaded load(int fd, std::uint32_t max_width, std::uint32_t max_height,
+                                   bool parallel = false);
 
 // What the file says about itself: its size, and its EXIF through Nordend's own reader.
 [[nodiscard]] picture::PhotoInfo read_photo_info(int fd);
