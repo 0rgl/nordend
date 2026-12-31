@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 #include <sys/stat.h>
+#include <thread>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -326,4 +327,23 @@ TEST_CASE("erase: a folder standing for a mounted disk refuses the delete; the t
     CHECK(result.errors == Names{"Trip: a disk is mounted in it"});
     CHECK(listing(dir.path / "photos") == Names{"Trip", "a.txt"});
     CHECK(fs::exists(dir.path / "photos" / "Trip" / "usb" / "on-the-disk.txt"));
+}
+
+TEST_CASE("erase: a deeply nested folder is removed on a worker thread") {
+    const TempDir dir;
+    fs::path leaf = dir.path;
+    for (int i = 0; i < 200; ++i) {
+        leaf /= "d";
+    }
+    make(leaf / "f", "deep");
+
+    TransferResult result;
+    std::thread worker{
+        [&] { result = nordend::fs::run_erase(erase(dir.path, {"d"}), CancelToken{}, {}); }};
+    worker.join();
+
+    CHECK(result.errors.empty());
+    CHECK(result.placed == Names{"d"});
+    CHECK(result.files_done == 201);
+    CHECK(listing(dir.path).empty());
 }
