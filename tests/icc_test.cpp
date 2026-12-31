@@ -1,5 +1,6 @@
 #include "icc.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -15,8 +16,10 @@
 #include <doctest/doctest.h>
 
 #include "jpeg_segments.hpp"
+#include "nordend/formats/image/decode.hpp"
 #include "nordend/formats/image/load.hpp"
 #include "nordend/picture/image.hpp"
+#include "temp_dir.hpp"
 
 namespace fs = std::filesystem;
 namespace detail = nordend::formats::image::detail;
@@ -187,6 +190,70 @@ TEST_CASE("icc: a JPEG's own small preview has the photo's colours") {
     const Bytes& rgba = loaded.image.rgba;
     REQUIRE(rgba.size() >= 4);
     CHECK(near({rgba[0], rgba[1], rgba[2], rgba[3]}, {255, 0, 0, 255}, 4));
+}
+
+TEST_CASE("icc: a JPEG's small preview has the photo's colours, however far the profile is") {
+    const Bytes jpeg = bytes_of(kData / "p3-thumbnail.jpg");
+    CHECK(detail::has_every_segment(jpeg));
+    CHECK_FALSE(detail::has_every_segment(std::span{jpeg}.first(1000)));
+    // A comment before the profile, which pushes it out of the first 64 kB.
+    constexpr std::string_view kName = "ICC_PROFILE";
+    const auto name = std::ranges::search(jpeg, kName).begin();
+    REQUIRE(name != jpeg.end());
+    Bytes comment(2 + 0xFFFF, 'x');
+    std::ranges::copy(std::array<std::uint8_t, 4>{0xFF, 0xFE, 0xFF, 0xFF}, comment.begin());
+    Bytes far{jpeg.begin(), name - 4};
+    far.insert(far.end(), comment.begin(), comment.end());
+    far.insert(far.end(), name - 4, jpeg.end());
+    const nordend::test::TempDir dir;
+    dir.write("far.jpg", std::string{far.begin(), far.end()});
+    const picture::Loaded loaded =
+        image::load({.path = dir.path / "far.jpg", .max_width = 128, .max_height = 128});
+    REQUIRE_MESSAGE(loaded.failure == picture::Failure::none, loaded.detail);
+    CHECK(loaded.from_preview);
+    const Bytes& rgba = loaded.image.rgba;
+    REQUIRE(rgba.size() >= 4);
+    CHECK(near({rgba[0], rgba[1], rgba[2], rgba[3]}, {255, 0, 0, 255}, 4));
+}
+
+TEST_CASE("icc: a profile larger than any is not copied out of a JPEG or a WebP") {
+    // Segments of 60000 bytes each: 17 are within kMaxIcc, 18 are not.
+    const auto jpeg = [](std::uint8_t count) {
+        Bytes out{0xFF, 0xD8};
+        for (std::uint8_t number = 1; number <= count; ++number) {
+            constexpr std::size_t kLength = 2 + 14 + 60000;
+            out.insert(out.end(), {0xFF, 0xE2, kLength >> 8U, kLength & 0xFFU});
+            put(out, std::string_view{"ICC_PROFILE\0", 12});
+            out.insert(out.end(), {number, count});
+            out.resize(out.size() + 60000, number);
+        }
+        return out;
+    };
+    CHECK(detail::jpeg_icc(jpeg(17)).size() == std::size_t{17} * 60000);
+    CHECK(detail::jpeg_icc(jpeg(18)).empty());
+
+    const Bytes webp = bytes_of(kData / "p3.webp");
+    CHECK_FALSE(image::decode(webp).icc.empty());
+    const auto chunk = std::ranges::search(webp, std::string_view{"ICCP"}).begin();
+    REQUIRE(chunk != webp.end());
+    // The same with zeros after the profile, up to two bytes more than kMaxIcc.
+    const std::size_t before = chunk[4] | (std::size_t{chunk[5]} << 8U);
+    REQUIRE(before % 2 == 0);
+    const auto rest = chunk + 8 + static_cast<std::ptrdiff_t>(before);
+    Bytes large{webp.begin(), rest};
+    large.resize(large.size() + detail::kMaxIcc + 2 - before, 0);
+    large.insert(large.end(), rest, webp.end());
+    const auto put_size = [&large](std::size_t at, std::size_t size) {  // little-endian
+        for (const unsigned shift : {0U, 8U, 16U, 24U}) {
+            large.at(at++) = static_cast<std::uint8_t>(size >> shift);
+        }
+    };
+    put_size(4, large.size() - 8);
+    put_size(static_cast<std::size_t>(chunk - webp.begin()) + 4, detail::kMaxIcc + 2);
+    const image::Decoded decoded = image::decode(large);
+    CHECK(decoded.error.empty());
+    CHECK_FALSE(decoded.image.empty());
+    CHECK(decoded.icc.empty());
 }
 
 TEST_CASE("icc: a JPEG's profile in several segments, in any order") {

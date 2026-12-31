@@ -42,6 +42,7 @@ struct Deleter {
 using Context = std::unique_ptr<heif_context, Deleter<heif_context_free>>;
 using Handle = std::unique_ptr<const heif_image_handle, Deleter<heif_image_handle_release>>;
 using Pixels = std::unique_ptr<const heif_image, Deleter<heif_image_release>>;
+using Nclx = std::unique_ptr<heif_color_profile_nclx, Deleter<heif_nclx_color_profile_free>>;
 using Options = std::unique_ptr<heif_decoding_options, Deleter<heif_decoding_options_free>>;
 
 constexpr std::uint64_t kMaxPixels = image::DecodeOptions{}.max_pixels;
@@ -313,14 +314,30 @@ picture::Image decode(Photo& photo, const heif_image_handle* handle, bool parall
     return image;
 }
 
-// The photo's ICC profile; empty when it has none.
-std::vector<std::uint8_t> icc_of(const Photo& photo) {
-    const heif_image_handle* const primary = photo.primary.get();
-    const std::size_t size = heif_image_handle_get_raw_color_profile_size(primary);
-    std::vector<std::uint8_t> profile(size <= image::detail::kMaxIcc ? size : 0);
-    if (!profile.empty() &&
-        heif_image_handle_get_raw_color_profile(primary, profile.data()).code != heif_error_Ok) {
-        profile.clear();
+// Whether the image's nclx says PQ or HLG. It can stand next to an ICC profile, which then does not
+// tell that the photo is HDR.
+bool is_hdr(const heif_image_handle* image) {
+    heif_color_profile_nclx* found = nullptr;
+    if (heif_image_handle_get_nclx_color_profile(image, &found).code != heif_error_Ok) {
+        return false;
+    }
+    const Nclx nclx{found};
+    return nclx->transfer_characteristics == heif_transfer_characteristic_ITU_R_BT_2100_0_PQ ||
+           nclx->transfer_characteristics == heif_transfer_characteristic_ITU_R_BT_2100_0_HLG;
+}
+
+// The ICC profile for the pixels of shown, the photo or its preview: its own, else the photo's.
+// Empty when there is none, and for HDR, whose brightness would need mapping too.
+std::vector<std::uint8_t> icc_for(const heif_image_handle* shown, const heif_image_handle* photo) {
+    const heif_image_handle* const from =
+        heif_image_handle_get_raw_color_profile_size(shown) > 0 ? shown : photo;
+    const std::size_t size = heif_image_handle_get_raw_color_profile_size(from);
+    if (size == 0 || size > image::detail::kMaxIcc || is_hdr(shown) || is_hdr(from)) {
+        return {};
+    }
+    std::vector<std::uint8_t> profile(size);
+    if (heif_image_handle_get_raw_color_profile(from, profile.data()).code != heif_error_Ok) {
+        return {};
     }
     return profile;
 }
@@ -375,14 +392,17 @@ Loaded load(int fd, std::uint32_t max_width, std::uint32_t max_height, bool para
     Photo photo = open(fd);
     Loaded result;
     picture::Image image;
+    std::vector<std::uint8_t> icc;
     if (photo.failure == Failure::none) {
         if (const Handle preview = preview_for(photo, max_width, max_height)) {
             image = decode(photo, preview.get(), parallel);
             result.from_preview = !image.empty();
+            icc = icc_for(preview.get(), photo.primary.get());
             photo.fail(Failure::none, {});
         }
         if (image.empty()) {
             image = decode(photo, photo.primary.get(), parallel);
+            icc = icc_for(photo.primary.get(), photo.primary.get());
         }
     }
     if (photo.failure != Failure::none) {
@@ -399,7 +419,7 @@ Loaded load(int fd, std::uint32_t max_width, std::uint32_t max_height, bool para
     result.stages.decoded_height = image.height;
     result.image = picture::scale_to_fit(image, max_width, max_height);
     result.stages.decode_ms = ms(started, decoded);
-    image::detail::to_srgb(result.image, icc_of(photo));
+    image::detail::to_srgb(result.image, icc);
     result.stages.scale_ms = ms(decoded, Clock::now());
     return result;
 }

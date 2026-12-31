@@ -324,6 +324,54 @@ TEST_CASE("heif: the colours of the photo's profile, shown as sRGB") {
     CHECK(near(loaded.image, 8, 8, kRed));
 }
 
+TEST_CASE("heif: a preview has its own profile's colours, else the photo's") {
+    constexpr Colour kStored{234, 51, 35, 255};  // sRGB's red, as Display P3 writes it
+    const picture::Loaded without = load(kData / "p3-preview.avif", 16);
+    REQUIRE_MESSAGE(without.failure == Failure::none, without.detail);
+    CHECK(without.from_preview);
+    CHECK(near(without.image, 8, 8, kRed));
+
+    // The profile moved from the photo to its preview: each one's list of properties, in "ipma",
+    // names it as the second and the nclx as the third.
+    const TempDir dir;
+    std::string bytes = bytes_of(kData / "p3-preview.avif");
+    const std::size_t at = bytes.find("ipma");
+    REQUIRE(at != std::string::npos);
+    char& of_photo = bytes.at(at + 16);
+    char& of_preview = bytes.at(at + 24);
+    REQUIRE(of_photo == 2);
+    REQUIRE(of_preview == 3);
+    std::swap(of_photo, of_preview);
+    dir.write("own.avif", bytes);
+    const picture::Loaded own = load(dir.path / "own.avif", 16);
+    REQUIRE_MESSAGE(own.failure == Failure::none, own.detail);
+    CHECK(own.from_preview);
+    CHECK(near(own.image, 8, 8, kRed));
+    CHECK(near(load(dir.path / "own.avif", 64).image, 8, 8, kStored));
+}
+
+TEST_CASE("heif: HDR, as the nclx says, is left as it is though there is a profile") {
+    constexpr Colour kStored{234, 51, 35, 255};
+    const TempDir dir;
+    std::string bytes = bytes_of(kData / "p3-preview.avif");
+    const std::size_t at = bytes.find("nclx");  // then two bytes of primaries, two of the curve
+    REQUIRE(at != std::string::npos);
+    REQUIRE(bytes.at(at + 7) == 13);
+    CHECK(near(load(kData / "p3-preview.avif", 64).image, 8, 8, kRed));
+    for (const char curve : {char{16}, char{18}}) {  // PQ, HLG
+        CAPTURE(int{curve});
+        bytes.at(at + 7) = curve;
+        dir.write("hdr.avif", bytes);
+        for (const std::uint32_t side : {64U, 16U}) {
+            CAPTURE(side);
+            const picture::Loaded loaded = load(dir.path / "hdr.avif", side);
+            REQUIRE_MESSAGE(loaded.failure == Failure::none, loaded.detail);
+            CHECK(loaded.from_preview == (side == 16));
+            CHECK(near(loaded.image, 8, 8, kStored));
+        }
+    }
+}
+
 TEST_CASE("heif: broken files fail with their reason") {
     const bool hevc = !no_hevc();
     const TempDir dir;

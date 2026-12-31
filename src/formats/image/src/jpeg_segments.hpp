@@ -20,9 +20,12 @@ struct JpegExif {
 
 [[nodiscard]] std::optional<JpegExif> jpeg_exif(std::span<const std::uint8_t> data);
 
-// The ICC profile, put together from its APP2 segments; empty when there is none, or a part of it
-// is missing.
+// The ICC profile, put together from its APP2 segments; empty when there is none, a part of it
+// is missing, or it is larger than kMaxIcc.
 [[nodiscard]] std::vector<std::uint8_t> jpeg_icc(std::span<const std::uint8_t> data);
+
+// Whether data reaches the start of the image data: then no segment is missing from it.
+[[nodiscard]] bool has_every_segment(std::span<const std::uint8_t> data);
 
 // Width and height from the start-of-frame segment; nullopt when it is not found.
 struct JpegSize {
