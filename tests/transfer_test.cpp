@@ -2391,6 +2391,31 @@ TEST_CASE("transfer: a loose file written to while it moves to another disk stay
     CHECK(kept);
 }
 
+TEST_CASE("transfer: a loose file replaced with the same size while moving stays") {
+    Tree t;
+    const fs::path source = t.from / "notes.txt";
+    const std::string before = read_file(source);
+    const std::string after(before.size(), '!');
+    bool replaced = false;
+    const TransferResult result = t.run(TransferKind::move, {"notes.txt"},
+                                        {.progress =
+                                             [&](const TransferProgress& progress) {
+                                                 if (progress.bytes_done > 0 && !replaced) {
+                                                     replaced = true;
+                                                     const fs::path temp = t.from / ".replacement";
+                                                     std::ofstream{temp} << after;
+                                                     fs::rename(temp, source);
+                                                 }
+                                             },
+                                         .resolve = nullptr},
+                                        true);
+    REQUIRE(replaced);
+    CHECK(result.errors == Names{"notes.txt: changed while being copied"});
+    CHECK(result.items.empty());
+    CHECK(listing(t.to).empty());
+    CHECK(read_file(source) == after);
+}
+
 TEST_CASE("transfer: a file does not replace itself under its other name") {
     Tree t;
     std::ofstream{t.from / "one.txt"} << "one";
