@@ -15,6 +15,7 @@ add_library(nordend_formats_image
     src/icc.cpp
     src/jpeg_segments.cpp
     src/jxl_decoder.cpp
+    src/layered.cpp
     src/load.cpp
     src/photo.cpp
     src/pnm.cpp
@@ -31,5 +32,5 @@ add_library(nordend::formats::image ALIAS nordend_formats_image)
 target_include_directories(nordend_formats_image PUBLIC include)
 target_link_libraries(nordend_formats_image
     PUBLIC nordend::picture
-    PRIVATE PkgConfig::WEBP PkgConfig::JXL PkgConfig::ZLIB nordend::warnings)
+    PRIVATE nordend::formats::archive PkgConfig::WEBP PkgConfig::JXL PkgConfig::ZLIB nordend::warnings)
 target_include_directories(nordend_formats_image PRIVATE ${PROJECT_SOURCE_DIR}/src/core/include)

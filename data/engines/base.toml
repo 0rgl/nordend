@@ -80,6 +80,16 @@ mime = [
 ]
 
 [[family]]
+name = "layered"
+shows = "picture"
+thumbnails = true
+mime = [
+    "image/openraster",
+    "application/x-krita",
+    "application/x-krita-archive",
+]
+
+[[family]]
 name = "font"
 shows = "picture"
 mime = ["font/ttf", "font/otf"]

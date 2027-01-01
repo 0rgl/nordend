@@ -18,6 +18,7 @@
 #include "fd_file.hpp"
 #include "icc.hpp"
 #include "jpeg_segments.hpp"
+#include "layered.hpp"
 #include "nordend/formats/image/preview.hpp"
 #include "nordend/picture/scale.hpp"
 #include "tiff/decode.hpp"
@@ -40,6 +41,7 @@ enum class Kind : std::uint8_t {
     jpeg,        // decoded whole; a camera's (with EXIF) may carry a larger preview first
     container,   // TIFF and the raw formats built like it, RAF, CR3: previews only
     plain_tiff,  // a TIFF that is not a camera raw: decoded here, read piece by piece
+    layered,     // ZIP-based layered pictures (.kra, .krz, .ora) with embedded PNGs
     no_reader,   // a raw format with no preview Nordend reads (Sigma X3F, Canon CRW, Minolta MRW)
     unknown,     // nothing known: only a camera raw's MIME type led here
 };
@@ -81,6 +83,9 @@ Kind kind_of(std::span<const std::uint8_t> head) {
     if (starts_with(head, "FOVb") || starts_with(head, "\0MRM"sv) ||
         starts_with(head, "II\x1a\0\0\0HEAPCCDR"sv)) {
         return Kind::no_reader;
+    }
+    if (detail::is_layered_container(head)) {
+        return Kind::layered;
     }
     return Kind::unknown;
 }
@@ -173,6 +178,15 @@ Loaded load(int fd, std::uint32_t max_width, std::uint32_t max_height) {
     std::vector<std::uint8_t> icc;
     std::optional<Failure> tiff_failure;  // a TIFF that did not decode, if previews fail too
 
+    if (kind == Kind::layered) {
+        Decoded decoded = detail::decode_layered(fd, max_width, max_height, result);
+        if (!decoded.error.empty()) {
+            return failed(failure_of(decoded.problem), std::move(decoded.error));
+        }
+        picture = std::move(decoded.image);
+        icc = std::move(decoded.icc);
+        orientation = decoded.orientation;
+    }
     if (kind == Kind::plain_tiff) {
         Decoded decoded = tiff::decode(tiff::Source{*file}, {.apply_orientation = false});
         if (decoded.error.empty()) {
@@ -282,7 +296,7 @@ Loaded load(int fd, std::uint32_t max_width, std::uint32_t max_height) {
                 std::move(detail));
         }
     }
-    if (result.from_preview && kind != Kind::jpeg && kind != Kind::image) {
+    if (result.from_preview && kind != Kind::jpeg && kind != Kind::image && kind != Kind::layered) {
         result.shown_width = preview.largest_width;
         result.shown_height = preview.largest_height;
         if (preview.dng && !dng_tried && sniff(head) == Format::tiff) {

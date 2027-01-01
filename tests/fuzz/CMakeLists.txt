@@ -19,6 +19,11 @@ add_executable(nordend-fuzz-picture fuzz_picture.cpp)
 target_link_libraries(nordend-fuzz-picture PRIVATE nordend::formats nordend::warnings)
 target_link_options(nordend-fuzz-picture PRIVATE -fsanitize=fuzzer)
 
+# Layered .kra/.krz/.ora pictures: seeds from tests/fuzz/make_layered_seeds.py.
+add_executable(nordend-fuzz-layered fuzz_layered.cpp)
+target_link_libraries(nordend-fuzz-layered PRIVATE nordend::formats::image nordend::warnings)
+target_link_options(nordend-fuzz-layered PRIVATE -fsanitize=fuzzer)
+
 # HEIC and AVIF: seeds are tests/data/image/*.heic and *.avif.
 if(HEIF_FOUND)
     add_executable(nordend-fuzz-heif fuzz_heif.cpp)

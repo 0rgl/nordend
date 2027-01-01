@@ -49,6 +49,7 @@ add_executable(nordend-tests
     sandbox_test.cpp
     tiff_test.cpp
     image_test.cpp
+    layered_test.cpp
     links_test.cpp
     long_operations_test.cpp
     layout_cache_test.cpp
