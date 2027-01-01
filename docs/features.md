@@ -611,6 +611,10 @@ README's [What's next](../README.md#whats-next).
   - files copied or cut in another program or another Nordend window paste with Ctrl+V or the
     menu's Paste: copied, or moved when the other program cut them, through the same engine
     (sidecars, conflicts, progress); only files on this computer are taken;
+  - a picture or text copied in another program pastes as a new file, "Pasted image" with its
+    format's extension or "Pasted text.txt", under the same rules as a drop: up to 64 MiB, a taken
+    name gets a number, Ctrl+Z trashes it. Files win when both are offered. Text a password manager
+    marks as secret is never saved;
   - read and written through pipes the window's loop watches: a program that does not answer
     never freezes Nordend (it is given up after 3 s);
   - when another program copies something, the files Nordend cut stop fading: Ctrl+V pastes what
