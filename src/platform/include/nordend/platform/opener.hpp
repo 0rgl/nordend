@@ -8,6 +8,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "nordend/core/config.hpp"
@@ -55,13 +56,21 @@ struct OpenPlan {
 // library). A program named like a document ("invoice.pdf") is a document.
 [[nodiscard]] bool may_be_program(const fs::MimeDatabase& database, fs::MimeId mime);
 
+// Env headroom reserved by plan_open() for XDG_ACTIVATION_TOKEN and DESKTOP_STARTUP_ID added
+// later in Opener::start_one().
+inline constexpr std::size_t kActivationEnvBytes =
+    (std::string_view{"XDG_ACTIVATION_TOKEN="}.size() + 1024 + 1 + sizeof(char*)) +
+    (std::string_view{"DESKTOP_STARTUP_ID="}.size() + 1024 + 1 + sizeof(char*));
+
 // Groups files by their default application (in the order they come) and expands each group's
-// Exec line: files for one application go to one process when it takes a list. Terminal=true
-// applications run inside in_terminal(). With app_id, every file goes to that application
-// ("Open With").
+// Exec line: files for one application go to one process when it takes a list, split across
+// several launches when argv + environment would exceed budget or a single argument would reach
+// kMaxSingleArgBytes. Terminal=true applications run inside in_terminal(). With app_id, every
+// file goes to that application ("Open With").
 [[nodiscard]] OpenPlan plan_open(std::span<const OpenFile> files, const Applications& apps,
                                  const fs::MimeDatabase& database, const Environment& environment,
-                                 std::string_view app_id = {});
+                                 std::string_view app_id = {},
+                                 std::size_t budget = open_argv_budget());
 
 // An application to offer for a file ("Open With").
 struct AppChoice {

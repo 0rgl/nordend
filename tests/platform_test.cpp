@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
@@ -12,6 +13,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <thread>
@@ -426,6 +428,341 @@ TEST_CASE("open plan: one process per application when it takes a list, problems
     CHECK(plan.files == 3);
     CHECK(plan.first_name == "a.png");
     CHECK(plan.problems == std::vector<std::string>{"No application opens application/zip"});
+}
+
+TEST_CASE("open plan: splits long %F lists at exact budget boundary and preserves order") {
+    System sys;
+    const fs::path viewer = sys.program("viewer");
+    sys.app("share", "viewer.desktop", "viewer");
+    static_cast<void>(sys.dir.write("share/applications/mimeinfo.cache",
+                                    "[MIME Cache]\nimage/png=viewer.desktop;\n"));
+    const Applications apps = Applications::load(sys.environment, *sys.mime);
+
+    const std::vector<OpenFile> files{
+        {.path = "/d/a.png", .mime = "image/png"},
+        {.path = "/d/b.png", .mime = "image/png"},
+        {.path = "/d/c.png", .mime = "image/png"},
+    };
+    const std::vector<std::string> full_argv{viewer.string(), "/d/a.png", "/d/b.png", "/d/c.png"};
+    const std::size_t exact =
+        platform::measure_spawn(full_argv).bytes + platform::kActivationEnvBytes;
+
+    // Fits to the exact byte: one launch with all files.
+    const OpenPlan fits = platform::plan_open(files, apps, *sys.mime, sys.environment, {}, exact);
+    REQUIRE(fits.launches.size() == 1);
+    CHECK(fits.launches[0].argv == full_argv);
+    CHECK(fits.launches[0].files == 3);
+    CHECK(fits.files == 3);
+    CHECK(fits.first_name == "a.png");
+    CHECK(fits.problems.empty());
+
+    // One byte tighter: splits across two launches while preserving order and fitting the budget.
+    const OpenPlan split =
+        platform::plan_open(files, apps, *sys.mime, sys.environment, {}, exact - 1);
+    REQUIRE(split.launches.size() == 2);
+    CHECK(split.files == 3);
+    CHECK(split.first_name == "a.png");
+    std::vector<std::string> split_seen;
+    std::size_t split_total = 0;
+    for (const OpenPlan::Launch& launch : split.launches) {
+        CHECK(platform::measure_spawn(launch.argv).bytes + platform::kActivationEnvBytes <=
+              exact - 1);
+        REQUIRE(launch.argv.size() >= 2);
+        CHECK(launch.argv.front() == viewer.string());
+        CHECK(launch.files == launch.argv.size() - 1);
+        split_total += launch.files;
+        split_seen.insert(split_seen.end(), launch.argv.begin() + 1, launch.argv.end());
+    }
+    CHECK(split_total == 3);
+    CHECK(split_seen == std::vector<std::string>{"/d/a.png", "/d/b.png", "/d/c.png"});
+
+    // Five files under a budget that fits two at a time: three launches, exact order and sum.
+    const std::vector<OpenFile> five{
+        {.path = "/d/1.png", .mime = "image/png"}, {.path = "/d/2.png", .mime = "image/png"},
+        {.path = "/d/3.png", .mime = "image/png"}, {.path = "/d/4.png", .mime = "image/png"},
+        {.path = "/d/5.png", .mime = "image/png"},
+    };
+    const std::size_t two_budget =
+        platform::measure_spawn({viewer.string(), "/d/1.png", "/d/2.png"}).bytes +
+        platform::kActivationEnvBytes;
+    const OpenPlan multi =
+        platform::plan_open(five, apps, *sys.mime, sys.environment, {}, two_budget);
+    REQUIRE(multi.launches.size() == 3);
+    CHECK(multi.files == 5);
+    std::size_t total_files = 0;
+    std::vector<std::string> seen;
+    for (const OpenPlan::Launch& launch : multi.launches) {
+        CHECK(platform::measure_spawn(launch.argv).bytes + platform::kActivationEnvBytes <=
+              two_budget);
+        REQUIRE(launch.argv.size() >= 2);
+        CHECK(launch.argv.front() == viewer.string());
+        CHECK(launch.files == launch.argv.size() - 1);
+        total_files += launch.files;
+        seen.insert(seen.end(), launch.argv.begin() + 1, launch.argv.end());
+    }
+    CHECK(total_files == 5);
+    CHECK(seen ==
+          std::vector<std::string>{"/d/1.png", "/d/2.png", "/d/3.png", "/d/4.png", "/d/5.png"});
+}
+
+TEST_CASE(
+    "open plan: splits %U, inline %F, terminal apps, and handles no code and oversized files") {
+    System sys;
+    const fs::path viewer = sys.program("viewer");
+    sys.program("hx");
+    const fs::path foot = sys.program("foot");
+    static_cast<void>(sys.dir.write("share/applications/uri.desktop",
+                                    "[Desktop Entry]\nType=Application\nName=URI\n"
+                                    "Exec=viewer %U\n"));
+    static_cast<void>(sys.dir.write("share/applications/inline.desktop",
+                                    "[Desktop Entry]\nType=Application\nName=Inline\n"
+                                    "Exec=viewer --files=%F\n"));
+    static_cast<void>(sys.dir.write("share/applications/nocode.desktop",
+                                    "[Desktop Entry]\nType=Application\nName=NoCode\n"
+                                    "Exec=viewer --new\n"));
+    static_cast<void>(sys.dir.write("share/applications/term.desktop",
+                                    "[Desktop Entry]\nType=Application\nName=Term\n"
+                                    "Exec=hx %F\nTerminal=true\n"));
+    sys.app("share", "viewer.desktop", "viewer");
+    const Applications apps = Applications::load(sys.environment, *sys.mime);
+
+    // %U: escaped file:// URI lengths govern the budget split.
+    {
+        const std::vector<OpenFile> files{
+            {.path = "/d/a 1.png", .mime = "image/png"},
+            {.path = "/d/b 2.png", .mime = "image/png"},
+            {.path = "/d/c 3.png", .mime = "image/png"},
+        };
+        const std::vector<std::string> full_argv{viewer.string(), "file:///d/a%201.png",
+                                                 "file:///d/b%202.png", "file:///d/c%203.png"};
+        const std::size_t exact =
+            platform::measure_spawn(full_argv).bytes + platform::kActivationEnvBytes;
+        const OpenPlan fits =
+            platform::plan_open(files, apps, *sys.mime, sys.environment, "uri.desktop", exact);
+        REQUIRE(fits.launches.size() == 1);
+        CHECK(fits.launches[0].argv == full_argv);
+        CHECK(fits.launches[0].files == 3);
+
+        const OpenPlan split =
+            platform::plan_open(files, apps, *sys.mime, sys.environment, "uri.desktop", exact - 1);
+        REQUIRE(split.launches.size() == 2);
+        CHECK(split.files == 3);
+        std::vector<std::string> seen;
+        std::size_t total = 0;
+        for (const OpenPlan::Launch& launch : split.launches) {
+            CHECK(platform::measure_spawn(launch.argv).bytes + platform::kActivationEnvBytes <=
+                  exact - 1);
+            REQUIRE(launch.argv.size() >= 2);
+            CHECK(launch.argv.front() == viewer.string());
+            CHECK(launch.files == launch.argv.size() - 1);
+            total += launch.files;
+            seen.insert(seen.end(), launch.argv.begin() + 1, launch.argv.end());
+        }
+        CHECK(total == 3);
+        CHECK(seen == std::vector<std::string>{"file:///d/a%201.png", "file:///d/b%202.png",
+                                               "file:///d/c%203.png"});
+    }
+
+    // %F inside a word (--files=%F): honors both total budget and the 128 KiB single-arg limit.
+    {
+        const std::vector<OpenFile> files{
+            {.path = "/d/a.png", .mime = "image/png"},
+            {.path = "/d/b.png", .mime = "image/png"},
+            {.path = "/d/c.png", .mime = "image/png"},
+        };
+        const std::vector<std::string> full_argv{viewer.string(),
+                                                 "--files=/d/a.png /d/b.png /d/c.png"};
+        const std::size_t exact =
+            platform::measure_spawn(full_argv).bytes + platform::kActivationEnvBytes;
+        const OpenPlan fits =
+            platform::plan_open(files, apps, *sys.mime, sys.environment, "inline.desktop", exact);
+        REQUIRE(fits.launches.size() == 1);
+        CHECK(fits.launches[0].argv == full_argv);
+        CHECK(fits.launches[0].files == 3);
+
+        const OpenPlan split = platform::plan_open(files, apps, *sys.mime, sys.environment,
+                                                   "inline.desktop", exact - 1);
+        REQUIRE(split.launches.size() == 2);
+        CHECK(split.files == 3);
+        std::string combined;
+        std::size_t total = 0;
+        for (const OpenPlan::Launch& launch : split.launches) {
+            CHECK(platform::measure_spawn(launch.argv).bytes + platform::kActivationEnvBytes <=
+                  exact - 1);
+            REQUIRE(launch.argv.size() == 2);
+            CHECK(launch.argv[0] == viewer.string());
+            REQUIRE(launch.argv[1].starts_with("--files="));
+            if (!combined.empty()) {
+                combined.push_back(' ');
+            }
+            combined += launch.argv[1].substr(std::string_view{"--files="}.size());
+            total += launch.files;
+        }
+        CHECK(total == 3);
+        CHECK(combined == "/d/a.png /d/b.png /d/c.png");
+
+        // Exact 128 KiB single-argument boundary under a much larger total budget.
+        const std::size_t large_budget = platform::measure_spawn({}).bytes +
+                                         platform::kActivationEnvBytes + (std::size_t{4} << 20U);
+        const std::string p0 = "/" + std::string(65530, 'a');
+        const std::string p1_fits = "/" + std::string(65530, 'b');
+        const std::string p1_over = "/" + std::string(65531, 'b');
+        REQUIRE(("--files=" + p0 + " " + p1_fits).size() == platform::kMaxSingleArgBytes - 1);
+        REQUIRE(("--files=" + p0 + " " + p1_over).size() == platform::kMaxSingleArgBytes);
+
+        const std::vector<OpenFile> fits_pair{{.path = p0, .mime = "image/png"},
+                                              {.path = p1_fits, .mime = "image/png"}};
+        const OpenPlan arg_fits = platform::plan_open(fits_pair, apps, *sys.mime, sys.environment,
+                                                      "inline.desktop", large_budget);
+        REQUIRE(arg_fits.launches.size() == 1);
+        CHECK(arg_fits.launches[0].files == 2);
+
+        const std::vector<OpenFile> over_pair{{.path = p0, .mime = "image/png"},
+                                              {.path = p1_over, .mime = "image/png"}};
+        const OpenPlan arg_split = platform::plan_open(over_pair, apps, *sys.mime, sys.environment,
+                                                       "inline.desktop", large_budget);
+        REQUIRE(arg_split.launches.size() == 2);
+        CHECK(arg_split.launches[0].argv ==
+              std::vector<std::string>{viewer.string(), "--files=" + p0});
+        CHECK(arg_split.launches[0].files == 1);
+        CHECK(arg_split.launches[1].argv ==
+              std::vector<std::string>{viewer.string(), "--files=" + p1_over});
+        CHECK(arg_split.launches[1].files == 1);
+        CHECK(arg_split.files == 2);
+    }
+
+    // No file code: one launch per file (GLib rule), preserving order.
+    {
+        const std::vector<OpenFile> files{
+            {.path = "/d/a.png", .mime = "image/png"},
+            {.path = "/d/b.png", .mime = "image/png"},
+            {.path = "/d/c.png", .mime = "image/png"},
+        };
+        const OpenPlan plan =
+            platform::plan_open(files, apps, *sys.mime, sys.environment, "nocode.desktop");
+        REQUIRE(plan.launches.size() == 3);
+        CHECK(plan.launches[0].argv ==
+              std::vector<std::string>{viewer.string(), "--new", "/d/a.png"});
+        CHECK(plan.launches[1].argv ==
+              std::vector<std::string>{viewer.string(), "--new", "/d/b.png"});
+        CHECK(plan.launches[2].argv ==
+              std::vector<std::string>{viewer.string(), "--new", "/d/c.png"});
+        CHECK(plan.launches[0].files == 1);
+        CHECK(plan.launches[1].files == 1);
+        CHECK(plan.launches[2].files == 1);
+        CHECK(plan.files == 3);
+    }
+
+    // Terminal=true: terminal prefix bytes are counted in the budget and repeated per launch.
+    {
+        const std::vector<OpenFile> files{
+            {.path = "/d/a.txt", .mime = "text/plain"},
+            {.path = "/d/b.txt", .mime = "text/plain"},
+            {.path = "/d/c.txt", .mime = "text/plain"},
+        };
+        const std::vector<std::string> full_argv{foot.string(), "--",       "hx",
+                                                 "/d/a.txt",    "/d/b.txt", "/d/c.txt"};
+        const std::size_t exact =
+            platform::measure_spawn(full_argv).bytes + platform::kActivationEnvBytes;
+        const OpenPlan fits =
+            platform::plan_open(files, apps, *sys.mime, sys.environment, "term.desktop", exact);
+        REQUIRE(fits.launches.size() == 1);
+        CHECK(fits.launches[0].argv == full_argv);
+        CHECK(fits.launches[0].files == 3);
+
+        const OpenPlan split =
+            platform::plan_open(files, apps, *sys.mime, sys.environment, "term.desktop", exact - 1);
+        REQUIRE(split.launches.size() == 2);
+        CHECK(split.files == 3);
+        std::vector<std::string> seen;
+        std::size_t total = 0;
+        for (const OpenPlan::Launch& launch : split.launches) {
+            CHECK(platform::measure_spawn(launch.argv).bytes + platform::kActivationEnvBytes <=
+                  exact - 1);
+            REQUIRE(launch.argv.size() >= 4);
+            CHECK(launch.argv[0] == foot.string());
+            CHECK(launch.argv[1] == "--");
+            CHECK(launch.argv[2] == "hx");
+            CHECK(launch.files == launch.argv.size() - 3);
+            total += launch.files;
+            seen.insert(seen.end(), launch.argv.begin() + 3, launch.argv.end());
+        }
+        CHECK(total == 3);
+        CHECK(seen == std::vector<std::string>{"/d/a.txt", "/d/b.txt", "/d/c.txt"});
+    }
+
+    // Single file that does not fit on its own: emitted as a single launch without looping,
+    // and isolated from surrounding normal files.
+    {
+        const std::vector<OpenFile> one{{.path = "/d/a.png", .mime = "image/png"}};
+        const OpenPlan tiny =
+            platform::plan_open(one, apps, *sys.mime, sys.environment, "viewer.desktop", 1);
+        REQUIRE(tiny.launches.size() == 1);
+        CHECK(tiny.launches[0].argv == std::vector<std::string>{viewer.string(), "/d/a.png"});
+        CHECK(tiny.launches[0].files == 1);
+        CHECK(tiny.files == 1);
+
+        const std::size_t large_budget = platform::measure_spawn({}).bytes +
+                                         platform::kActivationEnvBytes + (std::size_t{4} << 20U);
+        const std::string huge = "/" + std::string(platform::kMaxSingleArgBytes, 'x');
+        const std::vector<OpenFile> mixed{
+            {.path = "/d/a.png", .mime = "image/png"},
+            {.path = huge, .mime = "image/png"},
+            {.path = "/d/b.png", .mime = "image/png"},
+            {.path = "/d/c.png", .mime = "image/png"},
+        };
+        const OpenPlan plan = platform::plan_open(mixed, apps, *sys.mime, sys.environment,
+                                                  "viewer.desktop", large_budget);
+        REQUIRE(plan.launches.size() == 3);
+        CHECK(plan.launches[0].argv == std::vector<std::string>{viewer.string(), "/d/a.png"});
+        CHECK(plan.launches[0].files == 1);
+        CHECK(plan.launches[1].argv == std::vector<std::string>{viewer.string(), huge});
+        CHECK(plan.launches[1].files == 1);
+        CHECK(plan.launches[2].argv ==
+              std::vector<std::string>{viewer.string(), "/d/b.png", "/d/c.png"});
+        CHECK(plan.launches[2].files == 2);
+        CHECK(plan.files == 4);
+    }
+
+    // Default budget follows the kernel RLIMIT_STACK limit minus headroom: matches the current
+    // stack limit (even on musl) and keeps a list just over half of ARG_MAX in a single launch.
+    {
+        const std::size_t half = platform::argv_budget();
+        const std::size_t open_budget = platform::open_argv_budget();
+        rlimit stack{};
+        REQUIRE(::getrlimit(RLIMIT_STACK, &stack) == 0);
+        constexpr rlim_t most = rlim_t{6} << 20U;
+        constexpr std::size_t headroom = std::size_t{16} << 10U;
+        const rlim_t expected_limit =
+            stack.rlim_cur == RLIM_INFINITY
+                ? most
+                : std::clamp<rlim_t>(stack.rlim_cur / 4,
+                                     static_cast<rlim_t>(platform::kFallbackArgvBudget), most);
+        CHECK(open_budget == static_cast<std::size_t>(expected_limit) - headroom);
+        CHECK(open_budget > half);
+        const std::size_t base =
+            platform::measure_spawn({viewer.string()}).bytes + platform::kActivationEnvBytes;
+        const std::size_t target = half + (std::size_t{4} << 10U);
+        if (base < target && target < open_budget) {
+            const std::string pad(1000, 'p');
+            std::vector<OpenFile> many;
+            std::size_t bytes = base;
+            for (std::size_t i = 0; bytes <= target; ++i) {
+                std::string path = "/d/" + pad + std::to_string(i) + ".png";
+                bytes += path.size() + 1 + sizeof(char*);
+                many.push_back({.path = std::move(path), .mime = "image/png"});
+            }
+            const OpenPlan plan =
+                platform::plan_open(many, apps, *sys.mime, sys.environment, "viewer.desktop");
+            REQUIRE(plan.launches.size() == 1);
+            CHECK(plan.launches[0].files == many.size());
+            CHECK(plan.files == many.size());
+            const std::size_t used = platform::measure_spawn(plan.launches[0].argv).bytes +
+                                     platform::kActivationEnvBytes;
+            CHECK(used > half);
+            CHECK(used <= open_budget);
+        }
+    }
 }
 
 TEST_CASE("launcher: exit status, errors, a clean environment and signal mask") {

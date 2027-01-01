@@ -1,8 +1,11 @@
 #include "nordend/platform/launcher.hpp"
 
+#include <algorithm>
 #include <array>
+#include <limits>
 #include <poll.h>
 #include <string_view>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <utility>
@@ -14,6 +17,29 @@ extern char** environ;  // NOLINT(readability-redundant-declaration): unistd.h h
 
 namespace nordend::platform {
 namespace {
+
+std::size_t add_saturated(std::size_t a, std::size_t b) noexcept {
+    if (b > std::numeric_limits<std::size_t>::max() - a) {
+        return std::numeric_limits<std::size_t>::max();
+    }
+    return a + b;
+}
+
+void account_entry(ArgvUsage& usage, std::string_view entry) noexcept {
+    if (entry.size() >= kMaxSingleArgBytes) {
+        usage.oversized = true;
+    }
+    const std::size_t item = add_saturated(entry.size(), 1 + sizeof(char*));
+    usage.bytes = add_saturated(usage.bytes, item);
+}
+
+ArgvUsage measure_list(const std::vector<std::string>& list) noexcept {
+    ArgvUsage usage{.bytes = sizeof(char*), .oversized = false};  // terminating nullptr
+    for (const std::string& entry : list) {
+        account_entry(usage, entry);
+    }
+    return usage;
+}
 
 // Nordend's environment with env's variables replacing or added to it.
 std::vector<std::string> child_environment(std::span<const std::string> env) {
@@ -116,6 +142,69 @@ Spawned run_spawn(std::vector<std::string>& args, std::vector<std::string>& envi
 }
 
 }  // namespace
+
+std::size_t argv_budget() noexcept {
+    const long arg_max = ::sysconf(_SC_ARG_MAX);
+    if (std::cmp_less(arg_max, kFallbackArgvBudget)) {
+        return kFallbackArgvBudget / 2;
+    }
+    return static_cast<std::size_t>(arg_max) / 2;
+}
+
+std::size_t open_argv_budget() noexcept {
+    // Match fs/exec.c bprm_stack_limits(); musl's sysconf(_SC_ARG_MAX) is always 128 KiB.
+    constexpr rlim_t most = rlim_t{6} << 20U;
+    constexpr std::size_t headroom = std::size_t{16} << 10U;  // file name, #! line
+    rlimit stack{};
+    if (::getrlimit(RLIMIT_STACK, &stack) != 0) {
+        return kFallbackArgvBudget - headroom;
+    }
+    const rlim_t limit = stack.rlim_cur == RLIM_INFINITY
+                             ? most
+                             : std::clamp<rlim_t>(stack.rlim_cur / 4,
+                                                  static_cast<rlim_t>(kFallbackArgvBudget), most);
+    return static_cast<std::size_t>(limit) - headroom;
+}
+
+std::size_t argv_bytes(const std::vector<std::string>& argv,
+                       const std::vector<std::string>& env) noexcept {
+    return add_saturated(measure_list(argv).bytes, measure_list(env).bytes);
+}
+
+bool argv_fits(const std::vector<std::string>& argv, const std::vector<std::string>& env,
+               std::size_t budget) noexcept {
+    const ArgvUsage args_usage = measure_list(argv);
+    const ArgvUsage env_usage = measure_list(env);
+    if (args_usage.oversized || env_usage.oversized) {
+        return false;
+    }
+    return add_saturated(args_usage.bytes, env_usage.bytes) <= budget;
+}
+
+ArgvUsage measure_spawn(const std::vector<std::string>& argv,
+                        const std::vector<std::string>& extra_env) noexcept {
+    ArgvUsage usage = measure_list(argv);
+    usage.bytes = add_saturated(usage.bytes, sizeof(char*));  // envp terminating nullptr
+    const auto name_of = [](std::string_view variable) noexcept {
+        return variable.substr(0, variable.find('='));
+    };
+    for (char** variable = environ; variable != nullptr && *variable != nullptr; ++variable) {
+        const std::string_view own{*variable};
+        const bool replaced =
+            !extra_env.empty() &&
+            std::ranges::any_of(extra_env,
+                                [&, own_name = name_of(own)](const std::string& added) noexcept {
+                                    return name_of(added) == own_name;
+                                });
+        if (!replaced) {
+            account_entry(usage, own);
+        }
+    }
+    for (const std::string& added : extra_env) {
+        account_entry(usage, added);
+    }
+    return usage;
+}
 
 Launcher::Launcher(core::EventLoop& loop) : loop_{loop} {}
 
