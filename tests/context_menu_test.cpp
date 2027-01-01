@@ -257,12 +257,13 @@ TEST_CASE("context menu: the items for one entry, several, empty space; paste on
     CHECK(f.press(key(XKB_KEY_Menu)));
     REQUIRE(f.menu().is_open());
     CHECK(ids(f.menu().items()) == Names{"open", "open_with", "compress_zip", "compress_tar",
-                                         "copy", "cut", "-paste", "create_link", "rename",
-                                         "batch_rename", "trash", "erase", "sort"});
+                                         "copy", "cut", "-paste", "new_folder_with_selection",
+                                         "create_link", "rename", "batch_rename", "trash", "erase",
+                                         "sort"});
     CHECK(f.menu().items()[4].keys == "Ctrl+C");  // from the shortcuts table
-    CHECK(f.menu().items()[8].keys == "F2");
-    CHECK(f.menu().items()[9].keys == "Shift+F2");
-    CHECK(f.menu().items()[10].keys == "Delete");
+    CHECK(f.menu().items()[9].keys == "F2");
+    CHECK(f.menu().items()[10].keys == "Shift+F2");
+    CHECK(f.menu().items()[11].keys == "Delete");
     CHECK(f.press(key(XKB_KEY_Escape)));
     CHECK_FALSE(f.menu().is_open());
 
@@ -270,15 +271,17 @@ TEST_CASE("context menu: the items for one entry, several, empty space; paste on
     f.select({"a.txt", "b.txt"});
     f.browser.open_menu(100, 100, false);
     CHECK(ids(f.menu().items()) == Names{"open", "open_with", "compress_zip", "compress_tar",
-                                         "copy", "cut", "-paste", "create_link", "rename",
-                                         "batch_rename", "trash", "erase", "sort"});
+                                         "copy", "cut", "-paste", "new_folder_with_selection",
+                                         "create_link", "rename", "batch_rename", "trash", "erase",
+                                         "sort"});
     f.menu().close();
     f.select({"sub"});
     CHECK(f.press(key(XKB_KEY_F10, {.shift = true})));
-    CHECK(ids(f.menu().items()) ==
-          Names{"open", "open_with", "open_tab", "open_other_pane", "open_terminal", "add_bookmark",
-                "disk_usage", "compress_zip", "compress_tar", "copy", "cut", "-paste",
-                "create_link", "rename", "batch_rename", "trash", "erase", "sort"});
+    CHECK(ids(f.menu().items()) == Names{"open", "open_with", "open_tab", "open_other_pane",
+                                         "open_terminal", "add_bookmark", "disk_usage",
+                                         "compress_zip", "compress_tar", "copy", "cut", "-paste",
+                                         "new_folder_with_selection", "create_link", "rename",
+                                         "batch_rename", "trash", "erase", "sort"});
 
     // Copy from the menu; then Paste can be chosen, here and on empty space.
     f.choose("copy");
@@ -331,8 +334,8 @@ TEST_CASE("context menu: config.toml's actions where they fit, grouped, run on t
     f.browser.open_menu(100, 100, false);
     CHECK(ids(f.menu().items()) == Names{"open", "open_with", "action:0", "actions:Archive",
                                          "compress_zip", "compress_tar", "copy", "cut", "-paste",
-                                         "create_link", "rename", "batch_rename", "trash", "erase",
-                                         "sort"});
+                                         "new_folder_with_selection", "create_link", "rename",
+                                         "batch_rename", "trash", "erase", "sort"});
     CHECK(f.menu().items()[2].separator);
     CHECK(f.menu().items()[2].label == "Edit Text");
     const MenuItem& group = f.menu().items()[3];
@@ -370,8 +373,9 @@ TEST_CASE("context menu: config.toml's actions where they fit, grouped, run on t
     f.select({"a.txt"});
     f.browser.open_menu(100, 100, false);
     CHECK(ids(f.menu().items()) == Names{"open", "open_with", "compress_zip", "compress_tar",
-                                         "copy", "cut", "-paste", "create_link", "rename",
-                                         "batch_rename", "trash", "erase", "sort"});
+                                         "copy", "cut", "-paste", "new_folder_with_selection",
+                                         "create_link", "rename", "batch_rename", "trash", "erase",
+                                         "sort"});
 }
 
 TEST_CASE("context menu: the user's scripts in a Scripts submenu, on the selection and the space") {
@@ -933,18 +937,19 @@ TEST_CASE("context menu and palette: Compress and Create Link are hidden in a re
     const Names ro_items = ids(f.menu().items());
     CHECK(std::ranges::find(ro_items, "compress_zip") == ro_items.end());
     CHECK(std::ranges::find(ro_items, "compress_tar") == ro_items.end());
+    CHECK(std::ranges::find(ro_items, "new_folder_with_selection") == ro_items.end());
     CHECK(std::ranges::find(ro_items, "create_link") == ro_items.end());
     f.menu().close();
 
-    // Command palette hides Create Link too.
+    // Command palette hides Create Link and New Folder with Selection too.
     CHECK(f.press(key(XKB_KEY_k, {.ctrl = true})));
     REQUIRE(f.browser.command_palette().is_open());
-    const auto has_link = [&f] {
-        return std::ranges::any_of(f.browser.command_palette().items(), [](const auto& entry) {
-            return entry.id == "command:create_link";
-        });
+    const auto has_palette_id = [&f](std::string_view id) {
+        return std::ranges::any_of(f.browser.command_palette().items(),
+                                   [id](const auto& entry) { return entry.id == id; });
     };
-    CHECK_FALSE(has_link());
+    CHECK_FALSE(has_palette_id("command:create_link"));
+    CHECK_FALSE(has_palette_id("command:new_folder_with_selection"));
     CHECK(f.press(key(XKB_KEY_Escape)));
 
     // Making the folder writable updates is_writable() through inotify and brings them back.
@@ -955,6 +960,7 @@ TEST_CASE("context menu and palette: Compress and Create Link are hidden in a re
     const Names rw_items = ids(f.menu().items());
     CHECK(std::ranges::find(rw_items, "compress_zip") != rw_items.end());
     CHECK(std::ranges::find(rw_items, "compress_tar") != rw_items.end());
+    CHECK(std::ranges::find(rw_items, "new_folder_with_selection") != rw_items.end());
     CHECK(std::ranges::find(rw_items, "create_link") != rw_items.end());
     f.menu().close();
 }
@@ -1119,6 +1125,76 @@ TEST_CASE(
     CHECK(f.press(key(XKB_KEY_Menu)));
     CHECK(ids(f.menu().items()[1].children) == Names{"viewer.desktop", "editor.desktop"});
     f.menu().close();
+}
+
+TEST_CASE("context menu: New Folder with Selection is omitted in trash, results, archive, pick") {
+    Fixture f;
+    const auto menu_has = [&f](std::string_view id) {
+        CHECK(f.press(key(XKB_KEY_Menu)));
+        REQUIRE(f.menu().is_open());
+        const Names shown = ids(f.menu().items());
+        f.menu().close();
+        return std::ranges::find(shown, id) != shown.end();
+    };
+    const auto palette_has = [&f](std::string_view id) {
+        return std::ranges::any_of(f.browser.palette_items(),
+                                   [id](const auto& entry) { return entry.id == id; });
+    };
+
+    // Normal writable folder: offered in both menu and palette.
+    f.select({"a.txt"});
+    CHECK(menu_has("new_folder_with_selection"));
+    CHECK(palette_has("command:new_folder_with_selection"));
+
+    // Inside an archive: omitted.
+    fs::copy_file(fs::path{NORDEND_TEST_DATA} / "archive" / "basic.zip", f.dir.path / "basic.zip");
+    f.browser.open(f.dir.path / "basic.zip");
+    REQUIRE(f.settle());
+    REQUIRE(run_until(f.loop, [&f] { return f.folder() && !f.folder()->entries().empty(); }));
+    f.select({"a.txt"});
+    CHECK_FALSE(menu_has("new_folder_with_selection"));
+    CHECK_FALSE(palette_has("command:new_folder_with_selection"));
+
+    // In search results: omitted.
+    f.browser.open(nordend::fs::search_path(f.photos, "a.txt"));
+    REQUIRE(f.settle());
+    REQUIRE(run_until(f.loop, [&f] { return f.folder() && !f.folder()->entries().empty(); }));
+    f.select({"a.txt"});
+    CHECK_FALSE(menu_has("new_folder_with_selection"));
+    CHECK_FALSE(palette_has("command:new_folder_with_selection"));
+
+    // In the trash: omitted.
+    struct RestoreTrash {
+        nordend::fs::TrashSources saved = nordend::fs::trash_sources();
+        RestoreTrash() = default;
+        RestoreTrash(const RestoreTrash&) = delete;
+        RestoreTrash& operator=(const RestoreTrash&) = delete;
+        RestoreTrash(RestoreTrash&&) = delete;
+        RestoreTrash& operator=(RestoreTrash&&) = delete;
+
+        ~RestoreTrash() { nordend::fs::set_trash_sources(saved); }
+    } const restore_trash;
+
+    nordend::fs::set_trash_sources({.home = f.dir.path / "Trash", .tops = {}, .uid = ::geteuid()});
+    f.browser.open(f.photos);
+    REQUIRE(f.settle());
+    f.select({"a.txt"});
+    CHECK(f.press(key(XKB_KEY_Delete)));
+    REQUIRE(f.settle());
+    f.browser.open(nordend::fs::trash_path());
+    REQUIRE(f.settle());
+    REQUIRE(run_until(f.loop, [&f] { return f.folder() && !f.folder()->entries().empty(); }));
+    f.select({"a.txt"});
+    CHECK_FALSE(menu_has("new_folder_with_selection"));
+    CHECK_FALSE(palette_has("command:new_folder_with_selection"));
+
+    // In --pick: omitted.
+    f.browser.open(f.photos);
+    REQUIRE(f.settle());
+    f.browser.set_pick(Browser::Pick{}, [](const Browser::Picked&) {}, [] {});
+    f.select({"b.txt"});
+    CHECK_FALSE(menu_has("new_folder_with_selection"));
+    CHECK_FALSE(palette_has("command:new_folder_with_selection"));
 }
 
 TEST_CASE("context menu: selection order, hidden entries, and search paths") {

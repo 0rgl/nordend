@@ -621,6 +621,8 @@ public:
     // Ctrl+Shift+N: makes "New Folder" (or "New Folder 2"...) in the folder shown, puts the cursor
     // on it and edits its name.
     void new_folder();
+    // Makes "New Folder" in the folder shown, moves the selection into it and edits its name.
+    void new_folder_with_selection();
     // The folder shown could not be listed (gone, unreadable, or nothing mounted where fstab
     // mounts something): says why and true, so nothing is made or pasted into it.
     bool refuse_writing(const Folder& folder);
@@ -1518,6 +1520,9 @@ private:
     void renamed_entries(const std::shared_ptr<Folder>& folder, const fs::PathsRenamed& result);
     // Entries can be renamed here: not in an archive or the trash, which say why.
     bool can_rename(const Folder& folder);
+    [[nodiscard]] bool can_folder_with_selection(const Folder& folder) const;
+    void make_new_folder(const std::filesystem::path& directory,
+                         std::function<void(const std::string& name)> created);
 
     struct RenameTargets {
         std::vector<fs::RenameItem> items;  // in the view's order
@@ -2034,12 +2039,17 @@ private:
         std::vector<fs::ChangedName> changed_names{};
         std::size_t changed_names_lost{0};
         std::optional<ExtractSeries> extract{};
+        std::filesystem::path created_folder{};      // NOLINT(readability-redundant-member-init)
+        std::weak_ptr<Folder> created_parent{};      // NOLINT(readability-redundant-member-init)
+        Folder::PickClock::time_point created_at{};  // NOLINT(readability-redundant-member-init)
+        bool cancelled{false};
         bool failed{false};   // something could not be done, or it was stopped
         bool no_undo{false};  // copied onto an rclone mount (TransferResult::no_undo)
         std::shared_ptr<fs::UndoBatch> undo{};  // of an undo or a redo
     };
 
     void finish_batch(std::map<std::uint64_t, Batch>::iterator batch);
+    void remove_empty_folder(std::filesystem::path folder, std::function<void()> done = {});
 
     std::map<std::uint64_t, Batch> batches_;
     std::uint64_t batch_ids_{0};
@@ -2051,6 +2061,8 @@ private:
     std::size_t undo_back_{0};           // it brought these back
     std::size_t undo_gone_{0};           // these are no longer in the trash
     std::size_t undo_names_left_{0};     // and these names it could not give back
+    // NameEditor session whose first rename updates undo_'s created_folder in place.
+    std::optional<std::uint64_t> folder_rename_session_;
     std::filesystem::path home_trash_;
     std::vector<std::filesystem::path> extra_trashes_;
     std::vector<fs::Place> places_;

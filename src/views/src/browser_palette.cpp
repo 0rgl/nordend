@@ -225,6 +225,10 @@ std::vector<PaletteItem> Browser::palette_items() {
             command(Command::cut, "cut", core::tr("Cut"));
         }
     }
+    if (!names.empty() && can_folder_with_selection(*folder)) {
+        add("command:new_folder_with_selection", core::tr("New Folder with Selection"), "",
+            [this] { new_folder_with_selection(); });
+    }
     if (!names.empty() && editable && folder->is_writable()) {
         add("command:create_link", core::tr("Create Link"), "", [this] { create_links(); });
     }

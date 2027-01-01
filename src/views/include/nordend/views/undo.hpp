@@ -41,7 +41,13 @@ struct FileOperation {
     // Moves only: TransferResult::changed_names and changed_names_lost.
     std::vector<fs::ChangedName> changed_names{};
     std::size_t changed_names_lost{0};
+    // Moves only: folder created for the selection, removed with rmdir when empty on undo.
+    std::filesystem::path created_folder{};  // NOLINT(readability-redundant-member-init)
 };
+
+// Rewrites paths inside operation after its created_folder was renamed from -> to.
+void rename_created_folder(FileOperation& operation, const std::filesystem::path& from,
+                           const std::filesystem::path& to);
 
 // Leaves in operation what its undo or redo did not finish, for the next one: all but settled, and
 // left (both as in fs::TransferResult). Empty when that is nothing.
