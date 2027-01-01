@@ -408,6 +408,11 @@ README's [What's next](../README.md#whats-next).
   ever replaced, a failure puts everything back, and one Ctrl+Z undoes the whole batch. Tab goes
   from field to field, Enter renames, Escape closes; the rules stay for the next time.
 - **New folder** (Ctrl+Shift+N): "New Folder" (or "New Folder 2"...), ready to be named.
+- **New Folder with Selection** (context menu and Ctrl+K): makes "New Folder" in the folder shown
+  and moves the selection into it, darktable sidecars included, then the folder is ready to be
+  named. One Ctrl+Z brings the files back and removes the folder, unless something else was put in
+  it; Ctrl+Shift+Z does it again under the name you gave. When you select something else before the
+  move is done, the name field does not open.
 - **New empty file** (Ctrl+Alt+N): "New File" (or "New File 2"...), ready to be named; Ctrl+Z
   undoes it.
 - **Symbolic links** ("Create Link" in the menu and in Ctrl+K): a link to each selected item next
