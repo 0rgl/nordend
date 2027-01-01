@@ -1241,6 +1241,19 @@ private:
                         const std::vector<std::filesystem::path>& paths, bool move,
                         std::optional<std::uint64_t> empty_clipboard, bool from_archive = false,
                         const std::filesystem::path& base = {});
+
+    struct OtherPaneTransfer {
+        std::filesystem::path destination;
+        std::filesystem::path base;
+        std::vector<std::filesystem::path> paths;
+        bool from_archive{false};
+        bool can_move{false};
+    };
+
+    // Snapshot of the selection and the other pane's folder when a menu or palette opens.
+    [[nodiscard]] std::shared_ptr<const OtherPaneTransfer> other_pane_transfer(
+        const Folder& source) const;
+    void transfer_to_other_pane(const OtherPaneTransfer& transfer, bool move);
     // Enter on files inside an archive: extracted into a private folder, then opened.
     void open_from_archive(const Folder& folder, std::vector<fs::Entry> files);
     void scroll_near_edge();

@@ -1781,6 +1781,54 @@ void Browser::transfer_paths(const std::filesystem::path& destination,
                  });
 }
 
+std::shared_ptr<const Browser::OtherPaneTransfer> Browser::other_pane_transfer(
+    const Folder& source) const {
+    const Pane* const other = inactive_pane();
+    if (other == nullptr || source.is_trash()) {
+        return nullptr;
+    }
+    const std::vector<std::string> names = targets(source);
+    if (names.empty()) {
+        return nullptr;
+    }
+    const std::shared_ptr<Folder> target = folder_of(*other);
+    if (!target || target->path().empty() || target->is_trash() || target->is_search() ||
+        target->is_archive() || target->is_phone() || target->path() == source.path()) {
+        return nullptr;
+    }
+    std::vector<std::filesystem::path> paths;
+    paths.reserve(names.size());
+    const std::filesystem::path& base = source.base();
+    for (const std::string& name : names) {
+        paths.push_back(base / name);
+    }
+    if (!refusal(target->path(), paths).empty()) {
+        return nullptr;
+    }
+    const bool from_archive = source.is_archive();
+    return std::make_shared<const OtherPaneTransfer>(OtherPaneTransfer{
+        .destination = target->path(),
+        .base = from_archive ? std::filesystem::path{} : base,
+        .paths = std::move(paths),
+        .from_archive = from_archive,
+        .can_move = !from_archive && !source.is_phone(),
+    });
+}
+
+void Browser::transfer_to_other_pane(const OtherPaneTransfer& transfer, bool move) {
+    if (transfer.paths.empty() || transfer.destination.empty()) {
+        return;
+    }
+    if (transfer.from_archive) {
+        if (move) {
+            return;
+        }
+        transfer_paths(transfer.destination, transfer.paths, false, std::nullopt, true);
+        return;
+    }
+    transfer_paths(transfer.destination, transfer.paths, move, std::nullopt, false, transfer.base);
+}
+
 void Browser::with_sources(std::vector<std::vector<std::filesystem::path>> turns,
                            const std::filesystem::path& base,
                            std::function<void(std::vector<fs::SourceItems>)> then) {
@@ -5388,6 +5436,14 @@ std::vector<MenuItem> Browser::entry_menu(const std::shared_ptr<Folder>& folder)
             "paste", core::tr("Paste"), keys_for(Command::paste), [this] { paste(); }, false,
             can_paste());
     }
+    if (std::shared_ptr<const OtherPaneTransfer> other = other_pane_transfer(*folder)) {
+        add("copy_other_pane", core::tr("Copy to Other Pane"), "",
+            [this, other] { transfer_to_other_pane(*other, false); });
+        if (other->can_move) {
+            add("move_other_pane", core::tr("Move to Other Pane"), "",
+                [this, plan = std::move(other)] { transfer_to_other_pane(*plan, true); });
+        }
+    }
     if (folder->is_writable()) {
         add("create_link", core::tr("Create Link"), "", [this] { create_links(); });
     }
@@ -5644,6 +5700,15 @@ void Browser::open_menu(float x, float y, bool keyboard) {
         copy_item.separator = true;
         copy_item.action = [this] { take_selection(false); };
         items.push_back(std::move(copy_item));
+        if (std::shared_ptr<const OtherPaneTransfer> other = other_pane_transfer(*folder)) {
+            MenuItem copy_other;
+            copy_other.id = "copy_other_pane";
+            copy_other.label = core::tr("Copy to Other Pane");
+            copy_other.action = [this, plan = std::move(other)] {
+                transfer_to_other_pane(*plan, false);
+            };
+            items.push_back(std::move(copy_other));
+        }
         items.push_back(sort_menu());
     } else if (!targets(*folder).empty()) {
         items = entry_menu(folder);
