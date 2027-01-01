@@ -71,7 +71,10 @@ README's [What's next](../README.md#whats-next).
   drag and drop directly between panes. A button in the status bar beside the view buttons toggles
   split view (hidden in `--pick`), Ctrl+K lists Split View / Close Split View, Switch Pane,
   Swap Panes and Open Same Folder in Other Pane (the shortcuts card lists F3 and Tab), and folder
-  context menus add Open in Split View / Open in Other Pane. Split tabs show `left | right` in the
+  context menus add Open in Split View / Open in Other Pane. Copy to Other Pane and Move to Other
+  Pane, in the context menu and Ctrl+K, send the selection to the folder in the other pane, like a
+  drop there, and the active pane stays active. They are hidden when that folder cannot take the
+  files; from an archive or a phone only the copy is offered. Split tabs show `left | right` in the
   tab bar and are saved in `state.toml` and restored by Ctrl+Shift+T with both histories.
   `[view] split_view = true` (off by default) opens every new tab and window with two panes on the
   same folder, the left one active. F3 still closes a pane, and the tabs of the last session come
