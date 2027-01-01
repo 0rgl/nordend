@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <fcntl.h>
 #include <filesystem>
 #include <format>
@@ -23,6 +25,7 @@
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <sys/xattr.h>
+#include <system_error>
 #include <thread>
 #include <unistd.h>
 #include <unordered_map>
@@ -36,6 +39,7 @@
 #include "nordend/fs/origin.hpp"
 #include "nordend/fs/transfer_queue.hpp"
 #include "nordend/views/undo.hpp"
+#include "rename_probe.hpp"
 #include "temp_dir.hpp"
 
 using nordend::core::CancelToken;
@@ -95,6 +99,15 @@ struct stat stat_of(const fs::path& path) {
     return info;
 }
 
+// A mount table (/proc/self/mountinfo's format) in which folder's disk is of that type.
+fs::path table_of(const fs::path& in, const fs::path& folder, std::string_view type) {
+    const struct stat info = stat_of(folder);
+    const fs::path table = in / "mountinfo";
+    std::ofstream{table} << std::format("1 0 {}:{} / {} rw - {} source rw\n", major(info.st_dev),
+                                        minor(info.st_dev), fs::canonical(folder).string(), type);
+    return table;
+}
+
 // Answers every conflict the same way, counting them.
 struct Answer {
     Resolution resolution{Resolution::skip};
@@ -132,12 +145,14 @@ struct Tree {
     }
 
     TransferResult run(TransferKind kind, Names names, const TransferCallbacks& callbacks = {},
-                       bool force_copy = false, const CancelToken& token = {}) {
+                       bool force_copy = false, const CancelToken& token = {},
+                       fs::path mount_table = "/proc/self/mountinfo") {
         return nordend::fs::run_transfer({.kind = kind,
                                           .source = from,
                                           .names = std::move(names),
                                           .destination = to,
-                                          .force_copy = force_copy},
+                                          .force_copy = force_copy,
+                                          .mount_table = std::move(mount_table)},
                                          token, callbacks);
     }
 };
@@ -755,6 +770,10 @@ TEST_CASE("transfer: a folder's move between disks that stops loses nothing") {
         CHECK(fs::is_empty(t.to / "Trip"));
     }
     SUBCASE("a file written to after it was copied stays") {
+        fs::path table{"/proc/self/mountinfo"};
+        const TempDir elsewhere;
+        SUBCASE("local") {}
+        SUBCASE("on a share") { table = table_of(elsewhere.path, t.from, "nfs4"); }
         const TransferResult result =
             t.run(TransferKind::move, {"Trip"},
                   {.progress =
@@ -764,7 +783,7 @@ TEST_CASE("transfer: a folder's move between disks that stops loses nothing") {
                            }
                        },
                    .resolve = nullptr},
-                  true);
+                  true, {}, table);
         CHECK(result.errors.size() == 1);
         CHECK(result.items.size() == 1);
         CHECK(read_file(t.from / "Trip" / "deep" / "07.txt") == "newer");
@@ -774,6 +793,10 @@ TEST_CASE("transfer: a folder's move between disks that stops loses nothing") {
     }
     SUBCASE("one replaced by another of the same size and date stays") {
         const fs::path file = t.from / "Trip" / "deep" / "17.txt";
+        fs::path table{"/proc/self/mountinfo"};
+        const TempDir elsewhere;
+        SUBCASE("local") {}
+        SUBCASE("on a share") { table = table_of(elsewhere.path, t.from, "nfs4"); }
         const TransferResult result =
             t.run(TransferKind::move, {"Trip"},
                   {.progress =
@@ -786,10 +809,11 @@ TEST_CASE("transfer: a folder's move between disks that stops loses nothing") {
                            }
                        },
                    .resolve = nullptr},
-                  true);
+                  true, {}, table);
         CHECK(result.errors.size() == 1);
         CHECK(read_file(file) == "71");
         CHECK(read_file(t.to / "Trip" / "deep" / "17.txt") == "17");
+        CHECK(listing(t.from / "Trip" / "deep") == Names{"17.txt"});
     }
     SUBCASE("a file added meanwhile stays, and the move can be undone") {
         const TransferResult result = t.run(TransferKind::move, {"Trip"},
@@ -1254,15 +1278,6 @@ TEST_CASE("transfer: pausing in PacedWriter::reserve does not hold the mutex for
 }
 
 namespace {
-
-// A mount table (/proc/self/mountinfo's format) in which folder's disk is of that type.
-fs::path table_of(const fs::path& in, const fs::path& folder, std::string_view type) {
-    const struct stat info = stat_of(folder);
-    const fs::path table = in / "mountinfo";
-    std::ofstream{table} << std::format("1 0 {}:{} / {} rw - {} source rw\n", major(info.st_dev),
-                                        minor(info.st_dev), fs::canonical(folder).string(), type);
-    return table;
-}
 
 fs::path rclone_table(const fs::path& in, const fs::path& folder) {
     return table_of(in, folder, "fuse.rclone");
@@ -2355,40 +2370,53 @@ TEST_CASE("transfer: onto FAT, a changed name that is there is asked about, fold
 }
 
 TEST_CASE("transfer: a loose file written to while it moves to another disk stays") {
-    Tree t;
-    const fs::path source = t.from / "big.raw";
-    const std::string data(3U << 20U, 'x');
-    std::ofstream{source, std::ios::binary} << data;
-    bool written = false;
-    const auto run = [&] {
-        return t.run(TransferKind::move, {"big.raw"},
-                     {.progress =
-                          [&](const TransferProgress& progress) {
-                              if (progress.bytes_done > 0 && !written) {
-                                  written = true;
-                                  std::ofstream{source, std::ios::app} << "newer";
-                              }
-                          },
-                      .resolve = [](const Conflict& /*conflict*/) { return Resolution::replace; }},
-                     true);
+    const auto check = [](bool on_share, bool replace) {
+        CAPTURE(on_share);
+        CAPTURE(replace);
+        Tree t;
+        const fs::path source = t.from / "big.raw";
+        const std::string data(3U << 20U, 'x');
+        std::ofstream{source, std::ios::binary} << data;
+        if (replace) {
+            std::ofstream{t.to / "big.raw"} << "old";
+        }
+        const TempDir elsewhere;
+        const fs::path table =
+            on_share ? table_of(elsewhere.path, t.from, "nfs4") : fs::path{"/proc/self/mountinfo"};
+        bool written = false;
+        const TransferResult result =
+            t.run(TransferKind::move, {"big.raw"},
+                  {.progress =
+                       [&](const TransferProgress& progress) {
+                           if (progress.bytes_done > 0 && !written) {
+                               written = true;
+                               std::ofstream{source, std::ios::app} << "newer";
+                           }
+                       },
+                   .resolve = [](const Conflict& /*conflict*/) { return Resolution::replace; }},
+                  true, {}, table);
+        CHECK(result.errors.size() == 1);
+        CHECK(result.items.empty());
+        if (replace) {
+            CHECK(read_file(t.to / "big.raw") == "old");
+            CHECK(listing(t.to) == Names{"big.raw"});
+        } else {
+            CHECK(listing(t.to).empty());
+        }
+        REQUIRE(written);
+        const bool kept = read_file(source) == data + "newer";
+        CHECK(kept);
     };
     SUBCASE("a free name") {
-        const TransferResult result = run();
-        CHECK(result.errors.size() == 1);
-        CHECK(result.items.empty());
-        CHECK(listing(t.to).empty());
+        for (const bool on_share : {false, true}) {
+            check(on_share, false);
+        }
     }
     SUBCASE("in place of another") {
-        std::ofstream{t.to / "big.raw"} << "old";
-        const TransferResult result = run();
-        CHECK(result.errors.size() == 1);
-        CHECK(result.items.empty());
-        CHECK(read_file(t.to / "big.raw") == "old");
-        CHECK(listing(t.to) == Names{"big.raw"});
+        for (const bool on_share : {false, true}) {
+            check(on_share, true);
+        }
     }
-    REQUIRE(written);
-    const bool kept = read_file(source) == data + "newer";
-    CHECK(kept);
 }
 
 TEST_CASE("transfer: a loose file replaced with the same size while moving stays") {
@@ -2396,6 +2424,10 @@ TEST_CASE("transfer: a loose file replaced with the same size while moving stays
     const fs::path source = t.from / "notes.txt";
     const std::string before = read_file(source);
     const std::string after(before.size(), '!');
+    fs::path table{"/proc/self/mountinfo"};
+    const TempDir elsewhere;
+    SUBCASE("local") {}
+    SUBCASE("on a share") { table = table_of(elsewhere.path, t.from, "nfs4"); }
     bool replaced = false;
     const TransferResult result = t.run(TransferKind::move, {"notes.txt"},
                                         {.progress =
@@ -2408,7 +2440,7 @@ TEST_CASE("transfer: a loose file replaced with the same size while moving stays
                                                  }
                                              },
                                          .resolve = nullptr},
-                                        true);
+                                        true, {}, table);
     REQUIRE(replaced);
     CHECK(result.errors == Names{"notes.txt: changed while being copied"});
     CHECK(result.items.empty());
@@ -2437,6 +2469,10 @@ TEST_CASE("transfer: a loose file deleted while it moves to another disk still a
     Tree t;
     const std::string data(3U << 20U, 'x');
     std::ofstream{t.from / "big.raw", std::ios::binary} << data;
+    fs::path table{"/proc/self/mountinfo"};
+    const TempDir elsewhere;
+    SUBCASE("local") {}
+    SUBCASE("on a share") { table = table_of(elsewhere.path, t.from, "nfs4"); }
     const TransferResult result = t.run(TransferKind::move, {"big.raw"},
                                         {.progress =
                                              [&](const TransferProgress& progress) {
@@ -2445,7 +2481,7 @@ TEST_CASE("transfer: a loose file deleted while it moves to another disk still a
                                                  }
                                              },
                                          .resolve = nullptr},
-                                        true);
+                                        true, {}, table);
     CHECK(result.errors.empty());
     CHECK(result.items.size() == 1);
     const bool arrived = read_file(t.to / "big.raw") == data;
@@ -3471,4 +3507,125 @@ TEST_CASE("transfer: deeply nested folders copy, move and merge on a worker thre
         CHECK(read_file(to / rel / "f") == "deep");
         CHECK(read_file(to / rel / "keep") == "keep");
     }
+}
+
+TEST_CASE("transfer: moving off a share sets originals aside and leaves nothing hidden") {
+    Tree t;
+    const TempDir elsewhere;
+    const fs::path table = table_of(elsewhere.path, t.from, "nfs4");
+    const TransferResult result =
+        nordend::fs::run_transfer({.kind = TransferKind::move,
+                                   .source = t.from,
+                                   .names = {"notes.txt", "P1.ORF", "link", "Trip"},
+                                   .destination = t.to,
+                                   .force_copy = true,
+                                   .mount_table = table},
+                                  {}, {});
+    CHECK(result.refused.empty());
+    CHECK(result.errors.empty());
+    CHECK(result.placed == Names{"notes.txt", "P1.ORF", "link", "Trip"});
+    CHECK(listing(t.from).empty());
+    CHECK(listing(t.to) ==
+          Names{"P1.ORF", "P1.ORF.xmp", "P1_01.ORF.xmp", "Trip", "link", "notes.txt"});
+    CHECK(read_file(t.to / "notes.txt") == "notes.txt");
+    CHECK(read_file(t.to / "P1.ORF") == "P1.ORF");
+    CHECK(read_file(t.to / "P1.ORF.xmp") == "P1.ORF.xmp");
+    CHECK(read_file(t.to / "P1_01.ORF.xmp") == "P1_01.ORF.xmp");
+    CHECK(fs::read_symlink(t.to / "link") == "notes.txt");
+    CHECK(listing(t.to / "Trip") == Names{"a.jpg", "deep"});
+    CHECK(read_file(t.to / "Trip" / "deep" / "b.jpg") == "Trip/deep/b.jpg");
+}
+
+TEST_CASE("transfer: finish_aside unlinks unchanged files and restores changed or stuck ones") {
+    const TempDir dir;
+    const std::string name = "notes.txt";
+    const std::string hidden = ".nordend-rename-01234567";
+    std::ofstream{dir.path / name} << "original";
+    const struct stat seen = stat_of(dir.path / name);
+    fs::rename(dir.path / name, dir.path / hidden);
+
+    const int at = open(dir.path.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC);
+    REQUIRE(at >= 0);
+
+    SUBCASE("unchanged file is removed") {
+        CHECK(nordend::fs::finish_aside(at, name, hidden, seen).empty());
+        CHECK(listing(dir.path).empty());
+    }
+    SUBCASE("changed size restores the file under its name") {
+        std::ofstream{dir.path / hidden} << "longer contents";
+        CHECK(nordend::fs::finish_aside(at, name, hidden, seen) == "changed while being copied");
+        CHECK(listing(dir.path) == Names{name});
+        CHECK(read_file(dir.path / name) == "longer contents");
+    }
+    SUBCASE("same size with a newer mtime restores the file under its name") {
+        std::ofstream{dir.path / hidden} << "ORIGINAL";
+        const std::array<timespec, 2> times{
+            seen.st_atim,
+            timespec{.tv_sec = seen.st_mtim.tv_sec + 10, .tv_nsec = seen.st_mtim.tv_nsec}};
+        CHECK(utimensat(AT_FDCWD, (dir.path / hidden).c_str(), times.data(), 0) == 0);
+        CHECK(nordend::fs::finish_aside(at, name, hidden, seen) == "changed while being copied");
+        CHECK(listing(dir.path) == Names{name});
+        CHECK(read_file(dir.path / name) == "ORIGINAL");
+    }
+    SUBCASE("taken original name keeps both files with their contents") {
+        std::ofstream{dir.path / hidden} << "updated original";
+        std::ofstream{dir.path / name} << "newcomer";
+        CHECK(nordend::fs::finish_aside(at, name, hidden, seen) == "changed while being copied");
+        CHECK(listing(dir.path) == Names{"notes 2.txt", "notes.txt"});
+        CHECK(read_file(dir.path / name) == "newcomer");
+        CHECK(read_file(dir.path / "notes 2.txt") == "updated original");
+    }
+    SUBCASE("taken original name without RENAME_NOREPLACE keeps both files") {
+        std::ofstream{dir.path / hidden} << "updated original";
+        std::ofstream{dir.path / name} << "newcomer";
+        nordend::test::RenameProbe probe;
+        probe.before = [](const std::string& /*from*/, const std::string& /*to*/, unsigned flags) {
+            return (flags & RENAME_NOREPLACE) != 0U ? EOPNOTSUPP : 0;
+        };
+        CHECK(nordend::fs::finish_aside(at, name, hidden, seen) == "changed while being copied");
+        CHECK(listing(dir.path) == Names{"notes 2.txt", "notes.txt"});
+        CHECK(read_file(dir.path / name) == "newcomer");
+        CHECK(read_file(dir.path / "notes 2.txt") == "updated original");
+    }
+    SUBCASE("read-only folder leaves the hidden file and reports where it stayed") {
+        if (geteuid() != 0) {
+            fs::permissions(dir.path, fs::perms::owner_read | fs::perms::owner_exec);
+            const std::string error = nordend::fs::finish_aside(at, name, hidden, seen);
+            fs::permissions(dir.path, fs::perms::owner_all);
+            CHECK(error == std::format("{}; “{}” could not be named “{}” again",
+                                       std::make_error_code(std::errc::permission_denied).message(),
+                                       hidden, name));
+            CHECK(listing(dir.path) == Names{hidden});
+            CHECK(read_file(dir.path / hidden) == "original");
+        }
+    }
+    close(at);
+}
+
+TEST_CASE("transfer: share rejecting hidden renames with ENOENT still removes the original") {
+    Tree t;
+    const TempDir elsewhere;
+    const fs::path table = table_of(elsewhere.path, t.from, "nfs4");
+    std::atomic<int> blocked{0};
+    nordend::test::RenameProbe probe;
+    probe.before = [&](const std::string& /*from*/, const std::string& to, unsigned /*flags*/) {
+        if (to.starts_with(".nordend-rename-")) {
+            ++blocked;
+            return ENOENT;
+        }
+        return 0;
+    };
+    const TransferResult result = nordend::fs::run_transfer({.kind = TransferKind::move,
+                                                             .source = t.from,
+                                                             .names = {"notes.txt", "Trip"},
+                                                             .destination = t.to,
+                                                             .force_copy = true,
+                                                             .mount_table = table},
+                                                            {}, {});
+    CHECK(blocked == 3);
+    CHECK(result.refused.empty());
+    CHECK(result.errors.empty());
+    CHECK(listing(t.from) == Names{"P1.ORF", "P1.ORF.xmp", "P1_01.ORF.xmp", "link"});
+    CHECK(read_file(t.to / "notes.txt") == "notes.txt");
+    CHECK(read_file(t.to / "Trip" / "deep" / "b.jpg") == "Trip/deep/b.jpg");
 }
