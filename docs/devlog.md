@@ -4,6 +4,18 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2027-01-01 — New Folder with Selection
+
+**Done**
+- New Folder with Selection, in the context menu and in Ctrl+K, makes a folder, moves the selection
+  into it and opens the name field. The move goes through the transfer queue like any other.
+- The first name given there is part of the same operation, so one Ctrl+Z undoes all of it. The
+  folder is removed with `rmdir`, which fails when anything is left in it.
+- The move may have to wait in the queue. When something else was selected meanwhile, the name field
+  stays closed, so it does not take the keyboard.
+
+---
+
 ## 2027-01-01 — Copy and move to the other pane
 
 **Done**
