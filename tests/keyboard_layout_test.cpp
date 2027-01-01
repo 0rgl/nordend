@@ -1,5 +1,6 @@
 // Shortcuts on non-Latin layouts: Ctrl+С on a Russian layout is Ctrl+C. Keymaps written out here
 // in full, so the test reads no xkeyboard-config files.
+#include <array>
 #include <cstdint>
 #include <format>
 #include <string>
@@ -11,10 +12,19 @@
 #include <doctest/doctest.h>
 
 #include "nordend/ui/seat.hpp"
+#include "nordend/views/shortcuts.hpp"
 
+using nordend::ui::KeyEvent;
 using nordend::ui::latin_layouts;
+using nordend::ui::modifiers_of;
+using nordend::ui::shifted_digit;
 using nordend::ui::shortcut_keysym;
 using nordend::ui::XkbPtr;
+using nordend::views::Command;
+using nordend::views::command_for;
+using nordend::views::listed;
+using nordend::views::resolve_shortcut;
+namespace scope = nordend::views::scope;
 
 namespace {
 
@@ -221,4 +231,150 @@ TEST_CASE("keyboard focus: leave clears held modifiers and enter restores keys h
     clear_depressed_modifiers(keyboard.state.get());
     apply_entered_keys(keyboard.state.get(), held);
     CHECK(modifiers_of(keyboard.state.get()) == Modifiers{.ctrl = true, .shift = true});
+}
+
+namespace {
+
+// Evdev 2..11 + 8 = 10..19 for AE01..AE10.
+constexpr xkb_keycode_t kKeyAE01 = 10;
+using DigitRow = std::array<std::string_view, 10>;
+
+constexpr DigitRow kFrRow{"ampersand, 1, onesuperior", "eacute, 2, asciitilde",
+                          "quotedbl, 3, numbersign",   "apostrophe, 4, braceleft",
+                          "parenleft, 5, bracketleft", "minus, 6, bar",
+                          "egrave, 7, grave",          "underscore, 8, backslash",
+                          "ccedilla, 9, asciicircum",  "agrave, 0, at"};
+constexpr DigitRow kCzRow{"plus, 1, exclam",      "ecaron, 2, at",       "scaron, 3, numbersign",
+                          "ccaron, 4, dollar",    "rcaron, 5, percent",  "zcaron, 6, asciicircum",
+                          "yacute, 7, ampersand", "aacute, 8, asterisk", "iacute, 9, braceleft",
+                          "eacute, 0, braceright"};
+constexpr DigitRow kUsRow{"1, exclam, 1",    "2, at, 2",       "3, numbersign, 3",
+                          "4, dollar, 4",    "5, percent, 5",  "6, asciicircum, 6",
+                          "7, ampersand, 7", "8, asterisk, 8", "9, parenleft, 9",
+                          "0, parenright, 0"};
+
+struct DigitRowKeyboard {
+    XkbPtr<xkb_context, xkb_context_unref> context{xkb_context_new(static_cast<xkb_context_flags>(
+        XKB_CONTEXT_NO_DEFAULT_INCLUDES | XKB_CONTEXT_NO_ENVIRONMENT_NAMES))};
+    XkbPtr<xkb_keymap, xkb_keymap_unref> keymap;
+    XkbPtr<xkb_state, xkb_state_unref> state;
+
+    explicit DigitRowKeyboard(const DigitRow& row) {
+        REQUIRE(context);
+        std::string codes;
+        std::string syms;
+        for (std::size_t i = 0; i < row.size(); ++i) {
+            codes += std::format(" <AE{:02}> = {};", i + 1, kKeyAE01 + i);
+            syms += std::format(" key <AE{:02}> {{ type = \"THREE\", [ {} ] }};", i + 1, row.at(i));
+        }
+        const std::string text = std::format(R"(xkb_keymap {{
+    xkb_keycodes {{
+        minimum = 8; maximum = 255;
+        <LCTL> = 37; <LFSH> = 50; <LALT> = 64; <RALT> = 108; <AC01> = 38;{}
+    }};
+    xkb_types {{
+        type "ONE_LEVEL" {{ modifiers = none; level_name[Level1] = "Any"; }};
+        type "THREE" {{
+            modifiers = Shift + Mod5;
+            map[None] = Level1; map[Shift] = Level2; map[Mod5] = Level3;
+            level_name[Level1] = "Base"; level_name[Level2] = "Shift"; level_name[Level3] = "AltGr";
+        }};
+    }};
+    xkb_compat {{ interpret Any + AnyOf(all) {{ action = SetMods(modifiers = modMapMods); }}; }};
+    xkb_symbols {{
+        key <LCTL> {{ type = "ONE_LEVEL", [ Control_L ] }};
+        key <LFSH> {{ type = "ONE_LEVEL", [ Shift_L ] }};
+        key <LALT> {{ type = "ONE_LEVEL", [ Alt_L ] }};
+        key <RALT> {{ type = "ONE_LEVEL", [ ISO_Level3_Shift ] }};
+        key <AC01> {{ type = "ONE_LEVEL", [ a ] }};{}
+        modifier_map Control {{ <LCTL> }}; modifier_map Shift {{ <LFSH> }};
+        modifier_map Mod1 {{ <LALT> }}; modifier_map Mod5 {{ <RALT> }};
+    }};
+}};)",
+                                             codes, syms);
+        keymap.reset(xkb_keymap_new_from_string(
+            context.get(), text.c_str(), XKB_KEYMAP_FORMAT_TEXT_V1, XKB_KEYMAP_COMPILE_NO_FLAGS));
+        REQUIRE(keymap);
+        state.reset(xkb_state_new(keymap.get()));
+        REQUIRE(state);
+    }
+
+    void hold(bool ctrl, bool alt, bool shift = false, bool altgr = false) const {
+        std::uint32_t mods = 0;
+        const auto add = [&](bool on, const char* name) {
+            mods |= on ? (1U << xkb_keymap_mod_get_index(keymap.get(), name)) : 0U;
+        };
+        add(ctrl, XKB_MOD_NAME_CTRL);
+        add(alt, XKB_MOD_NAME_ALT);
+        add(shift, XKB_MOD_NAME_SHIFT);
+        add(altgr, "Mod5");
+        xkb_state_update_mask(state.get(), mods, 0, 0, 0, 0, 0);
+    }
+
+    [[nodiscard]] KeyEvent press(xkb_keycode_t key) const {
+        KeyEvent event;
+        event.keysym = xkb_state_key_get_one_sym(state.get(), key);
+        event.modifiers = modifiers_of(state.get());
+        std::array<char, 64> buffer{};
+        xkb_state_key_get_utf8(state.get(), key, buffer.data(), buffer.size());
+        event.text = buffer.data();
+        if (event.modifiers.ctrl || event.modifiers.alt || event.modifiers.super) {
+            event.keysym =
+                shortcut_keysym(state.get(), key, event.keysym, latin_layouts(keymap.get()));
+            event.digit_keysym = shifted_digit(state.get(), key, event.keysym);
+        }
+        return event;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("keyboard layouts: Ctrl and Alt with digit keys on shifted-digit layouts") {
+    const auto resolve = [](const KeyEvent& ev) { return resolve_shortcut(ev, scope::kViews); };
+    const auto check_tabs = [&](const DigitRowKeyboard& kb) {
+        kb.hold(false, true);
+        for (xkb_keysym_t i = 0; i < 9; ++i) {
+            const KeyEvent tab = resolve(kb.press(kKeyAE01 + i));
+            CHECK(command_for(tab) == Command::select_tab);
+            CHECK(tab.keysym == XKB_KEY_1 + i);
+        }
+    };
+
+    const DigitRowKeyboard fr{kFrRow};
+    fr.hold(true, false);
+    CHECK(command_for(resolve(fr.press(kKeyAE01 + 0))) == Command::columns_view);
+    CHECK(command_for(resolve(fr.press(kKeyAE01 + 1))) == Command::grid_view);
+    CHECK(command_for(resolve(fr.press(kKeyAE01 + 2))) == Command::details_view);
+    CHECK(resolve(fr.press(kKeyAE01 + 5)).keysym == XKB_KEY_minus);
+    const KeyEvent fr0 = resolve(fr.press(kKeyAE01 + 9));
+    CHECK(fr0.keysym == XKB_KEY_0);
+    CHECK(listed(fr0, scope::kViews));
+    check_tabs(fr);
+    fr.hold(false, false);
+    CHECK(fr.press(kKeyAE01).text == "&");
+    CHECK(fr.press(kKeyAE01).digit_keysym == XKB_KEY_NoSymbol);
+    fr.hold(false, false, false, true);
+    CHECK(fr.press(kKeyAE01 + 1).text == "~");
+    CHECK(fr.press(kKeyAE01 + 1).digit_keysym == XKB_KEY_NoSymbol);
+    fr.hold(true, false, false, true);
+    CHECK(fr.press(kKeyAE01 + 1).digit_keysym == XKB_KEY_NoSymbol);
+
+    // Czech: key 1 is +, so Ctrl+key 1 stays zoom in while Ctrl+2/3/0 and Alt+1..9 use digits.
+    const DigitRowKeyboard cz{kCzRow};
+    cz.hold(true, false);
+    const KeyEvent cz1 = resolve(cz.press(kKeyAE01));
+    CHECK(cz1.keysym == XKB_KEY_plus);
+    CHECK(command_for(cz1) == Command::none);
+    CHECK(listed(cz1, scope::kViews));
+    CHECK(command_for(resolve(cz.press(kKeyAE01 + 1))) == Command::grid_view);
+    CHECK(command_for(resolve(cz.press(kKeyAE01 + 2))) == Command::details_view);
+    CHECK(resolve(cz.press(kKeyAE01 + 9)).keysym == XKB_KEY_0);
+    check_tabs(cz);
+
+    const DigitRowKeyboard us{kUsRow};
+    us.hold(true, false);
+    CHECK(us.press(kKeyAE01).digit_keysym == XKB_KEY_NoSymbol);
+    CHECK(command_for(resolve(us.press(kKeyAE01))) == Command::columns_view);
+    CHECK(resolve(us.press(kKeyAE01 + 9)).keysym == XKB_KEY_0);
+    check_tabs(us);
 }
