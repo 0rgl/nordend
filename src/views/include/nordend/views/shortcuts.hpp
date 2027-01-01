@@ -96,6 +96,9 @@ struct Shortcut {
 // The keys shown for command in the overlay ("Ctrl+C"); empty when it has none.
 [[nodiscard]] std::string keys_for(Command command);
 
+// Falls back to digit_keysym when keysym matches no shortcut in where and digit_keysym does.
+[[nodiscard]] ui::KeyEvent resolve_shortcut(const ui::KeyEvent& event, std::uint16_t where);
+
 // The browser's command for event; Command::none when it has none.
 [[nodiscard]] Command command_for(const ui::KeyEvent& event);
 

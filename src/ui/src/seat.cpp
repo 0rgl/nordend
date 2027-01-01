@@ -158,6 +158,27 @@ xkb_keysym_t shortcut_keysym(xkb_state* state, xkb_keycode_t keycode, xkb_keysym
     return syms[0];
 }
 
+xkb_keysym_t shifted_digit(xkb_state* state, xkb_keycode_t keycode, xkb_keysym_t keysym) {
+    if (state == nullptr || (keysym >= XKB_KEY_0 && keysym <= XKB_KEY_9)) {
+        return XKB_KEY_NoSymbol;
+    }
+    const Modifiers held = modifiers_of(state);
+    if (!(held.ctrl || held.alt) || held.shift) {
+        return XKB_KEY_NoSymbol;
+    }
+    const xkb_layout_index_t active = xkb_state_key_get_layout(state, keycode);
+    if (active == XKB_LAYOUT_INVALID || xkb_state_key_get_level(state, keycode, active) != 0) {
+        return XKB_KEY_NoSymbol;
+    }
+    const xkb_keysym_t* syms = nullptr;
+    if (xkb_keymap_key_get_syms_by_level(xkb_state_get_keymap(state), keycode, active, 1, &syms) ==
+            1 &&
+        syms[0] >= XKB_KEY_0 && syms[0] <= XKB_KEY_9) {
+        return syms[0];
+    }
+    return XKB_KEY_NoSymbol;
+}
+
 Seat::Seat(Display& display)
     : repeat_fd_{timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC)},
       context_{xkb_context_new(XKB_CONTEXT_NO_FLAGS)},
@@ -559,6 +580,7 @@ void Seat::press(xkb_keycode_t keycode, bool repeat) {
     const Modifiers& held = event.modifiers;
     if (status == XKB_COMPOSE_NOTHING && (held.ctrl || held.alt || held.super)) {
         event.keysym = shortcut_keysym(state_.get(), keycode, event.keysym, latin_layouts_);
+        event.digit_keysym = shifted_digit(state_.get(), keycode, event.keysym);
     }
     if (key_handler_) {
         key_handler_(event);

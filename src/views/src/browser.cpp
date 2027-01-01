@@ -10348,7 +10348,25 @@ bool Browser::key(const ui::KeyEvent& event, Clock::time_point now) {
     cancel_operation_result();
     note_location();  // the cursor of the folder the key may leave
     const bool waits = conflict_.is_open() && !conflict_asks();
-    const bool handled = take_key(event, now);
+    bool handled = false;
+    // Any other event goes on without a copy: its text may be a character of a password.
+    if (event.digit_keysym != XKB_KEY_NoSymbol) {
+        std::uint16_t view_scope = scope::kColumns;
+        if (pane().mode == Mode::grid) {
+            view_scope = scope::kGrid;
+        } else if (pane().mode == Mode::details) {
+            view_scope = scope::kDetails;
+        }
+        std::uint16_t active_scope = view_scope;
+        if (quick_look_.is_open()) {
+            active_scope = static_cast<std::uint16_t>(scope::kQuickLook | view_scope);
+        } else if (sidebar_.focused()) {
+            active_scope = scope::kSidebar;
+        }
+        handled = take_key(resolve_shortcut(event, active_scope), now);
+    } else {
+        handled = take_key(event, now);
+    }
     if (waits && conflict_asks()) {
         card_shown_at_ = now;
     }

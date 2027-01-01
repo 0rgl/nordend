@@ -586,6 +586,17 @@ std::string keys_for(Command command) {
     return it == kShortcuts.end() ? std::string{} : std::string{it->keys};
 }
 
+ui::KeyEvent resolve_shortcut(const ui::KeyEvent& event, std::uint16_t where) {
+    ui::KeyEvent resolved = event;
+    resolved.digit_keysym = XKB_KEY_NoSymbol;
+    if (event.digit_keysym == XKB_KEY_NoSymbol || listed(resolved, where)) {
+        return resolved;
+    }
+    ui::KeyEvent fallback = resolved;
+    fallback.keysym = event.digit_keysym;
+    return listed(fallback, where) ? fallback : resolved;
+}
+
 Command command_for(const ui::KeyEvent& event) {
     for (const Shortcut& shortcut : kShortcuts) {
         if (shortcut.command != Command::none && shortcut.matches(event)) {
