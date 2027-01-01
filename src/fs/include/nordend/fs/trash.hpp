@@ -54,6 +54,9 @@ struct TrashDir {
 // home trash and those of the disks (DirectoryModel lists it).
 [[nodiscard]] const std::filesystem::path& trash_path();
 [[nodiscard]] bool is_trash(const std::filesystem::path& path);
+// Whether uri names the local trash ("trash:", "trash:/", "trash:///", "trash:///item",
+// case-insensitive scheme). Rejects non-local hosts ("trash://other/...") and NUL bytes.
+[[nodiscard]] bool is_trash_uri(std::string_view uri) noexcept;
 
 // Where the trashes are looked for.
 struct TrashSources {

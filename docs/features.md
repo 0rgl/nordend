@@ -1013,6 +1013,9 @@ README's [What's next](../README.md#whats-next).
     `XDG_ACTIVATION_TOKEN` at start whoever started it (a launcher, a dock), and takes it out of
     the environment so the programs it starts never reuse it.
 - **`nordend --reveal PATH...`** (and `--properties PATH...`) do the same by hand.
+- **`nordend trash:///`** opens the trash, also with `--activate`. DIR can be a `file://` address
+  too, if it names no host or this computer. A folder whose name looks like an address needs `./` in
+  front (`./trash:`).
 - **Focusing a running window** (`nordend --activate [DIR]`, or `[window] activate_existing = true`
   in `config.toml`; kobzar's issue #217): instead of opening another window from a launcher or key
   shortcut, asks a running Nordend window over D-Bus (`org.freedesktop.Application` at

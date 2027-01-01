@@ -609,9 +609,9 @@ Every key, with its default, is in [docs/config.example.toml](docs/config.exampl
 to `~/.config/nordend/config.toml`; `nordend --check-config` reports any problem in `config.toml`
 and in the optional `settings.toml` overlay beside it (where the settings panel keeps its changes
 without touching `config.toml`). The command
-line: `nordend [DIR]`, `--activate`, `--new-window`, `--config FILE`, `--software`, `--version`,
-`--about` (what Nordend runs on, for a bug report), and `--set-file-chooser` /
-`--unset-file-chooser`.
+line: `nordend [DIR]` (`trash:///` for the trash), `--activate`, `--new-window`, `--config FILE`,
+`--software`, `--version`, `--about` (what Nordend runs on, for a bug report), and
+`--set-file-chooser` / `--unset-file-chooser`.
 
 ## Versions
 

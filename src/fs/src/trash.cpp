@@ -33,6 +33,7 @@
 #include "names.hpp"
 #include "nordend/core/file.hpp"
 #include "nordend/core/i18n.hpp"
+#include "nordend/core/utf8.hpp"
 #include "nordend/fs/measure.hpp"
 #include "nordend/fs/operations.hpp"
 #include "nordend/fs/places.hpp"
@@ -1885,6 +1886,23 @@ const std::filesystem::path& trash_path() {
 }
 
 bool is_trash(const std::filesystem::path& path) { return path == trash_path(); }
+
+bool is_trash_uri(std::string_view uri) noexcept {
+    constexpr std::string_view scheme = "trash:";
+    if (uri.size() < scheme.size() || uri.contains('\0')) {
+        return false;
+    }
+    if (!core::equals_ascii_ignore_case(uri.substr(0, scheme.size()), scheme)) {
+        return false;
+    }
+    uri.remove_prefix(scheme.size());
+    if (uri.starts_with("//")) {
+        uri.remove_prefix(2);
+        const std::string_view host = uri.substr(0, uri.find_first_of("/?#"));
+        return host.empty() || core::equals_ascii_ignore_case(host, "localhost");
+    }
+    return true;
+}
 
 std::vector<std::filesystem::path> mount_points(std::string_view mountinfo) {
     return parse_mount_points(mountinfo);

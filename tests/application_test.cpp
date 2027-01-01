@@ -17,6 +17,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 
@@ -27,6 +28,7 @@
 #include "nordend/core/worker_pool.hpp"
 #include "nordend/fs/directory_watcher.hpp"
 #include "nordend/fs/mime.hpp"
+#include "nordend/fs/trash.hpp"
 #include "nordend/platform/dbus/address.hpp"
 #include "nordend/platform/dbus/connection.hpp"
 #include "nordend/platform/dbus/message.hpp"
@@ -329,6 +331,128 @@ TEST_CASE("cli: --help and -h select the help command") {
     CHECK(literal->start_dir == "-h");
 }
 
+TEST_CASE("cli: trash URIs, file:// URIs, invalid URIs, and mode restrictions") {
+    using nordend::fs::trash_path;
+
+    SUBCASE("all local trash URI forms resolve to fs::trash_path()") {
+        for (const std::string_view uri :
+             {"trash:", "trash:/", "trash://", "trash:///", "TRASH:", "Trash:/", "TRASH:///",
+              "trash://localhost/", "trash://localhost/item", "trash:///file", "trash:///a/b/c",
+              "trash:/file"}) {
+            CAPTURE(uri);
+            const auto args = parse({uri});
+            REQUIRE(args.has_value());
+            CHECK(args->start_dir == trash_path());
+        }
+        const auto activate = parse({"--activate", "trash:///"});
+        REQUIRE(activate.has_value());
+        CHECK(activate->activate);
+        CHECK(activate->start_dir == trash_path());
+
+        const auto after_dash = parse({"--", "trash:/"});
+        REQUIRE(after_dash.has_value());
+        CHECK(after_dash->start_dir == trash_path());
+    }
+
+    SUBCASE("literal folder named trash: and plain paths stay local paths") {
+        for (const std::string_view path :
+             {"./trash:", "/tmp/trash:", "sub/trash:", "notes:2026", "12:30"}) {
+            CAPTURE(path);
+            const auto args = parse({path});
+            REQUIRE(args.has_value());
+            CHECK(args->start_dir == path);
+            CHECK_FALSE(nordend::fs::is_trash(args->start_dir));
+        }
+        CHECK(app::start_folder(trash_path()) == trash_path());
+        CHECK(app::resolve_open_folder(trash_path()) == trash_path());
+        const std::filesystem::path literal_trash = app::resolve_open_folder("./trash:");
+        CHECK(literal_trash.is_absolute());
+        CHECK(literal_trash.filename() == "trash:");
+        CHECK_FALSE(nordend::fs::is_trash(literal_trash));
+    }
+
+    SUBCASE("file:// URIs decode spaces, non-ASCII, and localhost") {
+        const auto space = parse({"file:///tmp/my%20folder/"});
+        REQUIRE(space.has_value());
+        CHECK(space->start_dir == "/tmp/my folder");
+
+        const auto utf8_escaped = parse({"file:///tmp/za%C5%BC%C3%B3%C5%82%C4%87"});
+        REQUIRE(utf8_escaped.has_value());
+        CHECK(utf8_escaped->start_dir == "/tmp/za\xc5\xbc\xc3\xb3\xc5\x82\xc4\x87");
+
+        const auto utf8_raw = parse({"file:///tmp/za\xc5\xbc\xc3\xb3\xc5\x82\xc4\x87"});
+        REQUIRE(utf8_raw.has_value());
+        CHECK(utf8_raw->start_dir == "/tmp/za\xc5\xbc\xc3\xb3\xc5\x82\xc4\x87");
+
+        const auto localhost = parse({"FILE://LOCALHOST/var/tmp"});
+        REQUIRE(localhost.has_value());
+        CHECK(localhost->start_dir == "/var/tmp");
+
+        std::array<char, 256> host_buf{};
+        if (::gethostname(host_buf.data(), host_buf.size() - 1) == 0 && host_buf[0] != '\0') {
+            const std::string host{host_buf.data()};
+            std::string flipped = host;
+            for (char& c : flipped) {
+                if (c >= 'a' && c <= 'z') {
+                    c = static_cast<char>(c - 'a' + 'A');
+                } else if (c >= 'A' && c <= 'Z') {
+                    c = static_cast<char>(c - 'A' + 'a');
+                }
+            }
+            const auto own_host = parse({"file://" + host + "/var/tmp"});
+            REQUIRE(own_host.has_value());
+            CHECK(own_host->start_dir == "/var/tmp");
+
+            const auto own_host_case = parse({"file://" + flipped + "/var/tmp"});
+            REQUIRE(own_host_case.has_value());
+            CHECK(own_host_case->start_dir == "/var/tmp");
+
+            CHECK_FALSE(parse({"file://" + host + "-other/var/tmp"}).has_value());
+        }
+
+        const auto root = parse({"file:///"});
+        REQUIRE(root.has_value());
+        CHECK(root->start_dir == "/");
+
+        const auto pick_uri = parse({"--pick", "file:///tmp/my%20folder"});
+        REQUIRE(pick_uri.has_value());
+        CHECK(pick_uri->pick.asked);
+        CHECK(pick_uri->start_dir == "/tmp/my folder");
+    }
+
+    SUBCASE("invalid hosts, malformed file URIs, and other schemes fail with an error") {
+        for (const std::string_view bad :
+             {"file://other-host/tmp", "file://", "file:relative/path", "file:/tmp",
+              "file:///tmp/bad%00name", "trash://other-host/", "trash://other-host/item",
+              "http://example.com", "https://example.com/a", "smb://server/share",
+              "sftp://user@host/dir", "ftp://host/file", "recent:///"}) {
+            CAPTURE(bad);
+            const auto args = parse({bad});
+            CHECK_FALSE(args.has_value());
+            if (!args) {
+                CHECK_FALSE(args.error().empty());
+            }
+        }
+    }
+
+    SUBCASE("--pick, --reveal, and --properties reject trash URIs with a clear error") {
+        for (const std::string_view uri : {"trash:", "trash:/", "trash:///", "trash:///item"}) {
+            CAPTURE(uri);
+            CHECK_FALSE(parse({"--pick", uri}).has_value());
+            CHECK_FALSE(parse({uri, "--pick"}).has_value());
+            CHECK_FALSE(parse({"--reveal", uri}).has_value());
+            CHECK_FALSE(parse({"--reveal", "/tmp/a", uri}).has_value());
+            CHECK_FALSE(parse({"--properties", uri}).has_value());
+        }
+        CHECK_FALSE(parse({"--pick", "file://other-host/tmp"}).has_value());
+        CHECK_FALSE(parse({"--pick", "http://example.com"}).has_value());
+
+        CHECK(parse({"--pick", "./trash:"}).has_value());
+        CHECK(parse({"--reveal", "./trash:"}).has_value());
+        CHECK(parse({"--properties", "./trash:"}).has_value());
+    }
+}
+
 TEST_CASE("application: Open URI and platform_data validation") {
     SUBCASE("valid local file URIs") {
         const auto plain = platform::parse_open_uri("file:///tmp/photos");
@@ -346,6 +470,14 @@ TEST_CASE("application: Open URI and platform_data validation") {
         const auto root = platform::parse_open_uri("file:///");
         REQUIRE(root.has_value());
         CHECK(*root == "/");
+
+        for (const std::string_view trash_uri : {"trash:", "trash:/", "trash:///", "trash:///item",
+                                                 "TRASH:///", "trash://localhost/item"}) {
+            CAPTURE(trash_uri);
+            const auto trash = platform::parse_open_uri(trash_uri);
+            REQUIRE(trash.has_value());
+            CHECK(*trash == nordend::fs::trash_path());
+        }
     }
 
     SUBCASE("rejected URIs") {
@@ -353,7 +485,9 @@ TEST_CASE("application: Open URI and platform_data validation") {
         CHECK_FALSE(platform::parse_open_uri("/tmp/not-a-uri").has_value());
         CHECK_FALSE(platform::parse_open_uri("https://example.com/tmp").has_value());
         CHECK_FALSE(platform::parse_open_uri("smb://server/share").has_value());
-        CHECK_FALSE(platform::parse_open_uri("trash:///").has_value());
+        CHECK_FALSE(platform::parse_open_uri("trash://other-host/").has_value());
+        CHECK_FALSE(platform::parse_open_uri("trash://other-host/item").has_value());
+        CHECK_FALSE(platform::parse_open_uri(std::string_view{"trash:///a\0b", 12}).has_value());
         CHECK_FALSE(platform::parse_open_uri("file:relative/path").has_value());
         CHECK_FALSE(platform::parse_open_uri("file://").has_value());
         CHECK_FALSE(platform::parse_open_uri("file://other-host/tmp").has_value());
@@ -362,6 +496,9 @@ TEST_CASE("application: Open URI and platform_data validation") {
         const std::string too_long =
             "file:///" + std::string(platform::kMaxApplicationUriBytes, 'a');
         CHECK_FALSE(platform::parse_open_uri(too_long).has_value());
+        const std::string too_long_trash =
+            "trash:///" + std::string(platform::kMaxApplicationUriBytes, 'a');
+        CHECK_FALSE(platform::parse_open_uri(too_long_trash).has_value());
     }
 
     SUBCASE("Open URI count cap") {
@@ -554,6 +691,40 @@ TEST_CASE("browser: open_or_select_tabs switches to open tab, opens new one, ski
     REQUIRE(run_loop_until(loop, [&] { return !browser.loading(); }));
     CHECK(browser.tab_count() == 3);
     CHECK(browser.active_tab() == link_tab);
+
+    // Trash URI opens the trash view in a new tab (isolated to TempDir) and reuses it on repeat.
+    struct TrashGuard {
+        nordend::fs::TrashSources before{nordend::fs::trash_sources()};
+
+        explicit TrashGuard(const std::filesystem::path& home) {
+            nordend::fs::set_trash_sources(
+                {.home = home, .tops = std::vector<std::filesystem::path>{}, .uid = geteuid()});
+        }
+
+        ~TrashGuard() { nordend::fs::set_trash_sources(before); }
+
+        TrashGuard(const TrashGuard&) = delete;
+        TrashGuard& operator=(const TrashGuard&) = delete;
+        TrashGuard(TrashGuard&&) = delete;
+        TrashGuard& operator=(TrashGuard&&) = delete;
+    };
+
+    const TrashGuard trash_guard{dir.path / "Trash"};
+    browser.open_or_select_tabs({nordend::fs::trash_path()});
+    REQUIRE(run_loop_until(loop, [&] { return !browser.loading(); }));
+    const std::size_t trash_tab = browser.active_tab();
+    CHECK(browser.tab_count() == 4);
+    REQUIRE(browser.columns().focused_folder() != nullptr);
+    CHECK(browser.columns().focused_folder()->is_trash());
+    CHECK(browser.columns().focused_folder()->path() == nordend::fs::trash_path());
+
+    browser.select_tab(0);
+    REQUIRE(browser.active_tab() == 0);
+    browser.open_or_select_tabs({nordend::fs::trash_path()});
+    REQUIRE(run_loop_until(loop, [&] { return !browser.loading(); }));
+    CHECK(browser.tab_count() == 4);
+    CHECK(browser.active_tab() == trash_tab);
+    CHECK(browser.columns().focused_folder()->is_trash());
 }
 
 TEST_CASE(
@@ -668,6 +839,107 @@ TEST_CASE(
                 CHECK(last_open_token == "tok-open-2");
             }
 
+            // Open with trash path via activate_existing.
+            {
+                const std::array<std::filesystem::path, 1> paths{nordend::fs::trash_path()};
+                platform::ActivateResult res;
+                std::atomic<bool> done{false};
+                std::thread client([&] {
+                    res = platform::activate_existing(*address, paths, "tok-trash-3", 2000ms);
+                    done.store(true, std::memory_order_release);
+                });
+                REQUIRE(run_loop_until(loop, [&] { return done.load(std::memory_order_acquire); }));
+                client.join();
+                CHECK(res.status == platform::ActivateStatus::activated);
+                CHECK(open_count == 2);
+                REQUIRE(last_open_paths.size() == 1);
+                CHECK(last_open_paths[0] == nordend::fs::trash_path());
+                CHECK(last_open_token == "tok-trash-3");
+            }
+
+            // Direct D-Bus Open from another program with all trash URI forms.
+            {
+                bool trash_open_ok = false;
+                std::string bad_trash_error;
+                std::atomic<bool> done{false};
+                std::thread client([&] {
+                    auto conn = dbus::Connection::connect(*address);
+                    if (!conn) {
+                        done.store(true, std::memory_order_release);
+                        return;
+                    }
+                    const auto deadline = dbus::Connection::Clock::now() + 2000ms;
+
+                    dbus::Writer trash_open;
+                    const bool trash_built = trash_open.open_array("s").has_value() &&
+                                             trash_open.string("trash:").has_value() &&
+                                             trash_open.string("trash:/").has_value() &&
+                                             trash_open.string("trash:///").has_value() &&
+                                             trash_open.string("trash:///item").has_value() &&
+                                             trash_open.close().has_value() &&
+                                             trash_open.open_array("{sv}").has_value() &&
+                                             trash_open.close().has_value();
+                    if (trash_built) {
+                        bool call_done = false;
+                        const dbus::CallParams open_params{
+                            .destination = platform::kApplicationBusName,
+                            .path = platform::kApplicationPath,
+                            .interface = platform::kApplicationInterface,
+                            .member = "Open",
+                            .flags = dbus::kNoAutoStart,
+                        };
+                        if ((*conn)->call(
+                                open_params, trash_open,
+                                [&](std::expected<dbus::ReceivedMessage, dbus::CallError> reply) {
+                                    call_done = true;
+                                    trash_open_ok = reply.has_value();
+                                })) {
+                            static_cast<void>(
+                                dbus::run_until(**conn, [&] { return call_done; }, deadline));
+                        }
+                    }
+
+                    dbus::Writer bad_trash;
+                    const bool bad_trash_built =
+                        bad_trash.open_array("s").has_value() &&
+                        bad_trash.string("trash://other-host/item").has_value() &&
+                        bad_trash.close().has_value() && bad_trash.open_array("{sv}").has_value() &&
+                        bad_trash.close().has_value();
+                    if (bad_trash_built) {
+                        bool bad_done = false;
+                        const dbus::CallParams open_params{
+                            .destination = platform::kApplicationBusName,
+                            .path = platform::kApplicationPath,
+                            .interface = platform::kApplicationInterface,
+                            .member = "Open",
+                            .flags = dbus::kNoAutoStart,
+                        };
+                        if ((*conn)->call(
+                                open_params, bad_trash,
+                                [&](std::expected<dbus::ReceivedMessage, dbus::CallError> reply) {
+                                    bad_done = true;
+                                    if (!reply &&
+                                        reply.error().kind == dbus::CallErrorKind::remote) {
+                                        bad_trash_error = reply.error().name;
+                                    }
+                                })) {
+                            static_cast<void>(
+                                dbus::run_until(**conn, [&] { return bad_done; }, deadline));
+                        }
+                    }
+
+                    done.store(true, std::memory_order_release);
+                });
+                REQUIRE(run_loop_until(loop, [&] { return done.load(std::memory_order_acquire); }));
+                client.join();
+                CHECK(trash_open_ok);
+                CHECK(bad_trash_error == "org.freedesktop.DBus.Error.InvalidArgs");
+                CHECK(open_count == 3);
+                CHECK(last_open_paths == std::vector<std::filesystem::path>{
+                                             nordend::fs::trash_path(), nordend::fs::trash_path(),
+                                             nordend::fs::trash_path(), nordend::fs::trash_path()});
+            }
+
             // Bad URIs rejected with InvalidArgs; ActivateAction rejected with NotSupported.
             {
                 std::string bad_uri_error;
@@ -749,7 +1021,7 @@ TEST_CASE(
                 client.join();
                 CHECK(bad_uri_error == "org.freedesktop.DBus.Error.InvalidArgs");
                 CHECK(action_error == "org.freedesktop.DBus.Error.NotSupported");
-                CHECK(open_count == 1);  // rejected Open never reached handler
+                CHECK(open_count == 3);  // rejected Open never reached handler
             }
         }
 

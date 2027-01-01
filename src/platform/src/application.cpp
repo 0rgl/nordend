@@ -15,6 +15,7 @@
 
 #include "nordend/core/file.hpp"
 #include "nordend/core/log.hpp"
+#include "nordend/fs/trash.hpp"
 #include "nordend/platform/dbus/connection.hpp"
 #include "nordend/platform/dbus/match.hpp"
 #include "nordend/platform/dbus/names.hpp"
@@ -160,9 +161,13 @@ std::expected<std::filesystem::path, dbus::Error> parse_open_uri(std::string_vie
     if (uri.size() > kMaxApplicationUriBytes) {
         return std::unexpected(dbus::Error{"URI too long"});
     }
+    if (fs::is_trash_uri(uri)) {
+        return fs::trash_path();
+    }
     const std::optional<std::filesystem::path> path = core::path_from_uri(uri);
     if (!path || !path->is_absolute()) {
-        return std::unexpected(dbus::Error{"URI must be a local absolute file:// path"});
+        return std::unexpected(
+            dbus::Error{"URI must be a local absolute file:// path or trash:///"});
     }
     return *path;
 }
@@ -255,10 +260,15 @@ ActivateResult activate_existing(const dbus::Address& bus_address,
             return {.status = ActivateStatus::failed, .reason = std::string{ok.error().reason}};
         }
         for (const std::filesystem::path& path : paths) {
-            if (!path.is_absolute()) {
-                return {.status = ActivateStatus::failed, .reason = "path must be absolute"};
+            std::string uri;
+            if (fs::is_trash(path)) {
+                uri = fs::trash_path().string();
+            } else {
+                if (!path.is_absolute()) {
+                    return {.status = ActivateStatus::failed, .reason = "path must be absolute"};
+                }
+                uri = core::file_uri(path);
             }
-            const std::string uri = core::file_uri(path);
             if (uri.size() > kMaxApplicationUriBytes) {
                 return {.status = ActivateStatus::failed, .reason = "URI too long"};
             }

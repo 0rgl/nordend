@@ -64,8 +64,9 @@ struct WriteOptions {
 // programs compare these strings: thumbnails by their MD5, bookmarks, the clipboard).
 [[nodiscard]] std::string file_uri(const std::filesystem::path& absolute);
 
-// The local path a file URI names ("file:///a%20b", "file://localhost/a"), normalized; nullopt for
-// anything else (another host, another scheme, a relative path, a NUL byte).
+// The local path a file URI names ("file:///a%20b", "file://localhost/a", or this machine's host
+// name, case-insensitively), normalized; nullopt for anything else (another host, another scheme,
+// a relative path, a NUL byte).
 [[nodiscard]] std::optional<std::filesystem::path> path_from_uri(std::string_view uri);
 
 }  // namespace nordend::core
