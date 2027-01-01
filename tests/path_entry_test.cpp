@@ -391,6 +391,128 @@ TEST_CASE("path entry: Tab's matches and the start they share") {
     CHECK(found.matches.empty());
 }
 
+TEST_CASE("path entry: Tab falls back to case-insensitive Unicode completion") {
+    // Exact matches take precedence over case-insensitive ones.
+    const std::vector<std::string> exact_first{"Documents", "documents", "Downloads"};
+    Completion found = complete("doc", exact_first, false);
+    CHECK(found.matches == std::vector<std::string>{"documents"});
+    CHECK(found.common == "documents");
+
+    // Fallback keeps disk spelling and folds the shared prefix in the first match's spelling.
+    const std::vector<std::string> mixed_case{"Documents", "downloads", "Pictures"};
+    found = complete("pic", mixed_case, false);
+    CHECK(found.matches == std::vector<std::string>{"Pictures"});
+    found = complete("DO", mixed_case, false);
+    CHECK(found.matches == std::vector<std::string>{"Documents", "downloads"});
+    CHECK(found.common == "Do");
+
+    // Polish letters, exact precedence, and UTF-8 character boundaries in common prefixes.
+    found = complete("łó", std::vector<std::string>{"Łódź", "ŁÓDKA", "Żółw"}, false);
+    CHECK(found.matches == std::vector<std::string>{"ŁÓDKA", "Łódź"});
+    CHECK(found.common == "ŁÓD");
+    found = complete("łó", std::vector<std::string>{"Łódź", "łódka"}, false);
+    CHECK(found.matches == std::vector<std::string>{"łódka"});
+    found = complete("Ł", std::vector<std::string>{"Łąka", "Łć"}, false);
+    CHECK(found.common == "Ł");
+
+    // Byte width changes on case fold: İ (2 B) <-> i (1 B), ẞ (3 B) <-> ß (2 B).
+    found = complete("Ai", std::vector<std::string>{"Aİt", "ais"}, false);
+    CHECK(found.matches == std::vector<std::string>{"Aİt", "ais"});
+    CHECK(found.common == "Aİ");
+    found = complete("Aß", std::vector<std::string>{"Aẞx", "aßy"}, false);
+    CHECK(found.matches == std::vector<std::string>{"Aẞx", "aßy"});
+    CHECK(found.common == "Aẞ");
+
+    // Hidden folders and non-UTF-8 names keep their rules in the fallback path.
+    const std::vector<std::string> hidden{".Config", ".CACHE", "Config"};
+    CHECK(complete("c", hidden, false).matches == std::vector<std::string>{"Config"});
+    found = complete(".c", hidden, false);
+    CHECK(found.matches == std::vector<std::string>{".CACHE", ".Config"});
+    CHECK(found.common == ".C");
+    CHECK(complete(".c", std::vector<std::string>{".Config", ".cache"}, false).matches ==
+          std::vector<std::string>{".cache"});
+    CHECK(complete("d", std::vector<std::string>{"Documents", "D\xff"}, false).matches ==
+          std::vector<std::string>{"Documents"});
+}
+
+TEST_CASE("path entry: Tab and red state handle case-insensitive folders") {
+    // Red state allows case-insensitive folders that Tab can complete, not files, hidden or bad
+    // UTF-8; Enter still requires an exact match.
+    Fake red;
+    red.entry.open("/home/me", false);
+    red.arrives(listing({.folder = "/home/me",
+                         .folders = {"Documents", ".Config", "B\xff"},
+                         .files = {"Readme.txt"}}));
+    const auto set_red = [&](std::string_view text) {
+        red.key(chord(XKB_KEY_l, {.ctrl = true}));
+        red.key(typed(text));
+    };
+    set_red("~/read");
+    CHECK(red.entry.invalid());  // files stay exact
+    set_red("~/c");
+    CHECK(red.entry.invalid());  // hidden folder stays hidden without a dot
+    set_red("~/.c");
+    CHECK_FALSE(red.entry.invalid());
+    set_red("~/b");
+    CHECK(red.entry.invalid());  // non-UTF-8 folder is skipped by fallback
+    set_red("~/dox");
+    CHECK(red.entry.invalid());
+    set_red("~/doc");
+    CHECK_FALSE(red.entry.invalid());
+    red.key(chord(XKB_KEY_Return));
+    CHECK(red.gone.empty());
+    CHECK(red.entry.active());
+    red.key(chord(XKB_KEY_Tab));
+    CHECK(red.entry.field().text() == "~/Documents/");
+    CHECK_FALSE(red.entry.invalid());
+
+    // Shared prefix with differing case, then Tab / Shift+Tab cycling.
+    Fake multi;
+    multi.entry.open("/home/me", false);
+    multi.arrives(listing({.folder = "/home/me", .folders = {"Pictures", "pictures2026"}}));
+    multi.key(typed("~/pI"));
+    multi.key(chord(XKB_KEY_Tab));
+    CHECK(multi.entry.field().text() == "~/Pictures");
+    CHECK(multi.messages == std::vector<std::string>{"2 folders start with “Pictures”"});
+    multi.key(chord(XKB_KEY_Tab));
+    CHECK(multi.entry.field().text() == "~/Pictures");
+    multi.key(chord(XKB_KEY_Tab));
+    CHECK(multi.entry.field().text() == "~/pictures2026");
+    multi.key(chord(XKB_KEY_ISO_Left_Tab, {.shift = true}));
+    CHECK(multi.entry.field().text() == "~/Pictures");
+
+    // Byte width vs character count in Tab: "aİ" (3 B, 2 chars) -> "ais" (3 B, 3 chars);
+    // "Ai" (2 B, 2 chars) -> starts cycle at "Aİt" when common "Aİ" is 3 B, 2 chars.
+    Fake wider;
+    wider.entry.open("/home/me", false);
+    wider.arrives(listing({.folder = "/home/me", .folders = {"ais1", "ais2"}}));
+    wider.key(typed("~/aİ"));
+    wider.key(chord(XKB_KEY_Tab));
+    CHECK(wider.entry.field().text() == "~/ais");
+    wider.key(chord(XKB_KEY_Tab));
+    CHECK(wider.entry.field().text() == "~/ais1");
+
+    Fake same;
+    same.entry.open("/home/me", false);
+    same.arrives(listing({.folder = "/home/me", .folders = {"Aİt", "ais"}}));
+    same.key(typed("~/Ai"));
+    same.key(chord(XKB_KEY_Tab));
+    CHECK(same.entry.field().text() == "~/Aİt");
+    CHECK(same.messages == std::vector<std::string>{"2 folders start with “Aİ”"});
+    same.key(chord(XKB_KEY_Tab));
+    CHECK(same.entry.field().text() == "~/ais");
+
+    // Only the last path component is completed case-insensitively.
+    Fake parent_case;
+    parent_case.entry.open("/home/me", false);
+    parent_case.arrives(listing({.folder = "/home/me", .folders = {"Documents"}}));
+    parent_case.key(typed("/home/ME/doc"));
+    parent_case.arrives({.folder = "/home/ME",
+                         .error = std::make_error_code(std::errc::no_such_file_or_directory)});
+    parent_case.key(chord(XKB_KEY_Tab));
+    CHECK(parent_case.entry.field().text() == "/home/ME/doc");
+}
+
 TEST_CASE("path entry: Ctrl+L opens on the folder's path, all selected; Escape closes") {
     Fixture f;
     REQUIRE(f.show(f.root));
