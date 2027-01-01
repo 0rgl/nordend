@@ -88,7 +88,7 @@ TEST_CASE("engines: the base engine shows what may_show listed before, text and 
     const engines::Engine& base = registry->engines().front();
     CHECK(base.manifest.name == "base");
     CHECK(base.manifest.program == "nordend-preview");
-    REQUIRE(base.manifest.families.size() == 6);
+    REQUIRE(base.manifest.families.size() == 7);
     const engines::Family& family = base.manifest.families.front();
     CHECK(family.name == "image");
     CHECK(family.shows == engines::Shows::picture);
@@ -170,13 +170,6 @@ TEST_CASE("engines: the base engine shows what may_show listed before, text and 
     CHECK(registry->engine_of(pdf) == &base);
 
     // Archives: exactly the four types read (0.9.0), not their subclasses (.jar...).
-    const auto& fonts = base.manifest.families.back();
-    CHECK_FALSE(fonts.thumbnails);
-    CHECK_FALSE(fonts.info);
-    CHECK(fonts.shows == engines::Shows::picture);
-    for (const auto type : {"font/ttf", "font/otf"}) {
-        CHECK(registry->find(*mime, mime->find(type)) == &fonts);
-    }
     const engines::Family& archives = base.manifest.families[4];
     CHECK(archives.name == "archive");
     CHECK(archives.shows == engines::Shows::archive);
@@ -187,6 +180,31 @@ TEST_CASE("engines: the base engine shows what may_show listed before, text and 
         const nordend::fs::MimeId id = mime->find(type);
         REQUIRE(id != nordend::fs::kUnknownMime);
         CHECK(registry->find(*mime, id) == &archives);
+    }
+
+    // Layered pictures (.ora, .kra, .krz): shown as pictures with thumbnails, without EXIF info.
+    const engines::Family& layered = base.manifest.families[5];
+    CHECK(layered.name == "layered");
+    CHECK(layered.shows == engines::Shows::picture);
+    CHECK(layered.thumbnails);
+    CHECK_FALSE(layered.info);
+    CHECK_FALSE(layered.subclasses);
+    for (const std::string_view type : {"image/openraster", "application/x-krita"}) {
+        CAPTURE(type);
+        const nordend::fs::MimeId id = mime->find(type);
+        REQUIRE(id != nordend::fs::kUnknownMime);
+        CHECK(registry->find(*mime, id) == &layered);
+    }
+    CHECK(std::ranges::find(layered.mime, "application/x-krita-archive") != layered.mime.end());
+    CHECK(registry->engine_of(layered) == &base);
+
+    const auto& fonts = base.manifest.families.back();
+    CHECK(fonts.name == "font");
+    CHECK_FALSE(fonts.thumbnails);
+    CHECK_FALSE(fonts.info);
+    CHECK(fonts.shows == engines::Shows::picture);
+    for (const auto type : {"font/ttf", "font/otf"}) {
+        CHECK(registry->find(*mime, mime->find(type)) == &fonts);
     }
 }
 

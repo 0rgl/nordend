@@ -72,7 +72,7 @@ TEST_CASE("preview: the provider for a type") {
         return preview::provider_for(*mime, mime->find(type))
             .load({.path = path, .mime = type, .width = 0, .height = 0, .types = mime}, token);
     };
-    for (const auto type : {"font/ttf", "font/otf"}) {
+    for (const auto type : {"font/ttf", "font/otf", "image/openraster", "application/x-krita"}) {
         CHECK(preview::provider_for(*mime, mime->find(type)).kind() == preview::Kind::image);
     }
     const fs::path json = write(dir.path / "a.json", "{\n\t\"a\": 1\n}\n");
