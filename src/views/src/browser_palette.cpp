@@ -329,6 +329,16 @@ std::vector<PaletteItem> Browser::palette_items() {
             if (folder) {
                 add("command:same_other_pane", core::tr("Open Same Folder in Other Pane"), "",
                     [this] { open_same_in_other_pane(); });
+                if (std::shared_ptr<const OtherPaneTransfer> other = other_pane_transfer(*folder)) {
+                    add("command:copy_other_pane", core::tr("Copy to Other Pane"), "",
+                        [this, other] { transfer_to_other_pane(*other, false); });
+                    if (other->can_move) {
+                        add("command:move_other_pane", core::tr("Move to Other Pane"), "",
+                            [this, plan = std::move(other)] {
+                                transfer_to_other_pane(*plan, true);
+                            });
+                    }
+                }
             }
         }
     }

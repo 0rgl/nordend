@@ -22,6 +22,7 @@
 #include "nordend/core/worker_pool.hpp"
 #include "nordend/fs/directory_watcher.hpp"
 #include "nordend/fs/mime.hpp"
+#include "nordend/fs/search.hpp"
 #include "nordend/fs/trash.hpp"
 #include "nordend/theme/palette.hpp"
 #include "nordend/ui/icons.hpp"
@@ -997,4 +998,272 @@ TEST_CASE("split view: status bar button toggles split, hides in --pick, and sho
     CHECK(bar.button_bounds(nordend::views::StatusBar::kSplitButton).empty());
     CHECK_FALSE(bar.button_bounds(0).empty());
     CHECK_FALSE(bar.button_bounds(nordend::views::StatusBar::kHelpButton).empty());
+}
+
+TEST_CASE("split view: copy and move to other pane in both directions, undo, and sidecars") {
+    SplitFixture f;
+    f.browser.set_mode(Browser::Mode::details);
+    f.browser.toggle_split();
+    REQUIRE(f.settle());
+    f.browser.open(f.right);
+    REQUIRE(f.settle());
+    f.browser.switch_pane();
+    REQUIRE_FALSE(f.browser.secondary_active());
+    REQUIRE(f.active_path() == f.left);
+
+    const auto now = Browser::Clock::now();
+    const auto active_folder = [&f] { return f.browser.details().folder(); };
+    const auto select_name = [&](const std::string& name) {
+        const auto folder = active_folder();
+        REQUIRE(folder != nullptr);
+        folder->set_cursor(std::nullopt);
+        const auto& entries = folder->entries();
+        const auto it = std::ranges::find(entries, name, &nordend::fs::Entry::name);
+        REQUIRE(it != entries.end());
+        folder->set_cursor(static_cast<std::size_t>(it - entries.begin()));
+    };
+    const auto choose_menu = [&](const std::string& id) {
+        CHECK(f.browser.key(key(XKB_KEY_Menu), now));
+        REQUIRE(f.browser.context_menu().is_open());
+        const auto& items = f.browser.context_menu().items();
+        for (std::size_t i = 0; i <= items.size(); ++i) {
+            const std::optional<std::size_t> at = f.browser.context_menu().highlighted();
+            if (at && items[*at].id == id) {
+                CHECK(f.browser.key(key(XKB_KEY_Return), now));
+                return;
+            }
+            f.browser.key(key(XKB_KEY_Down), now);
+        }
+        FAIL("no menu item " << id);
+    };
+    const auto run_palette = [&](const std::string& id) {
+        const auto items = f.browser.palette_items();
+        const auto it = std::ranges::find(items, id, &nordend::views::PaletteItem::id);
+        REQUIRE(it != items.end());
+        CHECK(it->keys.empty());
+        it->action();
+    };
+
+    // Left -> right copy via context menu, then undo.
+    select_name("one.txt");
+    choose_menu("copy_other_pane");
+    REQUIRE(
+        run_until(f.loop, [&] { return !f.browser.loading() && fs::exists(f.right / "one.txt"); }));
+    CHECK_FALSE(f.browser.secondary_active());
+    CHECK(f.active_path() == f.left);
+    CHECK(listing(f.left) == Names{"one.txt"});
+    CHECK(listing(f.right) == Names{"one.txt", "two.txt"});
+    REQUIRE(run_until(f.loop, [&] {
+        const auto* other = f.browser.inactive_pane();
+        return other != nullptr && other->details.folder() != nullptr &&
+               other->details.folder()->selected_names() == Names{"one.txt"};
+    }));
+
+    CHECK(f.browser.key(key(XKB_KEY_z, {.ctrl = true}), now));
+    REQUIRE(run_until(f.loop,
+                      [&] { return !f.browser.loading() && !fs::exists(f.right / "one.txt"); }));
+    CHECK(listing(f.left) == Names{"one.txt"});
+    CHECK(listing(f.right) == Names{"two.txt"});
+
+    // Left -> right move via command palette, then undo.
+    select_name("one.txt");
+    run_palette("command:move_other_pane");
+    REQUIRE(run_until(f.loop, [&] {
+        return !f.browser.loading() && fs::exists(f.right / "one.txt") &&
+               !fs::exists(f.left / "one.txt");
+    }));
+    CHECK_FALSE(f.browser.secondary_active());
+    CHECK(listing(f.left).empty());
+    CHECK(listing(f.right) == Names{"one.txt", "two.txt"});
+
+    CHECK(f.browser.key(key(XKB_KEY_z, {.ctrl = true}), now));
+    REQUIRE(run_until(f.loop, [&] {
+        return !f.browser.loading() && fs::exists(f.left / "one.txt") &&
+               !fs::exists(f.right / "one.txt");
+    }));
+    CHECK(listing(f.left) == Names{"one.txt"});
+    CHECK(listing(f.right) == Names{"two.txt"});
+
+    // Right -> left copy and move keep the right pane active.
+    f.browser.switch_pane();
+    REQUIRE(f.browser.secondary_active());
+    REQUIRE(f.active_path() == f.right);
+    select_name("two.txt");
+    run_palette("command:copy_other_pane");
+    REQUIRE(
+        run_until(f.loop, [&] { return !f.browser.loading() && fs::exists(f.left / "two.txt"); }));
+    CHECK(f.browser.secondary_active());
+    CHECK(listing(f.left) == Names{"one.txt", "two.txt"});
+    CHECK(listing(f.right) == Names{"two.txt"});
+
+    CHECK(f.browser.key(key(XKB_KEY_z, {.ctrl = true}), now));
+    REQUIRE(
+        run_until(f.loop, [&] { return !f.browser.loading() && !fs::exists(f.left / "two.txt"); }));
+
+    select_name("two.txt");
+    choose_menu("move_other_pane");
+    REQUIRE(run_until(f.loop, [&] {
+        return !f.browser.loading() && fs::exists(f.left / "two.txt") &&
+               !fs::exists(f.right / "two.txt");
+    }));
+    CHECK(f.browser.secondary_active());
+    CHECK(listing(f.left) == Names{"one.txt", "two.txt"});
+    CHECK(listing(f.right).empty());
+    REQUIRE(run_until(f.loop, [&] {
+        const auto* other = f.browser.inactive_pane();
+        return other != nullptr && other->details.folder() != nullptr &&
+               other->details.folder()->selected_names() == Names{"two.txt"};
+    }));
+
+    CHECK(f.browser.key(key(XKB_KEY_z, {.ctrl = true}), now));
+    REQUIRE(run_until(f.loop, [&] {
+        return !f.browser.loading() && fs::exists(f.right / "two.txt") &&
+               !fs::exists(f.left / "two.txt");
+    }));
+
+    // Sidecar file follows its RAW file and undoes with it.
+    std::ofstream{f.left / "P1.ORF"} << "raw";
+    std::ofstream{f.left / "P1.ORF.xmp"} << "xmp";
+    f.browser.switch_pane();
+    REQUIRE_FALSE(f.browser.secondary_active());
+    REQUIRE(run_until(f.loop, [&] {
+        const auto& entries = active_folder()->entries();
+        return std::ranges::find(entries, "P1.ORF", &nordend::fs::Entry::name) != entries.end() &&
+               std::ranges::find(entries, "P1.ORF.xmp", &nordend::fs::Entry::name) != entries.end();
+    }));
+    select_name("P1.ORF");
+    choose_menu("move_other_pane");
+    REQUIRE(run_until(f.loop, [&] {
+        return !f.browser.loading() && fs::exists(f.right / "P1.ORF") &&
+               fs::exists(f.right / "P1.ORF.xmp") && !fs::exists(f.left / "P1.ORF") &&
+               !fs::exists(f.left / "P1.ORF.xmp");
+    }));
+    CHECK_FALSE(f.browser.secondary_active());
+
+    CHECK(f.browser.key(key(XKB_KEY_z, {.ctrl = true}), now));
+    REQUIRE(run_until(f.loop, [&] {
+        return !f.browser.loading() && fs::exists(f.left / "P1.ORF") &&
+               fs::exists(f.left / "P1.ORF.xmp") && !fs::exists(f.right / "P1.ORF") &&
+               !fs::exists(f.right / "P1.ORF.xmp");
+    }));
+}
+
+TEST_CASE(
+    "split view: other pane target uses focused column, menu open snapshot, archive, and search") {
+    SplitFixture f;
+    const auto now = Browser::Clock::now();
+    const auto choose_menu = [&](const std::string& id) {
+        const auto& items = f.browser.context_menu().items();
+        for (std::size_t i = 0; i <= items.size(); ++i) {
+            const std::optional<std::size_t> at = f.browser.context_menu().highlighted();
+            if (at && items[*at].id == id) {
+                CHECK(f.browser.key(key(XKB_KEY_Return), now));
+                return;
+            }
+            f.browser.key(key(XKB_KEY_Down), now);
+        }
+        FAIL("no menu item " << id);
+    };
+
+    // Column view: destination is the focused column of the other pane, not its root column.
+    fs::create_directories(f.right / "sub");
+    f.browser.toggle_split();
+    REQUIRE(f.settle());
+    f.browser.open(f.right);
+    REQUIRE(f.settle());
+    REQUIRE(f.browser.columns().focused_folder() != nullptr);
+    {
+        const auto& entries = f.browser.columns().focused_folder()->entries();
+        const auto it = std::ranges::find(entries, "sub", &nordend::fs::Entry::name);
+        REQUIRE(it != entries.end());
+        f.browser.columns().focused_folder()->set_cursor(
+            static_cast<std::size_t>(it - entries.begin()));
+    }
+    CHECK(f.browser.key(key(XKB_KEY_Right), now));
+    REQUIRE(f.settle());
+    REQUIRE(f.browser.columns().column_count() == 2);
+    REQUIRE(f.browser.columns().focused_folder()->path() == f.right / "sub");
+
+    f.browser.switch_pane();
+    REQUIRE_FALSE(f.browser.secondary_active());
+    f.browser.columns().focused_folder()->set_cursor(0);
+    CHECK(f.browser.key(key(XKB_KEY_Menu), now));
+    REQUIRE(f.browser.context_menu().is_open());
+    choose_menu("copy_other_pane");
+    REQUIRE(run_until(
+        f.loop, [&] { return !f.browser.loading() && fs::exists(f.right / "sub" / "one.txt"); }));
+    CHECK_FALSE(fs::exists(f.right / "one.txt"));
+    CHECK_FALSE(f.browser.secondary_active());
+
+    // Changing the other pane while the menu is open keeps the destination from when it opened.
+    f.browser.set_mode(Browser::Mode::details);
+    f.browser.open_in_other_pane(f.right);
+    REQUIRE(f.settle());
+    std::ofstream{f.left / "snap.txt"} << "snap";
+    REQUIRE(run_until(f.loop, [&] {
+        const auto& entries = f.browser.details().folder()->entries();
+        return std::ranges::find(entries, "snap.txt", &nordend::fs::Entry::name) != entries.end();
+    }));
+    {
+        const auto& entries = f.browser.details().folder()->entries();
+        const auto it = std::ranges::find(entries, "snap.txt", &nordend::fs::Entry::name);
+        REQUIRE(it != entries.end());
+        f.browser.details().folder()->set_cursor(static_cast<std::size_t>(it - entries.begin()));
+    }
+    CHECK(f.browser.key(key(XKB_KEY_Menu), now));
+    REQUIRE(f.browser.context_menu().is_open());
+    f.browser.open_in_other_pane(f.extra);
+    REQUIRE(f.settle());
+    REQUIRE(f.browser.context_menu().is_open());
+    choose_menu("copy_other_pane");
+    REQUIRE(run_until(f.loop,
+                      [&] { return !f.browser.loading() && fs::exists(f.right / "snap.txt"); }));
+    CHECK_FALSE(fs::exists(f.extra / "snap.txt"));
+
+    // Archive as source extracts to the other pane; Move is not offered.
+    fs::copy_file(fs::path{NORDEND_TEST_DATA} / "archive" / "basic.zip", f.dir.path / "basic.zip");
+    f.browser.open(f.dir.path / "basic.zip");
+    REQUIRE(f.settle());
+    REQUIRE(run_until(f.loop, [&] {
+        return f.browser.details().folder() && !f.browser.details().folder()->entries().empty();
+    }));
+    {
+        const auto& entries = f.browser.details().folder()->entries();
+        const auto it = std::ranges::find(entries, "a.txt", &nordend::fs::Entry::name);
+        REQUIRE(it != entries.end());
+        f.browser.details().folder()->set_cursor(static_cast<std::size_t>(it - entries.begin()));
+    }
+    CHECK(f.browser.key(key(XKB_KEY_Menu), now));
+    REQUIRE(f.browser.context_menu().is_open());
+    CHECK(std::ranges::any_of(f.browser.context_menu().items(),
+                              [](const auto& item) { return item.id == "copy_other_pane"; }));
+    CHECK(std::ranges::none_of(f.browser.context_menu().items(),
+                               [](const auto& item) { return item.id == "move_other_pane"; }));
+    choose_menu("copy_other_pane");
+    REQUIRE(
+        run_until(f.loop, [&] { return !f.browser.loading() && fs::exists(f.extra / "a.txt"); }));
+
+    // Search results as source pass their base folder so nested matches move cleanly.
+    fs::create_directories(f.left / "nested");
+    std::ofstream{f.left / "nested" / "deep.txt"} << "deep";
+    f.browser.open(nordend::fs::search_path(f.left, "deep"));
+    REQUIRE(f.settle());
+    REQUIRE(run_until(f.loop, [&] {
+        const auto& entries = f.browser.details().folder()->entries();
+        return std::ranges::find(entries, "nested/deep.txt", &nordend::fs::Entry::name) !=
+               entries.end();
+    }));
+    {
+        const auto& entries = f.browser.details().folder()->entries();
+        const auto it = std::ranges::find(entries, "nested/deep.txt", &nordend::fs::Entry::name);
+        REQUIRE(it != entries.end());
+        f.browser.details().folder()->set_cursor(static_cast<std::size_t>(it - entries.begin()));
+    }
+    CHECK(f.browser.key(key(XKB_KEY_Menu), now));
+    REQUIRE(f.browser.context_menu().is_open());
+    choose_menu("move_other_pane");
+    REQUIRE(run_until(f.loop, [&] {
+        return !f.browser.loading() && fs::exists(f.extra / "deep.txt") &&
+               !fs::exists(f.left / "nested" / "deep.txt");
+    }));
 }

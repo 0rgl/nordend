@@ -1264,3 +1264,149 @@ TEST_CASE("context menu: selection order, hidden entries, and search paths") {
     REQUIRE(f.settle());
     CHECK(f.folder()->path() == f.photos / "dir_b" / "deeper");
 }
+
+TEST_CASE("context menu and palette: Copy and Move to Other Pane visibility rules") {
+    Fixture f;
+    const fs::path dest = f.dir.path / "dest";
+    fs::create_directories(dest);
+    fs::create_directories(f.photos / "sub" / "deep");
+
+    const auto check_visibility = [&](bool expect_copy, bool expect_move) {
+        CHECK(f.press(key(XKB_KEY_Menu)));
+        REQUIRE(f.menu().is_open());
+        const auto copy_it = std::ranges::find(f.menu().items(), "copy_other_pane", &MenuItem::id);
+        const auto move_it = std::ranges::find(f.menu().items(), "move_other_pane", &MenuItem::id);
+        CHECK((copy_it != f.menu().items().end()) == expect_copy);
+        CHECK((move_it != f.menu().items().end()) == expect_move);
+        if (copy_it != f.menu().items().end()) {
+            CHECK(copy_it->label == "Copy to Other Pane");
+            CHECK(copy_it->keys.empty());
+        }
+        if (move_it != f.menu().items().end()) {
+            CHECK(move_it->label == "Move to Other Pane");
+            CHECK(move_it->keys.empty());
+        }
+        f.menu().close();
+
+        const auto palette = f.browser.palette_items();
+        const auto pal_copy =
+            std::ranges::find(palette, "command:copy_other_pane", &nordend::views::PaletteItem::id);
+        const auto pal_move =
+            std::ranges::find(palette, "command:move_other_pane", &nordend::views::PaletteItem::id);
+        CHECK((pal_copy != palette.end()) == expect_copy);
+        CHECK((pal_move != palette.end()) == expect_move);
+        if (pal_copy != palette.end()) {
+            CHECK(pal_copy->label == "Copy to Other Pane");
+            CHECK(pal_copy->keys.empty());
+            const auto same_it = std::ranges::find(palette, "command:same_other_pane",
+                                                   &nordend::views::PaletteItem::id);
+            REQUIRE(same_it != palette.end());
+            CHECK(pal_copy == std::next(same_it));
+        }
+        if (pal_move != palette.end()) {
+            CHECK(pal_move->label == "Move to Other Pane");
+            CHECK(pal_move->keys.empty());
+        }
+    };
+
+    // Without split view: hidden.
+    f.select({"a.txt"});
+    check_visibility(false, false);
+
+    // Split view on the same folder: hidden.
+    f.browser.toggle_split();
+    REQUIRE(f.settle());
+    f.browser.switch_pane();
+    f.select({"a.txt"});
+    check_visibility(false, false);
+
+    // Different folder in the other pane: shown with a selection, hidden without one.
+    f.browser.open_in_other_pane(dest);
+    REQUIRE(f.settle());
+    check_visibility(true, true);
+    f.select({});
+    check_visibility(false, false);
+    f.select({"a.txt"});
+
+    // Other pane showing trash: hidden.
+    struct RestoreTrash {
+        nordend::fs::TrashSources saved = nordend::fs::trash_sources();
+        RestoreTrash() = default;
+        RestoreTrash(const RestoreTrash&) = delete;
+        RestoreTrash& operator=(const RestoreTrash&) = delete;
+        RestoreTrash(RestoreTrash&&) = delete;
+        RestoreTrash& operator=(RestoreTrash&&) = delete;
+
+        ~RestoreTrash() { nordend::fs::set_trash_sources(saved); }
+    } const restore_trash;
+
+    nordend::fs::set_trash_sources({.home = f.dir.path / "Trash", .tops = {}, .uid = ::geteuid()});
+    f.browser.open_in_other_pane(nordend::fs::trash_path());
+    REQUIRE(f.settle());
+    check_visibility(false, false);
+
+    // Other pane showing search results: hidden.
+    f.browser.open_in_other_pane(nordend::fs::search_path(f.photos, "txt"));
+    REQUIRE(f.settle());
+    check_visibility(false, false);
+
+    // Other pane showing an archive: hidden.
+    const fs::path archive = f.dir.path / "basic.zip";
+    fs::copy_file(fs::path{NORDEND_TEST_DATA} / "archive" / "basic.zip", archive);
+    f.browser.open_in_other_pane(archive);
+    REQUIRE(f.settle());
+    check_visibility(false, false);
+
+    // Destination folder is in the selection or under it: hidden.
+    f.select({"sub"});
+    f.browser.open_in_other_pane(f.photos / "sub");
+    REQUIRE(f.settle());
+    check_visibility(false, false);
+    f.browser.open_in_other_pane(f.photos / "sub" / "deep");
+    REQUIRE(f.settle());
+    check_visibility(false, false);
+    f.select({"a.txt", "sub"});
+    check_visibility(false, false);
+    f.select({"a.txt"});
+    check_visibility(true, true);
+
+    // Phone in the other pane hides both; phone in the active pane shows only Copy.
+    const fs::path phone = f.dir.path / "phone";
+    fs::create_directories(phone);
+    std::ofstream{phone / "IMG_0001.JPG"} << "jpg";
+    struct stat phone_info{};
+    REQUIRE(::stat(phone.c_str(), &phone_info) == 0);
+    const fs::path mountinfo = f.dir.path / "mountinfo";
+    std::ofstream{mountinfo} << std::format("1 0 {}:{} / {} rw - fuse.jmtpfs source rw\n",
+                                            major(phone_info.st_dev), minor(phone_info.st_dev),
+                                            fs::canonical(phone).string());
+    f.browser.set_mountinfo(mountinfo);
+    f.browser.open_in_other_pane(phone);
+    REQUIRE(f.settle());
+    check_visibility(false, false);
+
+    f.browser.switch_pane();
+    f.browser.open_in_other_pane(dest);
+    REQUIRE(f.settle());
+    f.select({"IMG_0001.JPG"});
+    check_visibility(true, false);
+
+    // Source in an archive: only Copy is shown.
+    f.browser.open(archive);
+    REQUIRE(f.settle());
+    REQUIRE(run_until(f.loop, [&f] { return f.folder() && !f.folder()->entries().empty(); }));
+    f.select({"a.txt"});
+    check_visibility(true, false);
+
+    // Source in the trash: neither is shown.
+    f.browser.open(f.photos);
+    REQUIRE(f.settle());
+    f.select({"b.txt"});
+    CHECK(f.press(key(XKB_KEY_Delete)));
+    REQUIRE(f.settle());
+    f.browser.open(nordend::fs::trash_path());
+    REQUIRE(f.settle());
+    REQUIRE(run_until(f.loop, [&f] { return f.folder() && !f.folder()->entries().empty(); }));
+    f.select({"b.txt"});
+    check_visibility(false, false);
+}
