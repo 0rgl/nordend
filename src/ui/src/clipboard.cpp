@@ -134,16 +134,7 @@ void Clipboard::read_drop(std::uint64_t drop, const std::string& type, Done done
 }
 
 int Clipboard::receive_drop(std::uint64_t drop, const std::string& type) {
-    wl_data_offer* const offer = dropped(drop);
-    std::array<int, 2> fds{-1, -1};
-    if (offer == nullptr || pipe2(fds.data(), O_CLOEXEC | O_NONBLOCK) != 0) {
-        return -1;
-    }
-    const auto [reader, writer] = fds;
-    wl_data_offer_receive(offer, type.c_str(), writer);
-    wl_display_flush(display_.native());
-    close(writer);
-    return reader;
+    return receive_offer(dropped(drop), type);
 }
 
 void Clipboard::finish_drop(std::uint64_t drop, bool taken) {
@@ -206,17 +197,27 @@ void Clipboard::read(const std::string& type, Done done) {
     read_offer(selection_, type, std::move(done));
 }
 
-void Clipboard::read_offer(wl_data_offer* offer, const std::string& type, Done done) {
+int Clipboard::receive(const std::string& type) { return receive_offer(selection_, type); }
+
+int Clipboard::receive_offer(wl_data_offer* offer, const std::string& type) {
     std::array<int, 2> fds{-1, -1};
     if (offer == nullptr || pipe2(fds.data(), O_CLOEXEC | O_NONBLOCK) != 0) {
+        return -1;
+    }
+    const auto [reader, writer] = fds;
+    wl_data_offer_receive(offer, type.c_str(), writer);
+    wl_display_flush(display_.native());
+    close(writer);
+    return reader;
+}
+
+void Clipboard::read_offer(wl_data_offer* offer, const std::string& type, Done done) {
+    const int fd = receive_offer(offer, type);
+    if (fd < 0) {
         loop_.post([done = std::move(done)] { done(std::nullopt); });
         return;
     }
-    wl_data_offer_receive(offer, type.c_str(), fds[1]);
-    wl_display_flush(display_.native());
-    close(fds[1]);
-    readers_.push_back(
-        {.fd = fds[0], .data = {}, .done = std::move(done), .source = 0, .timer = 0});
+    readers_.push_back({.fd = fd, .data = {}, .done = std::move(done), .source = 0, .timer = 0});
     const auto reader = std::prev(readers_.end());
     reader->source = loop_.add_fd(reader->fd, POLLIN, [this, reader](short /*revents*/) {
         std::array<char, 65536> buffer{};

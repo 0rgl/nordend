@@ -60,8 +60,8 @@ std::optional<fs::Saved> unmounted_drop(const std::filesystem::path& folder) {
                      .why = fs::unmounted_text(*missing)};
 }
 
-// Marks Nordend's drag out of an archive: its paths are not on disk, and the text it carries is
-// no content to save.
+// Marks Nordend's drag or copy out of an archive: its paths are not on disk, and the text it
+// carries is no content to save.
 constexpr std::string_view kArchiveDrag = "application/x-nordend-archive-drag";
 
 constexpr float kSplitGrab = 4.0F;
@@ -1347,6 +1347,8 @@ void Browser::take_entries(const Folder& folder, std::vector<std::string> names,
             formats.insert(formats.begin(),
                            {{std::string{kGnomeFiles}, gnome_copied_files(cut, paths)},
                             {std::string{kUriList}, uri_list(paths)}});
+        } else {
+            formats.emplace_back(std::string{kArchiveDrag}, std::string{});
         }
         if (cut) {
             formats.emplace_back(std::string{kKdeCut}, "1");
@@ -1428,14 +1430,14 @@ void Browser::paste() {
     if (!folder || refuse_writing(*folder)) {
         return;
     }
-    if (system_.owned && system_.types && system_.read && !system_.owned()) {
-        // Another program's: the files it offers, if any.
+    if (system_.owned && system_.types && (system_.read || system_.receive) && !system_.owned()) {
+        // Another program's: files first, else a picture or text saved as a file.
         const std::vector<std::string> types = system_.types();
         const auto has = [&types](std::string_view type) {
             return std::ranges::find(types, type) != types.end();
         };
         const bool gnome = has(kGnomeFiles);
-        if (gnome || has(kUriList)) {
+        if (system_.read && (gnome || has(kUriList))) {
             const std::uint64_t generation = system_.generation ? system_.generation() : 0;
             const auto read_files = [this, gnome, generation,
                                      destination = folder->path()](bool kde_cut) {
@@ -1474,6 +1476,12 @@ void Browser::paste() {
             } else {
                 read_files(false);
             }
+            return;
+        }
+        if (const std::optional<DropContent> content = drop_content(types);
+            content && system_.receive) {
+            save_content(folder->path(), system_.receive(content->type), content->kind,
+                         ContentSource::clipboard);
             return;
         }
         if (!types.empty()) {
@@ -1718,13 +1726,16 @@ fs::TransferId Browser::submit(fs::TransferRequest request, std::uint64_t batch,
 }
 
 bool Browser::can_paste() const {
-    if (system_.owned && system_.types && system_.read && !system_.owned()) {
+    if (system_.owned && system_.types && (system_.read || system_.receive) && !system_.owned()) {
         // The same choice as paste(): another program's offer, when there is one.
         const std::vector<std::string> types = system_.types();
         if (!types.empty()) {
-            return std::ranges::any_of(types, [](std::string_view type) {
-                return type == kGnomeFiles || type == kUriList;
-            });
+            if (system_.read && std::ranges::any_of(types, [](std::string_view type) {
+                    return type == kGnomeFiles || type == kUriList;
+                })) {
+                return true;
+            }
+            return system_.receive && drop_content(types).has_value();
         }
     }
     return !clipboard_.names.empty();
@@ -8373,7 +8384,8 @@ void Browser::move_drag() {
 }
 
 std::optional<Browser::DropContent> Browser::drop_content(const std::vector<std::string>& types) {
-    if (std::ranges::find(types, kArchiveDrag) != types.end()) {
+    if (std::ranges::find(types, kArchiveDrag) != types.end() ||
+        std::ranges::find(types, kPasswordHint) != types.end()) {
         return std::nullopt;
     }
     // Pictures as browsers offer them, the lossless first.
@@ -8431,22 +8443,41 @@ void Browser::drop_without_files(const ForeignDrop& drop, const std::optional<Dr
          dropped = Folder::PickClock::now()](const fs::Saved& saved) {
             if (*alive) {
                 --operations_;
-                drop_saved(folder, saved, dropped);
+                content_saved(folder, saved, dropped, ContentSource::drop);
             }
         });
 }
 
 void Browser::save_drop(const ForeignDrop& drop, const DropContent& content) {
     const int fd = dnd_.receive ? dnd_.receive(drop.number, content.type) : -1;
+    save_content(drop.folder, fd, content.kind, ContentSource::drop,
+                 [this, drop](bool saved) { end_drop(drop, saved); });
+}
+
+void Browser::save_content(const std::filesystem::path& folder, int fd, fs::Saving kind,
+                           ContentSource from, std::function<void(bool saved)> finish) {
     if (fd < 0) {
-        end_drop(drop, false);
-        show_message(core::tr("Nothing could be read from the drop"), false);
+        if (finish) {
+            finish(false);
+        }
+        show_message(from == ContentSource::clipboard
+                         ? core::tr("The clipboard could not be read")
+                         : core::tr("Nothing could be read from the drop"),
+                     false);
         return;
     }
     // Closed with the job, even one dropped before it ran.
     const auto source = std::make_shared<const OwnedFd>(fd);
     std::string stem;
-    if (content.kind == fs::Saving::image) {
+    if (from == ContentSource::clipboard) {
+        if (kind == fs::Saving::image) {
+            // TRANSLATORS: the name of a file made from a picture pasted from another program.
+            stem = fs::default_name(core::trc("file name", "Pasted image"), "Pasted image");
+        } else {
+            // TRANSLATORS: the name of a file made from text pasted from another program.
+            stem = fs::default_name(core::trc("file name", "Pasted text"), "Pasted text");
+        }
+    } else if (kind == fs::Saving::image) {
         // TRANSLATORS: the name of a file made from a picture dropped from another program.
         stem = fs::default_name(core::trc("file name", "Dropped image"), "Dropped image");
     } else {
@@ -8456,20 +8487,23 @@ void Browser::save_drop(const ForeignDrop& drop, const DropContent& content) {
     ++operations_;
     pool_.submit(
         core::Priority::visible,
-        [folder = drop.folder, source, stem = std::move(stem), kind = content.kind,
+        [folder, source, stem = std::move(stem), kind, limits = save_limits_,
          mountinfo = place_sources_.mountinfo](const core::CancelToken& token) {
             if (std::optional<fs::Saved> unmounted = unmounted_drop(folder)) {
                 return std::move(*unmounted);
             }
-            return fs::save_stream(folder, source->fd, stem, kind, token, {}, mountinfo);
+            return fs::save_stream(folder, source->fd, stem, kind, token, limits, mountinfo);
         },
-        [this, alive = alive_, drop, dropped = Folder::PickClock::now()](const fs::Saved& saved) {
+        [this, alive = alive_, folder, from, finish = std::move(finish),
+         started = Folder::PickClock::now()](const fs::Saved& saved) {
             if (!*alive) {
                 return;
             }
             --operations_;
-            end_drop(drop, saved.problem == fs::SaveProblem::none);
-            drop_saved(drop.folder, saved, dropped);
+            if (finish) {
+                finish(saved.problem == fs::SaveProblem::none);
+            }
+            content_saved(folder, saved, started, from);
         });
 }
 
@@ -8477,21 +8511,12 @@ void Browser::end_drop(const ForeignDrop& drop, bool saved) const {
     dnd_.finish(drop.number, saved && !drop.move);
 }
 
-void Browser::drop_saved(const std::filesystem::path& folder, const fs::Saved& saved,
-                         Folder::PickClock::time_point dropped) {
+void Browser::content_saved(const std::filesystem::path& folder, const fs::Saved& saved,
+                            Folder::PickClock::time_point started, ContentSource from) {
+    const bool clipboard = from == ContentSource::clipboard;
     switch (saved.problem) {
-        case fs::SaveProblem::none: {
-            const Tab& tab = tabs_.at(active_);
-            if (const std::shared_ptr<Folder> shown = folder_of(*tab.primary);
-                shown && shown->path() == folder) {
-                shown->select_arrived({saved.name}, dropped);
-            }
-            if (tab.secondary) {
-                if (const std::shared_ptr<Folder> shown = folder_of(*tab.secondary);
-                    shown && shown->path() == folder) {
-                    shown->select_arrived({saved.name}, dropped);
-                }
-            }
+        case fs::SaveProblem::none:
+            select_arrived_in_active_tab(folder, {saved.name}, started);
             // As a copy, of what the program had: Ctrl+Z trashes it, changed since or not.
             record({.kind = FileOperation::Kind::copy,
                     .items = {{.from = {}, .to = folder / saved.name}},
@@ -8499,32 +8524,44 @@ void Browser::drop_saved(const std::filesystem::path& folder, const fs::Saved& s
                    Purpose::user, false);
             recheck_results({folder / saved.name});
             return;
-        }
         case fs::SaveProblem::empty:
-            show_message(core::tr("Nothing could be read from the drop"), false);
+            show_message(clipboard ? core::tr("The clipboard could not be read")
+                                   : core::tr("Nothing could be read from the drop"),
+                         false);
             return;
-        case fs::SaveProblem::too_large:
+        case fs::SaveProblem::too_large: {
+            const std::size_t mib = save_limits_.max_bytes >> 20U;
+            show_message(clipboard ? core::trf("The clipboard holds more than {} MiB", mib)
+                                   : core::trf("The drop is larger than {} MiB", mib),
+                         true);
+            return;
+        }
+        case fs::SaveProblem::too_slow:
             show_message(
-                core::trf("The drop is larger than {} MiB", fs::SaveLimits{}.max_bytes >> 20U),
+                clipboard ? core::tr("The program offering the clipboard did not send it in time")
+                          : core::tr("The program dropping it did not send it in time"),
                 true);
             return;
-        case fs::SaveProblem::too_slow:
-            show_message(core::tr("The program dropping it did not send it in time"), true);
-            return;
         case fs::SaveProblem::not_a_picture:
-            show_message(core::tr("The dropped image is in a format Nordend does not know"), true);
+            show_message(clipboard
+                             ? core::tr("The clipboard image is in a format Nordend does not know")
+                             : core::tr("The dropped image is in a format Nordend does not know"),
+                         true);
             return;
         case fs::SaveProblem::not_mounted:
         case fs::SaveProblem::refused:
             show_message(saved.why, true);
             return;
-        case fs::SaveProblem::failed:
+        case fs::SaveProblem::failed: {
+            const std::string name =
+                folder.has_filename() ? folder.filename().string() : folder.string();
             show_message(
-                core::trf("Cannot save the drop in {}: {}",
-                          folder.has_filename() ? folder.filename().string() : folder.string(),
-                          saved.error.message()),
+                clipboard
+                    ? core::trf("Cannot save the clipboard in {}: {}", name, saved.error.message())
+                    : core::trf("Cannot save the drop in {}: {}", name, saved.error.message()),
                 true);
             return;
+        }
     }
 }
 

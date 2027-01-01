@@ -1,12 +1,19 @@
 #include <algorithm>
+#include <array>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <sys/stat.h>
+#include <thread>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 #include <xkbcommon/xkbcommon-keysyms.h>
@@ -14,9 +21,12 @@
 #include <doctest/doctest.h>
 
 #include "nordend/core/event_loop.hpp"
+#include "nordend/core/file.hpp"
 #include "nordend/core/worker_pool.hpp"
+#include "nordend/fs/archive_folder.hpp"
 #include "nordend/fs/directory_watcher.hpp"
 #include "nordend/fs/mime.hpp"
+#include "nordend/fs/trash.hpp"
 #include "nordend/thumbs/cache.hpp"
 #include "nordend/views/browser.hpp"
 #include "nordend/views/file_clipboard.hpp"
@@ -77,6 +87,8 @@ struct FakeClipboard {
     bool ours{false};
     int cleared{0};
     std::uint64_t generation{0};  // other contents: one more
+    std::vector<std::string> received;
+    std::function<int(const std::string& type)> on_receive;
 
     SystemClipboard port() {
         return {.offer =
@@ -113,6 +125,27 @@ struct FakeClipboard {
                         }
                         // Later, as a pipe would answer.
                         loop->post([done = std::move(done), data] { done(data); });
+                    },
+                .receive =
+                    [this](const std::string& type) {
+                        received.push_back(type);
+                        if (on_receive) {
+                            return on_receive(type);
+                        }
+                        for (const auto& [offered, bytes] : formats) {
+                            if (offered == type) {
+                                std::array<int, 2> fds{-1, -1};
+                                REQUIRE(pipe2(fds.data(), O_CLOEXEC | O_NONBLOCK) == 0);
+                                const auto [reader, writer] = fds;
+                                if (!bytes.empty()) {
+                                    CHECK(write(writer, bytes.data(), bytes.size()) ==
+                                          static_cast<ssize_t>(bytes.size()));
+                                }
+                                close(writer);
+                                return reader;
+                            }
+                        }
+                        return -1;
                     }};
     }
 
@@ -137,14 +170,20 @@ struct FakeClipboard {
 struct Fixture {
     TempDir dir;
     fs::path root = dir.path / "root";
+    fs::path trash = dir.path / "Trash";
     EventLoop loop;
     nordend::core::WorkerPool pool{loop, 2};
     nordend::fs::DirectoryWatcher watcher{loop};
     Browser browser{loop,    pool,
                     watcher, nordend::fs::MimeDatabase::load(),
                     [] {},   [](nordend::ui::CursorShape /*shape*/) {}};
-    FakeClipboard clipboard{
-        .loop = &loop, .formats = {}, .ours = false, .cleared = 0, .generation = 0};
+    FakeClipboard clipboard{.loop = &loop,
+                            .formats = {},
+                            .ours = false,
+                            .cleared = 0,
+                            .generation = 0,
+                            .received = {},
+                            .on_receive = {}};
 
     Fixture() {
         fs::create_directories(root / "photos");
@@ -154,6 +193,7 @@ struct Fixture {
              {"photos/P1.ORF", "photos/P1.ORF.xmp", "photos/P2.ORF", "other/note.txt"}) {
             std::ofstream{root / name} << name;
         }
+        browser.set_home_trash(trash);
         browser.set_system_clipboard(clipboard.port());
     }
 
@@ -238,7 +278,7 @@ TEST_CASE("clipboard: Ctrl+C and Ctrl+X offer the files to other programs") {
     f.show(f.root / "photos", "P2.ORF");
     CHECK(f.press(key(XKB_KEY_x, {.ctrl = true})));
     CHECK_FALSE(f.browser.cut_marks().names.empty());
-    f.clipboard.copy_from_elsewhere({{"text/plain", "hello"}});
+    f.clipboard.copy_from_elsewhere({{"application/x-moz-custom-clipdata", "opaque"}});
     f.browser.clipboard_lost();
     CHECK(f.browser.cut_marks().names.empty());
     f.show(f.root / "album", "");
@@ -343,8 +383,20 @@ TEST_CASE("clipboard: the menu's Paste can be chosen when Ctrl+V would paste") {
     f.browser.open_menu(10, 10, false);
     CHECK(paste_enabled());
 
-    // Text, not files: Ctrl+V has nothing to paste.
+    // Picture or text from another program: Ctrl+V saves it as a file.
     f.clipboard.copy_from_elsewhere({{"text/plain", "words"}});
+    f.browser.open_menu(10, 10, false);
+    CHECK(paste_enabled());
+    f.clipboard.copy_from_elsewhere({{"image/png", "png"}});
+    f.browser.open_menu(10, 10, false);
+    CHECK(paste_enabled());
+
+    // Marked as a password, or an unknown type: Ctrl+V refuses it.
+    f.clipboard.copy_from_elsewhere(
+        {{"text/plain", "secret"}, {std::string{views::kPasswordHint}, "secret"}});
+    f.browser.open_menu(10, 10, false);
+    CHECK_FALSE(paste_enabled());
+    f.clipboard.copy_from_elsewhere({{"application/x-moz-custom-clipdata", "opaque"}});
     f.browser.open_menu(10, 10, false);
     CHECK_FALSE(paste_enabled());
 
@@ -510,4 +562,302 @@ TEST_CASE("clipboard: a new folder's name made from the save bar takes Ctrl+V, n
     CHECK(f.browser.name_editor().field().text() == "Trip");
     CHECK(f.browser.pick_bar().name() == "caffè.jpg");
     CHECK(f.press(key(XKB_KEY_Escape)));
+}
+
+TEST_CASE("clipboard: Ctrl+V saves a picture as a file, numbers taken names, and Ctrl+Z trashes") {
+    Fixture f;
+    f.show(f.root / "album", "");
+    const std::string png = std::string{"\x89PNG\r\n\x1a\n\0\0\0\rIHDR", 16} + "pixels";
+    f.clipboard.copy_from_elsewhere({{"image/jpeg", "jpeg"}, {"image/png", png}});
+    CHECK(f.press(key(XKB_KEY_v, {.ctrl = true})));
+    REQUIRE(f.settle());
+    CHECK(f.clipboard.received == Names{"image/png"});  // lossless first
+    CHECK(listing(f.root / "album") == Names{"Pasted image.png"});
+    CHECK(nordend::core::read_text_file(f.root / "album" / "Pasted image.png").text == png);
+    REQUIRE(run_until(f.loop, [&] {
+        return f.browser.details().folder()->selected_names() == Names{"Pasted image.png"};
+    }));
+
+    // Taken name: numbered, and Ctrl+Z moves it to the trash.
+    CHECK(f.press(key(XKB_KEY_v, {.ctrl = true})));
+    REQUIRE(f.settle());
+    CHECK(listing(f.root / "album") == Names{"Pasted image 2.png", "Pasted image.png"});
+    CHECK(f.press(key(XKB_KEY_z, {.ctrl = true})));
+    REQUIRE(f.settle());
+    CHECK(listing(f.root / "album") == Names{"Pasted image.png"});
+    CHECK(listing(f.trash / "files") == Names{"Pasted image 2.png"});
+
+    // Bytes that are not a known picture are not kept.
+    f.clipboard.copy_from_elsewhere({{"image/png", "<svg xmlns=\"http://www.w3.org/2000/svg\"/>"}});
+    CHECK(f.press(key(XKB_KEY_v, {.ctrl = true})));
+    REQUIRE(f.settle());
+    CHECK(f.browser.status_bar().message() ==
+          "The clipboard image is in a format Nordend does not know");
+    CHECK(listing(f.root / "album") == Names{"Pasted image.png"});
+}
+
+TEST_CASE("clipboard: Ctrl+V saves text as a file; files win over a picture") {
+    Fixture f;
+    f.show(f.root / "album", "");
+    const std::string text = "zażółć gęślą jaźń\n";
+    f.clipboard.copy_from_elsewhere(
+        {{"text/html", "<p>x</p>"}, {std::string{views::kText}, text}, {"text/plain", "fallback"}});
+    CHECK(f.press(key(XKB_KEY_v, {.ctrl = true})));
+    REQUIRE(f.settle());
+    CHECK(f.clipboard.received == Names{std::string{views::kText}});
+    CHECK(listing(f.root / "album") == Names{"Pasted text.txt"});
+    CHECK(nordend::core::read_text_file(f.root / "album" / "Pasted text.txt").text == text);
+    REQUIRE(run_until(f.loop, [&] {
+        return f.browser.details().folder()->selected_names() == Names{"Pasted text.txt"};
+    }));
+
+    // Taken name: numbered, and Ctrl+Z trashes it.
+    CHECK(f.press(key(XKB_KEY_v, {.ctrl = true})));
+    REQUIRE(f.settle());
+    CHECK(listing(f.root / "album") == Names{"Pasted text 2.txt", "Pasted text.txt"});
+    CHECK(f.press(key(XKB_KEY_z, {.ctrl = true})));
+    REQUIRE(f.settle());
+    CHECK(listing(f.root / "album") == Names{"Pasted text.txt"});
+    CHECK(listing(f.trash / "files") == Names{"Pasted text 2.txt"});
+
+    // Files alongside a picture: the files win, the picture is never requested.
+    const fs::path p2 = f.root / "photos" / "P2.ORF";
+    const std::string png = std::string{"\x89PNG\r\n\x1a\n\0\0\0\rIHDR", 16} + "pixels";
+    f.clipboard.received.clear();
+    f.clipboard.copy_from_elsewhere(
+        {{std::string{views::kUriList}, views::uri_list(Paths{p2})}, {"image/png", png}});
+    CHECK(f.press(key(XKB_KEY_v, {.ctrl = true})));
+    REQUIRE(f.settle());
+    CHECK(f.clipboard.received.empty());
+    CHECK(listing(f.root / "album") == Names{"P2.ORF", "Pasted text.txt"});
+}
+
+TEST_CASE("clipboard: text marked as a password is never saved to disk") {
+    Fixture f;
+    f.show(f.root / "album", "");
+    f.clipboard.copy_from_elsewhere({{std::string{views::kText}, "hunter2"},
+                                     {"text/plain", "hunter2"},
+                                     {std::string{views::kPasswordHint}, "secret"}});
+    CHECK(f.press(key(XKB_KEY_v, {.ctrl = true})));
+    REQUIRE(f.settle());
+    CHECK(f.clipboard.received.empty());
+    CHECK(listing(f.root / "album").empty());
+
+    // An active text field (Ctrl+L) still pastes into the field, never as a file.
+    CHECK(f.press(key(XKB_KEY_l, {.ctrl = true})));
+    REQUIRE(f.browser.path_entry().active());
+    CHECK(f.press(key(XKB_KEY_v, {.ctrl = true})));
+    REQUIRE(f.settle());
+    CHECK(f.browser.path_entry().field().text() == "hunter2");
+    CHECK(listing(f.root / "album").empty());
+    CHECK(f.press(key(XKB_KEY_Escape)));
+}
+
+TEST_CASE(
+    "clipboard: copying from an archive does not paste its paths as a file in another window") {
+    nordend::fs::forget_archive_trees();
+    Fixture f;
+    const fs::path archive = f.root / "basic.zip";
+    fs::copy_file(fs::path{NORDEND_TEST_DATA} / "archive" / "basic.zip", archive);
+    f.browser.go_to(archive, "a.txt");
+    REQUIRE(f.settle());
+    CHECK(f.press(key(XKB_KEY_c, {.ctrl = true})));
+    REQUIRE(f.clipboard.ours);
+    const std::string offered_path = f.clipboard.data(views::kText);
+    CHECK(offered_path == (archive / "a.txt").string());
+    CHECK(f.clipboard.data(views::kUriList).empty());
+
+    // Another window sees the same offer as foreign: Paste is disabled and Ctrl+V saves nothing.
+    const std::vector<SystemClipboard::Format> archive_offer = f.clipboard.formats;
+    f.clipboard.copy_from_elsewhere(archive_offer);
+    f.browser.clipboard_lost();
+    f.show(f.root / "album", "");
+    f.browser.open_menu(10, 10, false);
+    const std::vector<MenuItem>& items = f.browser.context_menu().items();
+    const auto paste_item = std::ranges::find(items, std::string{"paste"}, &MenuItem::id);
+    REQUIRE(paste_item != items.end());
+    CHECK_FALSE(paste_item->enabled);
+    f.browser.context_menu().close();
+
+    CHECK(f.press(key(XKB_KEY_v, {.ctrl = true})));
+    REQUIRE(f.settle());
+    CHECK(f.clipboard.received.empty());
+    CHECK(f.browser.status_bar().message() == "The clipboard holds no files");
+    CHECK(listing(f.root / "album").empty());
+
+    // Ctrl+L still pastes the offered path into the text field.
+    CHECK(f.press(key(XKB_KEY_l, {.ctrl = true})));
+    REQUIRE(f.browser.path_entry().active());
+    CHECK(f.press(key(XKB_KEY_v, {.ctrl = true})));
+    REQUIRE(f.settle());
+    CHECK(f.browser.path_entry().field().text() == offered_path);
+    CHECK(listing(f.root / "album").empty());
+    CHECK(f.press(key(XKB_KEY_Escape)));
+}
+
+TEST_CASE("clipboard: empty, unreadable, oversized and read-only pastes leave nothing behind") {
+    Fixture f;
+    f.show(f.root / "album", "");
+
+    // Empty stream.
+    f.clipboard.copy_from_elsewhere({{"text/plain", ""}});
+    CHECK(f.press(key(XKB_KEY_v, {.ctrl = true})));
+    REQUIRE(f.settle());
+    CHECK(f.browser.status_bar().message() == "The clipboard could not be read");
+    CHECK(listing(f.root / "album").empty());
+
+    // Unreadable pipe (-1).
+    f.clipboard.on_receive = [](const std::string& /*type*/) { return -1; };
+    f.clipboard.copy_from_elsewhere({{"text/plain", "hello"}});
+    CHECK(f.press(key(XKB_KEY_v, {.ctrl = true})));
+    REQUIRE(f.settle());
+    CHECK(f.browser.status_bar().message() == "The clipboard could not be read");
+    CHECK(listing(f.root / "album").empty());
+    f.clipboard.on_receive = {};
+
+    // Larger than the limit: stream past 1 MiB from a writer thread so pipe capacity never matters.
+    constexpr std::size_t kOneMib = std::size_t{1} << 20U;
+    f.browser.set_save_limits({.max_bytes = kOneMib, .time = 10s});
+    std::jthread writer_thread;
+    f.clipboard.on_receive = [&writer_thread](const std::string& /*type*/) {
+        std::array<int, 2> fds{-1, -1};
+        REQUIRE(pipe2(fds.data(), O_CLOEXEC) == 0);
+        const auto [reader, writer] = fds;
+        REQUIRE(fcntl(reader, F_SETFL, O_NONBLOCK) == 0);
+        writer_thread = std::jthread{[writer] {
+            std::array<char, 65536> chunk{};
+            chunk.fill('x');
+            std::size_t left = kOneMib + 1;
+            while (left > 0) {
+                const std::size_t n = std::min(left, chunk.size());
+                const ssize_t put = write(writer, chunk.data(), n);
+                if (put < 0) {
+                    if (errno == EINTR) {
+                        continue;
+                    }
+                    break;
+                }
+                left -= static_cast<std::size_t>(put);
+            }
+            close(writer);
+        }};
+        return reader;
+    };
+    f.clipboard.copy_from_elsewhere({{"text/plain", "oversized"}});
+    CHECK(f.press(key(XKB_KEY_v, {.ctrl = true})));
+    REQUIRE(f.settle());
+    if (writer_thread.joinable()) {
+        writer_thread.join();
+    }
+    f.clipboard.on_receive = {};
+    CHECK(f.browser.status_bar().message() == "The clipboard holds more than 1 MiB");
+    CHECK(listing(f.root / "album").empty());
+
+    // Trash refuses pasting.
+    f.browser.open(nordend::fs::trash_path());
+    REQUIRE(f.settle());
+    f.clipboard.received.clear();
+    f.clipboard.copy_from_elsewhere({{"text/plain", "hello"}});
+    CHECK(f.press(key(XKB_KEY_v, {.ctrl = true})));
+    REQUIRE(f.settle());
+    CHECK(f.clipboard.received.empty());
+
+    // Read-only folder reports the error and leaves nothing behind.
+    if (::geteuid() != 0) {
+        const fs::path locked = f.root / "locked";
+        fs::create_directories(locked);
+        REQUIRE(::chmod(locked.c_str(), 0555) == 0);
+        f.show(locked, "");
+        f.clipboard.copy_from_elsewhere({{"text/plain", "hello"}});
+        CHECK(f.press(key(XKB_KEY_v, {.ctrl = true})));
+        REQUIRE(f.settle());
+        CHECK(f.browser.status_bar().message().starts_with("Cannot save the clipboard in locked:"));
+        CHECK(listing(locked).empty());
+        CHECK(::chmod(locked.c_str(), 0755) == 0);
+    }
+}
+
+TEST_CASE("clipboard: changing folder, closing a tab or closing the window mid-paste stays safe") {
+    const auto open_pipe = [](int& writer_out) {
+        std::array<int, 2> fds{-1, -1};
+        REQUIRE(pipe2(fds.data(), O_CLOEXEC | O_NONBLOCK) == 0);
+        const auto [reader, writer] = fds;
+        writer_out = writer;
+        return reader;
+    };
+    const auto finish_pipe = [](int& writer, std::string_view bytes) {
+        REQUIRE(writer >= 0);
+        CHECK(write(writer, bytes.data(), bytes.size()) == static_cast<ssize_t>(bytes.size()));
+        close(std::exchange(writer, -1));
+    };
+
+    SUBCASE("folder changed while saving") {
+        Fixture f;
+        f.show(f.root / "album", "");
+        int writer = -1;
+        f.clipboard.on_receive = [&](const std::string& /*type*/) { return open_pipe(writer); };
+        f.clipboard.copy_from_elsewhere({{"text/plain", "ignored"}});
+        CHECK(f.press(key(XKB_KEY_v, {.ctrl = true})));
+        REQUIRE(writer >= 0);
+        f.browser.open(f.root / "other");
+        REQUIRE(run_until(
+            f.loop, [&] { return f.browser.details().folder()->path() == f.root / "other"; }));
+        finish_pipe(writer, "kept in album");
+        REQUIRE(f.settle());
+        CHECK(nordend::core::read_text_file(f.root / "album" / "Pasted text.txt").text ==
+              "kept in album");
+        CHECK(listing(f.root / "other") == Names{"note.txt"});
+    }
+
+    SUBCASE("tab closed while saving") {
+        Fixture f;
+        f.show(f.root / "other", "");
+        f.browser.new_tab();
+        f.show(f.root / "album", "");
+        REQUIRE(f.browser.tab_count() == 2);
+        int writer = -1;
+        f.clipboard.on_receive = [&](const std::string& /*type*/) { return open_pipe(writer); };
+        f.clipboard.copy_from_elsewhere({{"text/plain", "ignored"}});
+        CHECK(f.press(key(XKB_KEY_v, {.ctrl = true})));
+        REQUIRE(writer >= 0);
+        CHECK(f.press(key(XKB_KEY_w, {.ctrl = true})));
+        REQUIRE(f.browser.tab_count() == 1);
+        finish_pipe(writer, "kept after tab close");
+        REQUIRE(f.settle());
+        CHECK(nordend::core::read_text_file(f.root / "album" / "Pasted text.txt").text ==
+              "kept after tab close");
+    }
+
+    SUBCASE("window closed while saving") {
+        const TempDir dir;
+        const fs::path album = dir.path / "album";
+        fs::create_directories(album);
+        EventLoop loop;
+        nordend::core::WorkerPool pool{loop, 2};
+        nordend::fs::DirectoryWatcher watcher{loop};
+        int writer = -1;
+        FakeClipboard clipboard{
+            .loop = &loop,
+            .formats = {},
+            .ours = false,
+            .cleared = 0,
+            .generation = 0,
+            .received = {},
+            .on_receive = [&](const std::string& /*type*/) { return open_pipe(writer); }};
+        clipboard.copy_from_elsewhere({{"text/plain", "ignored"}});
+        auto browser = std::make_unique<Browser>(
+            loop, pool, watcher, nordend::fs::MimeDatabase::load(), [] {},
+            [](nordend::ui::CursorShape /*shape*/) {});
+        browser->set_system_clipboard(clipboard.port());
+        browser->open(album);
+        browser->set_mode(Browser::Mode::details);
+        REQUIRE(run_until(loop, [&] { return !browser->loading(); }));
+        CHECK(browser->key(key(XKB_KEY_v, {.ctrl = true}), Browser::Clock::now()));
+        REQUIRE(writer >= 0);
+        browser.reset();
+        finish_pipe(writer, "kept after window close");
+        REQUIRE(run_until(loop, [&] { return fs::exists(album / "Pasted text.txt"); }));
+        CHECK(nordend::core::read_text_file(album / "Pasted text.txt").text ==
+              "kept after window close");
+    }
 }

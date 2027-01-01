@@ -80,6 +80,10 @@ public:
     // program failed, or after kReadTimeout. Never at once: on a later iteration of the loop.
     void read(const std::string& type, Done done);
 
+    // A non-blocking pipe the program writes type into, the caller's to read (on a worker) and
+    // close; -1 when there is none.
+    [[nodiscard]] int receive(const std::string& type);
+
     // Nordend's offer was replaced: another program copied something (or Nordend did again).
     void set_lost_handler(std::function<void()> lost) { lost_ = std::move(lost); }
 
@@ -170,6 +174,8 @@ private:
 
     // Reads type from offer into done (the clipboard's, or a drop's).
     void read_offer(wl_data_offer* offer, const std::string& type, Done done);
+    // A non-blocking pipe offer writes type into; -1 when offer is null or pipe2 fails.
+    [[nodiscard]] int receive_offer(wl_data_offer* offer, const std::string& type);
     // The drag over the window, or the one just dropped.
     [[nodiscard]] const Offer* drop_offer() const;
     [[nodiscard]] wl_data_offer* dropped(std::uint64_t drop) const;
