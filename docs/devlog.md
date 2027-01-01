@@ -4,6 +4,19 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2027-01-01 — Pictures and text from the clipboard
+
+**Done**
+- Ctrl+V and the menu's Paste save a picture or text copied in another program as a new file. They
+  used to say that the clipboard holds no files. The worker that saves drops reads the clipboard's
+  pipe too, with the same size and time limits and the same check of a picture's bytes.
+- A clipboard marked with `x-kde-passwordManagerHint` is refused without reading it, and so is such
+  a drop, so the password is not written to disk.
+- Files copied out of an archive carry the mark that drags out of one already had. Without it,
+  another window would have saved their paths as "Pasted text.txt".
+
+---
+
 ## 2027-01-01 — Digits on AZERTY and the keypad without Num Lock
 
 **Done**
