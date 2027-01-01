@@ -1223,6 +1223,7 @@ int main(int argc, char** argv) {
                         [&](const std::string& type, views::SystemClipboard::Done done) {
                             clipboard.read(type, std::move(done));
                         },
+                    .receive = [&](const std::string& type) { return clipboard.receive(type); },
                 });
                 clipboard.set_lost_handler([&] { columns->clipboard_lost(); });
                 // Drag and drop (ROADMAP 7.1) on the same wl_data_device.

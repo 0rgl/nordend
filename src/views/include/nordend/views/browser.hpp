@@ -640,12 +640,14 @@ public:
     void copy_path();
 
     // Ctrl+V: copies or moves what was taken into the folder shown; when another program holds
-    // the clipboard, the files it offers (x-special/gnome-copied-files, else text/uri-list).
+    // the clipboard, the files it offers, else a picture or text saved as a file.
     void paste();
 
     // The system clipboard: Ctrl+C and Ctrl+X offer the files there too, Ctrl+V reads it, and
     // Ctrl+V in a name's field pastes its text.
     void set_system_clipboard(SystemClipboard clipboard) { system_ = std::move(clipboard); }
+
+    void set_save_limits(fs::SaveLimits limits) noexcept { save_limits_ = limits; }  // tests
 
     // Another program took the clipboard: what Ctrl+C or Ctrl+X took is forgotten.
     void clipboard_lost();
@@ -1198,10 +1200,12 @@ private:
         bool move{false};
     };
 
-    // A picture first, else text; nullopt for neither, or for Nordend's own drag out of an
-    // archive (its paths as text) seen by another window.
+    // A picture first, else text; nullopt for neither, for a password manager's secret, or for
+    // Nordend's own drag or copy out of an archive (its paths as text) seen by another window.
     [[nodiscard]] static std::optional<DropContent> drop_content(
         const std::vector<std::string>& types);
+
+    enum class ContentSource : std::uint8_t { drop, clipboard };
 
     struct Carried {
         bool files{false};
@@ -1215,12 +1219,16 @@ private:
                             const std::vector<std::string>& web, std::size_t refused);
     // Saves the drop's content as a new file, on a worker; then the drop is done.
     void save_drop(const ForeignDrop& drop, const DropContent& content);
+    // Saves a picture or text from a drop or the clipboard on a worker; closes fd.
+    void save_content(const std::filesystem::path& folder, int fd, fs::Saving kind,
+                      ContentSource from, std::function<void(bool saved)> finish = {});
     // Done with a drop: a move is never finished as taken, so the source keeps its files until
     // Nordend moves them itself.
     void end_drop(const ForeignDrop& drop, bool saved) const;
-    // A file saved from a drop: selected when its folder is shown, trashed by Ctrl+Z; or why not.
-    void drop_saved(const std::filesystem::path& folder, const fs::Saved& saved,
-                    Folder::PickClock::time_point dropped);
+    // A file saved from a drop or the clipboard: selected when its folder is shown, trashed by
+    // Ctrl+Z; or why not.
+    void content_saved(const std::filesystem::path& folder, const fs::Saved& saved,
+                       Folder::PickClock::time_point started, ContentSource from);
     // Alt held at a drop of Nordend's own drag: a menu at the drop point asks whether to move,
     // copy or link paths into folder.
     void drop_menu(const std::filesystem::path& folder, std::vector<std::filesystem::path> paths,
@@ -1327,7 +1335,8 @@ private:
                     Folder::PickClock::time_point submitted);
     void restore_done(const fs::TransferResult& result);
     void swap_done(const fs::TransferResult& result);
-    // Ctrl+V has something to paste: what was taken here, or another window's or program's files.
+    // Ctrl+V has something to paste: what was taken here, or another program's files, picture
+    // or text.
     [[nodiscard]] bool can_paste() const;
     // Pastes files read from the system clipboard (at generation) into destination.
     void paste_files(const std::filesystem::path& destination, const ClipboardFiles& files,
@@ -1780,6 +1789,7 @@ private:
 
     Clipboard clipboard_;
     SystemClipboard system_;
+    fs::SaveLimits save_limits_;
 
     DragAndDrop dnd_;
     Devices devices_;

@@ -20,6 +20,7 @@ namespace nordend::views {
 inline constexpr std::string_view kGnomeFiles = "x-special/gnome-copied-files";
 inline constexpr std::string_view kUriList = "text/uri-list";
 inline constexpr std::string_view kKdeCut = "application/x-kde-cutselection";
+inline constexpr std::string_view kPasswordHint = "x-kde-passwordManagerHint";
 inline constexpr std::string_view kText = "text/plain;charset=utf-8";
 // Text as other programs may offer it, preferred first.
 inline constexpr std::array<std::string_view, 4> kTextTypes{kText, "UTF8_STRING", "text/plain",
@@ -72,6 +73,10 @@ struct SystemClipboard {
     std::function<std::vector<std::string>()> types;
     // Reads one type; done gets nullopt when that failed. Later, on the loop thread.
     std::function<void(std::string type, Done done)> read;
+    // A non-blocking pipe the program writes type into, the caller's to read (on a worker) and
+    // close; -1 when there is none.
+    std::function<int(std::string type)>
+        receive{};  // NOLINT(readability-redundant-member-init): GCC wants one
 };
 
 }  // namespace nordend::views
