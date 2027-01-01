@@ -7,6 +7,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <sys/stat.h>
 #include <vector>
 
 #include "nordend/core/worker_pool.hpp"
@@ -286,6 +287,8 @@ struct TransferCallbacks {
 //   first looked at ("changed while being copied").
 // - Between file systems a source is deleted only after its copy is complete and flushed to disk
 //   (fsync), and a folder only if all of it arrived.
+// - Moving off a share (nfs, nfs4, cifs, smb3, fuse.sshfs) renames each original to a hidden name
+//   first, checks it again without ctime, and puts it back (numbered if taken) if it changed.
 // - A regular file takes its darktable sidecars along (sidecars_of), named after its new name;
 //   a conflict on any of them is a conflict on the file. Loose files are copied by the same
 //   threads, each with its sidecars (only once it arrived), while the next ones are looked at
@@ -340,6 +343,12 @@ struct SourceItems {
 // For tests: whether a file system with statfs f_type magic and mountinfo type mount_type is
 // synced whole at the end of a copy (FAT, exFAT, NTFS, and local block FUSE such as ntfs-3g).
 [[nodiscard]] bool synced_whole_type(std::uint64_t magic, std::string_view mount_type) noexcept;
+
+// For tests: finishes removing a moved file set aside under hidden in dir — unlinks it if it
+// still matches seen (without ctime), otherwise restores it under name (or a numbered name) and
+// returns the error text (empty on success).
+[[nodiscard]] std::string finish_aside(int dir, const std::string& name, const std::string& hidden,
+                                       const struct stat& seen);
 
 // True when a phone or camera reported 0 B or 4 294 967 295 B (UINT32_MAX), which MTP/PTP
 // devices often report instead of a file's real size.

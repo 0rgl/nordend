@@ -1165,7 +1165,8 @@ std::error_code place_new_at_without_noreplace(int from_dir, const char* from, i
         // EIO from some servers): the check and rename below.
     }
     // Another program could still slip an entry in between; there is no better way there.
-    if (fstatat(to_dir, to, &info, AT_SYMLINK_NOFOLLOW) == 0) {
+    struct statx existing{};
+    if (statx(to_dir, to, AT_SYMLINK_NOFOLLOW | AT_STATX_FORCE_SYNC, 0, &existing) == 0) {
         return std::make_error_code(std::errc::file_exists);
     }
     if (errno != ENOENT) {

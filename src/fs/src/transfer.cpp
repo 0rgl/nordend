@@ -20,6 +20,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <ranges>
 #include <set>
 #include <span>
@@ -644,6 +645,87 @@ std::string numbered(const std::string& name, bool folder, int number) {
     return std::format("{} {}{}", name.substr(0, start), number, name.substr(start));
 }
 
+bool is_share_mount(std::string_view mount_type) noexcept {
+    constexpr std::array<std::string_view, 5> types{"nfs", "nfs4", "cifs", "smb3", "fuse.sshfs"};
+    return std::ranges::contains(types, mount_type);
+}
+
+std::error_code rename_new_at(int dir, const char* from, const char* to) {
+    if (renameat2(dir, from, dir, to, RENAME_NOREPLACE) == 0) {
+        return {};
+    }
+    if (!no_rename_noreplace(errno)) {
+        return last_error();
+    }
+    struct stat existing{};
+    if (fstatat(dir, to, &existing, AT_SYMLINK_NOFOLLOW) == 0) {
+        return std::make_error_code(std::errc::file_exists);
+    }
+    if (errno != ENOENT) {
+        return last_error();
+    }
+    return renameat(dir, from, dir, to) == 0 ? std::error_code{} : last_error();
+}
+
+bool same_aside(const struct stat& seen, const struct stat& now) noexcept {
+    return now.st_dev == seen.st_dev && now.st_ino == seen.st_ino &&
+           (now.st_mode & S_IFMT) == (seen.st_mode & S_IFMT) && now.st_size == seen.st_size &&
+           now.st_mtim.tv_sec == seen.st_mtim.tv_sec && now.st_mtim.tv_nsec == seen.st_mtim.tv_nsec;
+}
+
+bool rename_rejected(const std::error_code& code) noexcept {
+    return code == std::errc::permission_denied || code == std::errc::operation_not_permitted ||
+           code == std::errc::invalid_argument || code == std::errc::operation_not_supported ||
+           code == std::errc::function_not_supported;
+}
+
+std::string stranded_error(std::string_view problem, std::string_view hidden,
+                           std::string_view name) {
+    return core::trf("{}; {}", problem,
+                     core::trf("“{}” could not be named “{}” again", hidden, name));
+}
+
+std::string remove_aside(int dir, const std::string& name, const struct stat& seen) {
+    std::random_device random;
+    std::string hidden;
+    std::error_code failed;
+    for (int attempt = 0; attempt < 16; ++attempt) {
+        hidden = hidden_name(random);
+        failed = rename_new_at(dir, name.c_str(), hidden.c_str());
+        if (!failed) {
+            return finish_aside(dir, name, hidden, seen);
+        }
+        if (failed != std::errc::file_exists) {
+            break;
+        }
+    }
+    if (failed == std::errc::file_exists) {
+        return failed.message();
+    }
+    // The server may have performed the rename and lost the reply.
+    if (fresh_status_of(dir, hidden.c_str())) {
+        return finish_aside(dir, name, hidden, seen);
+    }
+    const std::error_code probe = last_error();
+    bool unlink_direct = rename_rejected(failed);
+    if (failed == std::errc::no_such_file_or_directory) {
+        if (probe != std::errc::no_such_file_or_directory) {
+            return probe.message();
+        }
+        if (!fresh_status_of(dir, name.c_str())) {
+            return errno == ENOENT ? std::string{} : last_error().message();
+        }
+        unlink_direct = true;
+    }
+    if (unlink_direct) {
+        return unlinkat(dir, name.c_str(), 0) == 0 || errno == ENOENT ? std::string{}
+                                                                      : last_error().message();
+    }
+    return probe == std::errc::no_such_file_or_directory
+               ? failed.message()
+               : stranded_error(failed.message(), hidden, name);
+}
+
 // Numbers free for a photo but not for its sidecars, before those are numbered on their own.
 constexpr int kMostTogether = 100;
 
@@ -939,17 +1021,23 @@ private:
     // A move's source is no longer as info has it, and the error is written. One that is gone
     // has not changed: the copy is all there is of it.
     bool changed(const std::filesystem::path& source, const struct stat& info,
-                 const std::string& where) {
+                 const std::string& where, std::optional<struct stat>* seen = nullptr) {
         const std::optional<struct stat> now = fresh_status_of(AT_FDCWD, source.c_str());
         if (!now) {
             const std::error_code why = last_error();
             if (why == std::errc::no_such_file_or_directory) {
+                if (seen != nullptr) {
+                    seen->reset();
+                }
                 return false;
             }
             error(where, why);
             return true;
         }
         if (same_inode(*now, info) && Arrived{{}, info}.same(*now)) {
+            if (seen != nullptr) {
+                *seen = *now;
+            }
             return false;
         }
         error(where, core::tr("changed while being copied"));
@@ -984,11 +1072,29 @@ private:
                          const std::filesystem::path& target, const std::string& where,
                          const KeptFile* undone) {
         sync_directory(target.parent_path());
-        if (changed(source, info, where)) {
+        std::optional<struct stat> seen;
+        if (changed(source, info, where, &seen)) {
             return;
         }
         if (undone != nullptr) {
             bring_back(*undone, where, true);
+        } else if (!seen) {
+            return;  // already gone: not an error
+        } else if (on_share(info.st_dev)) {
+            const std::filesystem::path parent = source.parent_path();
+            const Fd dir{parent.empty() ? -1
+                                        : open(parent.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC)};
+            if (!parent.empty() && dir.get() < 0) {
+                if (errno != ENOENT) {
+                    error(where, last_error());
+                }
+                return;
+            }
+            const int at = parent.empty() ? AT_FDCWD : dir.get();
+            if (const std::string problem = remove_aside(at, source.filename().string(), *seen);
+                !problem.empty()) {
+                error(where, problem);
+            }
         } else if (unlink(source.c_str()) != 0 && errno != ENOENT) {
             error(where, last_error());
         }
@@ -1089,6 +1195,18 @@ private:
         const auto [it, added] = on_gvfs_.try_emplace(device, false);
         if (added) {
             it->second = mount_type_of(mounts_, device) == "fuse.gvfsd-fuse";
+        }
+        return it->second;
+    }
+
+    bool on_share(dev_t device) {
+        if (!has_share_) {
+            return false;
+        }
+        const std::scoped_lock lock{devices_};
+        const auto [it, added] = on_share_.try_emplace(device, false);
+        if (added) {
+            it->second = is_share_mount(mount_type_of(mounts_, device));
         }
         return it->second;
     }
@@ -1296,9 +1414,11 @@ private:
     bool from_phone_{false};
     std::string mounts_;  // mount_table read once at the start of run()
     bool has_gvfs_{false};
+    bool has_share_{false};
     std::mutex devices_;
     std::map<dev_t, bool> copies_only_;  // devices_: takes_copies_only() of each disk met
     std::map<dev_t, bool> on_gvfs_;      // devices_: fuse.gvfsd-fuse of each disk met
+    std::map<dev_t, bool> on_share_;     // devices_: network share whose originals are set aside
     bool windows_names_{false};          // data is copied to FAT, exFAT or NTFS (windows_names)
     std::filesystem::path source_dir_;   // the request's folder, links resolved
     std::vector<struct stat> around_;  // destination, its ancestors, and active part/merge targets
@@ -2185,12 +2305,13 @@ void Engine::remove_moved(std::deque<Building>& folders) {
             error(building.where, last_error());
             building.failed = true;
         }
+        const bool share = at.get() >= 0 && on_share(building.info.st_dev);
         for (const Arrived& file : building.arrived) {
             if (at.get() < 0) {
                 break;
             }
-            const std::optional<struct stat> now = fresh_status_of(at.get(), file.name.c_str());
-            if (!now) {
+            const std::optional<struct stat> seen = fresh_status_of(at.get(), file.name.c_str());
+            if (!seen) {
                 if (errno != ENOENT) {
                     error(std::format("{}/{}", building.where, file.name), last_error());
                     building.failed = true;
@@ -2198,10 +2319,16 @@ void Engine::remove_moved(std::deque<Building>& folders) {
                 continue;
             }
             // Written to since it was copied: the newer one stays.
-            if (!file.same(*now)) {
+            if (!file.same(*seen)) {
                 error(std::format("{}/{}", building.where, file.name),
                       core::tr("changed while being copied"));
                 building.failed = true;
+            } else if (share) {
+                if (const std::string problem = remove_aside(at.get(), file.name, *seen);
+                    !problem.empty()) {
+                    error(std::format("{}/{}", building.where, file.name), problem);
+                    building.failed = true;
+                }
             } else if (unlinkat(at.get(), file.name.c_str(), 0) != 0) {
                 error(std::format("{}/{}", building.where, file.name), last_error());
                 building.failed = true;
@@ -2930,6 +3057,8 @@ TransferResult Engine::run() {
     }
     mounts_ = read_proc_file(r.mount_table);
     has_gvfs_ = mounts_.contains("fuse.gvfsd-fuse");
+    has_share_ = mounts_.contains("nfs") || mounts_.contains("cifs") || mounts_.contains("smb3") ||
+                 mounts_.contains("fuse.sshfs");
     if (is_phone_path(mounts_, r.destination) || (moving_ && is_phone_path(mounts_, r.source))) {
         result_.refused = phone_read_only_text();
         return finished();
@@ -3405,6 +3534,27 @@ bool synced_whole_type(std::uint64_t magic, std::string_view mount_type) noexcep
         default:
             return false;
     }
+}
+
+std::string finish_aside(int dir, const std::string& name, const std::string& hidden,
+                         const struct stat& seen) {
+    const std::optional<struct stat> now = fresh_status_of(dir, hidden.c_str());
+    const bool same = now && same_aside(seen, *now);
+    if (same && (unlinkat(dir, hidden.c_str(), 0) == 0 || errno == ENOENT)) {
+        return {};
+    }
+    std::string problem =
+        now && !same ? std::string{core::tr("changed while being copied")} : last_error().message();
+
+    constexpr int tries = 10'000;
+    std::error_code restored = place_new_at(dir, hidden.c_str(), dir, name.c_str());
+    for (int number = 2; restored == std::errc::file_exists && number <= tries; ++number) {
+        restored = place_new_at(dir, hidden.c_str(), dir, numbered(name, false, number).c_str());
+    }
+    if (restored) {
+        return stranded_error(problem, hidden, name);
+    }
+    return problem;
 }
 
 std::string space_refusal(DiskSpace space, std::uint64_t needed) {
