@@ -350,7 +350,7 @@ method behind it ([Speed](#speed)), and each safety guarantee with how it is kep
 - Tabs (<kbd>Ctrl</kbd>+<kbd>T</kbd>, or a middle click on a folder), each with its folder, view
   and history, all back at the next start
 - Split view (<kbd>F3</kbd>, or the button in the status bar): two folders side by side in a
-  tab, <kbd>Tab</kbd> between them, files dragged from one to the other
+  tab, <kbd>Tab</kbd> between them, files dragged, copied or moved from one to the other
 - Command palette (<kbd>Ctrl</kbd>+<kbd>K</kbd>): every command, place and tab, fuzzy-matched
   (fzy), the recently used first
 - Find files (<kbd>Ctrl</kbd>+<kbd>F</kbd>): fuzzy search of every file under the folder, first

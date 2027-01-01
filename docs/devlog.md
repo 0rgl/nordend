@@ -4,6 +4,18 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2027-01-01 — Copy and move to the other pane
+
+**Done**
+- Copy to Other Pane and Move to Other Pane, in the context menu and in Ctrl+K, send the selection
+  to the folder in the other pane. They use the same code as a drop, so archives, search results
+  and phones work the same.
+- The files go to the folder shown when the menu opens, even if the other pane changes folder
+  before the choice.
+- They have no shortcut.
+
+---
+
 ## 2027-01-01 — Paths in any case
 
 **Done**
