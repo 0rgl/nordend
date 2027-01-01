@@ -4,6 +4,18 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2027-01-01 — Pictures in .kra and .ora files
+
+**Done**
+- `.kra`, `.krz` and `.ora` files have thumbnails and open in Quick Look. They are ZIP files that
+  hold a finished PNG, and `nordend-preview` reads it with the ZIP and PNG readers it already has.
+- Nordend reads the list of entries, the PNG it shows and the size of the full picture, so a large
+  file on a share costs little.
+- After a read error on the full picture the small one is not used in its place. That thumbnail would
+  be saved and stay blurred until the file changed.
+
+---
+
 ## 2027-01-01 — New Folder with Selection
 
 **Done**

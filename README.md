@@ -392,7 +392,8 @@ method behind it ([Speed](#speed)), and each safety guarantee with how it is kep
 - Images: PNG, JPEG, GIF ([wuffs](https://github.com/google/wuffs), memory-safe by
   construction), WebP, JPEG XL; HEIC and AVIF through libheif, in a helper of their own, when Nordend
   is built with it; TIFF, PGM and PPM with Nordend's own readers, checked pixel for
-  pixel against libtiff and fuzzed; thumbnails in the shared freedesktop cache, removed with
+  pixel against libtiff and fuzzed; the finished picture stored in `.kra`, `.krz` and `.ora` files;
+  thumbnails in the shared freedesktop cache, removed with
   their files, and kept out of it for removable disks and the folders you name
   (`[thumbnails] skip`)
 - darktable sidecars travel with their photo through every rename, copy, move and trip to the

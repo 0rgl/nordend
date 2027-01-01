@@ -185,6 +185,10 @@ README's [What's next](../README.md#whats-next).
   8 bits. A 200 MP photo without a stored picture large enough can take longer than the 3 s a
   preview gets, and then it has none. On Fedora, openSUSE, Debian and Ubuntu it is a package of its
   own, `nordend-heif`, which `nordend` recommends, so you can remove it.
+- **Layered pictures:** for `.kra`, `.krz` and `.ora` files Nordend shows the finished PNG stored
+  inside and does not read the layers. Thumbnails use the small picture in the file when it is large
+  enough, Quick Look the full one. When the full one is missing, broken or larger than 128 MiB
+  unpacked, the small one is shown. A file saved without either has no preview.
 - **Colours:** a photo with an ICC profile, such as Display P3 from a phone or Adobe RGB from a
   camera, is shown in its own colours, converted to sRGB. This works for JPEG, PNG, WebP, JPEG XL,
   TIFF, HEIC and AVIF. Nordend's own code reads the profile in the cage, and only profiles made of
