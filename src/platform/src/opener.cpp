@@ -66,6 +66,53 @@ OpenPlan::Launch program_launch(const std::filesystem::path& program) {
             .env = {}};
 }
 
+bool finish_line(std::vector<std::string>& line, const DesktopEntry& app,
+                 const Environment& environment) {
+    if (app.terminal) {
+        std::optional<std::vector<std::string>> wrapped = in_terminal(line, environment);
+        if (!wrapped) {
+            return false;
+        }
+        line = std::move(*wrapped);
+    } else if (!line.empty()) {
+        if (const std::optional<std::filesystem::path> program =
+                find_program(line.front(), environment.path)) {
+            line.front() = program->string();  // the one find() checked, from the same PATH
+        }
+    }
+    return true;
+}
+
+bool launch_fits(const std::vector<std::string>& argv, std::size_t budget) noexcept {
+    const ArgvUsage usage = measure_spawn(argv);
+    return !usage.oversized && usage.bytes <= budget && kActivationEnvBytes <= budget - usage.bytes;
+}
+
+// NOLINTNEXTLINE(misc-no-recursion): the list is halved each time
+void split_launch(const DesktopEntry& app, const std::string& name,
+                  const std::filesystem::path& directory,
+                  std::span<const std::filesystem::path> files, const Environment& environment,
+                  std::size_t budget, std::vector<OpenPlan::Launch>& launches) {
+    const std::size_t mid = files.size() / 2;
+    for (const std::span<const std::filesystem::path> half :
+         {files.first(mid), files.subspan(mid)}) {
+        std::vector<std::vector<std::string>> lines = expand_exec(app, half);
+        if (lines.empty() || !finish_line(lines.front(), app, environment)) {
+            continue;
+        }
+        if (half.size() > 1 && !launch_fits(lines.front(), budget)) {
+            split_launch(app, name, directory, half, environment, budget, launches);
+            continue;
+        }
+        launches.push_back({.app_id = app.id,
+                            .app_name = name,
+                            .argv = std::move(lines.front()),
+                            .directory = directory,
+                            .files = half.size(),
+                            .env = {}});
+    }
+}
+
 }  // namespace
 
 bool may_be_program(const fs::MimeDatabase& database, fs::MimeId mime) {
@@ -77,7 +124,7 @@ bool may_be_program(const fs::MimeDatabase& database, fs::MimeId mime) {
 
 OpenPlan plan_open(std::span<const OpenFile> files, const Applications& apps,
                    const fs::MimeDatabase& database, const Environment& environment,
-                   std::string_view app_id) {
+                   std::string_view app_id, std::size_t budget) {
     OpenPlan plan;
     std::vector<Group> groups;
     for (const OpenFile& file : files) {
@@ -104,29 +151,28 @@ OpenPlan plan_open(std::span<const OpenFile> files, const Applications& apps,
             add_problem(plan.problems, core::trf("{} has an Exec line Nordend cannot read", name));
             continue;
         }
+        const std::filesystem::path directory = app.working_directory.empty()
+                                                    ? group.files.front().parent_path()
+                                                    : app.working_directory;
         const std::size_t per_line = lines.size() == 1 ? group.files.size() : 1;
         bool started = false;
         for (std::vector<std::string>& line : lines) {
-            if (app.terminal) {
-                std::optional<std::vector<std::string>> wrapped = in_terminal(line, environment);
-                if (!wrapped) {
-                    add_problem(
-                        plan.problems,
-                        core::trf("No terminal to run {} in: set terminal.program in config.toml",
-                                  name));
-                    break;
-                }
-                line = std::move(*wrapped);
-            } else if (const std::optional<std::filesystem::path> program =
-                           find_program(line.front(), environment.path)) {
-                line.front() = program->string();  // the one find() checked, from the same PATH
+            if (!finish_line(line, app, environment)) {
+                add_problem(
+                    plan.problems,
+                    core::trf("No terminal to run {} in: set terminal.program in config.toml",
+                              name));
+                break;
+            }
+            if (lines.size() == 1 && group.files.size() > 1 && !launch_fits(line, budget)) {
+                split_launch(app, name, directory, group.files, environment, budget, plan.launches);
+                started = true;
+                break;
             }
             plan.launches.push_back({.app_id = app.id,
                                      .app_name = name,
                                      .argv = std::move(line),
-                                     .directory = app.working_directory.empty()
-                                                      ? group.files.front().parent_path()
-                                                      : app.working_directory,
+                                     .directory = directory,
                                      .files = per_line,
                                      .env = {}});
             started = true;
@@ -475,6 +521,8 @@ void Opener::launch(std::vector<OpenPlan::Launch> launches) {
 void Opener::run_action(const core::Config::Action& action,
                         std::vector<std::filesystem::path> files,
                         const std::filesystem::path& directory) {
+    // Custom actions are never split across launches: splitting would change commands that
+    // combine all selected files, such as creating one archive.
     std::vector<std::vector<std::string>> lines = expand_action(action, files, directory);
     if (lines.empty() || lines.front().empty()) {
         report_(core::trf("{}: no command to run", action.name), true);

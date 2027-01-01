@@ -4,6 +4,18 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2027-01-02 — Very long selections
+
+**Done**
+- Opening tens of thousands of files with one application failed, because their paths did not fit in
+  one command line. The list is now halved until each part fits, and the application starts once for
+  each part.
+- The limit is computed as the kernel does it, a quarter of the stack limit, less 16 KiB. musl's
+  `sysconf(_SC_ARG_MAX)` always answers 128 KiB, which would split ordinary selections.
+- Custom actions are not split. A command that creates one archive would create several.
+
+---
+
 ## 2027-01-01 — Pictures in .kra and .ora files
 
 **Done**

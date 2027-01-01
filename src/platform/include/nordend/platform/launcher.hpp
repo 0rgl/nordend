@@ -1,6 +1,7 @@
 #pragma once
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -16,6 +17,38 @@
 #include "nordend/fs/probe_lanes.hpp"
 
 namespace nordend::platform {
+
+// Minimum ARG_MAX assumed when sysconf(_SC_ARG_MAX) returns -1 or less (Linux guarantees 128 KiB).
+inline constexpr std::size_t kFallbackArgvBudget = std::size_t{128} << 10U;
+
+// Linux MAX_ARG_STRLEN: execve() rejects any single argv or envp string at or above 128 KiB.
+inline constexpr std::size_t kMaxSingleArgBytes = std::size_t{128} << 10U;
+
+struct ArgvUsage {
+    std::size_t bytes{0};
+    bool oversized{false};
+};
+
+// Total argv + envp budget for portal calls: half of max(sysconf(_SC_ARG_MAX),
+// kFallbackArgvBudget).
+[[nodiscard]] std::size_t argv_budget() noexcept;
+
+// Kernel execve() argument limit from RLIMIT_STACK minus 16 KiB of headroom, so plan_open()
+// splits launches only when execve() would reject a single run.
+[[nodiscard]] std::size_t open_argv_budget() noexcept;
+
+// Total execve() byte footprint of argv and env (strings + NULs + pointers + two null pointers).
+[[nodiscard]] std::size_t argv_bytes(const std::vector<std::string>& argv,
+                                     const std::vector<std::string>& env) noexcept;
+
+// True when argv and env fit within budget and no single string reaches kMaxSingleArgBytes.
+[[nodiscard]] bool argv_fits(const std::vector<std::string>& argv,
+                             const std::vector<std::string>& env,
+                             std::size_t budget = argv_budget()) noexcept;
+
+// Measures argv with the child environment Launcher builds (environ with extra_env applied).
+[[nodiscard]] ArgvUsage measure_spawn(const std::vector<std::string>& argv,
+                                      const std::vector<std::string>& extra_env = {}) noexcept;
 
 // Starts programs detached from Nordend and reports when they end, without threads or zombies.
 //

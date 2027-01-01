@@ -352,7 +352,8 @@ README's [What's next](../README.md#whats-next).
 - **Opens in the right app.** Enter or a double click opens a file in its default application,
   chosen exactly as GTK apps choose it: 0 differences from `gio` on all 1 232 file types and
   aliases. Nordend implements the freedesktop specs itself, without `xdg-open`:
-  - several files for the same app start one instance (five photos, one darktable);
+  - several files for the same app start one instance (five photos, one darktable), or a few when
+    their paths do not fit in one command line;
   - terminal apps such as Helix open in a terminal (`$TERMINAL`, `xdg-terminal-exec`, foot,
     kitty, ghostty, alacritty, wezterm...);
   - the new window comes up in front, through an xdg-activation token;
