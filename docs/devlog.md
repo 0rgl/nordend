@@ -4,6 +4,29 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2027-01-01 — A moved file is set aside before it is deleted
+
+**Done**
+- A move off a network share checked each original and then deleted it, so a file saved from another
+  computer between the two was lost: 2 to 6 of about 200 loose files when all of them were saved
+  during the move. The original now gets a hidden name in its folder, is checked again and only then
+  deleted. A changed file goes back under its name, or a numbered one when another file has taken it.
+- sshfs answered the first check from its own cache, so moving a folder off it lost about 200 of 400
+  newer files. The new name makes it ask the server.
+- This applies to NFS, Samba and sshfs. Local disks get no extra system call.
+- Tested on NFSv3, NFSv4.2, Samba and sshfs in a virtual machine: no newer file lost. With a network
+  error put into every step in turn, no copy was lost either.
+- On NFS this takes three more requests per file (LOOKUP, RENAME, GETATTR). Moving 2,000 small files
+  from a server on the same machine takes 0.9 s instead of 0.4 s on NFSv3, 1.2 s instead of 0.5 s on
+  NFSv4.2, 5.8 s instead of 4.0 s on Samba and 2.1 s instead of 0.7 s on sshfs.
+
+**Open**
+- When the connection breaks in the middle, an original can keep its hidden name
+  (`.nordend-rename-` and eight characters). The error names it, and its copy is complete.
+- A program that keeps a file open can still write to it between the second check and the delete.
+
+---
+
 ## 2026-12-31 — Nordend 0.22.2
 
 **Done**
