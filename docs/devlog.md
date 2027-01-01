@@ -4,6 +4,16 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2027-01-01 — Paths in any case
+
+**Done**
+- Tab in Ctrl+L falls back to folders that match in any case when none matches exactly, and the
+  field no longer turns red for them. Names are compared by folded Unicode characters, so letters
+  whose two cases take a different number of bytes work too.
+- Files still have to be typed in their exact case, because Enter opens only a path that exists.
+
+---
+
 ## 2027-01-01 — Pictures and text from the clipboard
 
 **Done**
