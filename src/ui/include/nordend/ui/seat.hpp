@@ -50,6 +50,9 @@ struct KeyEvent {
 [[nodiscard]] xkb_keysym_t shifted_digit(xkb_state* state, xkb_keycode_t keycode,
                                          xkb_keysym_t keysym);
 
+// Maps keypad navigation keys (KP_Home..KP_Delete) to their regular equivalents.
+[[nodiscard]] xkb_keysym_t normalize_keypad_keysym(xkb_keysym_t keysym) noexcept;
+
 // The modifiers active in state (all false when state is null).
 [[nodiscard]] Modifiers modifiers_of(xkb_state* state) noexcept;
 

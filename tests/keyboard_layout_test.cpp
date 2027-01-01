@@ -5,6 +5,7 @@
 #include <format>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 #include <xkbcommon/xkbcommon-keysyms.h>
 #include <xkbcommon/xkbcommon.h>
@@ -17,6 +18,7 @@
 using nordend::ui::KeyEvent;
 using nordend::ui::latin_layouts;
 using nordend::ui::modifiers_of;
+using nordend::ui::normalize_keypad_keysym;
 using nordend::ui::shifted_digit;
 using nordend::ui::shortcut_keysym;
 using nordend::ui::XkbPtr;
@@ -377,4 +379,31 @@ TEST_CASE("keyboard layouts: Ctrl and Alt with digit keys on shifted-digit layou
     CHECK(command_for(resolve(us.press(kKeyAE01))) == Command::columns_view);
     CHECK(resolve(us.press(kKeyAE01 + 9)).keysym == XKB_KEY_0);
     check_tabs(us);
+}
+
+TEST_CASE("keyboard keypad: navigation keys without Num Lock map to regular keys") {
+    constexpr std::array<std::pair<xkb_keysym_t, xkb_keysym_t>, 10> mapped{{
+        {XKB_KEY_KP_Home, XKB_KEY_Home},
+        {XKB_KEY_KP_End, XKB_KEY_End},
+        {XKB_KEY_KP_Left, XKB_KEY_Left},
+        {XKB_KEY_KP_Right, XKB_KEY_Right},
+        {XKB_KEY_KP_Up, XKB_KEY_Up},
+        {XKB_KEY_KP_Down, XKB_KEY_Down},
+        {XKB_KEY_KP_Page_Up, XKB_KEY_Page_Up},
+        {XKB_KEY_KP_Page_Down, XKB_KEY_Page_Down},
+        {XKB_KEY_KP_Insert, XKB_KEY_Insert},
+        {XKB_KEY_KP_Delete, XKB_KEY_Delete},
+    }};
+    for (const auto& [kp, regular] : mapped) {
+        CHECK(normalize_keypad_keysym(kp) == regular);
+    }
+    constexpr std::array<xkb_keysym_t, 5> unchanged{
+        XKB_KEY_KP_Enter, XKB_KEY_KP_Add, XKB_KEY_KP_Subtract, XKB_KEY_KP_Decimal, XKB_KEY_KP_Begin,
+    };
+    for (const xkb_keysym_t sym : unchanged) {
+        CHECK(normalize_keypad_keysym(sym) == sym);
+    }
+    for (xkb_keysym_t sym = XKB_KEY_KP_0; sym <= XKB_KEY_KP_9; ++sym) {
+        CHECK(normalize_keypad_keysym(sym) == sym);
+    }
 }

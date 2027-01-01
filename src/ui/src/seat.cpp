@@ -179,6 +179,33 @@ xkb_keysym_t shifted_digit(xkb_state* state, xkb_keycode_t keycode, xkb_keysym_t
     return XKB_KEY_NoSymbol;
 }
 
+xkb_keysym_t normalize_keypad_keysym(xkb_keysym_t keysym) noexcept {
+    switch (keysym) {
+        case XKB_KEY_KP_Home:
+            return XKB_KEY_Home;
+        case XKB_KEY_KP_End:
+            return XKB_KEY_End;
+        case XKB_KEY_KP_Left:
+            return XKB_KEY_Left;
+        case XKB_KEY_KP_Right:
+            return XKB_KEY_Right;
+        case XKB_KEY_KP_Up:
+            return XKB_KEY_Up;
+        case XKB_KEY_KP_Down:
+            return XKB_KEY_Down;
+        case XKB_KEY_KP_Page_Up:
+            return XKB_KEY_Page_Up;
+        case XKB_KEY_KP_Page_Down:
+            return XKB_KEY_Page_Down;
+        case XKB_KEY_KP_Insert:
+            return XKB_KEY_Insert;
+        case XKB_KEY_KP_Delete:
+            return XKB_KEY_Delete;
+        default:
+            return keysym;
+    }
+}
+
 Seat::Seat(Display& display)
     : repeat_fd_{timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC)},
       context_{xkb_context_new(XKB_CONTEXT_NO_FLAGS)},
@@ -578,9 +605,12 @@ void Seat::press(xkb_keycode_t keycode, bool repeat) {
     }
     // A composed character is not read by its last key.
     const Modifiers& held = event.modifiers;
-    if (status == XKB_COMPOSE_NOTHING && (held.ctrl || held.alt || held.super)) {
-        event.keysym = shortcut_keysym(state_.get(), keycode, event.keysym, latin_layouts_);
-        event.digit_keysym = shifted_digit(state_.get(), keycode, event.keysym);
+    if (status == XKB_COMPOSE_NOTHING) {
+        event.keysym = normalize_keypad_keysym(event.keysym);
+        if (held.ctrl || held.alt || held.super) {
+            event.keysym = shortcut_keysym(state_.get(), keycode, event.keysym, latin_layouts_);
+            event.digit_keysym = shifted_digit(state_.get(), keycode, event.keysym);
+        }
     }
     if (key_handler_) {
         key_handler_(event);
