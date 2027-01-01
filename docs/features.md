@@ -136,6 +136,9 @@ README's [What's next](../README.md#whats-next).
 - **Shortcuts on any keyboard layout:** with a Cyrillic, Greek or other non-Latin layout active,
   Ctrl, Alt and Super shortcuts work by the keys' place on the Latin layout of the keymap (Ctrl+С
   is Ctrl+C), as in GTK and Qt applications; letters typed without them stay the layout's own.
+  Where the number row gives digits only with Shift (French, Belgian, Czech, Slovak), Ctrl+1 and
+  Alt+1 work without it. Without Num Lock the keypad's arrows, Home, End, Page Up, Page Down,
+  Insert and Delete work like the plain keys.
 
 ## Photos first
 

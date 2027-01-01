@@ -4,6 +4,19 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2027-01-01 — Digits on AZERTY and the keypad without Num Lock
+
+**Done**
+- Ctrl+1, 2, 3 and 0 and Alt+1 to 9 did nothing on layouts that give digits only with Shift (French,
+  Belgian, Czech, Slovak). When the key's own symbol matches no shortcut, the digit on its Shift
+  level is now tried. Ctrl with the 1 key still zooms in on a Czech layout, where that key is `+`.
+- Without Num Lock the keypad's arrows, Home, End, Page Up, Page Down and Insert did nothing. They
+  are now read as the plain keys, in one place for views, dialogs and text fields.
+- Only a Ctrl or Alt event with such a digit is copied. Every other one is passed on as it is, since
+  its text can be a character of a password, which is wiped from memory after use.
+
+---
+
 ## 2027-01-01 — A moved file is set aside before it is deleted
 
 **Done**
