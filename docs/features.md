@@ -931,7 +931,8 @@ README's [What's next](../README.md#whats-next).
   the folder's path, all selected. Tab completes the folder name after the last `/` (with several
   matches their common start, then each in turn; Shift+Tab goes back; the status bar says how
   many), from a listing made on a worker once per folder typed, so no key waits on the disk.
-  `~`, relative paths, a pasted `file://` URI, `trash:///` and network addresses work; inside an archive it completes
+  When no folder starts with exactly what is typed, Tab ignores case: `~/doc` completes to
+  `~/Documents`, spelled as on disk. `~`, relative paths, a pasted `file://` URI, `trash:///` and network addresses work; inside an archive it completes
   like anywhere else. The field turns red when nothing starts with what is typed; Enter goes only
   to a path that exists, and a file's path opens its folder with the cursor on it. Escape, a click
   elsewhere or another tab gives the breadcrumb back (0rgl's issue #35 and pull request).
