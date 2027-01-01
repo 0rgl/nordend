@@ -44,7 +44,8 @@ struct ParsedOpenCall {
 };
 
 // Validates a single URI from org.freedesktop.Application.Open: only local `file://` URIs
-// naming an absolute path within kMaxApplicationUriBytes and without NUL bytes.
+// naming an absolute path or local `trash:` URIs within kMaxApplicationUriBytes and without NUL
+// bytes.
 [[nodiscard]] std::expected<std::filesystem::path, dbus::Error> parse_open_uri(
     std::string_view uri);
 
@@ -68,8 +69,8 @@ struct ActivateResult {
 };
 
 // Hands off to a running Nordend instance via org.freedesktop.Application.Activate (when `paths`
-// is empty) or Open (with `file://` URIs). Uses kNoAutoStart so the bus never spawns a service.
-// Never throws; falls back cleanly within `timeout`.
+// is empty) or Open (with `file://` URIs or `trash:///`). Uses kNoAutoStart so the bus never
+// spawns a service. Never throws; falls back cleanly within `timeout`.
 [[nodiscard]] ActivateResult activate_existing(
     std::span<const std::filesystem::path> paths, std::string_view activation_token,
     std::chrono::milliseconds timeout = kActivateTimeout);

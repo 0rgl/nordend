@@ -4,6 +4,18 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2027-01-02 — The trash from the command line
+
+**Done**
+- `nordend trash:///` opens the trash, also with `--activate` and D-Bus `Open`. A longer address,
+  such as that of one file in the trash, opens the whole trash.
+- `file://` addresses with this computer's own name count as local on the command line, in Ctrl+L,
+  in the clipboard and in drops. `ls --hyperlink` prints them that way.
+- The desktop file does not register `trash:`. If it did, installing Nordend could take the trash
+  over on desktops that have their own.
+
+---
+
 ## 2027-01-02 — Very long selections
 
 **Done**

@@ -15,6 +15,8 @@
 #include <unistd.h>
 #include <utility>
 
+#include "nordend/core/utf8.hpp"
+
 namespace nordend::core {
 namespace {
 
@@ -141,6 +143,18 @@ TextFile read_open_file(int fd, std::size_t max_bytes) {
     }
     result.text = std::move(text);
     return result;
+}
+
+bool is_local_host(std::string_view host) noexcept {
+    if (host.empty() || equals_ascii_ignore_case(host, "localhost")) {
+        return true;
+    }
+    std::array<char, 256> name{};
+    if (::gethostname(name.data(), name.size() - 1) != 0) {
+        return false;
+    }
+    const std::string_view local{name.data()};
+    return !local.empty() && equals_ascii_ignore_case(host, local);
 }
 
 }  // namespace
@@ -287,9 +301,7 @@ TextFile read_text_file(const std::filesystem::path& path, std::size_t max_bytes
 std::optional<std::filesystem::path> path_from_uri(std::string_view uri) {
     constexpr std::string_view scheme = "file://";
     if (uri.size() < scheme.size() ||
-        !std::ranges::equal(uri.substr(0, scheme.size()), scheme, [](char a, char b) {
-            return (a >= 'A' && a <= 'Z' ? static_cast<char>(a - 'A' + 'a') : a) == b;
-        })) {
+        !equals_ascii_ignore_case(uri.substr(0, scheme.size()), scheme)) {
         return std::nullopt;
     }
     uri.remove_prefix(scheme.size());
@@ -297,7 +309,7 @@ std::optional<std::filesystem::path> path_from_uri(std::string_view uri) {
     if (slash == std::string_view::npos) {
         return std::nullopt;
     }
-    if (const std::string_view host = uri.substr(0, slash); !host.empty() && host != "localhost") {
+    if (!is_local_host(uri.substr(0, slash))) {
         return std::nullopt;  // another machine's file
     }
     uri.remove_prefix(slash);

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <clocale>
 #include <cstddef>
@@ -34,6 +35,15 @@ namespace nordend::core {
         }
     }
     return true;
+}
+
+// True when a and b match byte-for-byte, ignoring ASCII letter case.
+[[nodiscard]] inline bool equals_ascii_ignore_case(std::string_view a,
+                                                   std::string_view b) noexcept {
+    const auto lower = [](char c) noexcept {
+        return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+    };
+    return std::ranges::equal(a, b, [&](char x, char y) noexcept { return lower(x) == lower(y); });
 }
 
 // Decodes the UTF-8 character at text[at] and advances at past it. A byte that does not start

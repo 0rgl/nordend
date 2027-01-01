@@ -802,12 +802,19 @@ void Browser::open_tabs(const std::vector<std::filesystem::path>& folders) {
 
 void Browser::open_or_select_tab(const std::filesystem::path& directory,
                                  const std::filesystem::path& alias) {
+    const bool trash = fs::is_trash(directory);
     const auto matches = [&](const std::filesystem::path& shown_path) {
         return shown_path == directory || (!alias.empty() && shown_path == alias);
     };
     const auto pane_shows = [&](const Pane& target_pane) {
         const std::shared_ptr<Folder> shown = folder_of(target_pane);
-        return shown && !shown->is_trash() && !shown->is_archive() && matches(shown->path());
+        if (!shown) {
+            return false;
+        }
+        if (trash) {
+            return shown->is_trash();
+        }
+        return !shown->is_trash() && !shown->is_archive() && matches(shown->path());
     };
     for (std::size_t i = 0; i < tabs_.size(); ++i) {
         const Tab& tab = tabs_[i];
@@ -970,7 +977,9 @@ void Browser::open_or_select_tabs(const std::vector<std::filesystem::path>& fold
     auto batch = std::make_shared<OpenBatch>();
     batch->asked.reserve(folders.size());
     for (const std::filesystem::path& folder : folders) {
-        const std::filesystem::path normal = folder.lexically_normal();
+        // lexically_normal() would turn "trash:///" into "trash:/".
+        const std::filesystem::path normal =
+            fs::is_trash(folder) ? fs::trash_path() : folder.lexically_normal();
         if (normal.empty() || std::ranges::find(batch->asked, normal) != batch->asked.end()) {
             continue;
         }
@@ -980,10 +989,41 @@ void Browser::open_or_select_tabs(const std::vector<std::filesystem::path>& fold
         return;
     }
     batch->results.resize(batch->asked.size());
-    batch->left = batch->asked.size();
+
+    const auto finish = [this, batch] {
+        std::vector<std::filesystem::path> opened;
+        opened.reserve(batch->results.size());
+        for (std::size_t j = 0; j < batch->results.size(); ++j) {
+            if (!batch->results[j].exists) {
+                nordend::log::warn("open: {} is not a folder, ignoring", batch->asked[j].string());
+                continue;
+            }
+            const std::filesystem::path& target = batch->results[j].resolved;
+            if (std::ranges::find(opened, target) != opened.end()) {
+                continue;
+            }
+            opened.push_back(target);
+            open_or_select_tab(target, batch->asked[j]);
+        }
+    };
+
+    for (std::size_t i = 0; i < batch->asked.size(); ++i) {
+        if (fs::is_trash(batch->asked[i])) {
+            batch->results[i] = Probed{.exists = true, .resolved = fs::trash_path()};
+        } else {
+            ++batch->left;
+        }
+    }
+    if (batch->left == 0) {
+        finish();
+        return;
+    }
 
     for (std::size_t i = 0; i < batch->asked.size(); ++i) {
         const std::filesystem::path& folder = batch->asked[i];
+        if (fs::is_trash(folder)) {
+            continue;
+        }
         ++looking_;
         watcher_.probe(
             folder,
@@ -996,29 +1036,14 @@ void Browser::open_or_select_tabs(const std::vector<std::filesystem::path>& fold
                     std::filesystem::weakly_canonical(folder, error);
                 return Probed{.exists = true, .resolved = error ? folder : canonical};
             },
-            [this, alive = alive_, batch, i](Probed probed) {
+            [this, alive = alive_, batch, i, finish](Probed probed) {
                 if (!*alive) {
                     return;
                 }
                 --looking_;
                 batch->results[i] = std::move(probed);
-                if (--batch->left > 0) {
-                    return;
-                }
-                std::vector<std::filesystem::path> opened;
-                opened.reserve(batch->results.size());
-                for (std::size_t j = 0; j < batch->results.size(); ++j) {
-                    if (!batch->results[j].exists) {
-                        nordend::log::warn("open: {} is not a folder, ignoring",
-                                           batch->asked[j].string());
-                        continue;
-                    }
-                    const std::filesystem::path& target = batch->results[j].resolved;
-                    if (std::ranges::find(opened, target) != opened.end()) {
-                        continue;
-                    }
-                    opened.push_back(target);
-                    open_or_select_tab(target, batch->asked[j]);
+                if (--batch->left == 0) {
+                    finish();
                 }
             });
     }

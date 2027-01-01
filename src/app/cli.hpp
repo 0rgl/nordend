@@ -21,7 +21,8 @@ inline constexpr const char* kUsage =
     "       nordend --reveal|--properties [--] PATH...\n"
     "       nordend --set-file-chooser | --unset-file-chooser\n"
     "       nordend --set-file-manager | --unset-file-manager\n"
-    "  DIR             the folder to show (default: your home folder; with --pick, the last one)\n"
+    "  DIR             the folder to show, or trash:/// (default: your home folder; with --pick,\n"
+    "                  the last one)\n"
     "  --activate      focus a running window (with DIR, open it in a tab); else open a new "
     "window\n"
     "  --new-window    open a new window even when [window] activate_existing is true\n"
@@ -110,6 +111,14 @@ enum class SoftwareRenderSource : std::uint8_t {
     std::span<const std::string_view> argv);
 
 [[nodiscard]] std::expected<CliArgs, std::string> parse_args(int argc, const char* const* argv);
+
+// The folder to open: DIR as given (made absolute, ".." resolved), else $HOME, else "/".
+// fs::trash_path() is returned unchanged.
+[[nodiscard]] std::filesystem::path start_folder(const std::filesystem::path& given);
+
+// Resolves a folder given on the command line for org.freedesktop.Application.Open into an
+// absolute path without requiring it to exist; fs::trash_path() is returned unchanged.
+[[nodiscard]] std::filesystem::path resolve_open_folder(const std::filesystem::path& given);
 
 // Arguments for the child `nordend --pick --folders` opened by "Choose Folder…", forwarding
 // --config and --software from the parent window.

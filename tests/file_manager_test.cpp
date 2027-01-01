@@ -4,6 +4,7 @@
 #include "nordend/portal/file_manager.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <dirent.h>
@@ -16,6 +17,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 
@@ -614,6 +616,20 @@ TEST_CASE("path_from_uri: local file URIs only, decoded and normalized") {
     using nordend::core::path_from_uri;
     CHECK(path_from_uri("file:///a%20b/c") == std::filesystem::path{"/a b/c"});
     CHECK(path_from_uri("FILE://localhost/x/./y/") == std::filesystem::path{"/x/y"});
+    CHECK(path_from_uri("file://LOCALHOST/x/y") == std::filesystem::path{"/x/y"});
+    std::array<char, 256> host_buf{};
+    if (::gethostname(host_buf.data(), host_buf.size() - 1) == 0 && host_buf[0] != '\0') {
+        const std::string host{host_buf.data()};
+        std::string upper = host;
+        for (char& c : upper) {
+            if (c >= 'a' && c <= 'z') {
+                c = static_cast<char>(c - 'a' + 'A');
+            }
+        }
+        CHECK(path_from_uri("file://" + host + "/x/y") == std::filesystem::path{"/x/y"});
+        CHECK(path_from_uri("file://" + upper + "/x/y") == std::filesystem::path{"/x/y"});
+        CHECK_FALSE(path_from_uri("file://" + host + "-other/x"));
+    }
     CHECK_FALSE(path_from_uri("file://other/x"));
     CHECK_FALSE(path_from_uri("http://x/y"));
     CHECK_FALSE(path_from_uri("file:///a%00b"));

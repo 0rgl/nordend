@@ -222,35 +222,6 @@ const char* button_name(ui::PointerButton button) {
     return "other";
 }
 
-// The folder to open: DIR as given (made absolute, ".." resolved), else $HOME, else "/".
-std::filesystem::path start_folder(const std::filesystem::path& given) {
-    std::filesystem::path folder = given;
-    if (folder.empty()) {
-        const char* home = std::getenv("HOME");  // NOLINT(concurrency-mt-unsafe): startup
-        folder = home != nullptr && home[0] != '\0' ? home : "/";
-    }
-    std::error_code error;
-    const std::filesystem::path absolute = std::filesystem::weakly_canonical(folder, error);
-    return error ? folder : absolute;
-}
-
-// Resolves a folder given on the command line for org.freedesktop.Application.Open into an
-// absolute path without requiring it to exist (the target window validates and logs missing
-// folders while still bringing itself to the front).
-std::filesystem::path resolve_open_folder(const std::filesystem::path& given) {
-    std::error_code error;
-    std::filesystem::path canonical = std::filesystem::weakly_canonical(given, error);
-    if (!error && canonical.is_absolute()) {
-        return canonical;
-    }
-    error.clear();
-    const std::filesystem::path abs = std::filesystem::absolute(given, error);
-    if (!error && abs.is_absolute()) {
-        return abs.lexically_normal();
-    }
-    return given;
-}
-
 // [thumbnails] as the cache takes it: the folders as written, "~" for home (both as $HOME has it
 // and with its links resolved), and the mount roots of removable disks when asked.
 std::vector<std::filesystem::path> thumbnail_skips(const core::Config::Thumbnails& from,
@@ -611,7 +582,7 @@ int main(int argc, char** argv) {
     const auto try_activate_existing = [&] -> bool {
         std::vector<std::filesystem::path> open_paths;
         if (!start_dir.empty()) {
-            open_paths.push_back(resolve_open_folder(start_dir));
+            open_paths.push_back(nordend::app::resolve_open_folder(start_dir));
         }
         const platform::ActivateResult handoff =
             platform::activate_existing(open_paths, startup_token);
@@ -896,7 +867,8 @@ int main(int argc, char** argv) {
         if (const char* home = std::getenv("HOME");  // NOLINT(concurrency-mt-unsafe): startup
             home != nullptr && home[0] == '/') {
             homes.emplace_back(home);
-            if (const std::filesystem::path real = start_folder({}); real != homes.front()) {
+            if (const std::filesystem::path real = nordend::app::start_folder({});
+                real != homes.front()) {
                 homes.push_back(real);
             }
         }
@@ -1281,14 +1253,15 @@ int main(int argc, char** argv) {
             // (xdg-open) a single tab on it (ROADMAP 9.1d); with --reveal ("Show in Folder",
             // issue #16) a tab for each folder of the items, them selected.
             if (reveal) {
-                columns->open(start_folder({}));  // where it starts, if no item's folder is there
+                columns->open(nordend::app::start_folder(
+                    {}));  // where it starts, if no item's folder is there
                 columns->show_items(reveal_items, reveal_details, true);
             } else if (!start_dir.empty() ||
-                       !columns->restore_tabs(remembered.state.tabs, remembered.state.shown_tab,
-                                              {.folder = start_folder({}), .opened = [&keeper] {
-                                                   keeper.opened_without_tabs();
-                                               }})) {
-                columns->open(start_folder(start_dir));
+                       !columns->restore_tabs(
+                           remembered.state.tabs, remembered.state.shown_tab,
+                           {.folder = nordend::app::start_folder({}),
+                            .opened = [&keeper] { keeper.opened_without_tabs(); }})) {
+                columns->open(nordend::app::start_folder(start_dir));
                 columns->split_first_tab();
                 keeper.opened_without_tabs();
             }
