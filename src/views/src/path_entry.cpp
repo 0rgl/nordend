@@ -9,6 +9,7 @@
 #include "nordend/core/file.hpp"
 #include "nordend/core/i18n.hpp"
 #include "nordend/core/memory.hpp"
+#include "nordend/core/utf8.hpp"
 #include "nordend/fs/places.hpp"
 #include "nordend/fs/trash.hpp"
 
@@ -21,35 +22,62 @@ constexpr float kTextSize = 14.0F;
 // Either side of the field, inside the breadcrumb's row (its padding less a step's inset).
 constexpr float kSideInset = 10.0F;
 
-// Whether text is valid UTF-8: a name that is not cannot be offered to a field that walks
-// characters (fs::Entry::name is bytes from the disk, usually UTF-8, not guaranteed).
-[[nodiscard]] bool is_utf8(std::string_view text) {
+[[nodiscard]] bool wants_hidden_names(std::string_view typed, bool show_hidden) {
+    return show_hidden || (!typed.empty() && typed.front() == '.');
+}
+
+[[nodiscard]] bool skipped_name(std::string_view name, bool wants_hidden) {
+    return name.empty() || (name.front() == '.' && !wants_hidden);
+}
+
+[[nodiscard]] std::u32string fold_codepoints(std::string_view text) {
+    std::u32string out;
+    out.reserve(text.size());
+    for (std::size_t at = 0; at < text.size();) {
+        out.push_back(core::fold_codepoint(core::next_utf8_codepoint(text, at)));
+    }
+    return out;
+}
+
+[[nodiscard]] bool starts_folded(std::string_view name, std::u32string_view wanted) {
     std::size_t at = 0;
-    while (at < text.size()) {
-        const auto byte = static_cast<unsigned char>(text[at]);
-        std::size_t length = 0;
-        if (byte < 0x80U) {
-            length = 1;
-        } else if ((byte & 0xE0U) == 0xC0U) {
-            length = 2;
-        } else if ((byte & 0xF0U) == 0xE0U) {
-            length = 3;
-        } else if ((byte & 0xF8U) == 0xF0U) {
-            length = 4;
-        } else {
+    for (const char32_t code : wanted) {
+        if (at == name.size() ||
+            core::fold_codepoint(core::next_utf8_codepoint(name, at)) != code) {
             return false;
         }
-        if (at + length > text.size()) {
-            return false;
-        }
-        for (std::size_t i = 1; i < length; ++i) {
-            if ((static_cast<unsigned char>(text[at + i]) & 0xC0U) != 0x80U) {
-                return false;
-            }
-        }
-        at += length;
     }
     return true;
+}
+
+// Byte length in a of the prefix shared with b, always ending on a UTF-8 character boundary.
+[[nodiscard]] std::size_t common_prefix(std::string_view a, std::string_view b, bool fold) {
+    std::size_t at_a = 0;
+    std::size_t at_b = 0;
+    while (at_a < a.size() && at_b < b.size()) {
+        std::size_t next_a = at_a;
+        std::size_t next_b = at_b;
+        char32_t ca = core::next_utf8_codepoint(a, next_a);
+        char32_t cb = core::next_utf8_codepoint(b, next_b);
+        if (fold) {
+            ca = core::fold_codepoint(ca);
+            cb = core::fold_codepoint(cb);
+        }
+        if (ca != cb) {
+            break;
+        }
+        at_a = next_a;
+        at_b = next_b;
+    }
+    return at_a;
+}
+
+[[nodiscard]] std::size_t utf8_length(std::string_view text) {
+    std::size_t count = 0;
+    for (std::size_t at = 0; at < text.size(); ++count) {
+        (void)core::next_utf8_codepoint(text, at);
+    }
+    return count;
 }
 
 // lexically_normal() keeps a trailing '/', which no folder's path here has but the root's.
@@ -121,32 +149,32 @@ TypedParts split_typed(std::string_view text) {
 Completion complete(std::string_view typed, std::span<const std::string> folders,
                     bool show_hidden) {
     Completion out;
-    for (const std::string& name : folders) {
-        // Hidden names come up only when the typed part starts with a dot, or when hidden
-        // files are shown; a name that is not UTF-8 cannot go into the field.
-        if (name.empty()) {
-            continue;
+    const bool wants_hidden = wants_hidden_names(typed, show_hidden);
+    const auto collect = [&](const auto& matches_prefix) {
+        for (const std::string& name : folders) {
+            // Hidden names come up only when the typed part starts with a dot, or when hidden
+            // files are shown; a name that is not UTF-8 cannot go into the field.
+            if (skipped_name(name, wants_hidden) || !matches_prefix(name) ||
+                !core::valid_utf8(name)) {
+                continue;
+            }
+            out.matches.push_back(name);
         }
-        const bool hidden = name.front() == '.';
-        const bool wants_hidden = (!typed.empty() && typed.front() == '.') || show_hidden;
-        if (hidden && !wants_hidden) {
-            continue;
-        }
-        if (!name.starts_with(typed) || !is_utf8(name)) {
-            continue;
-        }
-        out.matches.push_back(name);
+    };
+    collect([typed](std::string_view name) { return name.starts_with(typed); });
+    const bool fold = out.matches.empty() && !typed.empty() && core::valid_utf8(typed);
+    if (fold) {
+        const std::u32string wanted = fold_codepoints(typed);
+        collect([&wanted](std::string_view name) { return starts_folded(name, wanted); });
     }
     std::ranges::sort(out.matches);
     if (!out.matches.empty()) {
         out.common = out.matches.front();
-        for (std::size_t i = 1; i < out.matches.size() && !out.common.empty(); ++i) {
-            const std::string& name = out.matches[i];
-            std::size_t at = 0;
-            while (at < out.common.size() && at < name.size() && out.common[at] == name[at]) {
-                ++at;
+        for (const std::string& name : out.matches | std::views::drop(1)) {
+            out.common.resize(common_prefix(out.common, name, fold));
+            if (out.common.empty()) {
+                break;
             }
-            out.common.resize(at);
         }
     }
     return out;
@@ -317,8 +345,19 @@ bool PathEntry::nothing_starts_with(std::string_view member) const {
         return false;  // the folder's own name, or its parent's, needs nothing to start with
     }
     const auto starts = [member](const std::string& name) { return name.starts_with(member); };
-    return std::ranges::none_of(listing.folders, starts) &&
-           std::ranges::none_of(listing.files, starts);
+    if (std::ranges::any_of(listing.folders, starts) ||
+        std::ranges::any_of(listing.files, starts)) {
+        return false;
+    }
+    if (!core::valid_utf8(member)) {
+        return true;
+    }
+    const bool wants_hidden = wants_hidden_names(member, show_hidden_);
+    const std::u32string wanted = fold_codepoints(member);
+    return std::ranges::none_of(listing.folders, [&](const std::string& name) {
+        return !skipped_name(name, wants_hidden) && starts_folded(name, wanted) &&
+               core::valid_utf8(name);
+    });
 }
 
 void PathEntry::listed(Listing listing) {
@@ -519,7 +558,8 @@ void PathEntry::tab(bool backwards) {
     }
     cycle_ = std::move(completion.matches);
     cycle_common_ = completion.common;
-    if (completion.common.size() > parts.name.size()) {
+    // Compare character counts, not bytes: case folding can change a character's UTF-8 width.
+    if (utf8_length(completion.common) > utf8_length(parts.name)) {
         write_member(completion.common);  // as far as they agree
         show_matches();
         cycle_at_ = cycle_.size();  // nothing of the cycle is in the text yet

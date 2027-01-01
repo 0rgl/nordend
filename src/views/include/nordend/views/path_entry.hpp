@@ -38,7 +38,8 @@ struct TypedParts {
 [[nodiscard]] TypedParts split_typed(std::string_view text);
 
 // Tab: the names among folders that start with typed, in name order, and the start they all
-// share. Hidden names only when typed starts with a dot, or show_hidden.
+// share; when none match as typed, case is ignored by Unicode. Hidden names only when typed
+// starts with a dot, or show_hidden.
 struct Completion {
     std::vector<std::string> matches;
     std::string common;
