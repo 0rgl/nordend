@@ -1179,3 +1179,196 @@ TEST_CASE("undo: a sidecar moved by itself does not follow a photo moved with it
     CHECK(moves[0].strangers.empty());
     CHECK(moves[1].strangers == std::vector<fs::path>{"/c/P.ORF.xmp"});
 }
+
+TEST_CASE("undo: New Folder with Selection moves selection with sidecars, undoes and redoes") {
+    Fixture f;
+    const std::shared_ptr<Folder> shown = f.show(f.photos, "");
+    for (const char* name : {"P1.ORF", "P2.ORF"}) {
+        const auto& entries = shown->entries();
+        const auto it = std::ranges::find(entries, name, &nordend::fs::Entry::name);
+        REQUIRE(it != entries.end());
+        shown->set_cursor(static_cast<std::size_t>(it - entries.begin()),
+                          nordend::views::SelectMode::toggle);
+    }
+    REQUIRE(shown->selected_names() == Names{"P1.ORF", "P2.ORF"});
+
+    f.browser.new_folder_with_selection();
+    REQUIRE(f.settle());
+    REQUIRE(f.browser.name_editor().active());
+    CHECK(f.browser.name_editor().field().text() == "New Folder");
+    CHECK(listing(f.photos) == Names{"New Folder"});
+    CHECK(listing(f.photos / "New Folder") == Names{"P1.ORF", "P1.ORF.xmp", "P2.ORF"});
+    REQUIRE(run_until(f.loop, [&] { return shown->selected_names() == Names{"New Folder"}; }));
+
+    // Keep default name, then Ctrl+Z brings everything back and removes the empty folder.
+    CHECK(f.press(key(XKB_KEY_Escape)));
+    CHECK_FALSE(f.browser.name_editor().active());
+    f.run(key(XKB_KEY_z, kCtrl));
+    CHECK(listing(f.photos) == Names{"P1.ORF", "P1.ORF.xmp", "P2.ORF"});
+    CHECK(listing(f.trash / "files").empty());  // rmdir, never trashed
+
+    // Ctrl+Shift+Z recreates the folder and moves the files back into it; another Ctrl+Z undoes it.
+    f.run(key(XKB_KEY_Z, kCtrlShift));
+    CHECK_FALSE(f.browser.name_editor().active());
+    CHECK(listing(f.photos) == Names{"New Folder"});
+    CHECK(listing(f.photos / "New Folder") == Names{"P1.ORF", "P1.ORF.xmp", "P2.ORF"});
+    f.run(key(XKB_KEY_z, kCtrl));
+    CHECK(listing(f.photos) == Names{"P1.ORF", "P1.ORF.xmp", "P2.ORF"});
+    CHECK(listing(f.trash / "files").empty());
+}
+
+TEST_CASE("undo: New Folder with Selection uses free name, merges first rename, later ones alone") {
+    Fixture f;
+    fs::create_directories(f.photos / "New Folder");
+    const std::shared_ptr<Folder> shown = f.show(f.photos, "P1.ORF");
+
+    f.browser.new_folder_with_selection();
+    REQUIRE(f.settle());
+    REQUIRE(f.browser.name_editor().active());
+    CHECK(f.browser.name_editor().field().text() == "New Folder 2");
+    CHECK(listing(f.photos / "New Folder 2") == Names{"P1.ORF", "P1.ORF.xmp"});
+
+    // First rename from the opened editor folds into the move operation.
+    CHECK(f.press(key(XKB_KEY_NoSymbol, {}, "Trip")));
+    f.run(key(XKB_KEY_Return));
+    REQUIRE(run_until(f.loop, [&] { return !f.browser.name_editor().active(); }));
+    CHECK(listing(f.photos) == Names{"New Folder", "P2.ORF", "Trip"});
+    CHECK(listing(f.photos / "Trip") == Names{"P1.ORF", "P1.ORF.xmp"});
+
+    // One Ctrl+Z undoes both the rename and the move, removing the empty "Trip".
+    f.run(key(XKB_KEY_z, kCtrl));
+    CHECK(listing(f.photos) == Names{"New Folder", "P1.ORF", "P1.ORF.xmp", "P2.ORF"});
+    CHECK(listing(f.trash / "files").empty());
+
+    // Redo recreates "Trip" and puts the files back in it.
+    f.run(key(XKB_KEY_Z, kCtrlShift));
+    CHECK(listing(f.photos) == Names{"New Folder", "P2.ORF", "Trip"});
+    CHECK(listing(f.photos / "Trip") == Names{"P1.ORF", "P1.ORF.xmp"});
+
+    // A later rename is a separate undoable operation.
+    REQUIRE(run_until(f.loop, [&] {
+        return std::ranges::any_of(shown->entries(),
+                                   [](const auto& entry) { return entry.name == "Trip"; });
+    }));
+    shown->select_name("Trip");
+    REQUIRE(shown->cursor_entry() != nullptr);
+    CHECK(f.press(key(XKB_KEY_F2)));
+    REQUIRE(f.browser.name_editor().active());
+    CHECK(f.press(key(XKB_KEY_NoSymbol, {}, "Holiday")));
+    f.run(key(XKB_KEY_Return));
+    REQUIRE(run_until(f.loop, [&] { return !f.browser.name_editor().active(); }));
+    CHECK(listing(f.photos) == Names{"Holiday", "New Folder", "P2.ORF"});
+
+    f.run(key(XKB_KEY_z, kCtrl));
+    CHECK(listing(f.photos) == Names{"New Folder", "P2.ORF", "Trip"});
+    CHECK(listing(f.photos / "Trip") == Names{"P1.ORF", "P1.ORF.xmp"});
+
+    // Closing the opened editor with Escape, then renaming later with F2, also undoes alone.
+    shown->select_name("P2.ORF");
+    f.browser.new_folder_with_selection();
+    REQUIRE(f.settle());
+    REQUIRE(f.browser.name_editor().active());
+    CHECK(f.press(key(XKB_KEY_Escape)));
+    REQUIRE(run_until(f.loop, [&] {
+        return shown->cursor_entry() != nullptr && shown->cursor_entry()->name == "New Folder 2";
+    }));
+    CHECK(f.press(key(XKB_KEY_F2)));
+    REQUIRE(f.browser.name_editor().active());
+    CHECK(f.press(key(XKB_KEY_NoSymbol, {}, "Later")));
+    f.run(key(XKB_KEY_Return));
+    REQUIRE(run_until(f.loop, [&] { return !f.browser.name_editor().active(); }));
+    CHECK(listing(f.photos / "Later") == Names{"P2.ORF"});
+
+    f.run(key(XKB_KEY_z, kCtrl));
+    CHECK(listing(f.photos / "New Folder 2") == Names{"P2.ORF"});
+}
+
+TEST_CASE("undo: New Folder with Selection keeps the folder when another file is inside") {
+    Fixture f;
+    f.show(f.photos, "P1.ORF");
+    f.browser.new_folder_with_selection();
+    REQUIRE(f.settle());
+    REQUIRE(f.browser.name_editor().active());
+    CHECK(f.press(key(XKB_KEY_Escape)));
+
+    std::ofstream{f.photos / "New Folder" / "stranger.txt"} << "keep";
+    f.run(key(XKB_KEY_z, kCtrl));
+    CHECK(listing(f.photos) == Names{"New Folder", "P1.ORF", "P1.ORF.xmp", "P2.ORF"});
+    CHECK(listing(f.photos / "New Folder") == Names{"stranger.txt"});
+    CHECK(listing(f.trash / "files").empty());
+}
+
+TEST_CASE("undo: New Folder with Selection removes the empty folder when nothing moved") {
+    Fixture f;
+    f.show(f.photos, "P2.ORF");
+    fs::remove(f.photos / "P2.ORF");  // gone before the transfer starts
+    f.browser.new_folder_with_selection();
+    REQUIRE(f.settle());
+    CHECK_FALSE(f.browser.name_editor().active());
+    CHECK(listing(f.photos) == Names{"P1.ORF", "P1.ORF.xmp"});
+    CHECK_FALSE(f.browser.last_operation().has_value());
+}
+
+TEST_CASE("undo: New Folder with Selection keeps a selection made while the move waited") {
+    for (const bool repick : {true, false}) {
+        CAPTURE(repick);
+        Fixture f;
+        // Block the transfer queue on a conflict so the new-folder move waits behind it.
+        std::ofstream{f.album / "blocker.txt"} << "old";
+        std::ofstream{f.root / "blocker.txt"} << "new";
+        f.show(f.root, "blocker.txt");
+        CHECK(f.press(key(XKB_KEY_c, kCtrl)));
+        f.show(f.album, "");
+        CHECK(f.press(key(XKB_KEY_v, kCtrl)));
+        REQUIRE(run_until(f.loop, [&] { return f.browser.conflict_dialog().is_open(); }));
+
+        f.browser.open(f.photos);
+        REQUIRE(run_until(f.loop, [&] {
+            const std::shared_ptr<Folder> shown = f.browser.details().folder();
+            return shown && shown->path() == f.photos && !shown->model().loading();
+        }));
+        const std::shared_ptr<Folder> shown = f.browser.details().folder();
+        shown->select_name("P1.ORF");
+        REQUIRE(shown->cursor_entry() != nullptr);
+
+        f.browser.new_folder_with_selection();
+        REQUIRE(run_until(f.loop, [&] { return f.browser.transfers_pending() == 2; }));
+
+        if (repick) {
+            shown->select_name("P2.ORF");
+        }
+
+        // Cancel the blocking copy so the queued move finishes with no overlay open.
+        CHECK(f.press(key(XKB_KEY_Escape)));
+        REQUIRE(f.settle());
+        CHECK(listing(f.photos / "New Folder") == Names{"P1.ORF", "P1.ORF.xmp"});
+        if (repick) {
+            CHECK_FALSE(f.browser.name_editor().active());
+            CHECK(shown->selected_names() == Names{"P2.ORF"});
+        } else {
+            CHECK(f.browser.name_editor().active());
+            CHECK(f.browser.name_editor().field().text() == "New Folder");
+            REQUIRE(
+                run_until(f.loop, [&] { return shown->selected_names() == Names{"New Folder"}; }));
+        }
+    }
+}
+
+TEST_CASE("undo: failed redo of New Folder with Selection removes the empty folder") {
+    Fixture f;
+    f.show(f.photos, "P2.ORF");
+    f.browser.new_folder_with_selection();
+    REQUIRE(f.settle());
+    REQUIRE(f.browser.name_editor().active());
+    CHECK(f.press(key(XKB_KEY_Escape)));
+
+    f.run(key(XKB_KEY_z, kCtrl));
+    REQUIRE(listing(f.photos) == Names{"P1.ORF", "P1.ORF.xmp", "P2.ORF"});
+
+    // Source disappears before redo: make_destination creates the folder, nothing moves,
+    // and the empty folder is cleaned up with rmdir.
+    fs::remove(f.photos / "P2.ORF");
+    f.run(key(XKB_KEY_Z, kCtrlShift));
+    CHECK(listing(f.photos) == Names{"P1.ORF", "P1.ORF.xmp"});
+    CHECK_FALSE(f.browser.undone_operation().has_value());
+}

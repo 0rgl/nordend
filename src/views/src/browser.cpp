@@ -3632,9 +3632,31 @@ void Browser::remember_finished(std::string title, const fs::TransferResult& res
     push_recent_operation(finished_operation(std::move(title), result));
 }
 
+void Browser::remove_empty_folder(std::filesystem::path folder, std::function<void()> done) {
+    ++operations_;
+    pool_.submit(
+        core::Priority::visible,
+        [folder = std::move(folder)](const core::CancelToken& /*token*/) {
+            // Only removes an empty folder; never recursive and never trashed.
+            static_cast<void>(::rmdir(folder.c_str()));
+            return 0;
+        },
+        [this, alive = alive_, done = std::move(done)](int /*unused*/) {
+            if (!*alive) {
+                return;
+            }
+            --operations_;
+            if (done) {
+                done();
+            }
+        });
+}
+
 void Browser::finish_batch(std::map<std::uint64_t, Batch>::iterator batch) {
     Batch completed = std::move(batch->second);
     batches_.erase(batch);
+    const bool moved_any =
+        !completed.items.empty() || !completed.kept.empty() || completed.replaced > 0;
     if (completed.no_undo) {
         completed.items.clear();
         completed.replaced = 0;
@@ -3644,6 +3666,7 @@ void Browser::finish_batch(std::map<std::uint64_t, Batch>::iterator batch) {
         if (completed.purpose == Purpose::user) {
             undo_.reset();  // an older operation would not undo this one
             redo_.reset();
+            folder_rename_session_.reset();
             superseded_ = undoing_;
         }
     }
@@ -3651,15 +3674,47 @@ void Browser::finish_batch(std::map<std::uint64_t, Batch>::iterator batch) {
         leave_unfinished(completed.purpose == Purpose::undo ? undo_ : redo_, completed.settled,
                          std::move(completed.left));
     }
-    record({.kind = completed.kind,
-            .items = std::move(completed.items),
-            .strangers = std::move(completed.strangers),
-            .modes = {},
-            .kept = std::move(completed.kept),
-            .replaced = completed.replaced,
-            .changed_names = std::move(completed.changed_names),
-            .changed_names_lost = completed.changed_names_lost},
-           completed.purpose, completed.failed);
+    const bool remove_folder = !completed.created_folder.empty() &&
+                               ((completed.purpose == Purpose::undo &&
+                                 (!undo_ || undo_->created_folder != completed.created_folder)) ||
+                                (completed.purpose == Purpose::redo && !moved_any));
+    FileOperation operation{
+        .kind = completed.kind,
+        .items = std::move(completed.items),
+        .strangers = std::move(completed.strangers),
+        .modes = {},
+        .kept = std::move(completed.kept),
+        .replaced = completed.replaced,
+        .changed_names = std::move(completed.changed_names),
+        .changed_names_lost = completed.changed_names_lost,
+        .created_folder = completed.no_undo ? std::filesystem::path{} : completed.created_folder};
+    if (remove_folder) {
+        auto pending = std::make_shared<FileOperation>(std::move(operation));
+        remove_empty_folder(
+            completed.created_folder,
+            [this, pending = std::move(pending), purpose = completed.purpose,
+             failed = completed.failed] { record(std::move(*pending), purpose, failed); });
+        return;
+    }
+    record(std::move(operation), completed.purpose, completed.failed);
+    if (completed.purpose == Purpose::user && !completed.created_folder.empty()) {
+        if (!moved_any) {
+            remove_empty_folder(completed.created_folder);
+        } else if (!completed.cancelled) {
+            if (const std::shared_ptr<Folder> target = completed.created_parent.lock();
+                target && current_folder() == target &&
+                !target->picked_since(completed.created_at) && !overlay_open() &&
+                !typing_in_field()) {
+                const std::string name = completed.created_folder.filename().string();
+                target->expect_name(name);
+                editor_.start(target, name, true);
+                if (!completed.no_undo && undo_ &&
+                    undo_->created_folder == completed.created_folder) {
+                    folder_rename_session_ = editor_.session();
+                }
+            }
+        }
+    }
     if (completed.extract) {
         ExtractSeries& series = *completed.extract;
         for (FinishedOperation& recent : std::views::reverse(series.deferred_recent)) {
@@ -3811,6 +3866,7 @@ void Browser::transfer_done(fs::TransferId id, const fs::TransferRequest& reques
                 }
             }
         }
+        done.cancelled = done.cancelled || result.cancelled;
         done.no_undo = done.no_undo || result.no_undo;
         done.failed =
             done.failed || result.cancelled || !result.errors.empty() || !result.refused.empty();
@@ -4634,6 +4690,7 @@ void Browser::record(FileOperation operation, Purpose purpose, bool failed) {
 void Browser::remember(FileOperation operation) {
     undo_ = std::move(operation);
     redo_.reset();
+    folder_rename_session_.reset();
     superseded_ = undoing_;
 }
 
@@ -4643,6 +4700,7 @@ void Browser::undo() {
     } else if (!undo_) {
         show_message(core::tr("Nothing to undo"), false);
     } else {
+        folder_rename_session_.reset();
         if (undo_->items.empty() && undo_->kept.empty() && undo_->replaced > 0) {
             show_message(cannot_undo(undo_->replaced), false);
             undo_.reset();
@@ -4662,6 +4720,7 @@ void Browser::redo() {
     } else if (!redo_) {
         show_message(core::tr("Nothing to redo"), false);
     } else {
+        folder_rename_session_.reset();
         if (redo_->items.empty() && redo_->kept.empty() && redo_->replaced > 0) {
             show_message(cannot_undo(redo_->replaced), false);
             redo_.reset();
@@ -4957,6 +5016,7 @@ void Browser::start_inverse(const FileOperation& operation, Purpose purpose) {
                 return;
             }
             const std::uint64_t batch = open_batch(purpose, FileOperation::Kind::move);
+            batches_.at(batch).created_folder = operation.created_folder;
             undoing_ = true;
             for (fs::TransferRequest& request : requests) {
                 submit(std::move(request), batch);
@@ -5121,16 +5181,12 @@ bool Browser::refuse_writing(const Folder& folder) {
     return true;
 }
 
-void Browser::new_folder() {
-    std::shared_ptr<Folder> folder = current_folder();
-    if (!folder || refuse_writing(*folder)) {
-        return;
-    }
+void Browser::make_new_folder(const std::filesystem::path& directory,
+                              std::function<void(const std::string& name)> created) {
     ++operations_;
     pool_.submit(
         core::Priority::visible,
-        [directory = folder->path(),
-         mountinfo = place_sources_.mountinfo](const core::CancelToken& /*token*/) {
+        [directory, mountinfo = place_sources_.mountinfo](const core::CancelToken& /*token*/) {
             // A share unmounted since the folder was listed: nothing goes onto the disk beneath.
             if (const std::optional<fs::FstabMount> missing =
                     fs::missing_mount(fs::kFstab, directory)) {
@@ -5142,8 +5198,8 @@ void Browser::new_folder() {
                 fs::make_folder(directory, fs::default_name(base, "New Folder"), mountinfo),
                 std::string{}};
         },
-        [this, alive = alive_, weak = std::weak_ptr<Folder>{folder},
-         directory = folder->path()](const std::pair<fs::MadeFolder, std::string>& result) {
+        [this, alive = alive_, directory,
+         created = std::move(created)](const std::pair<fs::MadeFolder, std::string>& result) {
             if (!*alive) {
                 return;
             }
@@ -5161,18 +5217,66 @@ void Browser::new_folder() {
                              true);
                 return;
             }
-            const std::shared_ptr<Folder> target = weak.lock();
-            if (target) {
-                target->expect_name(made.name);  // lands when the watcher reports it
-            }
-            record({.kind = FileOperation::Kind::create,
-                    .items = {{.from = {}, .to = directory / made.name}},
-                    .modes = {}},
-                   Purpose::user, false);
-            if (target && current_folder() == target && !editor_.active()) {
-                editor_.start(target, made.name, true);
-            }
+            created(made.name);
         });
+}
+
+void Browser::new_folder() {
+    std::shared_ptr<Folder> folder = current_folder();
+    if (!folder || refuse_writing(*folder)) {
+        return;
+    }
+    const std::filesystem::path directory = folder->path();
+    make_new_folder(directory, [this, weak = std::weak_ptr<Folder>{folder},
+                                directory](const std::string& name) {
+        const std::shared_ptr<Folder> target = weak.lock();
+        if (target) {
+            target->expect_name(name);  // lands when the watcher reports it
+        }
+        record({.kind = FileOperation::Kind::create,
+                .items = {{.from = {}, .to = directory / name}},
+                .modes = {}},
+               Purpose::user, false);
+        if (target && current_folder() == target && !editor_.active()) {
+            editor_.start(target, name, true);
+        }
+    });
+}
+
+bool Browser::can_folder_with_selection(const Folder& folder) const {
+    return !pick_ && !folder.is_trash() && !folder.is_search() && !folder.is_archive() &&
+           !folder.is_phone() && folder.is_writable();
+}
+
+void Browser::new_folder_with_selection() {
+    const std::shared_ptr<Folder> folder = current_folder();
+    if (!folder || refuse_writing(*folder) || !can_folder_with_selection(*folder)) {
+        return;
+    }
+    std::vector<std::string> names = targets(*folder);
+    if (names.empty()) {
+        return;
+    }
+    quick_look_.close();
+    const std::filesystem::path directory = folder->path();
+    const Folder::PickClock::time_point started = Folder::PickClock::now();
+    make_new_folder(directory, [this, weak = std::weak_ptr<Folder>{folder}, directory, started,
+                                names = std::move(names)](const std::string& name) mutable {
+        const std::filesystem::path destination = directory / name;
+        const std::uint64_t batch = open_batch(Purpose::user, FileOperation::Kind::move);
+        Batch& created = batches_.at(batch);
+        created.created_folder = destination;
+        created.created_parent = weak;
+        created.created_at = started;
+        submit({.kind = fs::TransferKind::move,
+                .source = directory,
+                .names = std::move(names),
+                .destination = destination,
+                .force_copy = false},
+               batch);
+        set_initial_transfer_detail(getting_ready(false, true));
+        redraw_();
+    });
 }
 
 void Browser::new_empty_file() {
@@ -5443,6 +5547,10 @@ std::vector<MenuItem> Browser::entry_menu(const std::shared_ptr<Folder>& folder)
             add("move_other_pane", core::tr("Move to Other Pane"), "",
                 [this, plan = std::move(other)] { transfer_to_other_pane(*plan, true); });
         }
+    }
+    if (can_folder_with_selection(*folder)) {
+        add("new_folder_with_selection", core::tr("New Folder with Selection"), "",
+            [this] { new_folder_with_selection(); });
     }
     if (folder->is_writable()) {
         add("create_link", core::tr("Create Link"), "", [this] { create_links(); });
@@ -5803,9 +5911,20 @@ void Browser::rename(const std::shared_ptr<Folder>& folder, const std::string& f
                 (target->cursor_pending() || (!target->shows_hidden() && to.starts_with('.')))) {
                 target->expect_name(to);
             }
-            record(
-                {.kind = FileOperation::Kind::rename, .items = {item}, .modes = {}, .root = base},
-                Purpose::user, false);
+            const bool merge_folder = folder_rename_session_ &&
+                                      *folder_rename_session_ == session && undo_ &&
+                                      undo_->created_folder == item.from;
+            if (merge_folder) {
+                folder_rename_session_.reset();
+                rename_created_folder(*undo_, item.from, item.to);
+                recheck_results({item.from, item.to}, {item});
+            } else {
+                record({.kind = FileOperation::Kind::rename,
+                        .items = {item},
+                        .modes = {},
+                        .root = base},
+                       Purpose::user, false);
+            }
             forget_thumbnails({.moved = {item}, .files = {}, .folders = {}});
             if (!renamed.problem.empty()) {
                 show_message(renamed.problem, true);

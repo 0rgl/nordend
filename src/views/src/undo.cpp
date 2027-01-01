@@ -109,6 +109,49 @@ void add_part(std::optional<FileOperation>& operation, FileOperation part) {
     append(operation->changed_names, part.changed_names);
     operation->replaced += part.replaced;
     operation->changed_names_lost += part.changed_names_lost;
+    if (operation->created_folder.empty()) {
+        operation->created_folder = std::move(part.created_folder);
+    }
+}
+
+namespace {
+
+std::filesystem::path replace_folder_prefix(const std::filesystem::path& path,
+                                            const std::filesystem::path& from,
+                                            const std::filesystem::path& to) {
+    const std::string_view p = path.native();
+    const std::string_view f = from.native();
+    if (p == f) {
+        return to;
+    }
+    if (p.starts_with(f)) {
+        const std::string_view rest = p.substr(f.size());
+        if (rest.starts_with('/')) {
+            std::string replaced = to.native();
+            replaced.append(rest);
+            return std::filesystem::path{std::move(replaced)};
+        }
+    }
+    return path;
+}
+
+}  // namespace
+
+void rename_created_folder(FileOperation& operation, const std::filesystem::path& from,
+                           const std::filesystem::path& to) {
+    operation.created_folder = replace_folder_prefix(operation.created_folder, from, to);
+    for (fs::PlacedItem& item : operation.items) {
+        item.to = replace_folder_prefix(item.to, from, to);
+    }
+    for (std::filesystem::path& stranger : operation.strangers) {
+        stranger = replace_folder_prefix(stranger, from, to);
+    }
+    for (fs::KeptFile& file : operation.kept) {
+        file.to = replace_folder_prefix(file.to, from, to);
+    }
+    for (fs::ChangedName& changed : operation.changed_names) {
+        changed.path = replace_folder_prefix(changed.path, from, to).native();
+    }
 }
 
 namespace {
