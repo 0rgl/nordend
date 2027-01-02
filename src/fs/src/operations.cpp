@@ -914,8 +914,13 @@ Picked by_folder(const std::filesystem::path& source, const std::vector<std::str
         return it->second;
     };
 
+    struct Rejected {
+        std::errc error;
+        bool stat_failed;
+    };
+
     const std::unordered_set<std::string_view> named{paths.begin(), paths.end()};
-    std::unordered_map<std::string_view, std::expected<std::size_t, std::errc>> places;
+    std::unordered_map<std::string_view, std::expected<std::size_t, Rejected>> places;
     for (const std::string& path : paths) {
         const std::string_view folder = parent_of(path);
         if (through_link(folder)) {
@@ -933,16 +938,21 @@ Picked by_folder(const std::filesystem::path& source, const std::vector<std::str
         if (added) {
             struct stat info{};
             if (stat((source / folder).c_str(), &info) != 0) {
-                it->second = std::unexpected{static_cast<std::errc>(errno)};
+                it->second = std::unexpected{
+                    Rejected{.error = static_cast<std::errc>(errno), .stat_failed = true}};
             } else if (picked.disk.value_or(info.st_dev) != info.st_dev) {
-                it->second = std::unexpected{std::errc::cross_device_link};
+                it->second = std::unexpected{
+                    Rejected{.error = std::errc::cross_device_link, .stat_failed = false}};
             } else {
                 picked.disk = info.st_dev;
                 picked.folders.push_back({.folder = std::string{folder}, .names = {}});
             }
         }
         if (!it->second) {
-            refuse(path, it->second.error());
+            refuse(path, it->second.error().error);
+            if (it->second.error().stat_failed) {
+                picked.stat_failed.push_back(path);
+            }
             continue;
         }
         picked.folders[*it->second].names.push_back(
@@ -1188,7 +1198,8 @@ VerifiedWrite verify_written_file(int dir, const char* name, std::uint64_t writt
     if (landed.st_size == 0 && written > 0) {
         // Servers such as WebDAV without getcontentlength report size 0; keep the file.
         return {.error = std::make_error_code(std::errc::io_error),
-                .problem = core::tr("size reported as 0; could not verify the written file")};
+                .problem = core::tr("size reported as 0; could not verify the written file"),
+                .kept = true};
     }
     if (!std::cmp_equal(landed.st_size, written)) {
         ::unlinkat(dir, name, 0);

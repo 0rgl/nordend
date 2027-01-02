@@ -90,6 +90,12 @@ struct TransferRequest {
     // An undo of a move: the destination (where the items came from) is made again when that
     // move took the folder away, emptied by a merge.
     bool make_destination{false};
+    // A retry of a move: empty source folders from source up to this moved item (inclusive) are
+    // removed with rmdir once the move finishes. Empty: none.
+    std::filesystem::path prune_to{};  // NOLINT(readability-redundant-member-init)
+    // A retry: sidecars picked up from the source folder (not in names) whose target name is
+    // already taken in the destination are skipped rather than causing a conflict.
+    bool skip_taken_sidecars{false};
     // Names some of the items take in the destination instead of their own (an undo of a move that
     // changed them). Their sidecars follow.
     std::map<std::string, std::string> new_names{};  // NOLINT(readability-redundant-member-init)
@@ -110,6 +116,8 @@ struct TransferRequest {
     std::vector<std::filesystem::path> strangers{};  // NOLINT(readability-redundant-member-init)
     // How many of TransferResult::changed_names to keep. Tests lower it.
     std::size_t most_changed_names{10'000};
+    // How many of TransferResult::failed to keep; past it the list is cleared. Tests lower it.
+    std::size_t most_failed{10'000};
     // A copy out of an archive (source inside one): the items go into a new folder of this name
     // in the destination ("x 2" when taken) instead of straight into it.
     std::string extract_into{};  // NOLINT(readability-redundant-member-init): as trash_top
@@ -210,6 +218,10 @@ struct TransferResult {
     std::uint64_t bytes_done{0};
     std::vector<std::string> errors;    // "Trip/P1.ORF: Permission denied"
     std::vector<std::string> warnings;  // non-fatal copy warnings with filename
+    // copy, move: items that failed and may succeed on retry, at the lowest level (file, link,
+    // or whole folder when it could not be opened, created or listed). Empty on cancel, refusal,
+    // undo, archive extraction, or when more than TransferRequest::most_failed items fail.
+    std::vector<PlacedItem> failed;
     bool cancelled{false};
     // Copied onto an rclone mount (an undo would only move the uploads around the server), or
     // moved off one between disks (an undo would have to move them into it); or copied onto a
@@ -331,6 +343,12 @@ struct SourceItems {
 // One request's items for each disk, so that equal names are seen together. What is reached
 // through a link stays apart, as transfers refuse it. Blocking.
 [[nodiscard]] std::vector<SourceItems> by_disk(const std::vector<std::filesystem::path>& paths);
+
+// Requests that repeat only the items in failed from original, keeping original's source and
+// settings, one per destination folder and prune_to root, with renamed target names in new_names.
+// Blocking.
+[[nodiscard]] std::vector<TransferRequest> retry_requests(const TransferRequest& original,
+                                                          const std::vector<PlacedItem>& failed);
 
 // "3.4 GB", as the status bar writes sizes (decimal units).
 [[nodiscard]] std::string human_size(std::uint64_t bytes);

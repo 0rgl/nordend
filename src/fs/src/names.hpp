@@ -101,8 +101,9 @@ struct ItemsIn {
 
 struct Picked {
     std::vector<ItemsIn> folders;
-    std::vector<std::string> errors;  // what cannot be taken along, and why
-    std::optional<dev_t> disk;        // the folders'
+    std::vector<std::string> errors;       // what cannot be taken along, and why
+    std::vector<std::string> stat_failed;  // paths rejected by stat() on their folder
+    std::optional<dev_t> disk;             // the folders'
 };
 
 // The items named ("x.jpg", "Trip/x.jpg") by their folders, which must be real ones on one disk.
@@ -183,6 +184,7 @@ inline bool same_file(int dir, const char* from, const char* to) {
 struct VerifiedWrite {
     std::error_code error;
     std::string problem;  // empty when verified; ready to show after "{name}: "
+    bool kept{false};     // true when the file was left in place at the destination
 };
 
 // Checks a file placed on a takes_copies_only() mount after rename: must be a regular file

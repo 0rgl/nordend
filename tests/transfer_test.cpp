@@ -36,6 +36,7 @@
 
 #include "nordend/core/event_loop.hpp"
 #include "nordend/core/worker_pool.hpp"
+#include "nordend/fs/measure.hpp"
 #include "nordend/fs/origin.hpp"
 #include "nordend/fs/transfer_queue.hpp"
 #include "nordend/views/undo.hpp"
@@ -3628,4 +3629,1054 @@ TEST_CASE("transfer: share rejecting hidden renames with ENOENT still removes th
     CHECK(listing(t.from) == Names{"P1.ORF", "P1.ORF.xmp", "P1_01.ORF.xmp", "link"});
     CHECK(read_file(t.to / "notes.txt") == "notes.txt");
     CHECK(read_file(t.to / "Trip" / "deep" / "b.jpg") == "Trip/deep/b.jpg");
+}
+
+TEST_CASE("transfer retry: folder with one unreadable file copies or moves only that file") {
+    if (geteuid() == 0) {
+        MESSAGE("root ignores permissions: skipped");
+        return;
+    }
+    for (const TransferKind kind : {TransferKind::copy, TransferKind::move}) {
+        CAPTURE(kind);
+        Tree t;
+        const fs::path locked = t.from / "Trip" / "deep" / "locked.jpg";
+        std::ofstream{locked} << "secret";
+        fs::permissions(locked, fs::perms::none);
+
+        const TransferRequest request{.kind = kind,
+                                      .source = t.from,
+                                      .names = {"Trip"},
+                                      .destination = t.to,
+                                      .force_copy = true};
+        const TransferResult first = nordend::fs::run_transfer(request, {}, {});
+        fs::permissions(locked, fs::perms::owner_all);
+
+        REQUIRE(first.errors.size() == 1);
+        REQUIRE(first.failed == std::vector<PlacedItem>{
+                                    {.from = locked, .to = t.to / "Trip" / "deep" / "locked.jpg"}});
+        // Modify an already copied file to prove retry does not touch it.
+        std::ofstream{t.to / "Trip" / "a.jpg"} << "edited";
+
+        const std::vector<TransferRequest> retries =
+            nordend::fs::retry_requests(request, first.failed);
+        REQUIRE(retries.size() == 1);
+        CHECK(retries.front().source == t.from);
+        CHECK(retries.front().destination == t.to / "Trip" / "deep");
+        CHECK(retries.front().names == Names{"Trip/deep/locked.jpg"});
+        CHECK(retries.front().new_names.empty());
+        CHECK(retries.front().skip_taken_sidecars);
+        CHECK_FALSE(retries.front().make_destination);
+
+        Answer ask{.resolution = Resolution::skip};
+        const TransferResult second =
+            nordend::fs::run_transfer(retries.front(), {}, ask.callbacks());
+        CHECK(ask.asked == 0);
+        CHECK(second.errors.empty());
+        CHECK(second.failed.empty());
+        CHECK(second.files_done == 1);
+        CHECK(read_file(t.to / "Trip" / "deep" / "locked.jpg") == "secret");
+        CHECK(read_file(t.to / "Trip" / "a.jpg") == "edited");
+        if (kind == TransferKind::move) {
+            CHECK_FALSE(fs::exists(t.from / "Trip"));
+            CHECK(fs::exists(t.from));
+        } else {
+            CHECK(fs::exists(locked));
+        }
+    }
+}
+
+TEST_CASE("transfer retry: unreadable folder records the folder and retries cleanly") {
+    if (geteuid() == 0) {
+        MESSAGE("root ignores permissions: skipped");
+        return;
+    }
+    SUBCASE("nested folder") {
+        Tree t;
+        const fs::path secret = t.from / "Trip" / "secret";
+        fs::create_directories(secret);
+        std::ofstream{secret / "doc.txt"} << "hidden";
+        fs::permissions(secret, fs::perms::none);
+
+        const TransferRequest request{
+            .kind = TransferKind::copy, .source = t.from, .names = {"Trip"}, .destination = t.to};
+        const TransferResult first = nordend::fs::run_transfer(request, {}, {});
+        fs::permissions(secret, fs::perms::owner_all);
+
+        REQUIRE(first.errors.size() == 1);
+        CHECK(first.failed ==
+              std::vector<PlacedItem>{{.from = secret, .to = t.to / "Trip" / "secret"}});
+        CHECK_FALSE(fs::exists(t.to / "Trip" / "secret"));
+        CHECK(read_file(t.to / "Trip" / "a.jpg") == "Trip/a.jpg");
+
+        const std::vector<TransferRequest> retries =
+            nordend::fs::retry_requests(request, first.failed);
+        REQUIRE(retries.size() == 1);
+        Answer ask{.resolution = Resolution::skip};
+        const TransferResult second =
+            nordend::fs::run_transfer(retries.front(), {}, ask.callbacks());
+        CHECK(ask.asked == 0);
+        CHECK(second.errors.empty());
+        CHECK(second.failed.empty());
+        CHECK(read_file(t.to / "Trip" / "secret" / "doc.txt") == "hidden");
+    }
+    SUBCASE("top-level folder") {
+        Tree t;
+        fs::permissions(t.from / "Trip", fs::perms::none);
+        const TransferRequest request{
+            .kind = TransferKind::copy, .source = t.from, .names = {"Trip"}, .destination = t.to};
+        const TransferResult first = nordend::fs::run_transfer(request, {}, {});
+        fs::permissions(t.from / "Trip", fs::perms::owner_all);
+
+        REQUIRE(first.errors.size() == 1);
+        CHECK(first.failed ==
+              std::vector<PlacedItem>{{.from = t.from / "Trip", .to = t.to / "Trip"}});
+        CHECK_FALSE(fs::exists(t.to / "Trip"));
+
+        const std::vector<TransferRequest> retries =
+            nordend::fs::retry_requests(request, first.failed);
+        REQUIRE(retries.size() == 1);
+        const TransferResult second = nordend::fs::run_transfer(retries.front(), {}, {});
+        CHECK(second.errors.empty());
+        CHECK(read_file(t.to / "Trip" / "deep" / "b.jpg") == "Trip/deep/b.jpg");
+    }
+}
+
+TEST_CASE("transfer retry: top-level error retries from source to destination") {
+    if (geteuid() == 0) {
+        MESSAGE("root ignores permissions: skipped");
+        return;
+    }
+    Tree t;
+    fs::permissions(t.to, fs::perms::owner_read | fs::perms::owner_exec);
+    const TransferRequest request{.kind = TransferKind::copy,
+                                  .source = t.from,
+                                  .names = {"notes.txt", "Trip"},
+                                  .destination = t.to};
+    const TransferResult first = nordend::fs::run_transfer(request, {}, {});
+    fs::permissions(t.to, fs::perms::owner_all);
+
+    REQUIRE(first.errors.size() == 2);
+    CHECK(first.failed ==
+          std::vector<PlacedItem>{{.from = t.from / "Trip", .to = t.to / "Trip"},
+                                  {.from = t.from / "notes.txt", .to = t.to / "notes.txt"}});
+
+    const std::vector<TransferRequest> retries = nordend::fs::retry_requests(request, first.failed);
+    REQUIRE(retries.size() == 1);
+    CHECK(retries.front().source == t.from);
+    CHECK(retries.front().destination == t.to);
+    CHECK(retries.front().names == Names{"Trip", "notes.txt"});
+    const TransferResult second = nordend::fs::run_transfer(retries.front(), {}, {});
+    CHECK(second.errors.empty());
+    CHECK(read_file(t.to / "notes.txt") == "notes.txt");
+    CHECK(read_file(t.to / "Trip" / "deep" / "b.jpg") == "Trip/deep/b.jpg");
+}
+
+TEST_CASE("transfer retry: Keep both keeps the chosen target name on retry") {
+    if (geteuid() == 0) {
+        MESSAGE("root ignores permissions: skipped");
+        return;
+    }
+    Tree t;
+    std::ofstream{t.to / "notes.txt"} << "existing";
+    fs::permissions(t.from / "notes.txt", fs::perms::none);
+    const TransferRequest request{
+        .kind = TransferKind::copy, .source = t.from, .names = {"notes.txt"}, .destination = t.to};
+    Answer keep{.resolution = Resolution::keep_both};
+    const TransferResult first = nordend::fs::run_transfer(request, {}, keep.callbacks());
+    fs::permissions(t.from / "notes.txt", fs::perms::owner_all);
+
+    CHECK(keep.asked == 1);
+    REQUIRE(first.failed ==
+            std::vector<PlacedItem>{{.from = t.from / "notes.txt", .to = t.to / "notes 2.txt"}});
+
+    const std::vector<TransferRequest> retries = nordend::fs::retry_requests(request, first.failed);
+    REQUIRE(retries.size() == 1);
+    CHECK(retries.front().new_names ==
+          std::map<std::string, std::string>{{"notes.txt", "notes 2.txt"}});
+
+    Answer ask{.resolution = Resolution::skip};
+    const TransferResult second = nordend::fs::run_transfer(retries.front(), {}, ask.callbacks());
+    CHECK(ask.asked == 0);
+    CHECK(second.errors.empty());
+    CHECK(read_file(t.to / "notes.txt") == "existing");
+    CHECK(read_file(t.to / "notes 2.txt") == "notes.txt");
+}
+
+TEST_CASE("transfer retry: FAT-renamed files keep their target names on retry") {
+    if (geteuid() == 0) {
+        MESSAGE("root ignores permissions: skipped");
+        return;
+    }
+    Tree t;
+    const TempDir elsewhere;
+    const fs::path table = table_of(elsewhere.path, t.to, "vfat");
+    fs::create_directories(t.from / "02:11" / "sub?");
+    const fs::path deep_bad = t.from / "02:11" / "sub?" / "a<b>.";
+    std::ofstream{deep_bad} << "deep";
+    std::ofstream{t.from / "02:11" / "sub?" / "ok.txt"} << "ok";
+    const fs::path loose_bad = t.from / "x:y.txt";
+    std::ofstream{loose_bad} << "loose";
+    fs::permissions(deep_bad, fs::perms::none);
+    fs::permissions(loose_bad, fs::perms::none);
+
+    const TransferRequest request{.kind = TransferKind::copy,
+                                  .source = t.from,
+                                  .names = {"02:11", "x:y.txt"},
+                                  .destination = t.to,
+                                  .mount_table = table};
+    const TransferResult first = nordend::fs::run_transfer(request, {}, {});
+    fs::permissions(deep_bad, fs::perms::owner_all);
+    fs::permissions(loose_bad, fs::perms::owner_all);
+
+    REQUIRE(first.failed.size() == 2);
+    CHECK(std::ranges::contains(
+        first.failed, PlacedItem{.from = deep_bad, .to = t.to / "02_11" / "sub_" / "a_b__"}));
+    CHECK(
+        std::ranges::contains(first.failed, PlacedItem{.from = loose_bad, .to = t.to / "x_y.txt"}));
+
+    const std::vector<TransferRequest> retries = nordend::fs::retry_requests(request, first.failed);
+    REQUIRE(retries.size() == 2);
+    for (const TransferRequest& retry : retries) {
+        const TransferResult second = nordend::fs::run_transfer(retry, {}, {});
+        CHECK(second.errors.empty());
+        CHECK(second.failed.empty());
+    }
+    CHECK(read_file(t.to / "02_11" / "sub_" / "a_b__") == "deep");
+    CHECK(read_file(t.to / "x_y.txt") == "loose");
+}
+
+TEST_CASE("transfer retry: sidecars keep their target names when they or their photo fail") {
+    if (geteuid() == 0) {
+        MESSAGE("root ignores permissions: skipped");
+        return;
+    }
+    SUBCASE("sidecar fails after Keep both") {
+        Tree t;
+        std::ofstream{t.to / "P1.ORF"} << "old";
+        fs::permissions(t.from / "P1.ORF.xmp", fs::perms::none);
+
+        const TransferRequest request{
+            .kind = TransferKind::copy, .source = t.from, .names = {"P1.ORF"}, .destination = t.to};
+        Answer keep{.resolution = Resolution::keep_both};
+        const TransferResult first = nordend::fs::run_transfer(request, {}, keep.callbacks());
+        fs::permissions(t.from / "P1.ORF.xmp", fs::perms::owner_all);
+
+        REQUIRE(first.failed == std::vector<PlacedItem>{
+                                    {.from = t.from / "P1.ORF.xmp", .to = t.to / "P1 2.ORF.xmp"}});
+        CHECK(read_file(t.to / "P1 2.ORF") == "P1.ORF");
+        CHECK(read_file(t.to / "P1 2_01.ORF.xmp") == "P1_01.ORF.xmp");
+
+        const std::vector<TransferRequest> retries =
+            nordend::fs::retry_requests(request, first.failed);
+        REQUIRE(retries.size() == 1);
+        Answer ask{.resolution = Resolution::skip};
+        const TransferResult second =
+            nordend::fs::run_transfer(retries.front(), {}, ask.callbacks());
+        CHECK(ask.asked == 0);
+        CHECK(second.errors.empty());
+        CHECK(read_file(t.to / "P1 2.ORF.xmp") == "P1.ORF.xmp");
+    }
+    SUBCASE("photo fails and retry brings its sidecars along") {
+        Tree t;
+        fs::permissions(t.from / "P1.ORF", fs::perms::none);
+        const TransferRequest request{
+            .kind = TransferKind::copy, .source = t.from, .names = {"P1.ORF"}, .destination = t.to};
+        const TransferResult first = nordend::fs::run_transfer(request, {}, {});
+        fs::permissions(t.from / "P1.ORF", fs::perms::owner_all);
+
+        REQUIRE(first.failed ==
+                std::vector<PlacedItem>{
+                    {.from = t.from / "P1.ORF", .to = t.to / "P1.ORF"},
+                    {.from = t.from / "P1.ORF.xmp", .to = t.to / "P1.ORF.xmp"},
+                    {.from = t.from / "P1_01.ORF.xmp", .to = t.to / "P1_01.ORF.xmp"}});
+        CHECK(listing(t.to).empty());
+
+        const std::vector<TransferRequest> retries =
+            nordend::fs::retry_requests(request, first.failed);
+        REQUIRE(retries.size() == 1);
+        const TransferResult second = nordend::fs::run_transfer(retries.front(), {}, {});
+        CHECK(second.errors.empty());
+        CHECK(listing(t.to) == Names{"P1.ORF", "P1.ORF.xmp", "P1_01.ORF.xmp"});
+    }
+    SUBCASE("photo fails inside copied folder while its sidecar already arrived") {
+        Tree t;
+        const fs::path photo = t.from / "Trip" / "P1.ORF";
+        const fs::path sidecar = t.from / "Trip" / "P1.ORF.xmp";
+        std::ofstream{photo} << "raw";
+        std::ofstream{sidecar} << "xmp";
+        fs::permissions(photo, fs::perms::none);
+
+        const TransferRequest request{
+            .kind = TransferKind::copy, .source = t.from, .names = {"Trip"}, .destination = t.to};
+        const TransferResult first = nordend::fs::run_transfer(request, {}, {});
+        fs::permissions(photo, fs::perms::owner_all);
+
+        REQUIRE(first.failed ==
+                std::vector<PlacedItem>{{.from = photo, .to = t.to / "Trip" / "P1.ORF"}});
+        // Edit the sidecar in the destination to verify retry neither prompts nor overwrites it.
+        std::ofstream{t.to / "Trip" / "P1.ORF.xmp"} << "edited";
+
+        const std::vector<TransferRequest> retries =
+            nordend::fs::retry_requests(request, first.failed);
+        REQUIRE(retries.size() == 1);
+        Answer ask{.resolution = Resolution::skip};
+        const TransferResult second =
+            nordend::fs::run_transfer(retries.front(), {}, ask.callbacks());
+        CHECK(ask.asked == 0);
+        CHECK(second.errors.empty());
+        CHECK(second.failed.empty());
+        CHECK(read_file(t.to / "Trip" / "P1.ORF") == "raw");
+        CHECK(read_file(t.to / "Trip" / "P1.ORF.xmp") == "edited");
+    }
+    SUBCASE("photo fails after Replace and retry replaces its sidecars too") {
+        Tree t;
+        std::ofstream{t.to / "P1.ORF"} << "old raw";
+        std::ofstream{t.to / "P1.ORF.xmp"} << "old xmp";
+        fs::permissions(t.from / "P1.ORF", fs::perms::none);
+
+        const TransferRequest request{
+            .kind = TransferKind::copy, .source = t.from, .names = {"P1.ORF"}, .destination = t.to};
+        Answer replace{.resolution = Resolution::replace};
+        const TransferResult first = nordend::fs::run_transfer(request, {}, replace.callbacks());
+        fs::permissions(t.from / "P1.ORF", fs::perms::owner_all);
+
+        REQUIRE(first.failed ==
+                std::vector<PlacedItem>{
+                    {.from = t.from / "P1.ORF", .to = t.to / "P1.ORF"},
+                    {.from = t.from / "P1.ORF.xmp", .to = t.to / "P1.ORF.xmp"},
+                    {.from = t.from / "P1_01.ORF.xmp", .to = t.to / "P1_01.ORF.xmp"}});
+
+        const std::vector<TransferRequest> retries =
+            nordend::fs::retry_requests(request, first.failed);
+        REQUIRE(retries.size() == 1);
+        const TransferResult second =
+            nordend::fs::run_transfer(retries.front(), {}, replace.callbacks());
+        CHECK(second.errors.empty());
+        CHECK(second.failed.empty());
+        CHECK(read_file(t.to / "P1.ORF") == "P1.ORF");
+        CHECK(read_file(t.to / "P1.ORF.xmp") == "P1.ORF.xmp");
+        CHECK(read_file(t.to / "P1_01.ORF.xmp") == "P1_01.ORF.xmp");
+    }
+}
+
+TEST_CASE("transfer retry: non-retryable errors do not enter failed") {
+    SUBCASE("special file at top level and inside a folder") {
+        Tree t;
+        REQUIRE(::mkfifo((t.from / "pipe").c_str(), 0600) == 0);
+        REQUIRE(::mkfifo((t.from / "Trip" / "inner_pipe").c_str(), 0600) == 0);
+        const TransferResult result = t.run(TransferKind::copy, {"pipe", "Trip"});
+        CHECK(result.errors.size() == 2);
+        CHECK(result.failed.empty());
+    }
+    SUBCASE("file instead of folder, rclone replace, phone replace, link to target") {
+        Tree t;
+        fs::create_directories(t.to / "notes.txt");
+        Answer replace{.resolution = Resolution::replace};
+        const TransferResult wrong_type =
+            t.run(TransferKind::copy, {"notes.txt"}, replace.callbacks());
+        CHECK(wrong_type.errors.size() == 1);
+        CHECK(wrong_type.failed.empty());
+
+        Tree r;
+        const TempDir elsewhere;
+        std::ofstream{r.to / "notes.txt"} << "old";
+        const TransferResult rclone_res =
+            r.run(TransferKind::copy, {"notes.txt"}, replace.callbacks(), false, {},
+                  table_of(elsewhere.path, r.to, "fuse.rclone"));
+        CHECK(rclone_res.errors.size() == 1);
+        CHECK(rclone_res.failed.empty());
+
+        const TransferResult phone_res =
+            r.run(TransferKind::copy, {"notes.txt"}, replace.callbacks(), false, {},
+                  table_of(elsewhere.path, r.to, "fuse.gvfsd-fuse"));
+        CHECK(phone_res.errors.size() == 1);
+        CHECK(phone_res.failed.empty());
+
+        Tree s;
+        std::ofstream{s.to / "target.txt"} << "keep";
+        fs::create_symlink(s.to / "target.txt", s.from / "target.txt");
+        const TransferResult link_res =
+            s.run(TransferKind::copy, {"target.txt"}, replace.callbacks());
+        CHECK(link_res.errors.size() == 1);
+        CHECK(link_res.failed.empty());
+    }
+    SUBCASE("undo and archive requests never record failed") {
+        Tree t;
+        nordend::test::RenameProbe probe;
+        probe.before = [](const std::string& /*from*/, const std::string& /*to*/,
+                          unsigned /*flags*/) { return EACCES; };
+        const TransferResult undo_res = nordend::fs::run_transfer({.kind = TransferKind::move,
+                                                                   .source = t.from,
+                                                                   .names = {"notes.txt"},
+                                                                   .destination = t.to,
+                                                                   .undo = true},
+                                                                  {}, {});
+        CHECK_FALSE(undo_res.errors.empty());
+        CHECK(undo_res.failed.empty());
+        CHECK(
+            nordend::fs::retry_requests({.kind = TransferKind::move,
+                                         .source = t.from,
+                                         .names = {"notes.txt"},
+                                         .destination = t.to,
+                                         .undo = true},
+                                        {{.from = t.from / "notes.txt", .to = t.to / "notes.txt"}})
+                .empty());
+
+        const TransferResult archive_res = nordend::fs::run_transfer({.kind = TransferKind::copy,
+                                                                      .source = t.from,
+                                                                      .names = {"notes.txt"},
+                                                                      .destination = t.to,
+                                                                      .from_archive = true},
+                                                                     {}, {});
+        CHECK_FALSE(archive_res.errors.empty());
+        CHECK(archive_res.failed.empty());
+    }
+}
+
+TEST_CASE("transfer retry: more than 10 000 failures clears the list and keeps it empty") {
+    CHECK(TransferRequest{}.most_failed == 10'000);
+
+    Tree t;
+    Names names;
+    for (int i = 0; i < 5; ++i) {
+        const std::string name = std::format("f{}.txt", i);
+        std::ofstream{t.from / name} << i;
+        names.push_back(name);
+    }
+    nordend::test::RenameProbe probe;
+    probe.before = [](const std::string& /*from*/, const std::string& /*to*/, unsigned /*flags*/) {
+        return EIO;
+    };
+
+    const TransferResult within =
+        nordend::fs::run_transfer({.kind = TransferKind::move,
+                                   .source = t.from,
+                                   .names = {"f0.txt", "f1.txt", "f2.txt"},
+                                   .destination = t.to,
+                                   .most_failed = 3},
+                                  {}, {});
+    CHECK(within.errors.size() == 3);
+    CHECK(within.failed.size() == 3);
+
+    const TransferResult over = nordend::fs::run_transfer({.kind = TransferKind::move,
+                                                           .source = t.from,
+                                                           .names = names,
+                                                           .destination = t.to,
+                                                           .most_failed = 3},
+                                                          {}, {});
+    CHECK(over.errors.size() == 5);
+    CHECK(over.failed.empty());
+}
+
+TEST_CASE("transfer retry: cancelled transfer clears failed") {
+    Tree t;
+    std::ofstream{t.from / "a.txt"} << "a";
+    std::ofstream{t.from / "b.txt"} << "b";
+    CancelToken token;
+    int seen = 0;
+    nordend::test::RenameProbe probe;
+    probe.before = [&](const std::string& /*from*/, const std::string& /*to*/, unsigned /*flags*/) {
+        if (++seen == 1) {
+            token.cancel();
+            return EIO;
+        }
+        return 0;
+    };
+    const TransferResult result = nordend::fs::run_transfer({.kind = TransferKind::move,
+                                                             .source = t.from,
+                                                             .names = {"a.txt", "b.txt"},
+                                                             .destination = t.to},
+                                                            token, {});
+    CHECK(result.cancelled);
+    CHECK_FALSE(result.errors.empty());
+    CHECK(result.failed.empty());
+}
+
+TEST_CASE("transfer retry: move removes emptied source folders and keeps non-empty ones") {
+    if (geteuid() == 0) {
+        MESSAGE("root ignores permissions: skipped");
+        return;
+    }
+    SUBCASE("multiple subfolders via TransferQueue remove parent up to moved item only") {
+        TempDir dir;
+        const fs::path from = dir.path / "from";
+        const fs::path to = dir.path / "to";
+        fs::create_directories(from / "parent" / "Trip" / "a");
+        fs::create_directories(from / "parent" / "Trip" / "b");
+        fs::create_directories(to);
+        std::ofstream{from / "parent" / "Trip" / "ok.txt"} << "ok";
+        const fs::path lock_a = from / "parent" / "Trip" / "a" / "f1.txt";
+        const fs::path lock_b = from / "parent" / "Trip" / "b" / "f2.txt";
+        std::ofstream{lock_a} << "one";
+        std::ofstream{lock_b} << "two";
+        fs::permissions(lock_a, fs::perms::none);
+        fs::permissions(lock_b, fs::perms::none);
+
+        const TransferRequest request{.kind = TransferKind::move,
+                                      .source = from,
+                                      .names = {"parent/Trip"},
+                                      .destination = to,
+                                      .force_copy = true};
+        const TransferResult first = nordend::fs::run_transfer(request, {}, {});
+        fs::permissions(lock_a, fs::perms::owner_all);
+        fs::permissions(lock_b, fs::perms::owner_all);
+
+        REQUIRE(first.failed.size() == 2);
+        const std::vector<TransferRequest> retries =
+            nordend::fs::retry_requests(request, first.failed);
+        REQUIRE(retries.size() == 2);
+        CHECK(retries[0].prune_to == from / "parent" / "Trip");
+        CHECK(retries[1].prune_to == from / "parent" / "Trip");
+
+        EventLoop loop;
+        std::size_t finished = 0;
+        TransferQueue queue{
+            loop, nullptr,
+            [](const Conflict& /*conflict*/, std::function<void(Resolution)> answer) {
+                answer(Resolution::skip);
+            },
+            [&](TransferId /*id*/, const TransferRequest& /*req*/, const TransferResult& res) {
+                CHECK(res.errors.empty());
+                ++finished;
+            }};
+        for (const TransferRequest& retry : retries) {
+            queue.submit(retry);
+        }
+        REQUIRE(run_until(loop, [&] { return finished == retries.size(); }));
+
+        CHECK_FALSE(fs::exists(from / "parent" / "Trip"));
+        CHECK(fs::exists(from / "parent"));  // outside the moved item: must stay
+        CHECK(read_file(to / "Trip" / "a" / "f1.txt") == "one");
+        CHECK(read_file(to / "Trip" / "b" / "f2.txt") == "two");
+    }
+    SUBCASE("non-empty source folder stays with its remaining files") {
+        Tree t;
+        const fs::path locked = t.from / "Trip" / "deep" / "locked.jpg";
+        std::ofstream{locked} << "secret";
+        fs::permissions(locked, fs::perms::none);
+        const TransferRequest request{.kind = TransferKind::move,
+                                      .source = t.from,
+                                      .names = {"Trip"},
+                                      .destination = t.to,
+                                      .force_copy = true};
+        const TransferResult first = nordend::fs::run_transfer(request, {}, {});
+        fs::permissions(locked, fs::perms::owner_all);
+        REQUIRE(first.failed.size() == 1);
+
+        // A new file placed in the source folder before retry keeps the folder alive.
+        std::ofstream{t.from / "Trip" / "deep" / "stay.txt"} << "stay";
+
+        const std::vector<TransferRequest> retries =
+            nordend::fs::retry_requests(request, first.failed);
+        REQUIRE(retries.size() == 1);
+        const TransferResult second = nordend::fs::run_transfer(retries.front(), {}, {});
+        CHECK(second.errors.empty());
+        CHECK(read_file(t.to / "Trip" / "deep" / "locked.jpg") == "secret");
+        CHECK(fs::exists(t.from / "Trip" / "deep" / "stay.txt"));
+        CHECK(read_file(t.from / "Trip" / "deep" / "stay.txt") == "stay");
+        CHECK_FALSE(fs::exists(locked));
+    }
+    SUBCASE("chained move retry still removes emptied source folders") {
+        if (geteuid() == 0) {
+            MESSAGE("root ignores permissions: skipped");
+            return;
+        }
+        Tree t;
+        const fs::path locked = t.from / "Trip" / "deep" / "locked.jpg";
+        std::ofstream{locked} << "secret";
+        fs::permissions(locked, fs::perms::none);
+        const TransferRequest first_req{.kind = TransferKind::move,
+                                        .source = t.from,
+                                        .names = {"Trip"},
+                                        .destination = t.to,
+                                        .force_copy = true};
+        const TransferResult first = nordend::fs::run_transfer(first_req, {}, {});
+        REQUIRE(first.failed.size() == 1);
+
+        // First retry still fails (file still unreadable).
+        const std::vector<TransferRequest> second_reqs =
+            nordend::fs::retry_requests(first_req, first.failed);
+        REQUIRE(second_reqs.size() == 1);
+        const TransferResult second = nordend::fs::run_transfer(second_reqs.front(), {}, {});
+        REQUIRE(second.failed.size() == 1);
+        CHECK(fs::exists(t.from / "Trip" / "deep"));
+
+        // Second retry succeeds after fixing permissions: prune_to was preserved across retries.
+        fs::permissions(locked, fs::perms::owner_all);
+        const std::vector<TransferRequest> third_reqs =
+            nordend::fs::retry_requests(second_reqs.front(), second.failed);
+        REQUIRE(third_reqs.size() == 1);
+        CHECK(third_reqs.front().prune_to == t.from / "Trip");
+        const TransferResult third = nordend::fs::run_transfer(third_reqs.front(), {}, {});
+        CHECK(third.errors.empty());
+        CHECK(third.failed.empty());
+        CHECK_FALSE(fs::exists(t.from / "Trip"));
+        CHECK(fs::exists(t.from));
+        CHECK(read_file(t.to / "Trip" / "deep" / "locked.jpg") == "secret");
+    }
+}
+
+TEST_CASE("transfer retry: file appearing in destination asks, missing destination is refused") {
+    if (geteuid() == 0) {
+        MESSAGE("root ignores permissions: skipped");
+        return;
+    }
+    Tree t;
+    const fs::path locked = t.from / "Trip" / "deep" / "locked.jpg";
+    std::ofstream{locked} << "new";
+    fs::permissions(locked, fs::perms::none);
+    const TransferRequest request{
+        .kind = TransferKind::copy, .source = t.from, .names = {"Trip"}, .destination = t.to};
+    const TransferResult first = nordend::fs::run_transfer(request, {}, {});
+    fs::permissions(locked, fs::perms::owner_all);
+    REQUIRE(first.failed.size() == 1);
+
+    const std::vector<TransferRequest> retries = nordend::fs::retry_requests(request, first.failed);
+    REQUIRE(retries.size() == 1);
+
+    SUBCASE("existing file at destination is not replaced without asking") {
+        std::ofstream{t.to / "Trip" / "deep" / "locked.jpg"} << "appeared";
+        Answer skip{.resolution = Resolution::skip};
+        const TransferResult second =
+            nordend::fs::run_transfer(retries.front(), {}, skip.callbacks());
+        CHECK(skip.asked == 1);
+        CHECK(second.errors.empty());
+        CHECK(read_file(t.to / "Trip" / "deep" / "locked.jpg") == "appeared");
+    }
+    SUBCASE("missing destination folder is refused and not created") {
+        fs::remove_all(t.to / "Trip" / "deep");
+        const TransferResult second = nordend::fs::run_transfer(retries.front(), {}, {});
+        CHECK_FALSE(second.refused.empty());
+        CHECK_FALSE(fs::exists(t.to / "Trip" / "deep"));
+    }
+}
+
+TEST_CASE("transfer retry: partially listed folder records whole folder without its children") {
+    if (geteuid() == 0) {
+        MESSAGE("root ignores permissions: skipped");
+        return;
+    }
+    const TempDir dir;
+    const fs::path gvfs = dir.path / "gvfs";
+    const fs::path share = gvfs / "sftp:host=box";
+    const fs::path to = dir.path / "to";
+    fs::create_directories(share / "Trip");
+    fs::create_directories(to);
+    std::ofstream{share / "Trip" / "a.txt"} << "a";
+    const fs::path locked = share / "Trip" / "locked.txt";
+    std::ofstream{locked} << "locked";
+    fs::permissions(locked, fs::perms::none);
+
+    const fs::path table = table_of(dir.path, gvfs, "fuse.gvfsd-fuse");
+    nordend::fs::set_cut_listing_limits({.after = 0ms, .mount_table = table});
+    const TransferResult result = nordend::fs::run_transfer({.kind = TransferKind::copy,
+                                                             .source = gvfs,
+                                                             .names = {"sftp:host=box"},
+                                                             .destination = to,
+                                                             .mount_table = table},
+                                                            {}, {});
+    nordend::fs::set_cut_listing_limits({});
+    fs::permissions(locked, fs::perms::owner_all);
+
+    CHECK(std::ranges::any_of(result.errors,
+                              [](const std::string& e) { return e.contains("locked.txt"); }));
+    CHECK(result.failed == std::vector<PlacedItem>{{.from = share, .to = to / "sftp:host=box"}});
+}
+
+TEST_CASE("transfer retry: duplicate failures for one file appear once in failed") {
+    Tree t;
+    nordend::test::RenameProbe probe;
+    probe.before = [](const std::string& /*from*/, const std::string& /*to*/, unsigned /*flags*/) {
+        return EIO;
+    };
+    Answer keep{.resolution = Resolution::keep_both};
+    const TransferResult dup = nordend::fs::run_transfer({.kind = TransferKind::move,
+                                                          .source = t.from,
+                                                          .names = {"notes.txt", "notes.txt"},
+                                                          .destination = t.to},
+                                                         {}, keep.callbacks());
+    CHECK(dup.errors.size() == 2);
+    CHECK(dup.failed ==
+          std::vector<PlacedItem>{{.from = t.from / "notes.txt", .to = t.to / "notes.txt"}});
+}
+
+TEST_CASE("transfer retry: folder that stays in destination is not pruned") {
+    TempDir dir;
+    const fs::path root = dir.path / "P";
+    fs::create_directories(root / "Trip" / "deep");
+    std::ofstream{root / "Trip" / "deep" / "x.jpg"} << "pic";
+
+    const TransferRequest request{.kind = TransferKind::move,
+                                  .source = root,
+                                  .names = {"Trip", "Trip/deep/x.jpg"},
+                                  .destination = root};
+    TransferResult first;
+    {
+        nordend::test::RenameProbe probe;
+        probe.before = [](const std::string& /*from*/, const std::string& /*to*/,
+                          unsigned /*flags*/) { return EACCES; };
+        first = nordend::fs::run_transfer(request, {}, {});
+    }
+    REQUIRE(first.failed == std::vector<PlacedItem>{
+                                {.from = root / "Trip" / "deep" / "x.jpg", .to = root / "x.jpg"}});
+
+    const std::vector<TransferRequest> retries = nordend::fs::retry_requests(request, first.failed);
+    REQUIRE(retries.size() == 1);
+    CHECK(retries.front().prune_to.empty());
+
+    const TransferResult second = nordend::fs::run_transfer(retries.front(), {}, {});
+    CHECK(second.errors.empty());
+    CHECK(read_file(root / "x.jpg") == "pic");
+    CHECK(fs::exists(root / "Trip" / "deep"));
+    CHECK(fs::exists(root / "Trip"));
+}
+
+TEST_CASE("transfer retry: lstat error in merge and unread source folder enter failed") {
+    SUBCASE("lstat failure in merge group()") {
+        if (geteuid() == 0) {
+            MESSAGE("root ignores permissions: skipped");
+            return;
+        }
+        Tree t;
+        fs::create_directories(t.to / "Trip");
+        // Readable but not searchable: names_in() lists entries, lstat() in group() fails EACCES.
+        fs::permissions(t.from / "Trip", fs::perms::owner_read);
+        Answer replace{.resolution = Resolution::replace};
+        const TransferResult result = t.run(TransferKind::copy, {"Trip"}, replace.callbacks());
+        fs::permissions(t.from / "Trip", fs::perms::owner_all);
+
+        CHECK(result.errors.size() == 2);
+        CHECK(result.failed ==
+              std::vector<PlacedItem>{
+                  {.from = t.from / "Trip" / "a.jpg", .to = t.to / "Trip" / "a.jpg"},
+                  {.from = t.from / "Trip" / "deep", .to = t.to / "Trip" / "deep"}});
+    }
+    SUBCASE("lstat failure in run() group() retries photo together with its sidecar") {
+        if (geteuid() == 0) {
+            MESSAGE("root ignores permissions: skipped");
+            return;
+        }
+        Tree t;
+        const fs::path sub = t.from / "sub";
+        fs::create_directories(sub);
+        std::ofstream{sub / "P1.ORF"} << "raw";
+        std::ofstream{sub / "P1.ORF.xmp"} << "xmp";
+        // Readable but not searchable: names_in() succeeds, lstat() in group() fails EACCES.
+        fs::permissions(sub, fs::perms::owner_read);
+
+        const TransferRequest request{.kind = TransferKind::move,
+                                      .source = t.from,
+                                      .names = {"sub/P1.ORF"},
+                                      .destination = t.to};
+        const TransferResult first = nordend::fs::run_transfer(request, {}, {});
+        fs::permissions(sub, fs::perms::owner_all);
+
+        CHECK(first.errors.size() == 1);
+        REQUIRE(first.failed ==
+                std::vector<PlacedItem>{{.from = sub / "P1.ORF", .to = t.to / "P1.ORF"}});
+        CHECK(listing(t.to).empty());
+
+        const std::vector<TransferRequest> retries =
+            nordend::fs::retry_requests(request, first.failed);
+        REQUIRE(retries.size() == 1);
+        const TransferResult second = nordend::fs::run_transfer(retries.front(), {}, {});
+        CHECK(second.errors.empty());
+        CHECK(second.failed.empty());
+        CHECK(read_file(t.to / "P1.ORF") == "raw");
+        CHECK(read_file(t.to / "P1.ORF.xmp") == "xmp");
+        CHECK_FALSE(fs::exists(sub / "P1.ORF"));
+        CHECK_FALSE(fs::exists(sub / "P1.ORF.xmp"));
+    }
+    SUBCASE("unread source folder in run() retries photo with its sidecar and keeps new_names") {
+        const TempDir dir;
+        const fs::path gvfs = dir.path / "gvfs";
+        const fs::path share = gvfs / "sftp:host=box";
+        const fs::path to = dir.path / "to";
+        fs::create_directories(share);
+        fs::create_directories(to);
+        std::ofstream{share / "P1.ORF"} << "raw";
+        std::ofstream{share / "P1.ORF.xmp"} << "xmp";
+
+        const fs::path table = table_of(dir.path, gvfs, "fuse.gvfsd-fuse");
+        const TransferRequest request{.kind = TransferKind::copy,
+                                      .source = share,
+                                      .names = {"P1.ORF"},
+                                      .destination = to,
+                                      .mount_table = table,
+                                      .new_names = {{"P1.ORF", "renamed.ORF"}}};
+        nordend::fs::set_cut_listing_limits({.after = 0ms, .mount_table = table});
+        const TransferResult first = nordend::fs::run_transfer(request, {}, {});
+        REQUIRE(first.errors.size() == 1);
+        REQUIRE(first.failed ==
+                std::vector<PlacedItem>{{.from = share / "P1.ORF", .to = to / "renamed.ORF"}});
+        CHECK(listing(to).empty());
+
+        const std::vector<TransferRequest> retries =
+            nordend::fs::retry_requests(request, first.failed);
+        REQUIRE(retries.size() == 1);
+        // While the listing still fails, retry keeps refusing to copy the photo without sidecars.
+        const TransferResult still_unread = nordend::fs::run_transfer(retries.front(), {}, {});
+        nordend::fs::set_cut_listing_limits({});
+        CHECK(still_unread.errors.size() == 1);
+        CHECK(still_unread.failed == first.failed);
+        CHECK(listing(to).empty());
+
+        const TransferResult second = nordend::fs::run_transfer(retries.front(), {}, {});
+        CHECK(second.errors.empty());
+        CHECK(second.failed.empty());
+        CHECK(read_file(to / "renamed.ORF") == "raw");
+        CHECK(read_file(to / "renamed.ORF.xmp") == "xmp");
+    }
+}
+
+TEST_CASE("transfer retry: symlinks replacing source folders are refused and not recorded") {
+    SUBCASE("folder replaced by symlink between first run and retry") {
+        if (geteuid() == 0) {
+            MESSAGE("root ignores permissions: skipped");
+            return;
+        }
+        Tree t;
+        const fs::path locked = t.from / "Trip" / "deep" / "locked.jpg";
+        std::ofstream{locked} << "orig";
+        fs::permissions(locked, fs::perms::none);
+        const TransferRequest request{.kind = TransferKind::move,
+                                      .source = t.from,
+                                      .names = {"Trip"},
+                                      .destination = t.to,
+                                      .force_copy = true};
+        const TransferResult first = nordend::fs::run_transfer(request, {}, {});
+        fs::permissions(locked, fs::perms::owner_all);
+        REQUIRE(first.failed.size() == 1);
+
+        const fs::path elsewhere = t.dir.path / "elsewhere";
+        fs::create_directories(elsewhere / "deep");
+        std::ofstream{elsewhere / "deep" / "locked.jpg"} << "other";
+        fs::remove_all(t.from / "Trip");
+        fs::create_directory_symlink(elsewhere, t.from / "Trip");
+
+        const std::vector<TransferRequest> retries =
+            nordend::fs::retry_requests(request, first.failed);
+        REQUIRE(retries.size() == 1);
+        const TransferResult second = nordend::fs::run_transfer(retries.front(), {}, {});
+        CHECK_FALSE(second.errors.empty());
+        CHECK(second.failed.empty());
+        CHECK(read_file(elsewhere / "deep" / "locked.jpg") == "other");
+        CHECK(fs::exists(elsewhere / "deep"));
+    }
+    SUBCASE("folder replaced by symlink before open_folder() does not enter failed") {
+        TempDir dir;
+        const fs::path from = dir.path / "from";
+        const fs::path to = dir.path / "to";
+        const fs::path elsewhere = dir.path / "elsewhere";
+        fs::create_directories(from / "a");
+        fs::create_directories(from / "b");
+        fs::create_directories(to);
+        fs::create_directories(elsewhere);
+        std::ofstream{from / "a" / "f1.txt"} << "one";
+        std::ofstream{from / "b" / "f2.txt"} << "two";
+        std::ofstream{elsewhere / "f2.txt"} << "trap";
+
+        bool swapped = false;
+        nordend::test::RenameProbe probe;
+        probe.after = [&] {
+            if (!swapped) {
+                swapped = true;
+                fs::remove_all(from / "b");
+                fs::create_directory_symlink(elsewhere, from / "b");
+            }
+        };
+        const TransferResult result = nordend::fs::run_transfer({.kind = TransferKind::move,
+                                                                 .source = from,
+                                                                 .names = {"a/f1.txt", "b/f2.txt"},
+                                                                 .destination = to,
+                                                                 .threads = 1},
+                                                                {}, {});
+        CHECK(swapped);
+        CHECK(result.errors.size() == 1);
+        CHECK(result.failed.empty());
+        CHECK(read_file(elsewhere / "f2.txt") == "trap");
+    }
+}
+
+TEST_CASE("transfer retry: rclone pre-open failure enters failed and retries cleanly") {
+    if (geteuid() == 0) {
+        MESSAGE("root ignores permissions: skipped");
+        return;
+    }
+    Tree t;
+    const TempDir elsewhere;
+    const fs::path table = rclone_table(elsewhere.path, t.to);
+    fs::permissions(t.from / "notes.txt", fs::perms::none);
+    const TransferRequest request = rclone_request(t, table, TransferKind::copy, {"notes.txt"});
+    const TransferResult first = nordend::fs::run_transfer(request, {}, {});
+    fs::permissions(t.from / "notes.txt", fs::perms::owner_all);
+
+    REQUIRE(first.failed ==
+            std::vector<PlacedItem>{{.from = t.from / "notes.txt", .to = t.to / "notes.txt"}});
+    const std::vector<TransferRequest> retries = nordend::fs::retry_requests(request, first.failed);
+    REQUIRE(retries.size() == 1);
+    const TransferResult second = nordend::fs::run_transfer(retries.front(), {}, {});
+    CHECK(second.errors.empty());
+    CHECK(read_file(t.to / "notes.txt") == "notes.txt");
+}
+
+TEST_CASE("transfer retry: cancel during finished clears failed without hiding errors") {
+    Tree t;
+    nordend::test::RenameProbe probe;
+    probe.before = [](const std::string& /*from*/, const std::string& /*to*/, unsigned /*flags*/) {
+        return EIO;
+    };
+    const CancelToken token;
+    bool saw_item = false;
+    const TransferResult result = nordend::fs::run_transfer(
+        {.kind = TransferKind::move, .source = t.from, .names = {"notes.txt"}, .destination = t.to},
+        token,
+        {.progress =
+             [&](const TransferProgress& progress) {
+                 if (!progress.current.empty()) {
+                     saw_item = true;
+                 } else if (saw_item) {
+                     token.cancel();
+                 }
+             },
+         .resolve = nullptr});
+    CHECK_FALSE(result.cancelled);
+    CHECK(result.errors.size() == 1);
+    CHECK(result.failed.empty());
+}
+
+TEST_CASE("transfer retry: vanished file is filtered out unless its drive is unmounted") {
+    SUBCASE("deleted file in existing folder is filtered out in finished()") {
+        Tree t;
+        nordend::test::RenameProbe probe;
+        probe.before = [&](const std::string& /*from*/, const std::string& /*to*/,
+                           unsigned /*flags*/) {
+            std::error_code ignored;
+            fs::remove(t.from / "notes.txt", ignored);
+            return EIO;
+        };
+        const TransferResult result = nordend::fs::run_transfer({.kind = TransferKind::move,
+                                                                 .source = t.from,
+                                                                 .names = {"notes.txt"},
+                                                                 .destination = t.to},
+                                                                {}, {});
+        CHECK(result.errors.size() == 1);
+        CHECK(result.failed.empty());
+    }
+    SUBCASE("file on unmounted fstab drive stays on failed") {
+        Tree t;
+        const TempDir elsewhere;
+        const fs::path fstab = elsewhere.path / "fstab";
+        std::ofstream{fstab} << "//nas/photos " << t.from.string() << " cifs nofail 0 0\n";
+        nordend::test::RenameProbe probe;
+        probe.before = [&](const std::string& /*from*/, const std::string& /*to*/,
+                           unsigned /*flags*/) {
+            std::error_code ignored;
+            fs::remove(t.from / "notes.txt", ignored);
+            return EIO;
+        };
+        const TransferResult result = nordend::fs::run_transfer({.kind = TransferKind::move,
+                                                                 .source = t.from,
+                                                                 .names = {"notes.txt"},
+                                                                 .destination = t.to,
+                                                                 .fstab = fstab},
+                                                                {}, {});
+        CHECK(result.errors.size() == 1);
+        CHECK(result.failed ==
+              std::vector<PlacedItem>{{.from = t.from / "notes.txt", .to = t.to / "notes.txt"}});
+    }
+}
+
+TEST_CASE("transfer retry: missing source on retry keeps failed until source returns") {
+    SUBCASE("stat failure in by_folder() keeps list and new_names across retries") {
+        Tree t;
+        std::ofstream{t.to / "b.jpg"} << "existing";
+        const fs::path target_file = t.from / "Trip" / "deep" / "b.jpg";
+        const TransferRequest request{.kind = TransferKind::move,
+                                      .source = t.from,
+                                      .names = {"Trip/deep/b.jpg"},
+                                      .destination = t.to};
+        Answer keep{.resolution = Resolution::keep_both};
+        TransferResult first;
+        {
+            nordend::test::RenameProbe probe;
+            probe.before = [](const std::string& /*from*/, const std::string& /*to*/,
+                              unsigned /*flags*/) { return EIO; };
+            first = nordend::fs::run_transfer(request, {}, keep.callbacks());
+        }
+        REQUIRE(first.failed ==
+                std::vector<PlacedItem>{{.from = target_file, .to = t.to / "b 2.jpg"}});
+
+        const fs::path away = t.dir.path / "away";
+        fs::rename(t.from, away);
+
+        const std::vector<TransferRequest> retries =
+            nordend::fs::retry_requests(request, first.failed);
+        REQUIRE(retries.size() == 1);
+        const TransferResult second = nordend::fs::run_transfer(retries.front(), {}, {});
+        CHECK_FALSE(second.errors.empty());
+        CHECK(second.failed == first.failed);
+
+        fs::rename(away, t.from);
+        const std::vector<TransferRequest> again =
+            nordend::fs::retry_requests(retries.front(), second.failed);
+        REQUIRE(again.size() == 1);
+        Answer ask{.resolution = Resolution::skip};
+        const TransferResult third = nordend::fs::run_transfer(again.front(), {}, ask.callbacks());
+        CHECK(ask.asked == 0);
+        CHECK(third.errors.empty());
+        CHECK(third.failed.empty());
+        CHECK(read_file(t.to / "b.jpg") == "existing");
+        CHECK(read_file(t.to / "b 2.jpg") == "Trip/deep/b.jpg");
+        CHECK_FALSE(fs::exists(target_file));
+    }
+    SUBCASE("invalid paths rejected by by_folder() do not enter failed") {
+        Tree t;
+        const TransferResult result = nordend::fs::run_transfer({.kind = TransferKind::copy,
+                                                                 .source = t.from,
+                                                                 .names = {"../escape", "/abs"},
+                                                                 .destination = t.to},
+                                                                {}, {});
+        CHECK(result.errors.size() == 2);
+        CHECK(result.failed.empty());
+    }
+}
+
+TEST_CASE("transfer retry: retry_requests handles 10 000 move items") {
+    TempDir dir;
+    const fs::path from = dir.path / "from";
+    const fs::path to = dir.path / "to";
+    fs::create_directories(from);
+    fs::create_directories(to);
+
+    constexpr std::size_t loose = 9'999;
+    TransferRequest original{
+        .kind = TransferKind::move, .source = from, .names = {}, .destination = to};
+    original.names.reserve(loose + 1);
+    std::vector<PlacedItem> failed;
+    failed.reserve(loose + 1);
+    for (std::size_t i = 0; i < loose; ++i) {
+        const std::string name = std::format("f{:05}.txt", i);
+        original.names.push_back(name);
+        failed.push_back({.from = from / name, .to = to / name});
+    }
+    original.names.emplace_back("Trip");
+    failed.push_back(
+        {.from = from / "Trip" / "deep" / "x.jpg", .to = to / "Trip" / "deep" / "x.jpg"});
+
+    const std::vector<TransferRequest> retries = nordend::fs::retry_requests(original, failed);
+    REQUIRE(retries.size() == 2);
+    CHECK(retries[0].source == from);
+    CHECK(retries[0].destination == to);
+    CHECK(retries[0].prune_to.empty());
+    CHECK(retries[0].skip_taken_sidecars);
+    CHECK(retries[0].names.size() == loose);
+    CHECK(retries[0].names.front() == "f00000.txt");
+    CHECK(retries[0].names.back() == "f09998.txt");
+
+    CHECK(retries[1].source == from);
+    CHECK(retries[1].destination == to / "Trip" / "deep");
+    CHECK(retries[1].prune_to == from / "Trip");
+    CHECK(retries[1].skip_taken_sidecars);
+    CHECK(retries[1].names == Names{"Trip/deep/x.jpg"});
 }
