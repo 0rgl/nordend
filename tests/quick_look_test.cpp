@@ -16,6 +16,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <unordered_set>
@@ -103,6 +104,17 @@ struct Fixture {
                 }
             }
             return !browser.loading();
+        });
+    }
+
+    // Waits until the watcher updates an overwritten file's entry to its new size on disk.
+    bool wait_file_size(std::string_view name) {
+        const auto expected = static_cast<std::uint64_t>(fs::file_size(dir.path / name));
+        return run_until(loop, [this, name, expected] {
+            const auto& entries = browser.columns().column(0).folder().entries();
+            return std::ranges::any_of(entries, [name, expected](const nordend::fs::Entry& entry) {
+                return entry.name == name && entry.size == expected;
+            });
         });
     }
 
@@ -252,6 +264,7 @@ TEST_CASE("quick look: a folder's card counts its entries; a wheel turn over tex
 TEST_CASE("quick look: Ctrl+A and Ctrl+C take a text page's text, not the files") {
     Fixture f;
     std::ofstream{f.dir.path / "notes.txt"} << "first line\nsecond line\n";
+    REQUIRE(f.wait_file_size("notes.txt"));
     std::vector<nordend::views::SystemClipboard::Format> offered;
     nordend::views::SystemClipboard clipboard;
     clipboard.offer = [&](std::vector<nordend::views::SystemClipboard::Format> formats) {
@@ -300,6 +313,7 @@ TEST_CASE("quick look: on a text page the pointer selects; a click beside it clo
         notes << "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi\n";
     }
     notes.close();
+    REQUIRE(f.wait_file_size("notes.txt"));
     REQUIRE(f.settle());
     auto& look = f.browser.quick_look();
     f.press(XKB_KEY_End);
@@ -475,6 +489,7 @@ TEST_CASE("quick look: the next image does not flash the file's icon before it a
 TEST_CASE("quick look: Ctrl+C and Ctrl+O / Enter act on the shown file only and keep it open") {
     Fixture f;
     std::ofstream{f.dir.path / "notes.txt"} << "hello\nworld\n";
+    REQUIRE(f.wait_file_size("notes.txt"));
     REQUIRE(f.settle());
 
     std::vector<nordend::views::SystemClipboard::Format> offered;
