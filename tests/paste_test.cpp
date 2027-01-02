@@ -1,11 +1,16 @@
 #include <algorithm>
+#include <array>
 #include <chrono>
+#include <cstdint>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <memory>
 #include <sstream>
 #include <string>
+#include <unistd.h>
+#include <utility>
 #include <vector>
 #include <xkbcommon/xkbcommon-keysyms.h>
 
@@ -16,6 +21,7 @@
 #include "nordend/fs/directory_watcher.hpp"
 #include "nordend/fs/mime.hpp"
 #include "nordend/views/browser.hpp"
+#include "nordend/views/file_clipboard.hpp"
 #include "nordend/views/shortcuts.hpp"
 #include "temp_dir.hpp"
 
@@ -405,4 +411,69 @@ TEST_CASE("paste: in Save As the question comes before the name field") {
         REQUIRE(f.settle());
         CHECK(ended == 0);
     }
+}
+
+TEST_CASE("paste: holding Ctrl+V pastes once in a view and still repeats in a text field") {
+    const std::string text = "hello";
+    int receives = 0;
+    Fixture f;
+    f.browser.set_system_clipboard(
+        {.offer = {},
+         .clear = {},
+         .owned = [] { return false; },
+         .generation = [] { return std::uint64_t{1}; },
+         .types = [] { return Names{std::string{nordend::views::kText}}; },
+         .read =
+             [&](const std::string& /*type*/, nordend::views::SystemClipboard::Done done) {
+                 f.loop.post([done = std::move(done), text] { done(text); });
+             },
+         .receive =
+             [&](const std::string& /*type*/) {
+                 ++receives;
+                 std::array<int, 2> fds{-1, -1};
+                 REQUIRE(pipe2(fds.data(), O_CLOEXEC | O_NONBLOCK) == 0);
+                 const auto [reader, writer] = fds;
+                 CHECK(write(writer, text.data(), text.size()) ==
+                       static_cast<ssize_t>(text.size()));
+                 close(writer);
+                 return reader;
+             }});
+
+    const KeyEvent paste = key(XKB_KEY_v, {.ctrl = true});
+    KeyEvent repeat = paste;
+    repeat.repeat = true;
+
+    f.show(f.root / "album", {});
+    CHECK(f.press(paste));
+    for (int i = 0; i < 3; ++i) {
+        CHECK(f.press(repeat));
+    }
+    REQUIRE(f.settle());
+    CHECK(receives == 1);
+    CHECK(listing(f.root / "album") == Names{"P2.ORF", "Pasted text.txt"});
+    CHECK(read_file(f.root / "album" / "Pasted text.txt") == text);
+
+    // Quick Look ignores repeated Ctrl+V too, without closing or passing it to the view.
+    f.show(f.root / "album", {"Pasted text.txt"});
+    CHECK(f.press(key(XKB_KEY_space)));
+    REQUIRE(f.browser.quick_look().is_open());
+    CHECK(f.press(repeat));
+    CHECK(f.browser.quick_look().is_open());
+    CHECK(receives == 1);
+    CHECK(f.press(key(XKB_KEY_Escape)));
+    CHECK_FALSE(f.browser.quick_look().is_open());
+
+    // Text fields still repeat Ctrl+V, including Save As (checked after Quick Look in take_key).
+    Browser::Pick pick;
+    pick.save = true;
+    pick.name = "new.txt";
+    f.browser.set_pick(std::move(pick), [](const Browser::Picked& /*picked*/) {}, [] {});
+    f.show(f.root / "album", {});
+    REQUIRE(f.browser.pick_bar().name_focused());
+    CHECK(f.press(paste));
+    CHECK(f.press(repeat));
+    REQUIRE(f.settle());
+    CHECK(f.browser.pick_bar().name() == "hellohello.txt");
+    CHECK(receives == 1);
+    CHECK(listing(f.root / "album") == Names{"P2.ORF", "Pasted text.txt"});
 }
