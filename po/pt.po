@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Nordend\n"
 "Report-Msgid-Bugs-To: https://github.com/0rgl/nordend/issues\n"
-"POT-Creation-Date: 2027-01-02 13:00+0100\n"
+"POT-Creation-Date: 2027-01-02 13:07+0100\n"
 "PO-Revision-Date: 2026-11-30 13:51+0100\n"
 "Last-Translator: Nordend\n"
 "Language-Team: Nordend\n"
@@ -620,8 +620,8 @@ msgstr "“{}” não pôde voltar a chamar-se “{}”"
 
 #: src/fs/src/batch_rename.cpp:192 src/fs/src/batch_rename.cpp:810
 #: src/fs/src/batch_rename.cpp:871 src/fs/src/operations.cpp:1115
-#: src/fs/src/operations.cpp:1125 src/views/src/browser.cpp:12092
-#: src/views/src/browser.cpp:12276
+#: src/fs/src/operations.cpp:1125 src/views/src/browser.cpp:12099
+#: src/views/src/browser.cpp:12283
 #, c++-format
 msgid "{} already exists"
 msgstr "{} já existe"
@@ -1562,7 +1562,7 @@ msgstr "Nada vai para o Lixo: não é possível anular."
 #: src/views/include/nordend/views/pick_bar.hpp:111
 #: src/views/src/browser.cpp:2410 src/views/src/browser.cpp:2593
 #: src/views/src/browser.cpp:5833 src/views/src/browser.cpp:6257
-#: src/views/src/browser.cpp:11723 src/views/src/browser_palette.cpp:158
+#: src/views/src/browser.cpp:11730 src/views/src/browser_palette.cpp:158
 #: src/views/src/pick_bar.cpp:50
 msgid "Open"
 msgstr "Abrir"
@@ -1689,7 +1689,7 @@ msgstr[1] "Copiados {} ficheiros"
 msgid "Copied path “{}”"
 msgstr "Caminho “{}” copiado"
 
-#: src/views/src/browser.cpp:319 src/views/src/browser.cpp:11336
+#: src/views/src/browser.cpp:319 src/views/src/browser.cpp:11343
 msgid "Copied the SHA-256 sum"
 msgstr "Soma SHA-256 copiada"
 
@@ -2610,8 +2610,8 @@ msgid "Not available in search results. Use Show in Folder first."
 msgstr ""
 "Não disponível nos resultados da pesquisa. Use primeiro “Mostrar na pasta”."
 
-#: src/views/src/browser.cpp:5558 src/views/src/browser.cpp:11348
-#: src/views/src/browser.cpp:11647
+#: src/views/src/browser.cpp:5558 src/views/src/browser.cpp:11355
+#: src/views/src/browser.cpp:11654
 msgid "The trash only gives back: right click, Restore"
 msgstr "O Lixo só devolve: clique direito, Restaurar"
 
@@ -3336,114 +3336,114 @@ msgstr "Não foi possível ejetar “{}”: {}"
 msgid "“{}” can be unplugged now"
 msgstr "“{}” já pode ser desligado"
 
-#: src/views/src/browser.cpp:11370 src/views/src/browser.cpp:12377
+#: src/views/src/browser.cpp:11377 src/views/src/browser.cpp:12384
 msgid "A terminal cannot open inside an archive"
 msgstr "Não é possível abrir um terminal dentro de um arquivo"
 
-#: src/views/src/browser.cpp:11478
+#: src/views/src/browser.cpp:11485
 msgid "Nothing is being copied, moved or deleted"
 msgstr "Não está a ser copiado, movido nem eliminado nada"
 
-#: src/views/src/browser.cpp:11545 src/views/src/browser.cpp:11566
-#: src/views/src/browser.cpp:11668 src/views/src/browser.cpp:11932
-#: src/views/src/browser.cpp:12343 src/views/src/browser.cpp:12373
+#: src/views/src/browser.cpp:11552 src/views/src/browser.cpp:11573
+#: src/views/src/browser.cpp:11675 src/views/src/browser.cpp:11939
+#: src/views/src/browser.cpp:12350 src/views/src/browser.cpp:12380
 msgid "Restore it first to open it"
 msgstr "Restaure-o primeiro para o abrir"
 
-#: src/views/src/browser.cpp:11721
+#: src/views/src/browser.cpp:11728
 msgid "Save"
 msgstr "Guardar"
 
-#: src/views/src/browser.cpp:11723
+#: src/views/src/browser.cpp:11730
 msgid "Select"
 msgstr "Selecionar"
 
-#: src/views/src/browser.cpp:11931 src/views/src/browser.cpp:12016
+#: src/views/src/browser.cpp:11938 src/views/src/browser.cpp:12023
 msgid "Nothing can be saved in the trash"
 msgstr "Não é possível guardar nada no Lixo"
 
-#: src/views/src/browser.cpp:11937 src/views/src/browser.cpp:12020
+#: src/views/src/browser.cpp:11944 src/views/src/browser.cpp:12027
 msgid "Nothing can be saved inside an archive"
 msgstr "Não é possível guardar nada dentro de um arquivo"
 
-#: src/views/src/browser.cpp:11973
+#: src/views/src/browser.cpp:11980
 msgid "Choose a file"
 msgstr "Escolher um ficheiro"
 
-#: src/views/src/browser.cpp:11973
+#: src/views/src/browser.cpp:11980
 msgid "Choose files"
 msgstr "Escolher ficheiros"
 
-#: src/views/src/browser.cpp:11975
+#: src/views/src/browser.cpp:11982
 msgid "Folders cannot be chosen here, only files"
 msgstr "Aqui não é possível escolher pastas, apenas ficheiros"
 
-#: src/views/src/browser.cpp:12006
+#: src/views/src/browser.cpp:12013
 msgid "Type a name for the file"
 msgstr "Escreva um nome para o ficheiro"
 
-#: src/views/src/browser.cpp:12011
+#: src/views/src/browser.cpp:12018
 msgid "A name cannot hold “/”"
 msgstr "Um nome não pode conter “/”"
 
-#: src/views/src/browser.cpp:12032 src/views/src/browser.cpp:12226
+#: src/views/src/browser.cpp:12039 src/views/src/browser.cpp:12233
 #, c++-format
 msgid "Still waiting for {} to answer"
 msgstr "Ainda à espera de que {} responda"
 
-#: src/views/src/browser.cpp:12127 src/views/src/browser.cpp:12208
+#: src/views/src/browser.cpp:12134 src/views/src/browser.cpp:12215
 #, c++-format
 msgid "A folder named “{}” already exists"
 msgstr "Já existe uma pasta chamada “{}”"
 
-#: src/views/src/browser.cpp:12137
+#: src/views/src/browser.cpp:12144
 #, c++-format
 msgid "Replace “{}”?"
 msgstr "Substituir “{}”?"
 
-#: src/views/src/browser.cpp:12138
+#: src/views/src/browser.cpp:12145
 #, c++-format
 msgid "A file with this name is already in {}."
 msgstr "Já existe um ficheiro com este nome em {}."
 
-#: src/views/src/browser.cpp:12140 src/views/src/browser.cpp:12324
+#: src/views/src/browser.cpp:12147 src/views/src/browser.cpp:12331
 msgid "Replace"
 msgstr "Substituir"
 
-#: src/views/src/browser.cpp:12147
+#: src/views/src/browser.cpp:12154
 msgid "The application writes its file over it."
 msgstr "A aplicação escreve o seu ficheiro por cima."
 
-#: src/views/src/browser.cpp:12319
+#: src/views/src/browser.cpp:12326
 #, c++-format
 msgid "“{}” already in {}."
 msgstr "“{}” já está em {}."
 
-#: src/views/src/browser.cpp:12320
+#: src/views/src/browser.cpp:12327
 #, c++-format
 msgid "“{}” and {} more already in {}."
 msgstr "“{}” e mais {} já estão em {}."
 
-#: src/views/src/browser.cpp:12323
+#: src/views/src/browser.cpp:12330
 #, c++-format
 msgid "Replace a file?"
 msgid_plural "Replace {} files?"
 msgstr[0] "Substituir um ficheiro?"
 msgstr[1] "Substituir {} ficheiros?"
 
-#: src/views/src/browser.cpp:12330
+#: src/views/src/browser.cpp:12337
 msgid "The application writes its files over them."
 msgstr "A aplicação escreve os seus ficheiros por cima."
 
-#: src/views/src/browser.cpp:12338
+#: src/views/src/browser.cpp:12345
 msgid "Choose one file"
 msgstr "Escolha um ficheiro"
 
-#: src/views/src/browser.cpp:12338
+#: src/views/src/browser.cpp:12345
 msgid "Choose one folder"
 msgstr "Escolha uma pasta"
 
-#: src/views/src/browser.cpp:12347
+#: src/views/src/browser.cpp:12354
 msgid "What is inside an archive cannot be chosen"
 msgstr "Não é possível escolher o que está dentro de um arquivo"
 

@@ -4,7 +4,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Nordend\n"
 "Report-Msgid-Bugs-To: https://github.com/0rgl/nordend/issues\n"
-"POT-Creation-Date: 2027-01-02 13:00+0100\n"
+"POT-Creation-Date: 2027-01-02 13:07+0100\n"
 "PO-Revision-Date: 2026-11-30 12:00+0100\n"
 "Last-Translator: Nordend\n"
 "Language-Team: Nordend\n"
@@ -619,8 +619,8 @@ msgstr "« {} » n’a pas pu redevenir « {} »"
 
 #: src/fs/src/batch_rename.cpp:192 src/fs/src/batch_rename.cpp:810
 #: src/fs/src/batch_rename.cpp:871 src/fs/src/operations.cpp:1115
-#: src/fs/src/operations.cpp:1125 src/views/src/browser.cpp:12092
-#: src/views/src/browser.cpp:12276
+#: src/fs/src/operations.cpp:1125 src/views/src/browser.cpp:12099
+#: src/views/src/browser.cpp:12283
 #, c++-format
 msgid "{} already exists"
 msgstr "{} existe déjà"
@@ -1559,7 +1559,7 @@ msgstr "Rien n’ira à la corbeille : cette action est irréversible."
 #: src/views/include/nordend/views/pick_bar.hpp:111
 #: src/views/src/browser.cpp:2410 src/views/src/browser.cpp:2593
 #: src/views/src/browser.cpp:5833 src/views/src/browser.cpp:6257
-#: src/views/src/browser.cpp:11723 src/views/src/browser_palette.cpp:158
+#: src/views/src/browser.cpp:11730 src/views/src/browser_palette.cpp:158
 #: src/views/src/pick_bar.cpp:50
 msgid "Open"
 msgstr "Ouvrir"
@@ -1686,7 +1686,7 @@ msgstr[1] "{} fichiers copiés"
 msgid "Copied path “{}”"
 msgstr "Chemin copié : « {} »"
 
-#: src/views/src/browser.cpp:319 src/views/src/browser.cpp:11336
+#: src/views/src/browser.cpp:319 src/views/src/browser.cpp:11343
 msgid "Copied the SHA-256 sum"
 msgstr "Somme SHA-256 copiée"
 
@@ -2607,8 +2607,8 @@ msgstr ""
 "Indisponible dans les résultats de recherche. Utilisez d’abord « Afficher "
 "dans le dossier »."
 
-#: src/views/src/browser.cpp:5558 src/views/src/browser.cpp:11348
-#: src/views/src/browser.cpp:11647
+#: src/views/src/browser.cpp:5558 src/views/src/browser.cpp:11355
+#: src/views/src/browser.cpp:11654
 msgid "The trash only gives back: right click, Restore"
 msgstr "Depuis la corbeille, on ne peut que restaurer : clic droit, Restaurer"
 
@@ -3333,114 +3333,114 @@ msgstr "« {} » n’a pas pu être éjecté : {}"
 msgid "“{}” can be unplugged now"
 msgstr "« {} » peut être débranché maintenant"
 
-#: src/views/src/browser.cpp:11370 src/views/src/browser.cpp:12377
+#: src/views/src/browser.cpp:11377 src/views/src/browser.cpp:12384
 msgid "A terminal cannot open inside an archive"
 msgstr "Un terminal ne peut pas s’ouvrir dans une archive"
 
-#: src/views/src/browser.cpp:11478
+#: src/views/src/browser.cpp:11485
 msgid "Nothing is being copied, moved or deleted"
 msgstr "Rien n’est en cours de copie, de déplacement ou de suppression"
 
-#: src/views/src/browser.cpp:11545 src/views/src/browser.cpp:11566
-#: src/views/src/browser.cpp:11668 src/views/src/browser.cpp:11932
-#: src/views/src/browser.cpp:12343 src/views/src/browser.cpp:12373
+#: src/views/src/browser.cpp:11552 src/views/src/browser.cpp:11573
+#: src/views/src/browser.cpp:11675 src/views/src/browser.cpp:11939
+#: src/views/src/browser.cpp:12350 src/views/src/browser.cpp:12380
 msgid "Restore it first to open it"
 msgstr "Restaurez-le d’abord pour l’ouvrir"
 
-#: src/views/src/browser.cpp:11721
+#: src/views/src/browser.cpp:11728
 msgid "Save"
 msgstr "Enregistrer"
 
-#: src/views/src/browser.cpp:11723
+#: src/views/src/browser.cpp:11730
 msgid "Select"
 msgstr "Sélectionner"
 
-#: src/views/src/browser.cpp:11931 src/views/src/browser.cpp:12016
+#: src/views/src/browser.cpp:11938 src/views/src/browser.cpp:12023
 msgid "Nothing can be saved in the trash"
 msgstr "Rien ne peut être enregistré dans la corbeille"
 
-#: src/views/src/browser.cpp:11937 src/views/src/browser.cpp:12020
+#: src/views/src/browser.cpp:11944 src/views/src/browser.cpp:12027
 msgid "Nothing can be saved inside an archive"
 msgstr "Rien ne peut être enregistré dans une archive"
 
-#: src/views/src/browser.cpp:11973
+#: src/views/src/browser.cpp:11980
 msgid "Choose a file"
 msgstr "Choisir un fichier"
 
-#: src/views/src/browser.cpp:11973
+#: src/views/src/browser.cpp:11980
 msgid "Choose files"
 msgstr "Choisir des fichiers"
 
-#: src/views/src/browser.cpp:11975
+#: src/views/src/browser.cpp:11982
 msgid "Folders cannot be chosen here, only files"
 msgstr "Les dossiers ne peuvent pas être choisis ici, seulement des fichiers"
 
-#: src/views/src/browser.cpp:12006
+#: src/views/src/browser.cpp:12013
 msgid "Type a name for the file"
 msgstr "Saisissez un nom pour le fichier"
 
-#: src/views/src/browser.cpp:12011
+#: src/views/src/browser.cpp:12018
 msgid "A name cannot hold “/”"
 msgstr "Un nom ne peut pas contenir « / »"
 
-#: src/views/src/browser.cpp:12032 src/views/src/browser.cpp:12226
+#: src/views/src/browser.cpp:12039 src/views/src/browser.cpp:12233
 #, c++-format
 msgid "Still waiting for {} to answer"
 msgstr "En attente d’une réponse de {}"
 
-#: src/views/src/browser.cpp:12127 src/views/src/browser.cpp:12208
+#: src/views/src/browser.cpp:12134 src/views/src/browser.cpp:12215
 #, c++-format
 msgid "A folder named “{}” already exists"
 msgstr "Un dossier nommé « {} » existe déjà"
 
-#: src/views/src/browser.cpp:12137
+#: src/views/src/browser.cpp:12144
 #, c++-format
 msgid "Replace “{}”?"
 msgstr "Remplacer « {} » ?"
 
-#: src/views/src/browser.cpp:12138
+#: src/views/src/browser.cpp:12145
 #, c++-format
 msgid "A file with this name is already in {}."
 msgstr "Un fichier de ce nom est déjà dans {}."
 
-#: src/views/src/browser.cpp:12140 src/views/src/browser.cpp:12324
+#: src/views/src/browser.cpp:12147 src/views/src/browser.cpp:12331
 msgid "Replace"
 msgstr "Remplacer"
 
-#: src/views/src/browser.cpp:12147
+#: src/views/src/browser.cpp:12154
 msgid "The application writes its file over it."
 msgstr "L’application écrit son fichier par-dessus."
 
-#: src/views/src/browser.cpp:12319
+#: src/views/src/browser.cpp:12326
 #, c++-format
 msgid "“{}” already in {}."
 msgstr "« {} » est déjà dans {}."
 
-#: src/views/src/browser.cpp:12320
+#: src/views/src/browser.cpp:12327
 #, c++-format
 msgid "“{}” and {} more already in {}."
 msgstr "« {} » et {} autres sont déjà dans {}."
 
-#: src/views/src/browser.cpp:12323
+#: src/views/src/browser.cpp:12330
 #, c++-format
 msgid "Replace a file?"
 msgid_plural "Replace {} files?"
 msgstr[0] "Remplacer un fichier ?"
 msgstr[1] "Remplacer {} fichiers ?"
 
-#: src/views/src/browser.cpp:12330
+#: src/views/src/browser.cpp:12337
 msgid "The application writes its files over them."
 msgstr "L’application écrit ses fichiers par-dessus."
 
-#: src/views/src/browser.cpp:12338
+#: src/views/src/browser.cpp:12345
 msgid "Choose one file"
 msgstr "Choisissez un seul fichier"
 
-#: src/views/src/browser.cpp:12338
+#: src/views/src/browser.cpp:12345
 msgid "Choose one folder"
 msgstr "Choisissez un seul dossier"
 
-#: src/views/src/browser.cpp:12347
+#: src/views/src/browser.cpp:12354
 msgid "What is inside an archive cannot be chosen"
 msgstr "Le contenu d’une archive ne peut pas être choisi"
 

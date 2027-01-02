@@ -4,6 +4,14 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2027-01-02 — One paste while Ctrl+V is held
+
+**Done**
+- Holding Ctrl+V with a picture or text in the clipboard saved it again on every key repeat, and
+  Ctrl+Z took back only the last file. The repeats are ignored now, except in text fields.
+
+---
+
 ## 2027-01-02 — Retry for files that failed
 
 **Done**
