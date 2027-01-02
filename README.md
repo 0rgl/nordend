@@ -405,8 +405,8 @@ method behind it ([Speed](#speed)), and each safety guarantee with how it is kep
   folder, empty file (<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>N</kbd>) or file from templates, undo
   and redo (<kbd>Ctrl</kbd>+<kbd>Z</kbd>), a real freedesktop trash with restore, delete
   permanently
-- An operations card: pause and resume transfers, cancel any queued one on its own; quitting
-  while one runs asks first
+- An operations card: pause and resume transfers, cancel any queued one on its own, retry only the
+  files that failed; quitting while one runs asks first
 - Drag and drop within Nordend and with other apps (pictures and text dropped from a browser
   become files); rubber-band selection; the system clipboard
 - Symbolic links from the menu ("Create Link"), never made over anything; undo sends them to the

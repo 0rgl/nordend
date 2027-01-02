@@ -4,6 +4,36 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2027-01-02 — Retry for files that failed
+
+**Done**
+- After a copy or a move with errors, the operations card and Ctrl+K can retry only what failed. The
+  engine keeps the source and the target of each file, link or folder that did not arrive, up to
+  10,000.
+- A retry is made of normal transfer requests with paths relative to the original source, so the
+  checks for links and other disks apply to it too.
+- If a sidecar arrived without its photo, the retry leaves the sidecar in the target alone.
+- A folder that could not be read is no longer left empty in the target.
+- As before, a new folder that arrived with errors is not undone by Ctrl+Z. After a retry, Ctrl+Z
+  takes back only the retried files in it.
+- A retry with files from many folders is one operation with one entry in the card. Its parts run
+  one after another, and a stop ends all of them.
+- Ctrl+Z waits for a retry of the operation it would undo. The button goes away only after the
+  operation is fully undone.
+- New Folder with Selection has no retry, because the new folder can be renamed at once and the
+  noted targets would be wrong.
+
+**Open**
+- A pause set while the last file of a folder is being copied can end when the retry goes on to the
+  next folder. Extracting several archives does the same.
+- If one target folder is gone, the message names only that folder and not the files that arrived
+  in the others.
+- The notification at the end can open the main target folder instead of the one with the files.
+- Ctrl+Shift+Z during a retry, or a retry that ends while an older operation is being undone, can
+  leave only the retried files for Ctrl+Z.
+
+---
+
 ## 2027-01-02 — The trash from the command line
 
 **Done**
