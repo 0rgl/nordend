@@ -4,7 +4,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Nordend\n"
 "Report-Msgid-Bugs-To: https://github.com/0rgl/nordend/issues\n"
-"POT-Creation-Date: 2027-01-02 13:07+0100\n"
+"POT-Creation-Date: 2027-01-02 14:11+0100\n"
 "PO-Revision-Date: 2026-11-30 12:00+0100\n"
 "Last-Translator: Nordend\n"
 "Language-Team: Nordend\n"
@@ -832,7 +832,7 @@ msgstr "Dowiązanie do {}"
 msgid "{}: a folder has its name; a link does not replace a folder"
 msgstr "{}: katalog ma tę nazwę; dowiązanie nie zastępuje katalogu"
 
-#: src/fs/src/links.cpp:391 src/fs/src/transfer.cpp:3171
+#: src/fs/src/links.cpp:391 src/fs/src/transfer.cpp:3175
 #: src/fs/src/trash.cpp:1122
 #, c++-format
 msgid "{}: the link leads to what it would replace"
@@ -926,126 +926,126 @@ msgstr "System plików"
 msgid "{}: the disk it was on is not there"
 msgstr "{}: nie ma dysku, na którym był ten plik"
 
-#: src/fs/src/transfer.cpp:1075 src/fs/src/transfer.cpp:1725
-#: src/fs/src/transfer.cpp:1784 src/fs/src/transfer.cpp:1793
-#: src/fs/src/transfer.cpp:1861 src/fs/src/transfer.cpp:2432
-#: src/fs/src/transfer.cpp:3778
+#: src/fs/src/transfer.cpp:723 src/fs/src/transfer.cpp:1079
+#: src/fs/src/transfer.cpp:1729 src/fs/src/transfer.cpp:1788
+#: src/fs/src/transfer.cpp:1797 src/fs/src/transfer.cpp:1865
+#: src/fs/src/transfer.cpp:2436 src/fs/src/transfer.cpp:3782
 msgid "changed while being copied"
 msgstr "zmienił się podczas kopiowania"
 
-#: src/fs/src/transfer.cpp:1248
+#: src/fs/src/transfer.cpp:1252
 #, c++-format
 msgid "Cannot move to or from {}, a phone or network folder: copy instead"
 msgstr ""
 "Nie można przenosić do ani z {} (telefon lub folder sieciowy): zamiast tego "
 "skopiuj"
 
-#: src/fs/src/transfer.cpp:1323
+#: src/fs/src/transfer.cpp:1327
 #, c++-format
 msgid "incomplete, left on the rclone mount at {}"
 msgstr "niekompletny, pozostawiony na montowaniu rclone w {}"
 
-#: src/fs/src/transfer.cpp:1734
+#: src/fs/src/transfer.cpp:1738
 msgid "shorter than the device said: not replaced"
 msgstr "krótszy, niż podało urządzenie: nie zastąpiono"
 
-#: src/fs/src/transfer.cpp:1738 src/fs/src/transfer.cpp:1750
-#: src/fs/src/transfer.cpp:1757
+#: src/fs/src/transfer.cpp:1742 src/fs/src/transfer.cpp:1754
+#: src/fs/src/transfer.cpp:1761
 msgid ""
 "device may have reported the wrong size: check the copy before deleting the "
 "original"
 msgstr ""
 "urządzenie mogło podać zły rozmiar: sprawdź kopię przed usunięciem oryginału"
 
-#: src/fs/src/transfer.cpp:1741
+#: src/fs/src/transfer.cpp:1745
 msgid ""
 "shorter than the device said: check the copy before deleting the original"
 msgstr ""
 "krótszy, niż podało urządzenie: sprawdź kopię przed usunięciem oryginału"
 
-#: src/fs/src/transfer.cpp:1746
+#: src/fs/src/transfer.cpp:1750
 msgid "longer than the device said: not replaced"
 msgstr "dłuższy, niż podało urządzenie: nie zastąpiono"
 
-#: src/fs/src/transfer.cpp:1753
+#: src/fs/src/transfer.cpp:1757
 msgid ""
 "longer than the device said: check the copy before deleting the original"
 msgstr ""
 "dłuższy, niż podało urządzenie: sprawdź kopię przed usunięciem oryginału"
 
-#: src/fs/src/transfer.cpp:1846 src/platform/src/gvfs.cpp:489
+#: src/fs/src/transfer.cpp:1850 src/platform/src/gvfs.cpp:489
 #: src/platform/src/gvfs.cpp:515
 msgid "Upload failed"
 msgstr "Wysyłanie nie powiodło się"
 
-#: src/fs/src/transfer.cpp:2087 src/fs/src/transfer.cpp:2321
-#: src/fs/src/transfer.cpp:3001
+#: src/fs/src/transfer.cpp:2091 src/fs/src/transfer.cpp:2325
+#: src/fs/src/transfer.cpp:3005
 msgid "a disk is mounted there: not moved"
 msgstr "zamontowano tam dysk: nie przeniesiono"
 
-#: src/fs/src/transfer.cpp:2094
+#: src/fs/src/transfer.cpp:2098
 #, c++-format
 msgid "it is on a disk mounted at {}: not moved"
 msgstr "jest na dysku zamontowanym w {}: nie przeniesiono"
 
-#: src/fs/src/transfer.cpp:2096
+#: src/fs/src/transfer.cpp:2100
 #, c++-format
 msgid "a disk is mounted in {} ({}): not moved"
 msgstr "zamontowano w {} dysk ({}): nie przeniesiono"
 
-#: src/fs/src/transfer.cpp:2106
+#: src/fs/src/transfer.cpp:2110
 msgid "a folder inside a copy: not expected here"
 msgstr "katalog wewnątrz kopii: nieoczekiwany w tym miejscu"
 
-#: src/fs/src/transfer.cpp:2314 src/fs/src/transfer.cpp:3017
-#: src/fs/src/transfer.cpp:3148 src/fs/src/transfer.cpp:3376
+#: src/fs/src/transfer.cpp:2318 src/fs/src/transfer.cpp:3021
+#: src/fs/src/transfer.cpp:3152 src/fs/src/transfer.cpp:3380
 #, c++-format
 msgid "Cannot move {} into itself"
 msgstr "Nie można przenieść {} do samego siebie"
 
-#: src/fs/src/transfer.cpp:2315 src/fs/src/transfer.cpp:3018
-#: src/fs/src/transfer.cpp:3149 src/fs/src/transfer.cpp:3377
+#: src/fs/src/transfer.cpp:2319 src/fs/src/transfer.cpp:3022
+#: src/fs/src/transfer.cpp:3153 src/fs/src/transfer.cpp:3381
 #, c++-format
 msgid "Cannot copy {} into itself"
 msgstr "Nie można skopiować {} do samego siebie"
 
-#: src/fs/src/transfer.cpp:2360 src/fs/src/transfer.cpp:3215
+#: src/fs/src/transfer.cpp:2364 src/fs/src/transfer.cpp:3219
 msgid "a special file (device, socket, pipe): not copied"
 msgstr "plik specjalny (urządzenie, gniazdo, potok): nie skopiowano"
 
-#: src/fs/src/transfer.cpp:2822
+#: src/fs/src/transfer.cpp:2826
 msgid "an rclone mount does not replace files: not copied"
 msgstr "montowanie rclone nie zastępuje plików: nie skopiowano"
 
-#: src/fs/src/transfer.cpp:2825
+#: src/fs/src/transfer.cpp:2829
 msgid "files on a phone or network folder are not replaced: not copied"
 msgstr ""
 "plików w telefonie i folderze sieciowym nie zastępuje się: nie skopiowano"
 
-#: src/fs/src/transfer.cpp:2830 src/fs/src/transfer.cpp:2888
-#: src/fs/src/transfer.cpp:3154
+#: src/fs/src/transfer.cpp:2834 src/fs/src/transfer.cpp:2892
+#: src/fs/src/transfer.cpp:3158
 msgid "a folder has its name; a file does not replace a folder"
 msgstr "katalog ma tę nazwę; plik nie zastępuje katalogu"
 
-#: src/fs/src/transfer.cpp:3153
+#: src/fs/src/transfer.cpp:3157
 msgid "a file has its name; a folder does not replace a file"
 msgstr "plik ma tę nazwę; katalog nie zastępuje pliku"
 
-#: src/fs/src/transfer.cpp:3193
+#: src/fs/src/transfer.cpp:3197
 msgid "an rclone mount takes copies only: not moved"
 msgstr "na montowanie rclone można tylko kopiować: nie przeniesiono"
 
-#: src/fs/src/transfer.cpp:3246
+#: src/fs/src/transfer.cpp:3250
 #, c++-format
 msgid "{} is not a folder"
 msgstr "{} nie jest katalogiem"
 
-#: src/fs/src/transfer.cpp:3312
+#: src/fs/src/transfer.cpp:3316
 #, c++-format
 msgid "Cannot move into {}, an rclone mount: copy instead"
 msgstr "Nie można przenieść do {}, montowania rclone: zamiast tego skopiuj"
 
-#: src/fs/src/transfer.cpp:3408
+#: src/fs/src/transfer.cpp:3412
 #, c++-format
 msgid ""
 "“{}” cannot be moved to another disk: a disk is mounted at its sidecar “{}”. "
@@ -1054,7 +1054,7 @@ msgstr ""
 "Nie można przenieść „{}” na inny dysk: na jego pliku pomocniczym „{}” "
 "zamontowano dysk. Najpierw go odmontuj."
 
-#: src/fs/src/transfer.cpp:3413
+#: src/fs/src/transfer.cpp:3417
 #, c++-format
 msgid ""
 "“{}” cannot be moved to another disk: a disk is mounted there. Unmount it "
@@ -1063,7 +1063,7 @@ msgstr ""
 "Nie można przenieść „{}” na inny dysk: zamontowano tam dysk. Najpierw go "
 "odmontuj."
 
-#: src/fs/src/transfer.cpp:3418
+#: src/fs/src/transfer.cpp:3422
 #, c++-format
 msgid ""
 "“{}” cannot be moved to another disk: a disk is mounted in it ({}). Unmount "
@@ -1072,7 +1072,7 @@ msgstr ""
 "Nie można przenieść „{}” na inny dysk: zamontowano w nim dysk ({}). Najpierw "
 "go odmontuj."
 
-#: src/fs/src/transfer.cpp:3738 src/views/src/format.cpp:16
+#: src/fs/src/transfer.cpp:3742 src/views/src/format.cpp:16
 #, c++-format
 msgid "{} byte"
 msgid_plural "{} bytes"
@@ -1080,7 +1080,7 @@ msgstr[0] "{} bajt"
 msgstr[1] "{} bajty"
 msgstr[2] "{} bajtów"
 
-#: src/fs/src/transfer.cpp:3800
+#: src/fs/src/transfer.cpp:3804
 #, c++-format
 msgid "Not enough space: {} needed, {} free"
 msgstr "Za mało miejsca: potrzeba {}, wolne {}"

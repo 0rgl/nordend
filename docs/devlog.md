@@ -4,6 +4,20 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2027-01-02 — One more check before a direct delete on a share
+
+**Done**
+- A moved file on a share gets a hidden name and is checked before it is deleted (#386). When the
+  server refuses that name, the file is deleted directly. It is now compared with the copied one
+  first, and a changed file stays and is reported.
+- The usual way, when the server accepts the name, sends no more requests than before.
+
+**Open**
+- Between this comparison and the delete there is still a short moment in which a newer version can
+  be lost. Without the hidden name it cannot be closed.
+
+---
+
 ## 2027-01-02 — One paste while Ctrl+V is held
 
 **Done**
