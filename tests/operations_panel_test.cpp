@@ -6,11 +6,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <functional>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <unistd.h>
 #include <vector>
 #include <xkbcommon/xkbcommon-keysyms.h>
 
@@ -27,6 +29,7 @@
 #include "nordend/ui/text.hpp"
 #include "nordend/views/browser.hpp"
 #include "nordend/views/status_bar.hpp"
+#include "rename_probe.hpp"
 #include "temp_dir.hpp"
 
 using nordend::core::EventLoop;
@@ -391,4 +394,714 @@ TEST_CASE("browser: closed operations panel skips progress syncs and refreshes o
     CHECK_FALSE(browser.operations_panel().snapshot().active.has_value());
     REQUIRE(browser.operations_panel().snapshot().recent.size() == 1);
     CHECK(browser.operations_panel().snapshot().recent.at(0).status == "Cancelled");
+    CHECK(browser.operations_panel().snapshot().recent.at(0).retry_id == 0);
+}
+
+namespace {
+
+std::string read_text(const fs::path& file) {
+    std::string text;
+    std::getline(std::ifstream{file}, text);
+    return text;
+}
+
+bool has_palette_command(Browser& browser, std::string_view id) {
+    const auto items = browser.palette_items();
+    return std::ranges::any_of(items, [id](const auto& item) { return item.id == id; });
+}
+
+void run_palette_command(Browser& browser, std::string_view id) {
+    const auto items = browser.palette_items();
+    const auto it = std::ranges::find(items, id, &nordend::views::PaletteItem::id);
+    REQUIRE(it != items.end());
+    REQUIRE(it->action);
+    it->action();
+}
+
+}  // namespace
+
+TEST_CASE("operations panel: retry button appears only for retryable recent rows and fires") {
+    auto gl = offscreen(900, 640);
+    if (!gl) {
+        return;
+    }
+    nordend::ui::FontSystem fonts;
+    nordend::ui::IconSet icons{fonts};
+    nordend::ui::Renderer renderer{fonts};
+    const nordend::theme::Palette palette{};
+
+    std::vector<std::uint64_t> retried;
+    int cleared = 0;
+    OperationsPanel panel{{.redraw = [] {},
+                           .toggle_pause = [] {},
+                           .cancel = [](TransferId) {},
+                           .clear_recent = [&] { ++cleared; },
+                           .retry = [&](std::uint64_t id) { retried.push_back(id); }}};
+    panel.set_snapshot(OperationsSnapshot{
+        .active = std::nullopt,
+        .queued = {},
+        .recent =
+            {
+                FinishedOperation{.title = "Copying 2 items → Very Long Destination Folder Name",
+                                  .status = "Very long error status text: Permission denied",
+                                  .error = true,
+                                  .retry_id = 42,
+                                  .retry_count = 1},
+                FinishedOperation{.title = "Copying 1 item → Done", .status = "Done"},
+                FinishedOperation{.title = "Moving 5 items → Archive",
+                                  .status = "Permission denied",
+                                  .error = true,
+                                  .retry_id = 99,
+                                  .retry_count = 3},
+            },
+    });
+    panel.open();
+
+    const auto now = OperationsPanel::Clock::now();
+    const nordend::ui::Rect bounds{0.0F, 0.0F, 900.0F, 640.0F};
+    renderer.begin_frame(900, 640, 1.0F, {});
+    panel.draw(renderer, bounds, palette, icons, now);
+    renderer.end_frame();
+
+    const nordend::ui::Rect list = panel.list_area();
+    const auto find_button_x = [&](float y) -> std::optional<float> {
+        for (int xi = static_cast<int>(list.x) + 10; xi < static_cast<int>(list.right()) - 10;
+             xi += 4) {
+            const auto x = static_cast<float>(xi);
+            if (panel.clickable_at(x, y)) {
+                return x + 8.0F;
+            }
+        }
+        return std::nullopt;
+    };
+    const float clear_y = list.y + 10.0F;
+    const float row0_y = list.y + 26.0F + 22.0F;
+    const float row1_y = list.y + 26.0F + 44.0F + 22.0F;
+    const float row2_y = list.y + 26.0F + 88.0F + 22.0F;
+
+    const std::optional<float> clear_x = find_button_x(clear_y);
+    const std::optional<float> row0_x = find_button_x(row0_y);
+    const std::optional<float> row1_x = find_button_x(row1_y);
+    const std::optional<float> row2_x = find_button_x(row2_y);
+    REQUIRE(clear_x.has_value());
+    REQUIRE(row0_x.has_value());
+    CHECK_FALSE(row1_x.has_value());
+    REQUIRE(row2_x.has_value());
+
+    panel.pointer(click(*clear_x, clear_y), now);
+    panel.pointer(click(*row0_x, row0_y), now);
+    panel.pointer(click(*row2_x, row2_y), now);
+    CHECK(cleared == 1);
+    CHECK(retried == std::vector<std::uint64_t>{42, 99});
+}
+
+TEST_CASE("browser: retry copies only failed files, updates palette and ignores double click") {
+    if (geteuid() == 0) {
+        MESSAGE("root ignores permissions: skipped");
+        return;
+    }
+    TempDir dir;
+    const fs::path from = dir.path / "from";
+    const fs::path to = dir.path / "to";
+    fs::create_directories(from);
+    fs::create_directories(to);
+    std::ofstream{from / "ok.txt"} << "good";
+    std::ofstream{from / "bad.txt"} << "locked";
+    fs::permissions(from / "bad.txt", fs::perms::none);
+
+    EventLoop loop;
+    WorkerPool pool{loop, 2};
+    DirectoryWatcher watcher{loop};
+    Browser browser{
+        loop, pool, watcher, MimeDatabase::load(), [] {}, [](nordend::ui::CursorShape) {}};
+    browser.set_home_trash(dir.path / "Trash");
+    browser.open(from);
+    browser.set_mode(Browser::Mode::details);
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+
+    CHECK_FALSE(has_palette_command(browser, "command:retry_failed"));
+
+    browser.key(key(XKB_KEY_a, {.ctrl = true}), Browser::Clock::now());
+    browser.take_selection(false);
+    browser.open(to);
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+    browser.paste();
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+
+    fs::permissions(from / "bad.txt", fs::perms::owner_all);
+    CHECK(read_text(to / "ok.txt") == "good");
+    CHECK_FALSE(fs::exists(to / "bad.txt"));
+
+    REQUIRE(browser.operations_panel().snapshot().recent.size() == 1);
+    const FinishedOperation first = browser.operations_panel().snapshot().recent.at(0);
+    CHECK(first.error);
+    CHECK(first.retry_id != 0);
+    CHECK(first.retry_count == 1);
+    CHECK(has_palette_command(browser, "command:retry_failed"));
+
+    // Edit ok.txt in destination to prove retry touches only bad.txt and asks no conflict.
+    std::ofstream{to / "ok.txt"} << "edited";
+
+    // Trigger retry via its id; button disappears immediately and a second click does nothing.
+    browser.retry_operation(first.retry_id);
+    REQUIRE(browser.operations_panel().snapshot().recent.size() == 1);
+    CHECK(browser.operations_panel().snapshot().recent.at(0).retry_id == 0);
+    CHECK(browser.operations_panel().snapshot().recent.at(0).retry_count == 0);
+    CHECK_FALSE(has_palette_command(browser, "command:retry_failed"));
+    browser.retry_operation(first.retry_id);
+
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+    CHECK_FALSE(browser.conflict_dialog().is_open());
+    CHECK(read_text(to / "ok.txt") == "edited");
+    CHECK(read_text(to / "bad.txt") == "locked");
+    REQUIRE(browser.operations_panel().snapshot().recent.size() == 2);
+    CHECK(browser.operations_panel().snapshot().recent.at(0).status == "Done");
+    CHECK(browser.operations_panel().snapshot().recent.at(0).retry_id == 0);
+    CHECK_FALSE(has_palette_command(browser, "command:retry_failed"));
+}
+
+TEST_CASE("browser: retry command works from palette also in pick mode") {
+    if (geteuid() == 0) {
+        MESSAGE("root ignores permissions: skipped");
+        return;
+    }
+    TempDir dir;
+    const fs::path from = dir.path / "from";
+    const fs::path to = dir.path / "to";
+    fs::create_directories(from);
+    fs::create_directories(to);
+    std::ofstream{from / "bad.txt"} << "secret";
+    fs::permissions(from / "bad.txt", fs::perms::none);
+
+    EventLoop loop;
+    WorkerPool pool{loop, 2};
+    DirectoryWatcher watcher{loop};
+    Browser browser{
+        loop, pool, watcher, MimeDatabase::load(), [] {}, [](nordend::ui::CursorShape) {}};
+    browser.set_home_trash(dir.path / "Trash");
+    browser.open(from);
+    browser.set_mode(Browser::Mode::details);
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+
+    browser.details().folder()->select_name("bad.txt");
+    browser.take_selection(false);
+    browser.open(to);
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+    browser.paste();
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+    fs::permissions(from / "bad.txt", fs::perms::owner_all);
+    REQUIRE(has_palette_command(browser, "command:retry_failed"));
+
+    run_palette_command(browser, "command:retry_failed");
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+    CHECK(read_text(to / "bad.txt") == "secret");
+    CHECK_FALSE(has_palette_command(browser, "command:retry_failed"));
+
+    // In --pick mode the palette also offers and runs Retry Failed Files.
+    fs::remove(to / "bad.txt");
+    fs::permissions(from / "bad.txt", fs::perms::none);
+    browser.set_pick(Browser::Pick{}, [](Browser::Picked) {}, [] {});
+    browser.open(from);
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+    browser.details().folder()->select_name("bad.txt");
+    browser.take_selection(false);
+    browser.open(to);
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+    browser.paste();
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+    fs::permissions(from / "bad.txt", fs::perms::owner_all);
+    REQUIRE(browser.operations_panel().snapshot().recent.at(0).retry_id != 0);
+    REQUIRE(has_palette_command(browser, "command:retry_failed"));
+    run_palette_command(browser, "command:retry_failed");
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+    CHECK(read_text(to / "bad.txt") == "secret");
+    CHECK_FALSE(has_palette_command(browser, "command:retry_failed"));
+}
+
+TEST_CASE("browser: refused retry can be retried again; cancelled retry has no button") {
+    TempDir dir;
+    const fs::path from = dir.path / "from";
+    const fs::path to = dir.path / "to";
+    const fs::path saved = dir.path / "to-saved";
+    fs::create_directories(from);
+    fs::create_directories(to);
+    std::ofstream{from / "a.txt"} << "alpha";
+    std::ofstream{from / "b.txt"} << "beta";
+
+    EventLoop loop;
+    WorkerPool pool{loop, 2};
+    DirectoryWatcher watcher{loop};
+    Browser browser{
+        loop, pool, watcher, MimeDatabase::load(), [] {}, [](nordend::ui::CursorShape) {}};
+    browser.set_home_trash(dir.path / "Trash");
+    browser.open(from);
+    browser.set_mode(Browser::Mode::details);
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+
+    {
+        nordend::test::RenameProbe probe;
+        probe.before = [](const std::string&, const std::string&, unsigned) { return EIO; };
+        browser.key(key(XKB_KEY_a, {.ctrl = true}), Browser::Clock::now());
+        browser.take_selection(true);
+        browser.open(to);
+        REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+        browser.paste();
+        REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+    }
+
+    REQUIRE(browser.operations_panel().snapshot().recent.size() == 1);
+    const std::uint64_t first_id = browser.operations_panel().snapshot().recent.at(0).retry_id;
+    REQUIRE(first_id != 0);
+    CHECK(browser.operations_panel().snapshot().recent.at(0).retry_count == 2);
+
+    // Hide destination so the retry is refused.
+    fs::rename(to, saved);
+    browser.retry_operation(first_id);
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+    REQUIRE(browser.operations_panel().snapshot().recent.size() == 2);
+    CHECK(browser.operations_panel().snapshot().recent.at(1).retry_id == 0);
+    const FinishedOperation refused = browser.operations_panel().snapshot().recent.at(0);
+    CHECK(refused.error);
+    REQUIRE(refused.retry_id != 0);
+    CHECK(refused.retry_count == 2);
+    CHECK(has_palette_command(browser, "command:retry_failed"));
+
+    // Restore destination and retry again: succeeds.
+    fs::rename(saved, to);
+    browser.refresh_current_folder();
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+    browser.retry_operation(refused.retry_id);
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+    CHECK(read_text(to / "a.txt") == "alpha");
+    CHECK(read_text(to / "b.txt") == "beta");
+    CHECK_FALSE(has_palette_command(browser, "command:retry_failed"));
+
+    // Now test cancelling a queued retry: block the queue on a conflict, queue a retry, cancel it.
+    std::ofstream{from / "blocker.txt"} << "new";
+    std::ofstream{to / "blocker.txt"} << "old";
+    std::ofstream{from / "c.txt"} << "gamma";
+    {
+        nordend::test::RenameProbe probe;
+        probe.before = [](const std::string&, const std::string&, unsigned) { return EIO; };
+        browser.open(from);
+        REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+        browser.details().folder()->select_name("c.txt");
+        browser.take_selection(true);
+        browser.open(to);
+        REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+        browser.paste();
+        REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+    }
+    const std::uint64_t retry_c = browser.operations_panel().snapshot().recent.at(0).retry_id;
+    REQUIRE(retry_c != 0);
+
+    browser.open(from);
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+    browser.details().folder()->select_name("blocker.txt");
+    browser.take_selection(false);
+    browser.open(to);
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+    browser.paste();
+    REQUIRE(run_until(loop, [&] { return browser.conflict_dialog().is_open(); }));
+
+    browser.retry_operation(retry_c);
+    REQUIRE(
+        run_until(loop, [&] { return browser.operations_panel().snapshot().queued.size() == 1; }));
+    const TransferId queued_retry = browser.operations_panel().snapshot().queued.at(0).id;
+    browser.cancel_transfer(queued_retry);
+    REQUIRE(run_until(loop, [&] { return browser.operations_panel().snapshot().queued.empty(); }));
+    CHECK(browser.operations_panel().snapshot().recent.at(0).status == "Cancelled");
+    CHECK(browser.operations_panel().snapshot().recent.at(0).retry_id == 0);
+    CHECK_FALSE(has_palette_command(browser, "command:retry_failed"));
+
+    browser.cancel_transfer();
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+}
+
+TEST_CASE("browser: Clear frees retry list and destroying Browser during retry prep is safe") {
+    TempDir dir;
+    const fs::path from = dir.path / "from";
+    const fs::path to = dir.path / "to";
+    fs::create_directories(from);
+    fs::create_directories(to);
+    std::ofstream{from / "a.txt"} << "alpha";
+
+    EventLoop loop;
+    WorkerPool pool{loop, 2};
+    DirectoryWatcher watcher{loop};
+
+    {
+        Browser browser{
+            loop, pool, watcher, MimeDatabase::load(), [] {}, [](nordend::ui::CursorShape) {}};
+        browser.set_home_trash(dir.path / "Trash");
+        browser.open(from);
+        browser.set_mode(Browser::Mode::details);
+        REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+        {
+            nordend::test::RenameProbe probe;
+            probe.before = [](const std::string&, const std::string&, unsigned) { return EIO; };
+            browser.details().folder()->select_name("a.txt");
+            browser.take_selection(true);
+            browser.open(to);
+            REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+            browser.paste();
+            REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+        }
+        const std::uint64_t saved_id = browser.operations_panel().snapshot().recent.at(0).retry_id;
+        REQUIRE(saved_id != 0);
+        REQUIRE(has_palette_command(browser, "command:retry_failed"));
+
+        // Clear via the operations panel button if OpenGL is available, or verify snapshot clear.
+        auto gl = offscreen(900, 640);
+        if (gl) {
+            nordend::ui::FontSystem fonts;
+            nordend::ui::IconSet icons{fonts};
+            nordend::ui::Renderer renderer{fonts};
+            const nordend::theme::Palette palette{};
+            browser.open_operations();
+            const auto now = OperationsPanel::Clock::now();
+            renderer.begin_frame(900, 640, 1.0F, {});
+            browser.operations_panel().draw(renderer, {0.0F, 0.0F, 900.0F, 640.0F}, palette, icons,
+                                            now);
+            renderer.end_frame();
+            // Click the first button inside list_area() (Clear in Recent section header).
+            const nordend::ui::Rect list = browser.operations_panel().list_area();
+            bool clicked = false;
+            for (int yi = static_cast<int>(list.y) + 4;
+                 yi < static_cast<int>(list.bottom()) && !clicked; yi += 6) {
+                for (int xi = static_cast<int>(list.x) + 10;
+                     xi < static_cast<int>(list.right()) - 10 && !clicked; xi += 6) {
+                    if (browser.operations_panel().clickable_at(static_cast<float>(xi),
+                                                                static_cast<float>(yi))) {
+                        browser.operations_panel().pointer(
+                            click(static_cast<float>(xi) + 6.0F, static_cast<float>(yi)), now);
+                        clicked = true;
+                    }
+                }
+            }
+            REQUIRE(clicked);
+            CHECK(browser.operations_panel().snapshot().recent.empty());
+            CHECK_FALSE(has_palette_command(browser, "command:retry_failed"));
+            browser.retry_operation(saved_id);
+            CHECK(browser.transfers_pending() == 0);
+            CHECK_FALSE(fs::exists(to / "a.txt"));
+        }
+    }
+
+    // Part 2: Destroy Browser immediately after starting retry preparation on pool_.
+    {
+        auto browser = std::make_unique<Browser>(
+            loop, pool, watcher, MimeDatabase::load(), [] {}, [](nordend::ui::CursorShape) {});
+        browser->set_home_trash(dir.path / "Trash");
+        browser->open(from);
+        browser->set_mode(Browser::Mode::details);
+        REQUIRE(run_until(loop, [&] { return !browser->loading(); }));
+        {
+            nordend::test::RenameProbe probe;
+            probe.before = [](const std::string&, const std::string&, unsigned) { return EIO; };
+            browser->details().folder()->select_name("a.txt");
+            browser->take_selection(true);
+            browser->open(to);
+            REQUIRE(run_until(loop, [&] { return !browser->loading(); }));
+            browser->paste();
+            REQUIRE(run_until(loop, [&] { return !browser->loading(); }));
+        }
+        const std::uint64_t retry_id = browser->operations_panel().snapshot().recent.at(0).retry_id;
+        REQUIRE(retry_id != 0);
+
+        browser->retry_operation(retry_id);
+        browser.reset();  // close window while pool_ prepares retry_requests()
+    }
+    // Drain posted loop callbacks to confirm none touch the destroyed Browser.
+    const auto done = loop.add_timer(50ms, 0ms, [&loop] { loop.quit(0); });
+    loop.run();
+    loop.remove(done);
+    CHECK(fs::exists(from / "a.txt"));
+    CHECK_FALSE(fs::exists(to / "a.txt"));
+}
+
+TEST_CASE("browser: stopping a multi-folder retry stops the rest and hides Retry") {
+    TempDir dir;
+    const fs::path from = dir.path / "from";
+    const fs::path to = dir.path / "to";
+    for (const char* sub : {"d0", "d1", "d2"}) {
+        fs::create_directories(from / sub);
+        fs::create_directories(to / sub);
+        std::ofstream{from / sub / "bad.txt"} << sub;
+    }
+
+    EventLoop loop;
+    WorkerPool pool{loop, 2};
+    DirectoryWatcher watcher{loop};
+    Browser browser{
+        loop, pool, watcher, MimeDatabase::load(), [] {}, [](nordend::ui::CursorShape) {}};
+    browser.set_home_trash(dir.path / "Trash");
+    browser.open(from);
+    browser.set_mode(Browser::Mode::details);
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+
+    {
+        nordend::test::RenameProbe probe;
+        probe.before = [](const std::string& path, const std::string&, unsigned) {
+            return path.ends_with("bad.txt") ? EIO : 0;
+        };
+        browser.key(key(XKB_KEY_a, {.ctrl = true}), Browser::Clock::now());
+        browser.take_selection(true);
+        browser.open(to);
+        REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+        browser.paste();
+        while (
+            run_until(loop,
+                      [&] { return browser.conflict_dialog().is_open() || !browser.loading(); }) &&
+            browser.conflict_dialog().is_open()) {
+            browser.key(key(XKB_KEY_r), Browser::Clock::now());
+        }
+        REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+    }
+
+    REQUIRE(browser.operations_panel().snapshot().recent.size() == 1);
+    const std::uint64_t retry_id = browser.operations_panel().snapshot().recent.at(0).retry_id;
+    REQUIRE(retry_id != 0);
+    CHECK(browser.operations_panel().snapshot().recent.at(0).retry_count == 3);
+
+    // Pause the second part (d1) on a conflict after d0 finishes, then cancel the series.
+    std::ofstream{to / "d1" / "bad.txt"} << "keep";
+    browser.retry_operation(retry_id);
+    REQUIRE(run_until(loop, [&] { return browser.conflict_dialog().is_open(); }));
+    CHECK(read_text(to / "d0" / "bad.txt") == "d0");
+    CHECK_FALSE(fs::exists(to / "d2" / "bad.txt"));
+
+    browser.cancel_transfer();
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+
+    CHECK(read_text(to / "d0" / "bad.txt") == "d0");
+    CHECK(read_text(to / "d1" / "bad.txt") == "keep");
+    CHECK(fs::exists(from / "d1" / "bad.txt"));
+    CHECK(fs::exists(from / "d2" / "bad.txt"));
+    CHECK_FALSE(fs::exists(to / "d2" / "bad.txt"));
+    REQUIRE(browser.operations_panel().snapshot().recent.size() == 2);
+    CHECK(browser.operations_panel().snapshot().recent.at(0).status == "Cancelled");
+    CHECK(browser.operations_panel().snapshot().recent.at(0).retry_id == 0);
+    CHECK_FALSE(has_palette_command(browser, "command:retry_failed"));
+}
+
+TEST_CASE("browser: New Folder with Selection with a failed item offers no Retry") {
+    TempDir dir;
+    const fs::path from = dir.path / "from";
+    fs::create_directories(from);
+    std::ofstream{from / "a.txt"} << "alpha";
+    std::ofstream{from / "b.txt"} << "beta";
+
+    EventLoop loop;
+    WorkerPool pool{loop, 2};
+    DirectoryWatcher watcher{loop};
+    Browser browser{
+        loop, pool, watcher, MimeDatabase::load(), [] {}, [](nordend::ui::CursorShape) {}};
+    browser.set_home_trash(dir.path / "Trash");
+    browser.open(from);
+    browser.set_mode(Browser::Mode::details);
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+
+    {
+        nordend::test::RenameProbe probe;
+        probe.before = [](const std::string& path, const std::string&, unsigned) {
+            return path.ends_with("b.txt") ? EIO : 0;
+        };
+        browser.key(key(XKB_KEY_a, {.ctrl = true}), Browser::Clock::now());
+        browser.new_folder_with_selection();
+        REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+    }
+
+    CHECK(read_text(from / "New Folder" / "a.txt") == "alpha");
+    CHECK(fs::exists(from / "b.txt"));
+    REQUIRE(browser.operations_panel().snapshot().recent.size() == 1);
+    const FinishedOperation entry = browser.operations_panel().snapshot().recent.at(0);
+    CHECK(entry.error);
+    CHECK(entry.retry_id == 0);
+    CHECK(entry.retry_count == 0);
+    CHECK_FALSE(has_palette_command(browser, "command:retry_failed"));
+}
+
+TEST_CASE("browser: retrying a cut from another program clears its clipboard") {
+    TempDir dir;
+    const fs::path from = dir.path / "from";
+    const fs::path to = dir.path / "to";
+    fs::create_directories(from);
+    fs::create_directories(to);
+    std::ofstream{from / "a.txt"} << "alpha";
+
+    EventLoop loop;
+    WorkerPool pool{loop, 2};
+    DirectoryWatcher watcher{loop};
+    Browser browser{
+        loop, pool, watcher, MimeDatabase::load(), [] {}, [](nordend::ui::CursorShape) {}};
+    browser.set_home_trash(dir.path / "Trash");
+
+    int cleared = 0;
+    const std::string offer = std::format("cut\nfile://{}", (from / "a.txt").string());
+    browser.set_system_clipboard(
+        {.offer = [](const auto& /*formats*/) {},
+         .clear = [&] { ++cleared; },
+         .owned = [] { return false; },
+         .generation = [] { return std::uint64_t{7}; },
+         .types = [] { return std::vector<std::string>{"x-special/gnome-copied-files"}; },
+         .read = [&loop, offer](const std::string& /*type*/,
+                                const auto& done) { loop.post([done, offer] { done(offer); }); }});
+
+    browser.open(to);
+    browser.set_mode(Browser::Mode::details);
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+
+    {
+        nordend::test::RenameProbe probe;
+        probe.before = [](const std::string&, const std::string&, unsigned) { return EIO; };
+        browser.paste();
+        REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+    }
+    CHECK(cleared == 0);
+    CHECK(fs::exists(from / "a.txt"));
+    CHECK_FALSE(fs::exists(to / "a.txt"));
+    const std::uint64_t retry_id = browser.operations_panel().snapshot().recent.at(0).retry_id;
+    REQUIRE(retry_id != 0);
+
+    browser.retry_operation(retry_id);
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+    CHECK(read_text(to / "a.txt") == "alpha");
+    CHECK_FALSE(fs::exists(from / "a.txt"));
+    CHECK(cleared == 1);
+}
+
+TEST_CASE("browser: retry for-the-rest answer does not carry over to a queued copy") {
+    TempDir dir;
+    const fs::path from = dir.path / "from";
+    const fs::path to = dir.path / "to";
+    fs::create_directories(from);
+    fs::create_directories(to);
+    std::ofstream{from / "a.txt"} << "new-a";
+    std::ofstream{from / "b.txt"} << "new-b";
+    std::ofstream{to / "b.txt"} << "old-b";
+
+    EventLoop loop;
+    WorkerPool pool{loop, 2};
+    DirectoryWatcher watcher{loop};
+    Browser browser{
+        loop, pool, watcher, MimeDatabase::load(), [] {}, [](nordend::ui::CursorShape) {}};
+    browser.set_home_trash(dir.path / "Trash");
+    browser.open(from);
+    browser.set_mode(Browser::Mode::details);
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+
+    {
+        nordend::test::RenameProbe probe;
+        probe.before = [](const std::string&, const std::string&, unsigned) { return EIO; };
+        browser.details().folder()->select_name("a.txt");
+        browser.take_selection(true);
+        browser.open(to);
+        REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+        browser.paste();
+        REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+    }
+
+    const std::uint64_t retry_id = browser.operations_panel().snapshot().recent.at(0).retry_id;
+    REQUIRE(retry_id != 0);
+
+    std::ofstream{to / "a.txt"} << "old-a";
+    browser.retry_operation(retry_id);
+    REQUIRE(run_until(loop, [&] { return browser.conflict_dialog().is_open(); }));
+    CHECK(browser.conflict_dialog().conflict().name == "a.txt");
+
+    // Queue another copy with its own conflict while the retry waits for an answer.
+    browser.open(from);
+    REQUIRE(run_until(loop, [&] {
+        return browser.details().folder() && browser.details().folder()->path() == from &&
+               !browser.details().folder()->model().loading();
+    }));
+    browser.details().folder()->select_name("b.txt");
+    browser.take_selection(false);
+    browser.open(to);
+    REQUIRE(run_until(loop, [&] {
+        return browser.details().folder() && browser.details().folder()->path() == to &&
+               !browser.details().folder()->model().loading();
+    }));
+    browser.paste();
+    REQUIRE(browser.operations_panel().snapshot().queued.size() == 1);
+    REQUIRE(browser.conflict_dialog().is_open());
+
+    browser.key(key(XKB_KEY_a), Browser::Clock::now());
+    browser.key(key(XKB_KEY_r), Browser::Clock::now());
+    REQUIRE(
+        run_until(loop, [&] { return browser.conflict_dialog().is_open() || !browser.loading(); }));
+    REQUIRE(browser.conflict_dialog().is_open());
+    CHECK(browser.conflict_dialog().conflict().name == "b.txt");
+    CHECK(read_text(to / "a.txt") == "new-a");
+    CHECK(read_text(to / "b.txt") == "old-b");
+
+    browser.key(key(XKB_KEY_Escape), Browser::Clock::now());
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+    CHECK(read_text(to / "b.txt") == "old-b");
+}
+
+TEST_CASE("browser: retry for-the-rest answer applies to later folders in the same series") {
+    TempDir dir;
+    const fs::path from = dir.path / "from";
+    const fs::path to = dir.path / "to";
+    for (const char* sub : {"d0", "d1"}) {
+        fs::create_directories(from / sub);
+        fs::create_directories(to / sub);
+        std::ofstream{from / sub / "bad.txt"} << std::string{"new-"} + sub;
+    }
+
+    EventLoop loop;
+    WorkerPool pool{loop, 2};
+    DirectoryWatcher watcher{loop};
+    Browser browser{
+        loop, pool, watcher, MimeDatabase::load(), [] {}, [](nordend::ui::CursorShape) {}};
+    browser.set_home_trash(dir.path / "Trash");
+    browser.open(from);
+    browser.set_mode(Browser::Mode::details);
+    REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+
+    {
+        nordend::test::RenameProbe probe;
+        probe.before = [](const std::string& path, const std::string&, unsigned) {
+            return path.ends_with("bad.txt") ? EIO : 0;
+        };
+        browser.key(key(XKB_KEY_a, {.ctrl = true}), Browser::Clock::now());
+        browser.take_selection(true);
+        browser.open(to);
+        REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+        browser.paste();
+        while (
+            run_until(loop,
+                      [&] { return browser.conflict_dialog().is_open() || !browser.loading(); }) &&
+            browser.conflict_dialog().is_open()) {
+            browser.key(key(XKB_KEY_r), Browser::Clock::now());
+        }
+        REQUIRE(run_until(loop, [&] { return !browser.loading(); }));
+    }
+
+    REQUIRE(browser.operations_panel().snapshot().recent.size() == 1);
+    const std::uint64_t retry_id = browser.operations_panel().snapshot().recent.at(0).retry_id;
+    REQUIRE(retry_id != 0);
+    CHECK(browser.operations_panel().snapshot().recent.at(0).retry_count == 2);
+
+    std::ofstream{to / "d0" / "bad.txt"} << "old-d0";
+    std::ofstream{to / "d1" / "bad.txt"} << "old-d1";
+
+    browser.retry_operation(retry_id);
+    REQUIRE(run_until(loop, [&] { return browser.conflict_dialog().is_open(); }));
+    browser.key(key(XKB_KEY_a), Browser::Clock::now());
+    browser.key(key(XKB_KEY_r), Browser::Clock::now());
+
+    REQUIRE(
+        run_until(loop, [&] { return browser.conflict_dialog().is_open() || !browser.loading(); }));
+    CHECK_FALSE(browser.conflict_dialog().is_open());
+    REQUIRE_FALSE(browser.loading());
+    CHECK(read_text(to / "d0" / "bad.txt") == "new-d0");
+    CHECK(read_text(to / "d1" / "bad.txt") == "new-d1");
+    CHECK_FALSE(fs::exists(from / "d0" / "bad.txt"));
+    CHECK_FALSE(fs::exists(from / "d1" / "bad.txt"));
+    REQUIRE(browser.operations_panel().snapshot().recent.size() == 2);
+    CHECK(browser.operations_panel().snapshot().recent.at(0).status == "Done");
+    CHECK(browser.operations_panel().snapshot().recent.at(0).retry_id == 0);
 }
