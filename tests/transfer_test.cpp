@@ -3603,32 +3603,103 @@ TEST_CASE("transfer: finish_aside unlinks unchanged files and restores changed o
     close(at);
 }
 
-TEST_CASE("transfer: share rejecting hidden renames with ENOENT still removes the original") {
-    Tree t;
-    const TempDir elsewhere;
-    const fs::path table = table_of(elsewhere.path, t.from, "nfs4");
-    std::atomic<int> blocked{0};
-    nordend::test::RenameProbe probe;
-    probe.before = [&](const std::string& /*from*/, const std::string& to, unsigned /*flags*/) {
-        if (to.starts_with(".nordend-rename-")) {
-            ++blocked;
-            return ENOENT;
+TEST_CASE("transfer: share rejecting hidden renames still removes an unchanged original") {
+    for (const int code : {ENOENT, EACCES}) {
+        CAPTURE(code);
+        Tree t;
+        const TempDir elsewhere;
+        const fs::path table = table_of(elsewhere.path, t.from, "nfs4");
+        std::atomic<int> blocked{0};
+        nordend::test::RenameProbe probe;
+        probe.before = [&](const std::string& /*from*/, const std::string& to, unsigned /*flags*/) {
+            if (to.starts_with(".nordend-rename-")) {
+                ++blocked;
+                return code;
+            }
+            return 0;
+        };
+        const TransferResult result = nordend::fs::run_transfer({.kind = TransferKind::move,
+                                                                 .source = t.from,
+                                                                 .names = {"notes.txt", "Trip"},
+                                                                 .destination = t.to,
+                                                                 .force_copy = true,
+                                                                 .mount_table = table},
+                                                                {}, {});
+        CHECK(blocked == 3);
+        CHECK(result.refused.empty());
+        CHECK(result.errors.empty());
+        CHECK(listing(t.from) == Names{"P1.ORF", "P1.ORF.xmp", "P1_01.ORF.xmp", "link"});
+        CHECK(read_file(t.to / "notes.txt") == "notes.txt");
+        CHECK(read_file(t.to / "Trip" / "deep" / "b.jpg") == "Trip/deep/b.jpg");
+    }
+}
+
+TEST_CASE("transfer: share rejecting hidden renames keeps a replaced original") {
+    SUBCASE("loose file") {
+        for (const int code : {ENOENT, EACCES}) {
+            CAPTURE(code);
+            Tree t;
+            const TempDir elsewhere;
+            const fs::path table = table_of(elsewhere.path, t.from, "nfs4");
+            const fs::path original = t.from / "notes.txt";
+            std::atomic<int> blocked{0};
+            nordend::test::RenameProbe probe;
+            probe.before = [&](const std::string& from, const std::string& to, unsigned /*flags*/) {
+                if (from == "notes.txt" && to.starts_with(".nordend-rename-")) {
+                    ++blocked;
+                    fs::remove(original);
+                    std::ofstream{original} << "newer version";
+                    return code;
+                }
+                return 0;
+            };
+            const TransferResult result = nordend::fs::run_transfer({.kind = TransferKind::move,
+                                                                     .source = t.from,
+                                                                     .names = {"notes.txt"},
+                                                                     .destination = t.to,
+                                                                     .force_copy = true,
+                                                                     .mount_table = table},
+                                                                    {}, {});
+            CHECK(blocked == 1);
+            CHECK(result.refused.empty());
+            CHECK(result.errors == Names{"notes.txt: changed while being copied"});
+            CHECK(read_file(original) == "newer version");
+            CHECK(read_file(t.to / "notes.txt") == "notes.txt");
         }
-        return 0;
-    };
-    const TransferResult result = nordend::fs::run_transfer({.kind = TransferKind::move,
-                                                             .source = t.from,
-                                                             .names = {"notes.txt", "Trip"},
-                                                             .destination = t.to,
-                                                             .force_copy = true,
-                                                             .mount_table = table},
-                                                            {}, {});
-    CHECK(blocked == 3);
-    CHECK(result.refused.empty());
-    CHECK(result.errors.empty());
-    CHECK(listing(t.from) == Names{"P1.ORF", "P1.ORF.xmp", "P1_01.ORF.xmp", "link"});
-    CHECK(read_file(t.to / "notes.txt") == "notes.txt");
-    CHECK(read_file(t.to / "Trip" / "deep" / "b.jpg") == "Trip/deep/b.jpg");
+    }
+    SUBCASE("file inside a moved folder") {
+        for (const int code : {ENOENT, EACCES}) {
+            CAPTURE(code);
+            Tree t;
+            const TempDir elsewhere;
+            const fs::path table = table_of(elsewhere.path, t.from, "nfs4");
+            const fs::path original = t.from / "Trip" / "deep" / "b.jpg";
+            std::atomic<int> blocked{0};
+            nordend::test::RenameProbe probe;
+            probe.before = [&](const std::string& from, const std::string& to, unsigned /*flags*/) {
+                if (from == "b.jpg" && to.starts_with(".nordend-rename-")) {
+                    ++blocked;
+                    fs::remove(original);
+                    std::ofstream{original} << "newer version";
+                    return code;
+                }
+                return 0;
+            };
+            const TransferResult result = nordend::fs::run_transfer({.kind = TransferKind::move,
+                                                                     .source = t.from,
+                                                                     .names = {"Trip"},
+                                                                     .destination = t.to,
+                                                                     .force_copy = true,
+                                                                     .mount_table = table},
+                                                                    {}, {});
+            CHECK(blocked == 1);
+            CHECK(result.refused.empty());
+            CHECK(result.errors == Names{"Trip/deep/b.jpg: changed while being copied"});
+            CHECK(read_file(original) == "newer version");
+            CHECK(read_file(t.to / "Trip" / "deep" / "b.jpg") == "Trip/deep/b.jpg");
+            CHECK_FALSE(fs::exists(t.from / "Trip" / "a.jpg"));
+        }
+    }
 }
 
 TEST_CASE("transfer retry: folder with one unreadable file copies or moves only that file") {
