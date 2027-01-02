@@ -712,12 +712,16 @@ std::string remove_aside(int dir, const std::string& name, const struct stat& se
         if (probe != std::errc::no_such_file_or_directory) {
             return probe.message();
         }
-        if (!fresh_status_of(dir, name.c_str())) {
-            return errno == ENOENT ? std::string{} : last_error().message();
-        }
         unlink_direct = true;
     }
     if (unlink_direct) {
+        const std::optional<struct stat> now = fresh_status_of(dir, name.c_str());
+        if (!now) {
+            return errno == ENOENT ? std::string{} : last_error().message();
+        }
+        if (!same_aside(seen, *now)) {
+            return core::tr("changed while being copied");
+        }
         return unlinkat(dir, name.c_str(), 0) == 0 || errno == ENOENT ? std::string{}
                                                                       : last_error().message();
     }
