@@ -11,6 +11,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <unistd.h>
 #include <vector>
 #include <xkbcommon/xkbcommon-keysyms.h>
 
@@ -1371,4 +1372,467 @@ TEST_CASE("undo: failed redo of New Folder with Selection removes the empty fold
     f.run(key(XKB_KEY_Z, kCtrlShift));
     CHECK(listing(f.photos) == Names{"P1.ORF", "P1.ORF.xmp"});
     CHECK_FALSE(f.browser.undone_operation().has_value());
+}
+
+TEST_CASE("undo: retry merges into the original copy or move so one Ctrl+Z undoes everything") {
+    SUBCASE("copy loose files") {
+        if (geteuid() == 0) {
+            MESSAGE("root ignores permissions: skipped");
+            return;
+        }
+        Fixture f;
+        fs::remove(f.photos / "P1.ORF.xmp");
+        fs::permissions(f.photos / "P2.ORF", fs::perms::none);
+        paste(f, {"P1.ORF", "P2.ORF"}, false);
+        REQUIRE(f.settle());
+        fs::permissions(f.photos / "P2.ORF", fs::perms::owner_all);
+        REQUIRE(listing(f.album) == Names{"P1.ORF"});
+
+        const std::uint64_t retry_id =
+            f.browser.operations_panel().snapshot().recent.at(0).retry_id;
+        REQUIRE(retry_id != 0);
+        f.browser.retry_operation(retry_id);
+        REQUIRE(f.settle());
+        REQUIRE(listing(f.album) == Names{"P1.ORF", "P2.ORF"});
+
+        f.run(key(XKB_KEY_z, kCtrl));
+        CHECK(listing(f.album).empty());
+        CHECK(listing(f.trash / "files") == Names{"P1.ORF", "P2.ORF"});
+        f.run(key(XKB_KEY_Z, kCtrlShift));
+        CHECK(listing(f.album) == Names{"P1.ORF", "P2.ORF"});
+    }
+    SUBCASE("move loose files") {
+        Fixture f;
+        fs::remove(f.photos / "P1.ORF.xmp");
+        {
+            nordend::test::RenameProbe probe;
+            probe.before = [](const std::string& from, const std::string&, unsigned) {
+                return from.ends_with("P2.ORF") ? EIO : 0;
+            };
+            paste(f, {"P1.ORF", "P2.ORF"}, true);
+            REQUIRE(f.settle());
+        }
+        REQUIRE(listing(f.album) == Names{"P1.ORF"});
+        REQUIRE(listing(f.photos) == Names{"P2.ORF"});
+
+        const std::uint64_t retry_id =
+            f.browser.operations_panel().snapshot().recent.at(0).retry_id;
+        REQUIRE(retry_id != 0);
+        f.browser.retry_operation(retry_id);
+        REQUIRE(f.settle());
+        REQUIRE(listing(f.album) == Names{"P1.ORF", "P2.ORF"});
+        REQUIRE(listing(f.photos).empty());
+
+        f.run(key(XKB_KEY_z, kCtrl));
+        CHECK(listing(f.album).empty());
+        CHECK(listing(f.photos) == Names{"P1.ORF", "P2.ORF"});
+        f.run(key(XKB_KEY_Z, kCtrlShift));
+        CHECK(listing(f.album) == Names{"P1.ORF", "P2.ORF"});
+    }
+    SUBCASE("copy inside a merged folder") {
+        if (geteuid() == 0) {
+            MESSAGE("root ignores permissions: skipped");
+            return;
+        }
+        Fixture f;
+        fs::remove(f.photos / "P1.ORF.xmp");
+        fs::create_directories(f.album / "photos");
+        write(f.album / "photos" / "keep.txt", "keep");
+        fs::permissions(f.photos / "P2.ORF", fs::perms::none);
+
+        f.show(f.root, "photos");
+        CHECK(f.press(key(XKB_KEY_c, kCtrl)));
+        f.show(f.album, "");
+        CHECK(f.press(key(XKB_KEY_v, kCtrl)));
+        REQUIRE(run_until(f.loop, [&] { return f.browser.conflict_dialog().is_open(); }));
+        CHECK(f.press(key(XKB_KEY_r)));  // Merge
+        REQUIRE(f.settle());
+        fs::permissions(f.photos / "P2.ORF", fs::perms::owner_all);
+        REQUIRE(listing(f.album / "photos") == Names{"P1.ORF", "keep.txt"});
+
+        const std::uint64_t retry_id =
+            f.browser.operations_panel().snapshot().recent.at(0).retry_id;
+        REQUIRE(retry_id != 0);
+        f.browser.retry_operation(retry_id);
+        REQUIRE(f.settle());
+        REQUIRE(listing(f.album / "photos") == Names{"P1.ORF", "P2.ORF", "keep.txt"});
+
+        f.run(key(XKB_KEY_z, kCtrl));
+        CHECK(listing(f.album / "photos") == Names{"keep.txt"});
+        CHECK(listing(f.trash / "files") == Names{"P1.ORF", "P2.ORF"});
+    }
+    SUBCASE("move inside a merged folder") {
+        Fixture f;
+        fs::remove(f.photos / "P1.ORF.xmp");
+        fs::create_directories(f.album / "photos");
+        write(f.album / "photos" / "keep.txt", "keep");
+        {
+            nordend::test::RenameProbe probe;
+            probe.before = [](const std::string& from, const std::string&, unsigned) {
+                return from.ends_with("P2.ORF") ? EIO : 0;
+            };
+            f.show(f.root, "photos");
+            CHECK(f.press(key(XKB_KEY_x, kCtrl)));
+            f.show(f.album, "");
+            CHECK(f.press(key(XKB_KEY_v, kCtrl)));
+            REQUIRE(run_until(f.loop, [&] { return f.browser.conflict_dialog().is_open(); }));
+            CHECK(f.press(key(XKB_KEY_r)));  // Merge
+            REQUIRE(f.settle());
+        }
+        REQUIRE(listing(f.album / "photos") == Names{"P1.ORF", "keep.txt"});
+        REQUIRE(listing(f.photos) == Names{"P2.ORF"});
+
+        const std::uint64_t retry_id =
+            f.browser.operations_panel().snapshot().recent.at(0).retry_id;
+        REQUIRE(retry_id != 0);
+        f.browser.retry_operation(retry_id);
+        REQUIRE(f.settle());
+        REQUIRE(listing(f.album / "photos") == Names{"P1.ORF", "P2.ORF", "keep.txt"});
+        CHECK_FALSE(fs::exists(f.photos));
+
+        f.run(key(XKB_KEY_z, kCtrl));
+        CHECK(listing(f.photos) == Names{"P1.ORF", "P2.ORF"});
+        CHECK(listing(f.album / "photos") == Names{"keep.txt"});
+    }
+    SUBCASE("refused retry then successful retry still merges into original undo") {
+        Fixture f;
+        fs::remove(f.photos / "P1.ORF.xmp");
+        {
+            nordend::test::RenameProbe probe;
+            probe.before = [](const std::string& from, const std::string&, unsigned) {
+                return from.ends_with("P2.ORF") ? EIO : 0;
+            };
+            paste(f, {"P1.ORF", "P2.ORF"}, true);
+            REQUIRE(f.settle());
+        }
+        const std::uint64_t first_retry =
+            f.browser.operations_panel().snapshot().recent.at(0).retry_id;
+        REQUIRE(first_retry != 0);
+
+        const fs::path saved = f.dir.path / "album-saved";
+        fs::rename(f.album, saved);
+        f.browser.retry_operation(first_retry);
+        REQUIRE(f.settle());
+        const std::uint64_t second_retry =
+            f.browser.operations_panel().snapshot().recent.at(0).retry_id;
+        REQUIRE(second_retry != 0);
+
+        fs::rename(saved, f.album);
+        f.browser.refresh_current_folder();
+        REQUIRE(f.settle());
+        f.browser.retry_operation(second_retry);
+        REQUIRE(f.settle());
+        REQUIRE(listing(f.album) == Names{"P1.ORF", "P2.ORF"});
+
+        f.run(key(XKB_KEY_z, kCtrl));
+        CHECK(listing(f.album).empty());
+        CHECK(listing(f.photos) == Names{"P1.ORF", "P2.ORF"});
+    }
+}
+
+TEST_CASE("undo: another operation before retry makes retry a separate undoable operation") {
+    Fixture f;
+    fs::remove(f.photos / "P1.ORF.xmp");
+    write(f.photos / "other.txt", "other");
+    {
+        nordend::test::RenameProbe probe;
+        probe.before = [](const std::string& from, const std::string&, unsigned) {
+            return from.ends_with("P2.ORF") ? EIO : 0;
+        };
+        paste(f, {"P1.ORF", "P2.ORF"}, true);
+        REQUIRE(f.settle());
+    }
+    const std::uint64_t retry_id = f.browser.operations_panel().snapshot().recent.at(0).retry_id;
+    REQUIRE(retry_id != 0);
+
+    // Another operation replaces undo_ before the retry runs.
+    f.show(f.photos, "");
+    f.browser.rename_entries({{.from = "other.txt", .to = "renamed.txt"}});
+    REQUIRE(f.settle());
+
+    f.browser.retry_operation(retry_id);
+    REQUIRE(f.settle());
+    REQUIRE(listing(f.album) == Names{"P1.ORF", "P2.ORF"});
+
+    // Ctrl+Z undoes only the retried file, leaving P1.ORF in album.
+    f.run(key(XKB_KEY_z, kCtrl));
+    CHECK(listing(f.album) == Names{"P1.ORF"});
+    CHECK(listing(f.photos) == Names{"P2.ORF", "renamed.txt"});
+}
+
+TEST_CASE("undo: undoing the original operation clears its Retry button and palette command") {
+    Fixture f;
+    fs::remove(f.photos / "P1.ORF.xmp");
+    {
+        nordend::test::RenameProbe probe;
+        probe.before = [](const std::string& from, const std::string&, unsigned) {
+            return from.ends_with("P2.ORF") ? EIO : 0;
+        };
+        paste(f, {"P1.ORF", "P2.ORF"}, true);
+        REQUIRE(f.settle());
+    }
+    const std::uint64_t retry_id = f.browser.operations_panel().snapshot().recent.at(0).retry_id;
+    REQUIRE(retry_id != 0);
+    const auto has_retry_cmd = [&] {
+        const auto items = f.browser.palette_items();
+        return std::ranges::any_of(
+            items, [](const auto& item) { return item.id == "command:retry_failed"; });
+    };
+    CHECK(has_retry_cmd());
+
+    f.run(key(XKB_KEY_z, kCtrl));
+    CHECK(listing(f.album).empty());
+    CHECK(listing(f.photos) == Names{"P1.ORF", "P2.ORF"});
+    CHECK_FALSE(has_retry_cmd());
+    for (const auto& entry : f.browser.operations_panel().snapshot().recent) {
+        CHECK(entry.retry_id == 0);
+    }
+    f.browser.retry_operation(retry_id);
+    CHECK(f.browser.transfers_pending() == 0);
+}
+
+TEST_CASE("undo: retrying a failed file in a newly copied folder undoes only the retried file") {
+    if (geteuid() == 0) {
+        MESSAGE("root ignores permissions: skipped");
+        return;
+    }
+    Fixture f;
+    fs::remove(f.photos / "P1.ORF.xmp");
+    fs::permissions(f.photos / "P2.ORF", fs::perms::none);
+
+    f.show(f.root, "photos");
+    CHECK(f.press(key(XKB_KEY_c, kCtrl)));
+    f.show(f.album, "");
+    f.run(key(XKB_KEY_v, kCtrl));
+    fs::permissions(f.photos / "P2.ORF", fs::perms::owner_all);
+    REQUIRE(listing(f.album / "photos") == Names{"P1.ORF"});
+
+    const std::uint64_t retry_id = f.browser.operations_panel().snapshot().recent.at(0).retry_id;
+    REQUIRE(retry_id != 0);
+    f.browser.retry_operation(retry_id);
+    REQUIRE(f.settle());
+    REQUIRE(listing(f.album / "photos") == Names{"P1.ORF", "P2.ORF"});
+
+    f.run(key(XKB_KEY_z, kCtrl));
+    CHECK(listing(f.album / "photos") == Names{"P1.ORF"});
+    CHECK(listing(f.trash / "files") == Names{"P2.ORF"});
+}
+
+TEST_CASE("undo: multi-folder retry stays one recent entry and undoes as one operation") {
+    Fixture f;
+    fs::remove(f.photos / "P1.ORF.xmp");
+
+    // Put an earlier operation in Recent to confirm a 12-folder retry does not evict it.
+    paste(f, {"P1.ORF"}, false);
+    REQUIRE(f.settle());
+    REQUIRE(f.browser.operations_panel().snapshot().recent.size() == 1);
+    const std::string earlier_title = f.browser.operations_panel().snapshot().recent.at(0).title;
+
+    const fs::path src_tree = f.root / "tree";
+    const fs::path dst_tree = f.album / "tree";
+    for (int i = 0; i < 12; ++i) {
+        const std::string sub = std::format("d{:02}", i);
+        fs::create_directories(src_tree / sub);
+        fs::create_directories(dst_tree / sub);
+        write(src_tree / sub / "ok.txt", std::format("ok{}", i));
+        write(src_tree / sub / "bad.txt", std::format("bad{}", i));
+        write(dst_tree / sub / "keep.txt", "keep");
+    }
+
+    {
+        nordend::test::RenameProbe probe;
+        probe.before = [](const std::string& path, const std::string&, unsigned) {
+            return path.ends_with("bad.txt") ? EIO : 0;
+        };
+        f.show(f.root, "tree");
+        CHECK(f.press(key(XKB_KEY_x, kCtrl)));
+        f.show(f.album, "");
+        CHECK(f.press(key(XKB_KEY_v, kCtrl)));
+        answer_all(f, XKB_KEY_r);
+        REQUIRE(f.settle());
+    }
+
+    REQUIRE(f.browser.operations_panel().snapshot().recent.size() == 2);
+    const auto original = f.browser.operations_panel().snapshot().recent.at(0);
+    REQUIRE(original.retry_id != 0);
+    CHECK(original.retry_count == 12);
+
+    // First retry fails again: still one recent entry with all 12 items, earlier entry kept.
+    {
+        nordend::test::RenameProbe probe;
+        probe.before = [](const std::string& path, const std::string&, unsigned) {
+            return path.ends_with("bad.txt") ? EIO : 0;
+        };
+        f.browser.retry_operation(original.retry_id);
+        REQUIRE(f.settle());
+    }
+    const auto after_fail = f.browser.operations_panel().snapshot().recent;
+    REQUIRE(after_fail.size() == 3);
+    CHECK(after_fail.at(0).title == original.title);
+    CHECK(after_fail.at(0).error);
+    REQUIRE(after_fail.at(0).retry_id != 0);
+    CHECK(after_fail.at(0).retry_count == 12);
+    CHECK(after_fail.at(1).retry_id == 0);
+    CHECK(after_fail.at(2).title == earlier_title);
+
+    // Second retry succeeds: all 12 move, still one recent entry, and one Ctrl+Z undoes everything.
+    f.browser.retry_operation(after_fail.at(0).retry_id);
+    REQUIRE(f.settle());
+    const auto after_ok = f.browser.operations_panel().snapshot().recent;
+    REQUIRE(after_ok.size() == 4);
+    CHECK(after_ok.at(0).title == original.title);
+    CHECK(after_ok.at(0).status == "Done");
+    CHECK(after_ok.at(0).retry_id == 0);
+    CHECK(after_ok.at(3).title == earlier_title);
+    CHECK_FALSE(fs::exists(src_tree));
+    for (int i = 0; i < 12; ++i) {
+        const std::string sub = std::format("d{:02}", i);
+        CHECK(listing(dst_tree / sub) == Names{"bad.txt", "keep.txt", "ok.txt"});
+    }
+
+    f.run(key(XKB_KEY_z, kCtrl));
+    for (int i = 0; i < 12; ++i) {
+        const std::string sub = std::format("d{:02}", i);
+        CHECK(listing(dst_tree / sub) == Names{"keep.txt"});
+        CHECK(listing(src_tree / sub) == Names{"bad.txt", "ok.txt"});
+    }
+}
+
+TEST_CASE("undo: refused undo keeps Retry, full undo clears it") {
+    const auto has_retry_cmd = [](Fixture& f) {
+        const auto items = f.browser.palette_items();
+        return std::ranges::any_of(
+            items, [](const auto& item) { return item.id == "command:retry_failed"; });
+    };
+
+    SUBCASE("refused undo keeps Retry until a full undo completes") {
+        Fixture f;
+        fs::remove(f.photos / "P1.ORF.xmp");
+        {
+            nordend::test::RenameProbe probe;
+            probe.before = [](const std::string& from, const std::string&, unsigned) {
+                return from.ends_with("P2.ORF") ? EIO : 0;
+            };
+            paste(f, {"P1.ORF", "P2.ORF"}, true);
+            REQUIRE(f.settle());
+        }
+        const std::uint64_t retry_id =
+            f.browser.operations_panel().snapshot().recent.at(0).retry_id;
+        REQUIRE(retry_id != 0);
+        REQUIRE(has_retry_cmd(f));
+
+        // Hide album so undo is refused.
+        const fs::path saved = f.dir.path / "album-away";
+        fs::rename(f.album, saved);
+        f.run(key(XKB_KEY_z, kCtrl));
+        fs::rename(saved, f.album);
+        f.browser.refresh_current_folder();
+        REQUIRE(f.settle());
+
+        CHECK(f.browser.last_operation().has_value());
+        CHECK(std::ranges::any_of(
+            f.browser.operations_panel().snapshot().recent,
+            [retry_id](const auto& entry) { return entry.retry_id == retry_id; }));
+        CHECK(has_retry_cmd(f));
+
+        // Full undo removes the Retry button.
+        f.run(key(XKB_KEY_z, kCtrl));
+        CHECK(listing(f.album).empty());
+        CHECK(listing(f.photos) == Names{"P1.ORF", "P2.ORF"});
+        for (const auto& entry : f.browser.operations_panel().snapshot().recent) {
+            CHECK(entry.retry_id == 0);
+        }
+        CHECK_FALSE(has_retry_cmd(f));
+    }
+
+    SUBCASE("retrying while undoing keeps Retry; superseded full undo still clears Retry") {
+        Fixture f;
+        fs::remove(f.photos / "P1.ORF.xmp");
+        write(f.photos / "other.txt", "other");
+        {
+            nordend::test::RenameProbe probe;
+            probe.before = [](const std::string& from, const std::string&, unsigned) {
+                return from.ends_with("P2.ORF") ? EIO : 0;
+            };
+            paste(f, {"P1.ORF", "P2.ORF"}, true);
+            REQUIRE(f.settle());
+        }
+        const std::uint64_t retry_id =
+            f.browser.operations_panel().snapshot().recent.at(0).retry_id;
+        REQUIRE(retry_id != 0);
+
+        // Pause undo on a conflict in photos.
+        write(f.photos / "P1.ORF", "new");
+        f.show(f.photos, "");
+        CHECK(f.press(key(XKB_KEY_z, kCtrl)));
+        REQUIRE(run_until(f.loop, [&] { return f.browser.conflict_dialog().is_open(); }));
+
+        // Retrying the batch being undone says so and leaves the button.
+        f.browser.retry_operation(retry_id);
+        CHECK(f.message() == "Still undoing the last one");
+        CHECK(f.browser.operations_panel().snapshot().recent.at(0).retry_id == retry_id);
+
+        // Another user operation supersedes undo_ while undo is still paused.
+        f.browser.rename_entries({{.from = "other.txt", .to = "renamed.txt"}});
+        REQUIRE(run_until(f.loop, [&] { return fs::exists(f.photos / "renamed.txt"); }));
+
+        // Completing the superseded undo still clears the original Retry button.
+        CHECK(f.press(key(XKB_KEY_r)));
+        REQUIRE(f.settle());
+        CHECK(listing(f.album).empty());
+        CHECK_FALSE(has_retry_cmd(f));
+        for (const auto& entry : f.browser.operations_panel().snapshot().recent) {
+            CHECK(entry.retry_id == 0);
+        }
+    }
+}
+
+TEST_CASE("undo: Ctrl+Z while a retry is in progress undoes nothing") {
+    Fixture f;
+    fs::remove(f.photos / "P1.ORF.xmp");
+    write(f.root / "blocker.txt", "new");
+    write(f.album / "blocker.txt", "old");
+    {
+        nordend::test::RenameProbe probe;
+        probe.before = [](const std::string& from, const std::string&, unsigned) {
+            return from.ends_with("P2.ORF") ? EIO : 0;
+        };
+        paste(f, {"P1.ORF", "P2.ORF"}, true);
+        REQUIRE(f.settle());
+    }
+    const std::uint64_t retry_id = f.browser.operations_panel().snapshot().recent.at(0).retry_id;
+    REQUIRE(retry_id != 0);
+
+    // Block the queue so the retry waits behind it.
+    f.show(f.root, "blocker.txt");
+    CHECK(f.press(key(XKB_KEY_c, kCtrl)));
+    f.show(f.album, "");
+    CHECK(f.press(key(XKB_KEY_v, kCtrl)));
+    REQUIRE(run_until(f.loop, [&] { return f.browser.conflict_dialog().is_open(); }));
+
+    // While retry is preparing on the pool, undo does nothing.
+    f.browser.retry_operation(retry_id);
+    f.browser.undo();
+    CHECK(f.message() == "Wait for the retry to finish");
+    CHECK(listing(f.album) == Names{"P1.ORF", "blocker.txt"});
+    CHECK(f.browser.last_operation().has_value());
+
+    // Once retry is queued behind the blocker, undo still does nothing.
+    REQUIRE(run_until(f.loop, [&] {
+        const auto& queued = f.browser.operations_panel().snapshot().queued;
+        return queued.size() == 1 && (queued.at(0).id & (std::uint64_t{1} << 62U)) == 0;
+    }));
+    f.browser.undo();
+    CHECK(f.message() == "Wait for the retry to finish");
+    CHECK(f.browser.transfers_pending() == 2);
+    CHECK(listing(f.album) == Names{"P1.ORF", "blocker.txt"});
+
+    // Cancel the blocker: retry finishes and one Ctrl+Z undoes both files.
+    f.browser.cancel_transfer();
+    REQUIRE(f.settle());
+    REQUIRE(listing(f.album) == Names{"P1.ORF", "P2.ORF", "blocker.txt"});
+
+    f.run(key(XKB_KEY_z, kCtrl));
+    CHECK(listing(f.album) == Names{"blocker.txt"});
+    CHECK(listing(f.photos) == Names{"P1.ORF", "P2.ORF"});
 }

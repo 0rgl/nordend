@@ -34,6 +34,8 @@ struct FinishedOperation {
     std::string title;
     std::string status;
     bool error{false};
+    std::uint64_t retry_id{0};
+    std::size_t retry_count{0};
 };
 
 struct OperationsSnapshot {
@@ -57,6 +59,7 @@ public:
         std::function<void()> toggle_pause;
         std::function<void(fs::TransferId id)> cancel;
         std::function<void()> clear_recent;
+        std::function<void(std::uint64_t id)> retry{};  // NOLINT(readability-redundant-member-init)
     };
 
     explicit OperationsPanel(Callbacks callbacks);
@@ -89,7 +92,7 @@ public:
     [[nodiscard]] const ui::Rect& list_area() const noexcept { return list_; }
 
 private:
-    enum class Action : std::uint8_t { close, toggle_pause, cancel, clear_recent };
+    enum class Action : std::uint8_t { close, toggle_pause, cancel, clear_recent, retry };
 
     struct HitButton {
         ui::Rect rect;

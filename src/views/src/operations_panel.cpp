@@ -114,6 +114,11 @@ void OperationsPanel::activate(const HitButton& button) {
                 callbacks_.clear_recent();
             }
             break;
+        case Action::retry:
+            if (callbacks_.retry) {
+                callbacks_.retry(button.id);
+            }
+            break;
     }
 }
 
@@ -447,11 +452,22 @@ void OperationsPanel::draw(ui::Renderer& renderer, const ui::Rect& bounds,
                         clear_label, Action::clear_recent, 0, false);
             y += kSectionHeight;
             for (const FinishedOperation& item : snapshot_.recent) {
+                float text_w = inner_width;
+                if (item.retry_id != 0 && item.retry_count > 0) {
+                    const std::string retry_label = core::trnf("Retry {} File", "Retry {} Files",
+                                                               item.retry_count, item.retry_count);
+                    const float retry_w = measure_button_width(renderer, retry_label);
+                    const ui::Rect retry_rect{left + inner_width - retry_w,
+                                              y + ((kRecentRowHeight - kButtonHeight) / 2.0F),
+                                              retry_w, kButtonHeight};
+                    draw_button(retry_rect, retry_label, Action::retry, item.retry_id, false);
+                    text_w = std::max(1.0F, inner_width - retry_w - 12.0F);
+                }
                 renderer.draw_text(item.title, left, y + 4.0F, kTextSize, palette.on_surface,
-                                   inner_width, ui::Ellipsis::middle);
+                                   text_w, ui::Ellipsis::middle);
                 renderer.draw_text(item.status, left, y + 23.0F, kSmallSize,
-                                   item.error ? palette.error : palette.on_surface_variant,
-                                   inner_width, ui::Ellipsis::middle);
+                                   item.error ? palette.error : palette.on_surface_variant, text_w,
+                                   ui::Ellipsis::middle);
                 y += kRecentRowHeight;
             }
         }

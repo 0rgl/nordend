@@ -977,11 +977,17 @@ public:
     void open_operations();
     void open_settings();
 
+    // Reloads the folder shown in the active pane (F5).
+    void refresh_current_folder();
+
     // Pauses or resumes the transfer queue.
     void toggle_pause_transfer();
 
     // Cancels one running or queued transfer by its id.
     void cancel_transfer(fs::TransferId id);
+
+    // Retries the failed items of a recent copy or move operation by its retry id.
+    void retry_operation(std::uint64_t id);
 
     // Opens the Disk Usage overlay (Treemap + Sunburst) for a local folder.
     void open_disk_usage(const std::filesystem::path& folder);
@@ -1367,7 +1373,8 @@ private:
     fs::TransferId submit(fs::TransferRequest request, std::uint64_t batch,
                           std::optional<std::uint64_t> empty_clipboard = std::nullopt);
     // An operation done: what Ctrl+Z undoes now (or, for an undo, what Ctrl+Shift+Z redoes).
-    void record(FileOperation operation, Purpose purpose, bool failed);
+    void record(FileOperation operation, Purpose purpose, bool failed, std::uint64_t batch = 0,
+                std::uint64_t retry_of = 0);
     // Remembers an operation of the user's for Ctrl+Z, also while an undo is on its way.
     void remember(FileOperation operation);
     // Starts the inverse of operation, for an undo or a redo.
@@ -1541,14 +1548,38 @@ private:
                            const fs::TransferProgress& progress);
     void transfer_done(fs::TransferId id, const fs::TransferRequest& request,
                        const fs::TransferResult& result);
+
     // For the operations card.
-    void remember_finished(std::string title, const fs::TransferResult& result);
+    struct RetryOperation {
+        fs::TransferRequest request;
+        std::vector<fs::PlacedItem> failed;
+        std::optional<std::uint64_t>
+            empty_clipboard{};  // NOLINT(readability-redundant-member-init)
+    };
+
+    struct RecentOperation {
+        FinishedOperation shown;
+        std::uint64_t batch{0};
+        std::shared_ptr<const RetryOperation> retry{};  // NOLINT(readability-redundant-member-init)
+    };
+
+    void remember_finished(std::string title, const fs::TransferRequest& request,
+                           const fs::TransferResult& result, std::uint64_t batch, bool allow_retry,
+                           std::optional<std::uint64_t> empty_clipboard = std::nullopt);
+    void push_recent_operation(RecentOperation recent);
     void push_recent_operation(FinishedOperation finished);
+    [[nodiscard]] std::optional<std::uint64_t> latest_retryable_operation() const noexcept;
+    void clear_retry_for_batch(std::uint64_t batch);
+    [[nodiscard]] std::size_t pending_retry_series() const noexcept;
+    [[nodiscard]] bool retry_in_progress(std::uint64_t batch) const noexcept;
+    void retry_next(std::uint64_t batch_id);
+    void stop_retry_batch(std::uint64_t batch_id);
+    void supersede_undo();
+    void end_undoing();
     void count_operation(const fs::TransferRequest& request, const fs::TransferResult& result,
                          Folder::PickClock::time_point submitted, bool was_active);
     void cancel_operation_result();
     [[nodiscard]] bool busy_for_result() const;
-    void refresh_current_folder();
     void flush_operations_done();
     [[nodiscard]] std::size_t pending_extract_archives() const noexcept;
     void extract_next(std::uint64_t batch_id);
@@ -2002,7 +2033,8 @@ private:
     float active_fraction_{-1.0F};
     bool active_uploading_{false};
     static constexpr std::size_t kMaxRecentOperations = 10;
-    std::deque<FinishedOperation> recent_operations_;
+    std::deque<RecentOperation> recent_operations_;
+    std::uint64_t retry_ids_{0};
 
     struct ExtractSeries {
         std::vector<std::filesystem::path> archives;
@@ -2026,6 +2058,22 @@ private:
         [[nodiscard]] bool many() const noexcept { return archives.size() > 1; }
     };
 
+    struct RetrySeries {
+        std::uint64_t retry_of{0};
+        std::string title;
+        std::shared_ptr<const RetryOperation> source;
+        std::vector<fs::TransferRequest> requests{};
+        std::size_t next{0};
+        bool preparing{true};
+        bool stopped{false};
+        bool was_active{false};
+        std::optional<fs::TransferId> current_transfer{};
+        Folder::PickClock::time_point started{};
+        fs::TransferResult combined{};
+        bool failed_overflow{false};
+        std::map<std::filesystem::path, std::vector<std::string>> arrived{};
+    };
+
     struct Batch {
         Purpose purpose{Purpose::user};
         FileOperation::Kind kind{FileOperation::Kind::copy};
@@ -2039,6 +2087,7 @@ private:
         std::vector<fs::ChangedName> changed_names{};
         std::size_t changed_names_lost{0};
         std::optional<ExtractSeries> extract{};
+        std::optional<RetrySeries> retry{};
         std::filesystem::path created_folder{};      // NOLINT(readability-redundant-member-init)
         std::weak_ptr<Folder> created_parent{};      // NOLINT(readability-redundant-member-init)
         Folder::PickClock::time_point created_at{};  // NOLINT(readability-redundant-member-init)
@@ -2054,6 +2103,9 @@ private:
     std::map<std::uint64_t, Batch> batches_;
     std::uint64_t batch_ids_{0};
     std::optional<FileOperation> undo_;  // what Ctrl+Z undoes
+    std::uint64_t undo_batch_{0};        // batch group of undo_ (0: none or non-transfer)
+    std::uint64_t undoing_batch_{0};     // batch group of the undo currently running
+    std::optional<FileOperation> superseded_undo_;
     std::optional<FileOperation> redo_;  // what Ctrl+Shift+Z undoes again
     bool undoing_{false};                // an undo or redo on its way
     bool superseded_{false};             // an operation done meanwhile is what Ctrl+Z undoes

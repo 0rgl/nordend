@@ -277,6 +277,10 @@ std::vector<PaletteItem> Browser::palette_items() {
     if (transfers_pending() > 0) {
         command(Command::stop_transfer, "stop_transfer", core::tr("Stop the Transfer"));
     }
+    if (const std::optional<std::uint64_t> retry_id = latest_retryable_operation()) {
+        add("command:retry_failed", core::tr("Retry Failed Files"), "",
+            [this, id = *retry_id] { retry_operation(id); });
+    }
     if (!pick_ || transfers_pending() > 0 || !recent_operations_.empty()) {
         add("command:operations", core::tr("Operations Queue"), "", [this] { open_operations(); });
     }
