@@ -4,6 +4,17 @@ Work log, newest first. Each entry: what was done, decisions, measurements, open
 
 ---
 
+## 2027-01-02 — Tests that do not depend on the disk or its timing
+
+**Done**
+- The disk usage test compares folders with different numbers of files. It used to compare two new
+  files, and some file systems report 512 bytes for both right after writing. That stopped the
+  nixpkgs build of 0.17.1.
+- Three Quick Look tests wait until the folder shows the file they rewrote. One of them failed in 11
+  of 300 runs on a busy computer.
+
+---
+
 ## 2027-01-02 — One more check before a direct delete on a share
 
 **Done**

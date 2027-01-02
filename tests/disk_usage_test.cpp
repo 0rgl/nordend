@@ -85,21 +85,27 @@ TEST_CASE(
     const TempDir dir;
     stdfs::create_directories(dir.path / "alpha");
     stdfs::create_directories(dir.path / "beta");
-    // Write real blocks (not sparse) so st_blocks > 0 on every filesystem.
+    // Separate files keep alpha larger even if compression or delayed allocation shrinks each
+    // file to one 512 B block while beta's single file already has its 4 KiB on disk.
+    const std::string block(4 * 1024, 'A');
     std::ofstream{dir.path / "alpha/big.bin"} << std::string(64 * 1024, 'A');
-    std::ofstream{dir.path / "beta/small.bin"} << std::string(8 * 1024, 'B');
+    constexpr std::uint64_t kExtraFiles = 64;
+    for (std::uint64_t i = 0; i < kExtraFiles; ++i) {
+        std::ofstream{dir.path / "alpha" / ("part_" + std::to_string(i) + ".bin")} << block;
+    }
+    std::ofstream{dir.path / "beta/small.bin"} << std::string(4 * 1024, 'B');
     // Hard link: bytes must belong deterministically to "alpha/big.bin" (< "beta/link.bin").
     stdfs::create_hard_link(dir.path / "alpha/big.bin", dir.path / "beta/link.bin");
 
     const DiskUsageSnapshot snap = walk_disk_usage(dir.path, CancelToken{});
     REQUIRE(snap.phase == DiskUsagePhase::complete);
     REQUIRE(snap.tree != nullptr);
-    CHECK(snap.files == 3);
+    CHECK(snap.files == kExtraFiles + 3);
     CHECK(snap.folders == 2);
     const DiskUsageTree& tree = *snap.tree;
     const auto root_children = tree.children_of(0);
     REQUIRE(root_children.size() == 2);
-    // alpha holds the big file's blocks, beta only small.bin (link.bin has 0).
+    // alpha holds big.bin and the extra files; beta holds only small.bin (link.bin has 0).
     CHECK(tree.nodes[root_children[0]].name() == "alpha");
     CHECK(tree.nodes[root_children[1]].name() == "beta");
     CHECK(tree.nodes[root_children[0]].bytes > tree.nodes[root_children[1]].bytes);
