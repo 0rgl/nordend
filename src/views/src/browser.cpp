@@ -11194,6 +11194,13 @@ bool Browser::take_key(const ui::KeyEvent& event, Clock::time_point now) {
         return sidebar_.rename_key(event);  // every key is the bookmark's label meanwhile
     }
     const Command command = command_for(event);
+    const auto run_command = [&] {
+        // Holding Ctrl+V would otherwise start another paste on every key repeat.
+        if (command == Command::paste && event.repeat) {
+            return;
+        }
+        run(command, now);
+    };
     if (event.keysym == XKB_KEY_Escape && event.modifiers == ui::Modifiers{} && typing(now)) {
         stop_typing();  // before what else Escape does: cut marks, a file chooser's Cancel
         return true;
@@ -11267,7 +11274,7 @@ bool Browser::take_key(const ui::KeyEvent& event, Clock::time_point now) {
             if (command == Command::switch_pane && !is_split()) {
                 return false;
             }
-            run(command, now);
+            run_command();
             return true;
         }
         // The rest moves the view underneath; Quick Look shows where it lands.
@@ -11312,7 +11319,7 @@ bool Browser::take_key(const ui::KeyEvent& event, Clock::time_point now) {
     const bool ignored = (sidebar_.focused() && !listed(event, scope::kSidebar)) ||
                          (command == Command::switch_pane && !is_split());
     if (command != Command::none && !ignored) {
-        run(command, now);
+        run_command();
         return true;
     }
     if (sidebar_.focused()) {
