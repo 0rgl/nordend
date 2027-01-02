@@ -454,6 +454,12 @@ README's [What's next](../README.md#whats-next).
     Cancel button, leaving the running one and later jobs alone) and up to 10 recent operations
     from the session (with Clear); Space or P pauses/resumes while the card is open and Escape
     closes it; what arrived is selected afterwards, unless something else was selected meanwhile;
+  - a recent operation that left files behind has "Retry N Files" in that card, and Ctrl+K has
+    "Retry Failed Files" for the latest one: only what did not arrive is copied or moved again, and
+    a name taken in the meantime is asked about; there is no retry after a cancel, after New Folder
+    with Selection or when more than 10,000 items failed; Ctrl+Z undoes the operation together with
+    its retry, if nothing else was done in between, but a new folder that arrived with errors stays
+    and only the retried files in it go back;
   - quitting while any transfer is running, paused or queued (Ctrl+Q, Quit in Ctrl+K, the window's
     × button, or a compositor close) asks for confirmation above any open card or conflict dialog,
     showing the same live summary as the status bar; both Enter and Escape cancel and leave the
